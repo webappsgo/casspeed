@@ -19,9 +19,13 @@ Command-line path flags take precedence over their matching environment variable
 | `--address` | `LISTEN` |
 | `--port` | `PORT` |
 | `--mode` | `MODE` |
+| `--baseurl` | — |
 | `--i2p` | `I2P_ENABLED` |
+| `--color` | `CASSPEED_OUTPUT_COLOR` (configuration fallback) |
 
-`DATABASE_DIR` selects the SQLite database directory. `NO_COLOR` disables colored terminal output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` is `production` or `development`; debug mode does not bypass authentication.
+`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` is `production` or `development`; debug mode does not bypass authentication.
+
+`server.baseurl` sets the URL path prefix for pages, APIs, and static files. It defaults to `/`; for example, `/myproject` serves the app below `/myproject/`. `--baseurl /myproject` overrides the configuration. For requests from a trusted reverse proxy, `X-Forwarded-Prefix`, then `X-Forwarded-Path`, then `X-Script-Name` take precedence over the configured value. The server strips the prefix from matching incoming paths and includes it in generated links and redirects. Invalid values fall back to `/` with a warning. When starting without an HTTP request, the banner uses the configured prefix only.
 
 In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` to `/data/casspeed`. The entrypoint defaults `LISTEN` to `[::]` and `PORT` to `80`, enables `--debug` when `DEBUG` is `true`, `yes`, `1`, `on`, or `enable` (case-insensitive), and forwards additional arguments to the server process.
 
@@ -64,6 +68,10 @@ This example shows the main settings. Omitted values use application defaults; c
 
 ```yaml
 lang: en
+output:
+  color: auto
+  # Optional: true or false. When omitted, follows NO_COLOR and TERM.
+  # emoji: true
 server:
   address: "[::]"
   port: ""
