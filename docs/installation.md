@@ -49,6 +49,8 @@ The CLI can connect to a self-hosted server and run tests, inspect health, and a
 
 Open the server address in a browser and follow the administrator setup page using the one-time setup credential. The wizard creates the initial administrator API token and displays it once. Store it in a password manager. The operator token and generated secrets are stored in the private configuration directory with restrictive permissions.
 
+The web app includes an installable PWA manifest and an HTTPS service worker. Offline copies are limited to anonymous About and Terms pages; see [PWA behavior](pwa.md). The rest of the site remains server-rendered and usable when the worker is unavailable.
+
 ## Build from source
 
 Docker with Buildx, Make, and Git are required. The project uses the `casjaysdev/go:latest` toolchain image for Go commands.

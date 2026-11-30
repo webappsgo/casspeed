@@ -4,7 +4,7 @@
 
 Unshared speed-test results are private to the account that owns them or the anonymous browser session that created them. Results become public only when an owner explicitly creates a share link. Shared result pages and image exports omit the plain client IP and user agent. User profiles, devices, tokens, and history are owner-scoped.
 
-Use HTTPS for deployments exposed to untrusted networks. Forwarded headers are trusted only from configured proxy peers. The server stores a one-way client IP hash rather than a plain IP address. API tokens are bearer credentials: user tokens are shown once, stored as SHA-256 hashes, and can be scoped and expired. The operator token is stored in `secrets.yml`, printed only when first generated, and compared without storing it in the database.
+Use HTTPS for deployments exposed to untrusted networks. Forwarded headers are trusted only from configured proxy peers. The server stores a one-way client IP hash rather than a plain IP address. API tokens are bearer credentials: user tokens are shown once, stored as SHA-256 hashes, and can be scoped and expired. The stable operator token is stored in `secrets.yml`, printed only when first generated, and compared without storing it in the database. It can also establish a primary-admin browser session through `/server/auth/login`; that session stores only its authentication method and never exposes the token to JavaScript-readable browser storage. Rotate it at `/server/{admin_path}/security` after fresh authentication using the current session method. The replacement is shown once, invalidates operator-token sessions, and leaves password-authenticated sessions active.
 
 ## Account security
 
@@ -14,7 +14,17 @@ User tokens use the `usr_` prefix and administrator tokens use `adm_`. Token val
 
 ## Secrets and logs
 
-Keep the configuration, data, and log directories private. `secrets.yml` is created with mode `0600`; it stores the operator token, security-report encryption key, and other generated secrets. Never include tokens, passwords, private keys, or report contents in logs or support requests. Security event logs contain only the metadata needed to investigate an event.
+Keep the configuration, data, and log directories private. `secrets.yml` is created with mode `0600`; it stores the operator token, optional NVD API key, security-report encryption key, and other generated secrets. Never include tokens, passwords, private keys, or report contents in logs or support requests. Security event logs contain only the metadata needed to investigate an event.
+
+## Vulnerability databases
+
+The daily `cve_update` task downloads NVD CVE records to `{data_dir}/security/cve/nvd.json`. It uses paginated full downloads on first run and incremental updates afterward. An optional NVD API key belongs in `secrets.yml` as `data.cve.api_key`; the server migrates a legacy `data.cve.api_key` value from configuration into that private file. The task has a one-hour deadline and retries transient NVD failures up to three times after the initial attempt. A failed update leaves the last valid database in place.
+
+The optional Trivy OCI database is disabled by default. When enabled with `data.trivy.enabled`, the same task pulls the configured registry image and atomically replaces `{data_dir}/security/cve/trivy/`. It skips a pull while the stored metadata `NextUpdate` is still in the future. NVD and enabled Trivy freshness appear as `cve_nvd` and `trivy_db` in health checks; missing data reports `error`, stale data reports `degraded`, and neither check prevents startup.
+
+## GeoIP
+
+GeoIP processing is always active and fails open if a lookup database is unavailable. The weekly `geoip_update` task downloads ASN, Country, City IPv4, and City IPv6 MMDB files independently from `sapics/ip-location-db`; each database has its own freshness marker and `geoip_*` health check. Country rules are operator supplied under `server.geoip`: `deny_countries` blocks listed countries, while a non-empty `allow_countries` allows only listed countries and takes precedence. Unknown-location and Tor behavior default to `allow`. Allowlisted IPs bypass country rules, and private/internal addresses are never looked up. City data is licensed CC BY 4.0; the required DB-IP attribution appears on the About page and in [LICENSE.md](../LICENSE.md).
 
 ## Coordinated disclosure
 

@@ -1,0 +1,9 @@
+# Progressive web app
+
+CasSpeed serves `/manifest.json` and a build-stamped `/sw.js`. Install prompts and update banners are progressive enhancements; the server-rendered pages and form submissions remain usable when JavaScript or service workers are unavailable.
+
+The service worker requires HTTPS, except for browser localhost development. It precaches the build-stamped CSS, JavaScript, and app icon. Navigation requests are network-first and time out after eight seconds. On a network failure, the worker uses a matching cached public page or renders a translated offline page. API requests and cross-origin or non-GET requests bypass the worker.
+
+Only anonymous `/server/about` and `/server/terms` responses are eligible for offline copies. Responses carry `X-Offline-Cache: public` only when they are successful HTML, contain no owner session, and have no query string. The worker stores those responses with their `Vary: Cookie, Accept-Language` metadata, so a different cookie or language cannot receive another variant. Authenticated pages and pages with their own forms are never cached. Cache-Control remains `no-store`; the internal response header is only a worker signal.
+
+When a new build is found, the current worker remains active until the visitor accepts the update. The page then activates the waiting worker and reloads once. Old build caches are removed during activation; the translated offline strings cache is retained.

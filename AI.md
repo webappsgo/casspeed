@@ -6475,7 +6475,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   ├── CONVENTIONS.md      # Single file with all rule sections
 │   └── AIDER.md            # Project memory - critical rules (REQUIRED)
 ├── .windsurf/              # Windsurf AI configuration (optional)
-│   ├── rules/              # Same as .cursor/rules/ (.mdc files)
+│   ├── rules/              # Plain .md files with Windsurf trigger frontmatter
 │   └── WINDSURF.md         # Project memory - critical rules (REQUIRED)
 ├── .ai/                    # Generic AI configuration (optional)
 │   ├── rules/              # Same as .claude/rules/ (.md files)
@@ -6685,8 +6685,6 @@ volumes/
 .claude/history.jsonl
 .cursor/settings.json
 .windsurf/settings.json
-.aider/
-.ai/
 
 # Claude Code personal files (always gitignored)
 CLAUDE.local.md
@@ -8719,9 +8717,9 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 |------|----------|
 | **When** | After the full configuration load (PART 8 startup, step 13), as the service user, on every start |
 | **Nothing to move** | Nothing is written |
-| **Moving** | The renames and removals of "Legacy Keys" run first. Then a section the table assigns to another file moves there (the file is created `0600` when missing); the credentials listed in "Secrets File" move to `secrets.yml` wherever they are found. If that file already sets the same key it wins, and the `server.yml` value is dropped (debug log). A section the table does not know goes to `app.yml` |
+| **Moving** | The renames and removals of "Legacy Keys" run first. Then a section the table assigns to another file moves there (the file is created `0600` when missing); the credentials listed in "Secrets File" move to `secrets.yml` wherever they are found. Before migration, compute the effective merged value after merging `server.yml` and all byte-sorted drop-ins. For ordinary area settings, if any drop-in defines a path being moved, leave the drop-in untouched and do not materialize that path in the destination area file; otherwise write the effective value. For secrets, move the effective value from its source to `secrets.yml` and remove duplicate source copies only after verifying the merged value is unchanged. Remove any old source path only after verifying the effective value is unchanged; on failure, retain the source and report an error. Never let a generated area file change precedence. A section the table does not know goes to `app.yml` |
 | **Order** | (1) copy the original to `server.yml.bak` (`0600`, replaced by each migration that changes something), (2) write every area file atomically (temporary file, fsync, rename), (3) rewrite `server.yml` without the moved keys and with the header comment. A crash in between leaves both copies, and the next start finishes the job because the merged result is the same either way |
-| **Values** | Never changed or re-validated by the migration. Comments inside moved sections are lost |
+| **Values** | Never changed or re-validated by the migration, except the explicitly defined encrypted DNS credential conversion in the Legacy Keys table. Comments inside moved sections are lost |
 | **Not possible** | A read-only configuration directory (for example a mounted ConfigMap): the migration is skipped with ONE warning per start and the server runs on the merged result as it is. A `server.yml` that cannot be parsed is not migrated ("Validation" above) |
 | **Database** | The migration only moves keys between files. It writes nothing to the database, because the merged values do not change |
 
@@ -8733,7 +8731,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | Legacy key | Becomes |
 |------------|---------|
 | `server.logging.*` | `server.logs.*` (`access_format` becomes `server.logs.access.format`, `level` becomes `server.logs.level`; the per-kind `filename`, `format`, `rotate` and `keep` keep their names) |
-| `server.schedule.*` | `server.scheduler.*` (a bare word such as `schedule.geoip_update: weekly` is removed) |
+| `server.schedule.{id}` scalar schedule | `server.scheduler.tasks.{id}.schedule`; preserve the exact schedule value and all other task fields. A canonical destination value wins; otherwise copy the legacy value. Unknown IDs or malformed values remain in `server.yml.bak`, are not silently discarded, and produce one warning. |
 | `server.web.*` | `web.*` |
 | `server.web.cookie_consent.message`, `.policy_url` | `server.privacy.consent.message`, `server.privacy.consent.policy.url` (`cookie_consent.enabled` is removed) |
 | `server.security_headers.hsts`, `.hsts_max_age` | `web.hsts.enabled`, `web.hsts.max_age_seconds` (the other `security_headers.*` keys are removed: the spec fixes them) |
@@ -8756,7 +8754,8 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | `server.admin.email`, `server.admin.path` (legacy keys; `server.admin_path` is the only canonical key) | `server.contact.admin.email`, `server.admin_path` |
 | `server.admin.password`, `.token`, `.username`, `.two_factor.*` | removed (the operator token is `server.token`; there is no shared admin password in configuration, while each administrator account has its own password in the database) |
 | `server.https_port` | when `server.port` is a single number and `https_port` is greater than 0, folded into `server.port` as the quoted string `"{port},{https_port}"` ("Dual Port Support"); otherwise removed. An already-dual `server.port` is kept as written, and `server.ssl.enabled` is never changed by the migration |
-| `server.ssl.dns01.*`, `server.ssl.letsencrypt.provider`, `.credentials_encrypted` | `server.ssl.letsencrypt.dns_provider`, `server.ssl.letsencrypt.dns_credentials` (`validated_at`, `domain` and `domains` are removed) |
+| `server.ssl.dns01.provider`, `server.ssl.letsencrypt.provider` | `server.ssl.letsencrypt.dns_provider` (canonical provider ID) |
+| `server.ssl.dns01.credentials_encrypted`, `server.ssl.letsencrypt.credentials_encrypted` | decrypt `enc:v1:` using the existing `server.security.encryption_key`, parse a JSON object of string credential fields, and store its JSON serialization under the canonical provider key in `server.ssl.letsencrypt.dns_credentials`; never write plaintext to disk or logs. If provider, decryption, or JSON validation fails, preserve the legacy value in the original source file and `server.yml.bak`, leave that path unmigrated, log an error, and mark configuration health degraded; never write plaintext or silently delete the value. |
 | `server.security.installation_secret`, `.installation_secret_previous`, `.installation_secret_previous_expires`, `.encryption_key_previous`, `.encryption_key_previous_expires` | imported into the database `app_secrets` row of the same name when that row is missing (the legacy `..._previous_expires` keys become the canonical `{name}_previous_until` rows), then removed from the file (PART 11 → "Rotation contract") |
 | Settings that no longer exist | removed: `web.llms.enabled`, `server.privacy.content.*`, `server.mcp`, `server.rate_limit.enabled`, `server.rate_limit.requests`, `server.rate_limit.window`, `server.scheduler.enabled`, `server.maintenance_mode`, `server.i18n.auto_detect`, `.rtl_languages`, `.show_selector`, `.translations_dir`, `server.geoip.dir`, `.databases`, `.country_mode`, `server.database.sqlite`, `server.metrics.endpoint`, `server.notifications.email_enabled`, `.webhook_enabled`, `server.secret_key`, `web.permissions_policy`, `web.honor_dnt`, `web.robots.ai_bots` |
 
@@ -8771,7 +8770,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | Rule | Behavior |
 |------|----------|
 | **Keys** | Only these, for every one the project has: `server.token`; `server.security.encryption_key` and `server.security.encryption_key_version`; `server.notifications.email.smtp.password`; `server.cache.password`; `server.builds.egress_proxy_token`; `server.database.password` and `server.database.token`; `server.database.url` and `server.cache.url` (each only while the URL carries a credential); `server.pages.contact.captcha_secret_key`; `server.ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `server.backup.encryption_password`; `server.metrics.auth.tokens.*`; every webhook URL and its `_secret` under `server.contact.{role}.webhooks`; `server.auth.ldap.providers[].bind_password`; `server.auth.saml.providers[].sp_private_key_pem` (the SAML SP private key, stored encrypted at rest as `enc:v1:` and included in backups); `server.auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Drop-in Config Directory" → Merge joins it to the provider by `name`). `server.tokens.*` is token policy, not a secret. Every other key stays in its area file |
-| **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.token`; `server.security.encryption_key` (with `encryption_key_version: 1`); `server.metrics.auth.tokens.prometheus`, `.grafana` and `.loki`; and a `server.contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `server.contact.{role}.webhooks.{transport}` is set. `server.token` is an `adm_` token and each metrics token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
+| **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.token`; `server.security.encryption_key` (with `encryption_key_version: 1`); `server.metrics.auth.tokens.prometheus`, `.grafana` and `.loki`; and a `server.contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `server.contact.{role}.webhooks.{transport}` is set. A nonempty `server.token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved and startup fails closed with a redacted configuration error; never replace it automatically. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.token` is an `adm_` token and each metrics token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
 | **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `server.notifications.email.smtp.password`, `server.cache.password`, `server.builds.egress_proxy_token`, `server.database.password` and `server.database.token`, `server.database.url` and `server.cache.url` with a credential in them, `server.pages.contact.captcha_secret_key`, `server.ssl.letsencrypt.dns_credentials`, `data.cve.api_key`, `server.backup.encryption_password`, the LDAP bind password, the OIDC client secret and the webhook URLs |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
 | **Written by** | The server writes the FILE-based secrets (every key of this list; PART 11 keeps three others in `app_secrets`) to `secrets.yml` and ONLY there, never to `server.yml` and never to a drop-in (this limits what the server writes; an operator may still hand-write a value elsewhere, see "Operator-set values"): the first-run `server.token`, `server.security.encryption_key` with its version, and its rotation (`--maintenance secret rotate encryption_key`). The `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) are written to `server.db` and nowhere else; a rotation of `installation_secret` (`--maintenance secret rotate installation_secret`) updates its row there |
@@ -8780,7 +8779,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | **Early read** | The early config read (PART 8 startup, step 8e) never opens `secrets.yml`: it needs only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`, plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port` |
 | **Permissions** | Always `0600` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start |
 | **Reload** | The file watcher watches it with `server.yml`, `yaml.d/` and `assets/`; a change re-merges everything and an invalid result keeps the last good config |
-| **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `server.backup.encryption_password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (printed once) when it has none. Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
+| **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `server.backup.encryption_password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (generated before serving and printed exactly once in the successful restore command output when it has none; subsequent output follows normal first-start redaction rules). Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
 | **Never exposed** | Secret values are never logged, never printed by `--config` (shown as `********`), and never returned by any API response (PART 11) |
 | **Cluster Mode** | `secrets.yml` is local to each node. Config sync (the remote `srv_config` table and the area files) never carries a secret key. A value the cluster shares reaches a node by the mechanism the spec names for it (the join payload carries the database password, the encryption key and every generated shared secret: `server.token`, `server.metrics.auth.tokens.*` and the webhook `_secret` values, PART 34), and the receiving node writes it to ITS OWN `secrets.yml` (atomic, `0600`), never to `server.yml` and never to `_cache` |
 ### Connection Strings (database and cache)
@@ -14881,6 +14880,8 @@ The resolved client IP feeds access logs, rate limiting, blocklists, and GeoIP �
 | GeoIP / ASN lookup | The normalized address (an IPv4-mapped address is already unmapped) |
 | Access and audit logs | The canonical string, full address, never masked or truncated |
 
+**Expiry rule:** every limiter uses one shared retention horizon equal to twice the longest configured rate-limit window (the configured maximum is 24 hours, so the maximum retention is 48 hours), which covers the weighted current and previous windows. Because the HMAC key intentionally hides endpoint class, persisted rows are deleted only when `window_start + shared_max_window <= now`; never infer a class-specific expiry from the hash. A config reduction retains old rows only until the previous shared maximum expires.
+
 **Memory bound:** the IPv6 address space is effectively unbounded, so per-IP rate-limit state MUST be a bounded, expiring structure (a fixed-size LRU or a time-windowed map) whose entries are dropped when their window ends. A host that holds a large IPv6 prefix can rotate source addresses; the defense is the per-identifier and global limits plus explicit operator CIDR bans, never silent prefix grouping.
 
 **Dual-stack:** the default listen address `[::]` serves IPv4 and IPv6 on one socket (`IPV6_V6ONLY` off; Go's `net.Listen` does this for a wildcard address, so a `net.ipv6.bindv6only=1` host does not break IPv4). If the kernel has no IPv6 (socket creation fails with "address family not supported"), the server falls back to `0.0.0.0` and logs one warning; an explicit `0.0.0.0` is an IPv4-only choice and is never widened. Any URL or log field that embeds an IPv6 literal with a port uses brackets (`[2001:db8::1]:443`).
@@ -16373,7 +16374,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 **The operator token is the built-in ADMIN token: the single global credential for `/debug/*`, `--maintenance` actions and operator-only API/admin operations, kept in `secrets.yml` so it works without the database. It is a server setting, not a user account, and every admin API accepts it exactly like a Server Admin API token.**
 
-**Always enabled:** `server.token` has no enable/disable switch. If missing or blank, generate and persist it before serving requests; blank configuration means generate a token, never disable operator authentication.
+**Always enabled:** `server.token` has no enable/disable switch. If missing or blank, generate and persist it before serving requests; blank configuration means generate a token, never disable operator authentication. A nonempty value that does not match exactly `adm_` plus 32 base62 characters is preserved and causes startup to fail closed with a redacted configuration error; it is never silently replaced. To repair it, the operator removes only `server.token` from `secrets.yml` and restarts to generate a new token.
 
 **Stable credential:** generate `server.token` only at first startup when its configuration value is absent or empty, then persist that same value in `secrets.yml`. Every later request, frontend page load, and restart reuses it; none may silently mint, rotate, or replace it. It remains valid until an explicit operator rotation or configuration change. The backend accepts it as `Authorization: Bearer`; the shared web login form also accepts it as the operator credential and establishes a persistent `admin_session` for the primary Server Admin. Page loads reuse that session and never request or regenerate the token. The raw token is never stored in JavaScript-readable browser storage. Browser-session expiry does not expire or regenerate `server.token`.
 
@@ -17168,7 +17169,7 @@ func extractContextFromPath(path string) (*Context, error) {
 |-------|--------|---------|
 | `/server/auth/register` | GET/POST | User registration (only when multi-user, PART 34, is activated) |
 | `/server/auth/verify/{code}` | GET | Email verification (only when multi-user, PART 34, is activated) |
-| `/server/auth/invite/user/{code}` | GET | User invite acceptance (only when multi-user, PART 34, is activated) |
+| `/server/auth/invite/user/{code}` | GET/POST | User invite acceptance: show the fixed username, collect email and password, and atomically consume the single-use invite (only when multi-user, PART 34, is activated) |
 
 **Routing rule:** external identity login for both regular users and Server Admins lives under `/server/auth/*` in the browser and `/api/{api_version}/server/auth/*` in the API. Do NOT add parallel auth routes outside those scopes.
 
@@ -19033,9 +19034,9 @@ type IPBlock struct {
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | GET | Get block details (`{ip}` is an address, or a CIDR written with `_` in place of `/`, for example `192.0.2.0_24`; the POST body carries the plain CIDR) |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | DELETE | Unblock IP |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` | DELETE | Immediately purge only blocks with a non-null `expires_at` at or before the current UTC time; active and permanent blocks and manually released history are untouched. Returns the deleted count. |
-| `/api/{api_version}/server/{admin_path}/security/allowlist` | GET | List allowlisted IPs/CIDRs (see Allowlist section) |
-| `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR to allowlist |
-| `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove from allowlist |
+| `/api/{api_version}/server/{admin_path}/security/allowlist` | GET | List allowlisted IPs/CIDRs with `id` equal to unpadded base64url of each normalized CIDR (see Allowlist section) |
+| `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR to allowlist; reject a duplicate normalized CIDR with `409` so its canonical ID identifies exactly one entry |
+| `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove the entry whose `id` is base64url (no padding) of its normalized CIDR string; decode, normalize, and compare exact CIDR values |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | GET | Check if IP is allowlisted |
 
 **Account Lockout API:**
@@ -19207,8 +19208,8 @@ type AllowlistEntry struct {
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/security/allowlist` | GET | List all allowlisted IPs/CIDRs |
-| `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR with optional description |
-| `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove from allowlist |
+| `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR with optional description; reject a duplicate normalized CIDR with `409` so its canonical ID identifies exactly one entry |
+| `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove the entry whose `id` is base64url (no padding) of its normalized CIDR string; decode, normalize, and compare exact CIDR values |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | GET | Check if IP is allowlisted |
 
 **Middleware:**
@@ -19284,7 +19285,7 @@ func IsAllowlisted(ctx context.Context) bool {
 - Must be valid IPv4, IPv6, or CIDR notation
 - Single IPs auto-expand: `1.2.3.4` → `1.2.3.4/32`, `::1` → `::1/128`
 - Overly broad ranges (`/0` through `/7` IPv4, `/0` through `/15` IPv6) are skipped like an invalid entry: one warning and no confirmation step, because a file-only configuration has no one to confirm; the server never fails
-- Duplicates and overlapping ranges are allowed (no error, just redundant)
+- Overlapping ranges are allowed. Exact duplicate normalized CIDRs are rejected on API writes with `409`; duplicate config entries are collapsed to the first entry with one warning, ensuring the canonical base64url ID identifies exactly one entry
 - Entries from config file show source as `config`; entries added via API/UI show admin username
 
 **Admin UI: IP Blocks**
@@ -20892,6 +20893,8 @@ The same consent categories are also editable inline on `/server/preferences` as
 | Section | Elements |
 |---------|----------|
 | **Consent Banner** | Message, policy link and button labels (banner position is fixed at the viewport bottom) |
+
+When any configured consent string is empty, use localized keys `privacy.consent.message`, `privacy.consent.policy_label`, `privacy.consent.accept`, `privacy.consent.decline`, and `privacy.consent.preferences`. PART 31 must include all five keys in every shipped locale; English is complete and is the fallback.
 | **Cookie Descriptions** | Text for each cookie category |
 | **Data Retention** | Retention period text, export/deletion toggles |
 | **Third-Party Services** | Add/remove services with name, purpose, policy URL |
@@ -24104,7 +24107,7 @@ Before proceeding, confirm you understand:
 | `DNSUPDATE_NAMESERVER` | Always | `host` or `host:port` of the server that accepts the update; the port defaults to `53`; IPv6 as `[::1]:53` |
 | `DNSUPDATE_TSIG_KEY` | With TSIG | Key name as written in the DNS server config |
 | `DNSUPDATE_TSIG_SECRET` | With TSIG | The base64 key |
-| `DNSUPDATE_TSIG_ALGORITHM` | No | `hmac-sha1.` (the default), `hmac-sha224.`, `hmac-sha256.`, `hmac-sha384.`, `hmac-sha512.`; `hmac-md5.sig-alg.reg.int.` only for an old server. Use `hmac-sha256.` or stronger |
+| `DNSUPDATE_TSIG_ALGORITHM` | No | `hmac-sha256.` (the default), `hmac-sha384.`, `hmac-sha512.`; `hmac-sha224.` only for a peer that does not support SHA-256; `hmac-sha1.` and `hmac-md5.sig-alg.reg.int.` only for legacy peers. Prefer `hmac-sha256.` or stronger. |
 | `DNSUPDATE_TSIG_FILE` | No | A key file made by `tsig-keygen`, as a name inside `{config_dir}/ssl/`; it replaces KEY, SECRET and ALGORITHM |
 | `DNSUPDATE_ZONES` | No | Comma-separated candidate zones; by default the zone is found by an SOA lookup that walks up from the domain |
 | `DNSUPDATE_TTL` | No | TTL of the TXT record, in seconds (default `120`) |
@@ -26655,28 +26658,28 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
   /* Text */
   --color-text: #f8f8f2;
   /* 4.5:1 or better on every dark surface below (bg, secondary, card, code) */
-  --color-muted: #939fcc;
+  --color-muted: #b8c0e0;
 
   /* Borders */
-  --color-border: #44475a;
-  --color-border-hover: #6272a4;
-  --color-border-strong: #7f8bb8;
+  --color-border: #959bad;
+  --color-border-hover: #8c95ad;
+  --color-border-strong: #abb3c8;
 
   /* Status colors */
   --color-success: #50fa7b;
   --color-success-bg: rgba(80, 250, 123, 0.15);
-  --color-error: #ff5555;
-  --color-error-bg: rgba(255, 85, 85, 0.15);
+  --color-error: #ffb3b3;
+  --color-error-bg: rgba(255, 179, 179, 0.15);
   --color-warning: #ffb86c;
   --color-warning-bg: rgba(255, 184, 108, 0.15);
   --color-info: #8be9fd;
   --color-info-bg: rgba(139, 233, 253, 0.15);
-  --color-primary: #bd93f9;
-  --color-primary-bg: rgba(189, 147, 249, 0.15);
+  --color-primary: #e0c7ff;
+  --color-primary-bg: rgba(224, 199, 255, 0.15);
   --color-secondary: #50fa7b;
-  --color-accent: #ff79c6;
+  --color-accent: #ffb3d9;
   --color-on-error: #282a36;
-  --color-error-text: #ff8080;
+  --color-error-text: #ffb3b3;
   --color-success-text: #50fa7b;
   --color-warning-text: #ffb86c;
   --color-info-text: #8be9fd;
@@ -26771,9 +26774,9 @@ html.theme-light {
   --color-code-bg: rgba(0, 0, 0, 0.05);
   --color-text: #1f2328;
   --color-muted: #59636e;
-  --color-border: #d1d9e0;
-  --color-border-hover: #818b98;
-  --color-border-strong: #818b98;
+  --color-border: #818b98;
+  --color-border-hover: #6e7781;
+  --color-border-strong: #59636e;
   --color-success: #1a7f37;
   --color-success-bg: rgba(26, 127, 55, 0.12);
   --color-error: #d1242f;
@@ -26970,7 +26973,7 @@ fetch('/api/save', { method: 'POST', body: data })
 
 ```html
 <label class="toggle">
-  <input type="checkbox" name="setting" role="switch" aria-checked="false">
+  <input type="checkbox" name="setting" role="switch">
   <span class="toggle-track">
     <span class="toggle-thumb"></span>
   </span>
@@ -29741,14 +29744,14 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 html.theme-dark {
   --color-bg: #282a36;
   --color-text: #f8f8f2;
-  --color-border: #44475a;
+  --color-border: #959bad;
   /* ... all theme colors ... */
 }
 
 html.theme-light {
   --color-bg: #ffffff;
   --color-text: #1f2328;
-  --color-border: #d1d9e0;
+  --color-border: #818b98;
   /* ... all theme colors ... */
 }
 
@@ -29892,6 +29895,8 @@ src/server/static/
 ```
 
 ### JavaScript Rules
+
+A Copy control may, only after a direct user gesture, read the value already rendered as visible DOM text and pass it directly to the clipboard API. This does not permit storing, logging, transmitting, or placing a credential in attributes, URLs, Web Storage, IndexedDB, or network requests; manual selection and copy remains available without JavaScript.
 
 | Rule | Description |
 |------|-------------|
@@ -36038,9 +36043,9 @@ CREATE INDEX idx_agent_metrics_agent_time ON agent_metrics(agent_id, recorded_at
 
 ## Overview
 
-**ALL projects MUST have customizable email templates.**
+**ALL projects MUST have customizable email templates.** The embedded template inventory MUST include `maintenance_recovered`; it is sent when an operator restart exits maintenance mode and uses the same configurable-template fallback rules as other notifications.
 
-Email templates allow Server Admins to customize ALL notification messages, including account-related emails (password reset, email verification, login alerts, etc.). Default templates with sane defaults are embedded in the binary; custom templates are stored in `{config_dir}/template/email/`.
+Email templates allow Server Admins to customize ALL notification messages, including account-related emails (password reset, email verification, login alerts, maintenance recovery, etc.). Default templates with sane defaults are embedded in the binary; custom templates are stored in `{config_dir}/template/email/`.
 
 **Key Points:**
 - ALL email templates are fully customizable via the admin panel
@@ -36080,7 +36085,7 @@ Email templates allow Server Admins to customize ALL notification messages, incl
 1. Try each host/port combination in priority order
 2. Attempt SMTP handshake (EHLO)
 3. First successful connection is used
-4. Save detected `host:port` to `server.yml` and enable email features
+4. Use the detected `host:port` in memory for this process and enable email features. Do not write discovered values to any configuration file; restart repeats detection. Explicit operator-configured values remain persistent.
 5. If all fail → email features disabled (not an error, just no SMTP available)
 
 **Display Note:** Detected SMTP `{host}:{port}` is shown in console/logs (exempt from "never show localhost" rules - users need to see the actual detected server for troubleshooting).
@@ -36256,6 +36261,7 @@ server:
 | `update_staged` | An update is staged and a restart is needed to apply it | ✗ |
 | `breach_notification` | Data breach notification to affected users | ✓ |
 | `breach_admin_alert` | Breach detected alert to Server Admins | ✗ |
+| `maintenance_recovered` | Operator restart recovered the server from maintenance mode | ✗ |
 | `test` | Test email | ✗ |
 
 **Account Email (✓):** Must follow Account Email Requirements (visible link, disclaimer, etc.)
@@ -36293,6 +36299,7 @@ server:
 | `update_staged` | `Update Staged - {app_name}` | Includes the staged version and says a restart applies it |
 | `breach_notification` | `Important Security Notice - {app_name}` | Compliance-aware, includes breach details, recommended actions |
 | `breach_admin_alert` | `[{severity}] Security Breach Detected - {app_name}` | Immediate alert, includes detection details, action required |
+| `maintenance_recovered` | `Maintenance Recovered - {app_name}` | Confirms operator restart restored service and includes recovery time and status |
 | `test` | `Test Email - {app_name}` | Simple test message |
 
 **Default Sender:**
@@ -37303,7 +37310,7 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | Password reset required | | ✓ | | Admin-initiated reset |
 | Recovery keys running low | | | ✓ | Only 1-2 keys left |
 
-**Event keys and preferences (one rule).** Every row above that sends a notification is an event of the PART 17 Preference Schema. Required Security events are never stored and are locked On: `password_changed`, `two_factor_changed` (2FA enabled or disabled), `login_alert` (a login from a new IP or a new device is ONE event), `recovery_key_used` and `recovery_keys_low` (two separate events). Optional events default to WebUI On and Web Push Off: `api_token_created`, `api_token_revoked` and `profile_updated` are WebUI-only (no email template exists for them, so they have no Email toggle). "Email verified" is an authentication email (template `email_verify`), not a notification event: it has no preference and is sent whenever verification is requested. The `welcome` email (first admin setup, registration, admin-created user, invite) is transactional mail: `server.notifications.email.events.welcome` defaults to `true`, and it has no per-user preference key. Session expiry, suspension and a forced reset are state notices with no preference. The Settings page lists every preference event once, grouped under presentation-only category headings, with WebUI, Email (when a template exists), and Web Push toggles when IDEA.md enables closed-app notifications. The Web Push preference map exists only for regular users when that feature is enabled; server-admin preferences use WebUI and Email. Categories never create preference keys. `two_factor_changed` is the single required event for both enabling and disabling 2FA.
+**Event keys and preferences (one rule).** Every row above that sends a notification is an event of the PART 17 Preference Schema. Required Security events are omitted from persisted per-user preference maps and synthesized as `true` at read time, so their controls remain locked On: `password_changed`, `two_factor_changed` (2FA enabled or disabled), `login_alert` (a login from a new IP or a new device is ONE event), `recovery_key_used` and `recovery_keys_low` (two separate events). Optional events default to WebUI On and Web Push Off: `api_token_created`, `api_token_revoked` and `profile_updated` are WebUI-only (no email template exists for them, so they have no Email toggle). "Email verified" is an authentication email (template `email_verify`), not a notification event: it has no preference and is sent whenever verification is requested. The `welcome` email (first admin setup, registration, admin-created user, invite) is transactional mail: `server.notifications.email.events.welcome` defaults to `true`, and it has no per-user preference key. Session expiry, suspension and a forced reset are state notices with no preference. The Settings page lists every preference event once, grouped under presentation-only category headings, with WebUI, Email (when a template exists), and Web Push toggles when IDEA.md enables closed-app notifications. The Web Push preference map exists only for regular users when that feature is enabled; server-admin preferences use WebUI and Email. Categories never create preference keys. `two_factor_changed` is the single required event for both enabling and disabling 2FA.
 
 ## Notification vs Email Decision Matrix
 
@@ -37470,7 +37477,7 @@ User Notification Preferences (/users/settings/notifications)
 | Server Admin | `admin_preferences` table | `admin_id` |
 | Regular User | `user_preferences` table | `user_id` |
 
-**Preference Schema:** `notifications` stores one event-name map per channel: `webui`, `email`, and `webpush`. An event with an email template uses that template name as its key (`login_alert` for a new-device login, `scheduler_error` for a failed task); events without templates are WebUI-only and have no `email` entry. Authentication mail such as `email_verify` and state notices such as session expiry are not notification events and have no preference key. The decision matrix defines event defaults; `server.notifications.email.events.*` sets only server-wide email defaults, and a user's event preference overrides them. For regular users when closed-app notifications are enabled, Web Push defaults Off for optional events and On for required security events; delivery also requires an active browser subscription, which is stored separately from preferences. Server-admin preferences use WebUI and Email only.
+**Preference Schema:** `notifications` stores one event-name map per channel: `webui`, `email`, and `webpush`. An event with an email template uses that template name as its key (`login_alert` for a new-device login, `scheduler_error` for a failed task); events without templates are WebUI-only and have no `email` entry. Authentication mail such as `email_verify` and state notices such as session expiry are not notification events and have no preference key. The decision matrix defines event defaults; `server.notifications.email.events.*` sets only server-wide email defaults, and a user's event preference overrides them. Required Security events are omitted from every persisted channel map and synthesized as `true` when preferences are read. For regular users when closed-app notifications are enabled, Web Push defaults Off for optional events; required events remain On without stored preference keys. Delivery also requires an active browser subscription, which is stored separately from preferences. Server-admin preferences use WebUI and Email only.
 ```json
 {
   "notifications": {
@@ -37478,21 +37485,18 @@ User Notification Preferences (/users/settings/notifications)
       "backup_complete": true,
       "backup_failed": true,
       "ssl_expiring": true,
-      "login_alert": true
     },
     "email": {
       "backup_complete": false,
       "backup_failed": true,
       "ssl_expiring": true,
       "ssl_renewal_failed": true,
-      "login_alert": true
     },
     "webpush": {
       "backup_complete": false,
       "backup_failed": false,
       "ssl_expiring": false,
       "ssl_renewal_failed": false,
-      "login_alert": true
     }
   }
 }
@@ -38088,7 +38092,7 @@ Shutdown complete
 
 **ALL server-capable projects MUST have built-in GeoIP support using sapics/ip-location-db.**
 
-GeoIP is always active and has no enable/disable setting. Its databases are NEVER embedded in the binary — they are downloaded on first run and kept updated via the built-in scheduler (see PART 19: SCHEDULER). Defaults are `allow_countries: []` (allow all), `deny_countries: []` (deny none), and `content_restrictions: {}` (no geographic content restrictions). The `geoip_update.enabled` scheduler setting controls database refreshes only; it never gates GeoIP processing. First run works with zero config.
+GeoIP is always active and has no enable/disable setting. Its databases are NEVER embedded in the binary — they are downloaded on first run and kept updated via the built-in scheduler (see PART 19: SCHEDULER). Defaults are `allow_countries: []` (allow all), `deny_countries: []` (deny none), and `content_restrictions: {}` (no geographic content restrictions). Each key is `{resource_type}:{canonical_id}` for any project-defined public content record with its own public route; resource types are lowercase registered types and IDs are immutable primary keys. Account, admin, infrastructure and derived records are excluded; URLs, titles and mutable slugs are never IDs. The `geoip_update.enabled` scheduler setting controls database refreshes only; it never gates GeoIP processing. First run works with zero config.
 
 ## GeoIP Is a Risk Signal — Never the Sole Access Gate (NON-NEGOTIABLE)
 
@@ -38160,7 +38164,7 @@ server:
     # Keep these unrestricted even when an allowlist is set unless overridden.
     unknown_behavior: allow
     tor_behavior: allow
-    # Map ISO country code to stable content IDs restricted there. Reserved keys
+    # Map ISO country code to stable content IDs restricted there. Each ID is `{resource_type}:{canonical_id}`, where resource_type is a lowercase registered public resource type and canonical_id is the immutable, URL-independent primary key. Reserved keys
     # UNKNOWN and TOR explicitly target unlocated and Tor requests. Empty means none.
     content_restrictions: {}
 
@@ -40795,7 +40799,7 @@ A successful manual `--update check` or `update_check` task upserts the singleto
 
 ### Update Privileges
 
-**Who may install an update is decided by how the process STARTED, not by what it is now: `startedElevated` (PART 8 → `GetBackupDir`) is captured before the privilege drop and never re-evaluated. The binary is only ever replaced by a root process, never by the dropped service user.**
+**Automatic installation privilege is decided by how the process STARTED, not by what it is now: `startedElevated` (PART 8 → `GetBackupDir`) is captured before the privilege drop and never re-evaluated. Automatic replacement of a system-installed binary requires a root-started process. Explicit manual `--update yes` also permits a user-installed binary when the effective UID owns the executable, the executable is a regular non-symlink file in an owner-writable directory, and the update runs as that same UID. It must refuse if any ownership or path check fails; it never escalates privileges.**
 
 | Server started as | What `auto_install: true` does |
 |-------------------|--------------------------------|
@@ -42277,7 +42281,7 @@ func installWindowsService() error {
 | Config dir (`/etc/{internal_org}/{internal_name}`) | Default - user needs access to config files |
 | Data dir (`/var/lib/{internal_org}/{internal_name}`) | When data dir contains user-writable content |
 
-**Note:** Home directory must exist before user creation. Create directories first, then user, then set ownership.
+**Note:** In system mode, create the service account with `--no-create-home` before creating its home directory. Then create `{data_dir}` and the other required paths and set ownership; do not let account tools create the home directory.
 
 ---
 
@@ -50082,7 +50086,7 @@ Do not put caches or generated outputs in the source checkout, a container works
 
 ### Output and cleanup rules
 
-Persistent local build outputs go in the language-specific `bin`, `release`, or `target` paths listed above. Run-specific test data, coverage files, logs, E2E data, compose files, and runtime volumes go under `$PROJECT_TMP_DIR/runs/{run-id}/`. The repository contains source and intentional project files only. Do not create `binaries/`, `releases/`, `target/`, `.gradle/`, `.cache/`, `coverage.out`, or test logs in the checkout.
+Persistent local build outputs go in the language-specific `bin`, `release`, or `target` paths listed above. Run-specific test data, coverage files, logs, E2E data, compose files, and runtime volumes go under `$PROJECT_TMP_DIR/runs/{run-id}/`. The repository contains source and intentional project files only. Local runs never create `binaries/`, `releases/`, `target/`, `.gradle/`, `.cache/`, `coverage.out`, or test logs in the checkout. CI may stage final upload-only release assets in its disposable job workspace under `binaries/`; it removes them after upload and never commits them.
 
 Clean the current run directory with its saved exact path when the run ends. At least weekly, inspect `$PROJECT_TMP_DIR/runs/` and remove only run directories older than 7 days after confirming no process or container is using them. At least monthly, inspect the sizes of the project's language caches and outputs. Keep one cache per language; never create `fresh`, test-specific, or build-specific cache copies. Go's build cache is managed by the Go tool; `go clean -cache` clears it, while `go clean -modcache` removes the entire module cache and should be used only when reclaiming space justifies downloading dependencies again. `cargo clean` removes the project's Cargo build artifacts; Cargo manages its global registry cache automatically on supported versions. Gradle manages unused cache entries automatically, and `./gradlew clean` removes project build outputs. Stop active builds before cleanup and follow each tool version's documented cache behavior. Never delete the project root or caches as part of ordinary run cleanup.
 
@@ -63204,11 +63208,11 @@ Admin clicks "Invite New User"
 ```
 
 **Invite flow:**
-1. Admin sets username for new user
-2. System generates one-time invite URL
-3. Admin shares URL with new user (email, chat, etc.)
-4. New user clicks link → sets their own password
-5. Account active after password set
+1. Admin sets the username for the new user; the invite is bound to that exact username and is single-use (`max_uses = 1`)
+2. System generates a one-time invite URL
+3. Admin shares the URL with the new user (email, chat, etc.)
+4. New user opens the link, supplies a unique account email address, and sets a password; the username cannot be changed
+5. Account becomes active after password set, or remains pending email verification when verification is required and SMTP is working
 
 **Direct-create flow (equivalent — Admin creates the record, then delivers the link):**
 1. Admin creates the user record at `/server/{admin_path}/users`
@@ -63749,35 +63753,17 @@ func ValidateAvatar(file io.Reader, filename string) error {
         return fmt.Errorf("invalid image type: %s", mimeType)
     }
 
-    // For external URLs, fetch and validate
+    // External URL validation is syntax-only; fetching is forbidden.
     return nil
 }
 
-func ValidateAvatarURL(url string) error {
-    // Must be HTTPS
-    if !strings.HasPrefix(url, "https://") {
-        return errors.New("avatar URL must use HTTPS")
+func ValidateAvatarURL(rawURL string) error {
+    parsed, err := url.ParseRequestURI(rawURL)
+    if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+        return errors.New("avatar URL must be an absolute HTTPS URL without user info")
     }
 
-    // Fetch with timeout
-    client := &http.Client{Timeout: 10 * time.Second}
-    resp, err := client.Head(url)
-    if err != nil {
-        return errors.New("cannot reach avatar URL")
-    }
-    defer resp.Body.Close()
-
-    // Check Content-Type
-    contentType := resp.Header.Get("Content-Type")
-    if !AllowedImageTypes[contentType] {
-        return fmt.Errorf("URL does not point to valid image: %s", contentType)
-    }
-
-    // Check Content-Length (max 2MB)
-    if resp.ContentLength > 2*1024*1024 {
-        return errors.New("avatar too large (max 2MB)")
-    }
-
+    // Validation is syntax-only; never resolve, fetch, or proxy the URL.
     return nil
 }
 ```
@@ -65147,8 +65133,8 @@ Privacy Settings (/users/settings/privacy)
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| One row per event of the "Preference Schema" (PART 17) | WebUI, Email (when an email template exists), and Web Push toggles | The event's default | Rows are grouped under presentation-only category headings; no category toggle or key exists. Per-event choices are stored in the user row as `notifications.webui.{event}`, `notifications.email.{event}`, and `notifications.webpush.{event}` |
-| Security events | Locked toggles (On) | On | Required events (password changes, new logins, 2FA changes) cannot be disabled and are never stored |
+| One row per event of the "Preference Schema" (PART 17) | WebUI, Email (when an email template exists), and Web Push toggles | The event's default | Rows are grouped under presentation-only category headings; no category toggle or key exists. Optional per-event choices are stored in the user row as `notifications.webui.{event}`, `notifications.email.{event}`, and `notifications.webpush.{event}`; required Security events are omitted from storage and synthesized as `true` |
+| Security events | Locked toggles (On) | On | Required events (password changes, new logins, 2FA changes) cannot be disabled, are omitted from stored maps, and are synthesized as `true` when read |
 | Browser push | Subscribe / Unsubscribe | Off | Browser permission and an active subscription are separate from event preferences; the subscription is stored in `push_subscriptions`, and `push_enabled` is derived from whether an active subscription exists |
 
 There is no per-category preference key, digest frequency, mentions preference or product-update flag outside the schema. Web Push preferences are event-level and exist only when closed-app notifications are enabled; subscription state is stored separately.
@@ -65334,7 +65320,7 @@ PATCH /api/{api_version}/users/settings
 | Profile | Email (masked, `j***n@e***.com`: an admin never sees a full user email), name, avatar, bio, role (read-only) |
 | Security | 2FA status, sessions |
 | Activity | Login history, API usage |
-| Actions | Disable, delete |
+| Actions | Disable, enable, delete; each state change targets this user ID and disabling revokes active sessions |
 
 ### /server/{admin_path}/roles (Role Management)
 
@@ -65619,7 +65605,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/server/auth/username/forgot` | Request username reminder (sends email) |
 | `/server/auth/recovery/use` | Use recovery key (2FA bypass) |
 | `/server/auth/verify/{token}` | Email verification |
-| `/server/auth/invite/user/{token}` | User invite acceptance (set the password; the username is fixed by the admin) |
+| `/server/auth/invite/user/{token}` | User invite acceptance (enter a unique account email and set a password; the username is fixed by the admin) |
 | `/server/auth/invite/server/{token}` | Server admin invite acceptance (set username, password) |
 | `/server/auth/oidc/{provider}` | OIDC login initiation (redirect to provider) |
 | `/server/auth/oidc/{provider}/callback` | OIDC callback (provider redirects back) |
@@ -65734,6 +65720,8 @@ Organizations - only for projects with multi-user collaboration.
 |------|-------------|
 | `/server/{admin_path}/moderation/users` | User moderation |
 | `/server/{admin_path}/moderation/users/{id}` | User detail |
+| `/server/{admin_path}/moderation/users/{id}/disable` | Disable this user |
+| `/server/{admin_path}/moderation/users/{id}/enable` | Enable this user |
 | `/server/{admin_path}/moderation/orgs` | Org moderation |
 | `/server/{admin_path}/moderation/orgs/{slug}` | Org detail |
 
@@ -65844,7 +65832,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/auth/verify` | POST | Verify email address |
 | `/api/{api_version}/server/auth/refresh` | POST | Refresh a web session: extends the idle expiry, rotates the session id (the old id is invalid at once and a replay answers `401`) and returns `{expires_at}`; a bearer token is not refreshable (it keeps its fixed lifetime and is rotated through the token endpoints, a bearer call answers `400`) |
 | `/api/{api_version}/server/auth/invite/user/{token}` | GET | Validate user invite token |
-| `/api/{api_version}/server/auth/invite/user/{token}` | POST | Complete user invite (set the password; the username is fixed by the invite) |
+| `/api/{api_version}/server/auth/invite/user/{token}` | POST | JSON `{ "email": "…", "password": "…" }`; atomically consume the single-use invite and create the account with its fixed invited username, normalized unique email and Argon2id password hash; return `201` with `{ "id": "…", "username": "…", "email": "masked", "status": "active|pending_verification" }`. Reject invalid/expired/used invite or duplicate email with the normal generic auth error. If email verification is required and SMTP works, send the verification link and keep the account pending; otherwise activate it |
 | `/api/{api_version}/server/auth/invite/server/{token}` | GET | Validate Server Admin invite token |
 | `/api/{api_version}/server/auth/invite/server/{token}` | POST | Complete admin invite (set username, password) |
 | `/api/{api_version}/server/auth/oidc/{provider}` | GET | Begin OIDC login: returns `{ redirect_url, request_id }` for the native client to open in a system browser (see "OIDC API-mode flow") |
@@ -65976,7 +65964,7 @@ User registration invite codes (multi-user apps only).
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/users/invites` | GET | List user invite codes |
-| `/api/{api_version}/server/{admin_path}/users/invites` | POST | Create user invite code |
+| `/api/{api_version}/server/{admin_path}/users/invites` | POST | JSON `{ "username": "…", "expires_at": "RFC3339 timestamp or null" }`; bind the invite to that exact admin-selected username and persist `max_uses = 1`; return `{ "id": "…", "code": "…", "username": "…", "expires_at": "…", "max_uses": 1 }` (raw code returned once only) |
 | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | GET | Get invite details |
 | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | DELETE | Revoke invite |
 
@@ -65999,8 +65987,8 @@ User registration invite codes (multi-user apps only).
 | `/api/{api_version}/server/{admin_path}/moderation/users` | GET | List all users |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}` | GET | Get user details |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}` | DELETE | Delete user |
-| `/api/{api_version}/server/{admin_path}/moderation/users/disable` | POST | Disable user |
-| `/api/{api_version}/server/{admin_path}/moderation/users/enable` | POST | Enable user |
+| `/api/{api_version}/server/{admin_path}/moderation/users/{id}/disable` | POST | Disable the identified user; no request body; idempotently set status to `disabled`, revoke all active sessions, and return `{ "id": "…", "status": "disabled" }` |
+| `/api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | POST | Enable the identified user; no request body; idempotently set status to `active` unless email verification is pending, and return `{ "id": "…", "status": "active|pending_verification" }` |
 
 ### Admin - Moderation Orgs (`/api/{api_version}/server/{admin_path}/moderation/orgs/`)
 
@@ -66629,6 +66617,10 @@ server:
                  │ Shared primary DB   │  ← the one source of truth
                  └─────────────────────┘
 ```
+
+#### Mixed Mode Event Ordering and Publisher Ownership
+
+Every committed primary write that requires replication inserts its outbox event in the same database transaction and receives a strictly increasing `primary_commit_seq`. Writers acquire the shared primary's sequence row lock before assigning the sequence and hold it through transaction commit, so sequence order is commit order even with concurrent writers. Timestamps and insertion order outside this transaction are never ordering signals. A single publisher holds a renewable Valkey lease per primary; it reads and publishes events strictly by `primary_commit_seq`, records per-replica acknowledgements idempotently, and releases the lease on shutdown. A successor resumes from the last acknowledged sequence. Replicas reject gaps until missing events arrive and deduplicate already-applied sequence values.
 
 #### Mixed Mode Sync via Valkey
 
@@ -68462,7 +68454,19 @@ func CustomDomainMiddleware(resolver *DomainResolver) func(http.Handler) http.Ha
 
 ### Org Domain API (`/api/{api_version}/orgs/{slug}/domains/`)
 
-Same routes as user, scoped to organization.
+| Route | Method | Auth | Request / response |
+|-------|--------|------|--------------------|
+| `/api/{api_version}/orgs/{slug}/domains` | GET | Org owner/admin | List that organization's domains; same pagination and response schema as user domains |
+| `/api/{api_version}/orgs/{slug}/domains` | POST | Org owner/admin | Add a domain using the user-domain create request; returns the created domain |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}` | GET | Org owner/admin | Get domain details; same response schema as user domains |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}` | DELETE | Org owner/admin | Remove the domain; same response as user-domain deletion |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/verify` | POST | Org owner/admin | Trigger TXT verification; same request/response as user-domain verification |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/dns` | GET | Org owner/admin | Get DNS records to configure; same response schema as user domains |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | GET | Org owner/admin | Get SSL status; same response schema as user domains |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | POST | Org owner/admin | Configure SSL with the user-domain provider and credential fields |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew` | POST | Org owner/admin | Force SSL renewal; same response as user domains |
+
+Each route is scoped by both authenticated organization membership and `{slug}`; a mismatch returns `404` to avoid cross-organization disclosure. The request and response schemas match the corresponding user-domain routes exactly.
 
 ### Admin Domain API (`/api/{api_version}/server/{admin_path}/domains/`)
 
@@ -69373,7 +69377,7 @@ maintainer_email: jane@example.com
 ### Temporary Artifacts and Caches
 
 - [ ] One stable temp root is `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; only disposable run children are unique
-- [ ] Build, test, E2E, and CI reuse the same per-project Go caches; no fresh, test-specific, or build-specific cache copies exist
+- [ ] Build, test, E2E, and CI reuse the same per-project Go cache paths; no fresh, test-specific, or build-specific cache copies exist
 - [ ] Generated candidates stay under the language paths in the temp root; declared API snapshots remain source assets and checks compare candidates without overwriting them; run data is removed after use, and stale runs are pruned only after checking for active processes
 
 ### Rule Files (.claude/rules/)
@@ -69570,7 +69574,7 @@ make docker
 - [ ] `docker/` - Docker configuration
 - [ ] `docs/` - ReadTheDocs documentation only
 - [ ] `tests/` - Test files and scripts
-- [ ] No `pkg/`, `internal/`, `cmd/` directories
+- [ ] No root-level `pkg/`, `internal/`, or `cmd/` directories; required nested paths such as `src/client/cmd/` remain allowed
 
 **PART 4: OS-Specific Paths**
 - [ ] Linux paths: `/etc/`, `/var/lib/`, `/var/log/`, `/var/cache/`
@@ -69584,7 +69588,7 @@ make docker
 **PART 5: Configuration**
 - [ ] Config file: `server.yml` (not .yaml, not .json)
 - [ ] Hierarchy: CLI flags > env vars > file > defaults
-- [ ] Environment prefix: `{PROJECT_NAME}_`
+- [ ] Server environment variables use only the exact documented names in PART 5; there is no generic `{PROJECT_NAME}_*` server prefix
 - [ ] Boolean values: true/false, yes/no, 1/0, on/off, enable/disable all work
 - [ ] All config values have sane defaults
 - [ ] An unknown config key is never fatal: a key the spec does not define is ignored with ONE warning naming it (an unparseable file or an invalid value of a defined key follows "Invalid → default")
@@ -70260,7 +70264,7 @@ make docker
 ### Feeds
 
 - [ ] `/feed.xml` (Atom 1.0) and `/rss.xml` (RSS 2.0) ALWAYS served (no enable/disable setting), same items in both
-- [ ] Items are the most recent PUBLIC items of the project's main public resource (a project with none serves a valid empty feed, not `404`)
+- [ ] Items are the most recent PUBLIC items of the project's main public resource (a project with none serves a valid empty feed, not `404`; Atom uses the response generation time for its required feed-level `updated`, while RSS omits `lastBuildDate` when there are no items)
 - [ ] Every URL in sitemap, feeds and the `Sitemap:` line is absolute `{proto}://{fqdn}` built per request via `BuildURL`, never relative or cached at startup
 - [ ] Private, unlisted, expired, deleted and burn-after-read items NEVER appear
 - [ ] Recent-search feed drops queries matching the phone, email, address, number, IP, token and length filters (tests cover each pattern)
