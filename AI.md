@@ -19207,7 +19207,7 @@ type AllowlistEntry struct {
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/{api_version}/server/{admin_path}/security/allowlist` | GET | List all allowlisted IPs/CIDRs |
+| `/api/{api_version}/server/{admin_path}/security/allowlist` | GET | List all allowlisted IPs/CIDRs; each item includes `id`, the unpadded base64url encoding of its normalized CIDR |
 | `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR with optional description; reject a duplicate normalized CIDR with `409` so its canonical ID identifies exactly one entry |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove the entry whose `id` is base64url (no padding) of its normalized CIDR string; decode, normalize, and compare exact CIDR values |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | GET | Check if IP is allowlisted |
