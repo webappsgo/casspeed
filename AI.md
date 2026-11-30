@@ -16872,7 +16872,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 
 **Agent tokens are not a separate format.** An agent token is an `adm_`, `usr_` or `org_` token whose scope is `agent` (see "Token Properties"): it may only register, send heartbeats and report for its own agent, on the `agents/*` routes of its owner type (and `GET /api/{api_version}/server/auth/check`).
 
-**Not bearer credentials:** the setup token (32 hex characters, first run), `node_{32 base62}` cluster join tokens (one use, 15 minutes), the rotating `{security_id}`, `sec_{16 hex}` report tracking ids (an identifier, not a secret), the contact `form_token` and `review_token`, and one-shot link tokens in emailed links ("Auth Token Presentation").
+**Not bearer credentials:** `node_{32 base62}` cluster join tokens (one use, 15 minutes), the rotating `{security_id}`, `sec_{16 hex}` report tracking ids (an identifier, not a secret), the contact `form_token` and `review_token`, and one-shot link tokens in emailed links ("Auth Token Presentation").
 
 ### Token Properties
 
@@ -18788,7 +18788,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 **Consent history:** consent records are account-bound only after an explicit authenticated account action; anonymous cookie consent remains in the signed `cookie_consent` cookie and is not readable through a Bearer API. An authenticated user may explicitly import the current cookie state using `POST /api/{api_version}/users/consents/import` with `{ "cookie_consent": "<signed cookie value>" }`; validation binds the imported snapshot to that account and never accepts a caller-supplied owner ID. Persist append-only `user_consents` rows (`user_id`, consent type, value, policy version, source, created_at); GET returns the latest value and history, while PATCH appends a new row and never overwrites history. Missing/invalid cookie proof is `400`; another account's history is inaccessible.
 
-**Compliance evaluation and writes:** the assessment inventory is the union of the eleven per-standard control tables in "Compliance-Specific Behaviors"; the compact matrix supplies cross-standard defaults, not the full inventory. The existing FedRAMP, LGPD, PIPEDA, APPI and PDPA tables define their controls and whether each is Server-enforced or operator-owned. Authoritative references are the [FedRAMP CSP Authorization Playbook](https://www.fedramp.gov/resources/documents/CSP_Authorization_Playbook.pdf), [ANPD data-subject rights](https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados-1/direito-dos-titulares) and [incident reporting](https://www.gov.br/anpd/pt-br/canais_atendimento/agente-de-tratamento/comunicado-de-incidente-de-seguranca-cis), [OPC PIPEDA principles](https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/p_principle/), [PPC APPI guidelines](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/), and [PDPC data-protection obligations](https://www.pdpc.gov.sg/-/media/files/pdpc/pdf-files/resource-for-organisation/data-protection-obligations-under-the-pdpa.ashx). Every Server control has a stable ID, named evidence source and remediation inherited from its detailed row. Evaluate `pass` only when its stated setting, route, data record or event exists and the corresponding health/configuration check succeeds; `partial` when implemented but evidence is incomplete or scope is partial; `fail` when absent, disabled, expired, or the check fails. Operator-only controls use `operator`, have no product finding, and are excluded from the score. Reports are immutable snapshots with `{id, generated_at, standards, scores, findings}` and downloadable only by an authorized admin; `POST /api/{api_version}/server/{admin_path}/compliance/report` accepts optional `{ "standard": "…" }`, returns `202` with `report_id`; `GET /api/{api_version}/server/{admin_path}/compliance/report/{report_id}` returns `202` while queued, `200` with the immutable snapshot when ready, or `404` when unknown. Breach POST accepts `{ "occurred_at": "<RFC3339 UTC>", "discovered_at": "<RFC3339 UTC>", "categories": ["…"], "affected_count": 0, "description": "…", "containment": "…" }`; validate nonnegative counts and bounded text, persist an audit record before notification, and return `201` with its opaque ID and status. `PATCH /api/{api_version}/server/{admin_path}/compliance/breach/{breach_id}` accepts only `{ "status": "open|investigating|contained|closed", "containment": "…" }`, validates bounded text, appends an audit event, and returns the updated opaque ID/status; unknown IDs return `404`. Audit GET supports cursor, limit (1–100), event type and time bounds; returns actor, event, timestamp, source IP and user-agent with secrets and submitted personal data removed. Failures use the shared error envelope; notification failure does not roll back a saved report or breach.
+**Compliance evaluation and writes:** the assessment inventory is the union of the eleven per-standard control tables in "Compliance-Specific Behaviors"; the compact matrix supplies cross-standard defaults, not the full inventory. The existing FedRAMP, LGPD, PIPEDA, APPI and PDPA tables define their controls and whether each is Server-enforced or operator-owned. Authoritative references are the [FedRAMP CSP Authorization Playbook](https://www.fedramp.gov/resources/documents/CSP_Authorization_Playbook.pdf), [ANPD data-subject rights](https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados-1/direito-dos-titulares) and [incident reporting](https://www.gov.br/anpd/pt-br/canais_atendimento/agente-de-tratamento/comunicado-de-incidente-de-seguranca-cis), [OPC PIPEDA principles](https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/p_principle/), [PPC APPI guidelines](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/), and [PDPC data-protection obligations](https://www.pdpc.gov.sg/-/media/files/pdpc/pdf-files/resource-for-organisation/data-protection-obligations-under-the-pdpa.ashx). Every Server control has a stable ID, named evidence source and remediation inherited from its detailed row. Evaluate `pass` only when its stated setting, route, data record or event exists and the corresponding health/configuration check succeeds; `partial` when implemented but evidence is incomplete or scope is partial; `fail` when absent, disabled, expired, or the check fails. Operator-only controls use `operator`, have no product finding, and are excluded from the score. Reports are immutable snapshots with `{id, generated_at, standards, scores, findings}` and downloadable only by an authorized admin; `POST /api/{api_version}/server/{admin_path}/compliance/report` accepts optional `{ "standard": "…" }`, returns `202` with `report_id`; `GET /api/{api_version}/server/{admin_path}/compliance/report/{report_id}` returns `202` while queued, `200` with the immutable snapshot when ready, or `404` when unknown. Breach POST accepts `{ "occurred_at": "<RFC3339 UTC>", "discovered_at": "<RFC3339 UTC>", "categories": ["…"], "affected_count": 0, "description": "…", "containment": "…" }`; validate nonnegative counts and bounded text, persist an audit record before notification, and return `201` with its opaque ID and initial status `detected`. `PATCH /api/{api_version}/server/{admin_path}/compliance/breach/{breach_id}` accepts only `{ "status": "detected|investigating|contained|notifying|remediated|resolved", "containment": "…" }`; the `BreachStatus` model enum is the canonical status set for creation and updates. Reject unknown status values with `422`, validate bounded text, append an audit event containing the old and new status, and return the updated opaque ID/status; unknown IDs return `404`. Audit GET supports cursor, limit (1–100), event type and time bounds; returns actor, event, timestamp, source IP and user-agent with secrets and submitted personal data removed. Failures use the shared error envelope; notification failure does not roll back a saved report or breach.
 
 **No-JavaScript compliance controls:** each standard toggle is a CSRF-protected form `POST /server/{admin_path}/compliance/standards` with `standard` and `enabled=true|false`. Validate against the fixed standard list, save atomically, emit the same event as the API, and return `303` to the dashboard with a success or field-level error flash. The API `PATCH` remains available for clients; the form does not depend on JavaScript.
 
@@ -27299,7 +27299,7 @@ function changePassword() {
 
 **Toast Container (for stacking):**
 ```html
-<div id="toast-container" class="toast-container" aria-label="Notifications">
+<div id="toast-container" class="toast-container" role="status" aria-label="Notifications">
   <!-- Toasts inserted here, newest first -->
 </div>
 ```
@@ -27442,8 +27442,8 @@ function showToast(message, type = 'info') {
 ```html
 <div class="site-header-actions">
   <!-- Notification Bell -->
-  <div class="notification-bell" aria-label="Notifications">
-    <button class="bell-button" aria-haspopup="true" aria-expanded="false">
+  <div class="notification-bell">
+    <button class="bell-button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">
       <svg class="bell-icon"><!-- bell SVG --></svg>
       <span class="badge" aria-label="3 unread">3</span>
     </button>
@@ -34172,11 +34172,11 @@ On first run, a one-time setup token is generated and displayed in console. Admi
 | 1 | Server generates one-time setup token (displayed in console ONCE) |
 | 2 | User navigates to `/server/{admin_path}` |
 | 3 | User enters setup token |
-| 4 | Redirect to `/server/{admin_path}/setup` (setup wizard) |
+| 4 | The token form POSTs to `/server/{admin_path}/setup`; validate it and render the first wizard page with `200` at that same URL (do not redirect) |
 
-**Setup authorization.** Every API setup request carries the first-run `X-Setup-Token` header (never a cookie); the page's plain HTML forms, which cannot set a header, carry the same token in a hidden `setup_token` field that the web route passes to the same check (never a cookie, never the query string); the token is checked on EACH call (`verify`, account creation and the later steps); there is no separate setup session, and "setup session" in the step text means this token-authorized sequence.
+**Setup authorization.** The initial no-JavaScript form POSTs the entered token as `setup_token` to `/server/{admin_path}/setup`; the handler validates it and renders the first wizard page with `200` at that same URL, so no redirect or token handoff is needed. Every later server-rendered form includes the token in a hidden `setup_token` field and a CSRF field; each web handler checks the setup token on every call before invoking the same service function as its API counterpart. Native setup API requests, including `GET .../setup` and `POST .../setup/verify`, use only `Authorization: Bearer <setup-token>`; the token is never placed in a JSON body, cookie, server-side session, query parameter or browser storage. JavaScript is optional and, when used, sends the same Bearer header. There is no separate setup session.
 
-**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered, CSRF-protected form that posts to a web route which calls the same service functions, token check, setup session and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify` and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
+**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered, CSRF-protected form that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
 
 **Setup Wizard Steps (`/server/{admin_path}/setup`):**
 
@@ -40761,7 +40761,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 | Branch | Release Type | Tag Pattern | Example |
 |--------|--------------|-------------|---------|
 | `stable` (default) | Release | `v*` | `v1.0.0` |
-| `beta` | Pre-release | `*-beta` | `202512051430-beta` |
+| `beta` | Pre-release | `*-beta` | `20251205143022-beta` |
 | `devel` | Pre-release | `devel` (rolling tag, deleted and recreated nightly) | `devel` |
 
 **Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted only for the server updater's `--update branch` command and `server.update.branch`; they are normalized to `devel` before the value is persisted, so stored configuration is always `stable`, `beta`, or `devel`. `cli.yml` has no channel setting: the client CLI follows the channel published by the server it contacts in `/api/autodiscover` and cannot override it. `stable` follows the stable `v*` release tags (`v1.0.1`); versions are compared without the `v` prefix (`1.0.1`); `beta` follows the `*-beta` tags.
@@ -51061,7 +51061,7 @@ docker run --rm \
 
         # Create admin account
         curl -q -LSsf -X POST \\
-            -H \"X-Setup-Token: \$SETUP_TOKEN\" \\
+            -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
             -H \"Content-Type: application/json\" \\
             -d '{\"username\":\"testadmin\",\"password\":\"TestPass123!\"}' \\
             http://localhost:64580/api/{api_version}/server/{admin_path}/setup/account || echo 'Admin setup failed (may already exist)'
@@ -51941,8 +51941,7 @@ echo "✓ Setup token found: ${SETUP_TOKEN:0:8}..."
 # 3. Verify the setup token (the canonical sequence: GET .../setup status, POST .../setup/verify, POST .../setup/account, POST .../setup/complete)
 echo "Verifying the setup token..."
 HTTP_CODE=$(curl -q -LSs -o /dev/null -w "%{http_code}" -X POST \
-    -H "Content-Type: application/json" \
-    -d "{\"token\":\"$SETUP_TOKEN\"}" \
+    -H "Authorization: Bearer $SETUP_TOKEN" \
     http://localhost:64580/api/{api_version}/server/{admin_path}/setup/verify)
 
 if [ "$HTTP_CODE" = "200" ]; then
@@ -51956,12 +51955,12 @@ fi
 # 4. Complete setup wizard (create admin account)
 echo "Creating admin account via API..."
 curl -q -LSsf -X POST \
-    -H "X-Setup-Token: $SETUP_TOKEN" \
+    -H "Authorization: Bearer $SETUP_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"username":"testadmin","password":"TestPass123!"}' \
     http://localhost:64580/api/{api_version}/server/{admin_path}/setup/account
 curl -q -LSsf -X POST \
-    -H "X-Setup-Token: $SETUP_TOKEN" \
+    -H "Authorization: Bearer $SETUP_TOKEN" \
     http://localhost:64580/api/{api_version}/server/{admin_path}/setup/complete
 
 # 5. Test login with created admin
@@ -58751,7 +58750,7 @@ The CLI never adds URLs that weren't in the health response's `cluster.nodes` �
 
 ```yaml
 update:
-  # default false: when true the CLI updates silently in a non-interactive run; an interactive run always prompts; --update yes updates without a prompt in any run.
+  # default false: auto-updates silently only in non-interactive runs; interactive runs prompt unless --update yes is explicitly passed, which updates without prompting.
   # The server's equivalent is server.update.auto_install (default false).
   auto: false
   # CLI is short-lived; checks once per command. No background poll.
@@ -65994,40 +65993,37 @@ Organizations - only for projects with multi-user collaboration.
 
 **Route scoping:** All routes use org slug. Client gets own orgs from `GET /api/{api_version}/orgs`.
 
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/{api_version}/orgs` | GET | Own orgs (user) or list all (admin) |
-| `/api/{api_version}/orgs` | POST | Create organization |
-| `/api/{api_version}/orgs/{slug}` | GET | Get organization details |
-| `/api/{api_version}/orgs/{slug}` | PATCH | Update organization |
-| `/api/{api_version}/orgs/{slug}` | DELETE | Delete organization |
-| `/api/{api_version}/orgs/{slug}/settings` | GET | Get org settings |
-| `/api/{api_version}/orgs/{slug}/settings` | PATCH | Update org settings |
-| `/api/{api_version}/orgs/{slug}/tokens` | GET | List org API tokens |
-| `/api/{api_version}/orgs/{slug}/tokens` | POST | Create org API token |
-
-Organization token creation accepts `{ "name": "…", "scope": "global|read-write|read|agent", "expires_in": "never|7d|1m|6m|1y|custom", "expires_at": "<RFC3339 UTC or null>" }`. `expires_at` is required only for `custom`, must be future, and obeys the configured maximum; preset durations are converted to UTC at creation. Return `201` with metadata plus the raw token exactly once in `token`; persist only its SHA-256 hash. Lists/details never return token material. Invalid duration/date is `422`, insufficient role `403`, and expired/revoked tokens return `401` on use.
-| `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | GET | Get token details |
-| `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | DELETE | Revoke token |
-| `/api/{api_version}/orgs/{slug}/members` | GET | List members |
-| `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `users.id`, `role` is optional and defaults to `member` (allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint |
-| `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details |
-| `/api/{api_version}/orgs/{slug}/members/{member_id}` | PATCH | Update member role |
-| `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member |
-| `/api/{api_version}/orgs/{slug}/invites` | GET | List pending invites |
-| `/api/{api_version}/orgs/{slug}/invites` | POST | Create invite |
-| `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | DELETE | Revoke invite |
-| `/api/{api_version}/orgs/{slug}/security/audit` | GET | List audit events (paginated) |
-| `/api/{api_version}/orgs/{slug}/security/audit/export` | POST | Request audit export |
-| `/api/{api_version}/orgs/{slug}/security/audit/export/{export_id}` | GET | Download audit export |
-| `/api/{api_version}/orgs/{slug}/security/audit/retention` | GET | Get retention settings |
-| `/api/{api_version}/orgs/{slug}/security/audit/retention` | PATCH | Update retention (org owner only) |
-| `/api/{api_version}/orgs/{slug}/security/sessions` | GET | List org-wide sessions |
+| Endpoint | Method | Description | `x-mounted-when` |
+|----------|--------|-------------|-------------------|
+| `/api/{api_version}/orgs` | GET | Own orgs (user) or list all (admin) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs` | POST | Create organization | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}` | GET | Get organization details | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}` | PATCH | Update organization | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}` | DELETE | Delete organization | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/settings` | GET | Get org settings | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/settings` | PATCH | Update org settings | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/tokens` | GET | List org API tokens | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/tokens` | POST | Create org API token | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | GET | Get token details | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | DELETE | Revoke token | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members` | GET | List members | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `users.id`, `role` is optional and defaults to `member` (allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members/{member_id}` | PATCH | Update member role | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/invites` | GET | List pending invites | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/invites` | POST | Create invite | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | DELETE | Revoke invite | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/audit` | GET | List audit events (paginated) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/audit/export` | POST | Request audit export | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/audit/export/{export_id}` | GET | Download audit export | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/audit/retention` | GET | Get retention settings | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/audit/retention` | PATCH | Update retention (org owner only) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/sessions` | GET | List org-wide sessions | PART 35 Organizations enabled |
 
 **Organization token creation:** accept `{ "name": "…", "scope": "global|read-write|read|agent", "expires_in": "never|7d|1m|6m|1y|custom", "expires_at": "<RFC3339 UTC or null>" }`. `expires_at` is required only for `custom`, must be future, and obeys the configured maximum; preset durations are converted to UTC at creation. Return `201` with `{ "id", "name", "prefix", "scope", "created_at", "expires_at", "status": "active", "token": "<plaintext once>" }`; persist only the SHA-256 hash. Lists/details never return token material. Invalid duration/date is `422`, insufficient role `403`, and expired/revoked tokens return `401` on use.
 
 **Organization route conditions and invite contract:** This entire organization API family is mounted only when PART 35 is declared enabled in `SPEC.md`; every row carries `x-mounted-when: PART 35 Organizations enabled`, and disabled organizations have no router or OpenAPI routes. `POST /api/{api_version}/orgs/{slug}/invites` accepts `{ "email": "…", "role": "member|admin", "expires_at": "<RFC3339 UTC or null>" }`; role defaults to `member`, expiry defaults to configured `invite_expiration`, and expiry must be future and no later than the configured maximum. The normalized email must be valid. An owner may invite `member` or `admin`; an org admin may invite only `member`. Success is `201` with `{ "id", "email", "role", "expires_at", "status": "pending", "delivery": "sent|queued|unavailable" }`; the raw token is never returned, only hashed storage is used, and retries never create duplicate active invites for the same organization/email. Acceptance is bound to the exact normalized invited email: the authenticated user's verified email must match, otherwise return generic `403 INVITE_EMAIL_MISMATCH`; it atomically consumes the token and creates membership once. Invalid, expired, revoked, or consumed tokens return the same generic `404`. Invalid input is `400`, duplicate pending invite `409`, unauthenticated `401`, insufficient role `403`, and mail delivery failure does not undo the persisted invite.
-
 ### Admin - Server (`/api/{api_version}/server/{admin_path}`)
 
 | Endpoint | Method | Description |

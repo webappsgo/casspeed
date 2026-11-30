@@ -135,6 +135,13 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/tracking` | Read or update analytics settings |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/ratelimit` | Read or update always-on request limits |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/auth` | Read or update password, two-factor, and external-provider enablement settings |
+| `GET` | `/api/v1/server/{admin_path}/compliance` | Read enabled standards and breach counts |
+| `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
+| `POST` | `/api/v1/server/{admin_path}/compliance/report` | Create an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` and `report_id` |
+| `GET` | `/api/v1/server/{admin_path}/compliance/report/{report_id}` | Read a report status or immutable snapshot |
+| `POST` | `/api/v1/server/{admin_path}/compliance/breach` | Record a breach using UTC `occurred_at` and `discovered_at`, `categories`, nonnegative `affected_count`, `description`, and optional `containment` |
+| `PATCH` | `/api/v1/server/{admin_path}/compliance/breach/{breach_id}` | Update breach status (`detected`, `investigating`, `contained`, `notifying`, `remediated`, or `resolved`) and containment text |
+| `GET` | `/api/v1/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
 | `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
 | `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |
 | `POST` | `/api/v1/server/{admin_path}/security/tokens/{id}/rotate` | Rotate an API token and return its new secret once |
