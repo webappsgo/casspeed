@@ -10612,13 +10612,13 @@ server:
 | Domain match targets | A `domain` source is matched against exactly these values, never the request `Host` (that is this server's own name) and never a reverse DNS lookup of the client: (1) the host of the `Origin` header, else of the `Referer` header; (2) the domain of an email address the request submits (the contact and security forms); (3) the host of every URL the request asks the server to fetch or store (webhook targets, link destinations, any `url` field). A match on any target rejects the request with `403 FORBIDDEN` before the handler runs and counts against `blocklist_{id}` |
 | Domain normalization | Before matching and when loading: trim, lowercase, convert to ASCII (IDNA A-labels), drop a trailing dot, a port and userinfo, and ignore a request value that is an IP literal (the IP lists cover those). An entry `example.com` matches that name only; `*.example.com` matches every subdomain at a label boundary but not `example.com` itself, so list both to cover both. A wildcard over a public suffix (`*.com`, `*.co.uk`) is skipped and counted at load |
 
-**NVD (`cve_update`):** the API is paged. Request `resultsPerPage=2000` and advance `startIndex` until `totalResults` is reached. The first run downloads everything; later runs ask only for changes (`lastModStartDate` and `lastModEndDate`, a window of at most 120 days; a longer gap is walked in 120-day windows). Stay at or below 5 requests per 30 seconds without a key and 50 with `data.cve.api_key` set. Records are stored as the API's `cve` objects in `nvd.json` (a JSON array); an incremental update replaces records with the same CVE `id`. Transient network timeouts, body-read failures or short bodies, `5xx`, `403`, and `429` are retryable. When `server.scheduler.tasks.cve_update.retry_on_fail` is true, the scheduler retries at most three times in that task run, after 5, 10, and 20 minutes; after exhaustion, the next daily scheduled run starts a fresh retry budget. When it is false, the scheduler does not retry. A failed attempt never commits temporary pages or merged state. Download pages into temporary state and validate the complete response and merged JSON before atomically replacing `nvd.json`; any timeout, short body, parse error, or incomplete pagination keeps the previous file untouched. A first download that never succeeds leaves no partial file. Startup never fails; health is `degraded` while serving a last-known-good file and `error` only when no valid file has ever loaded (never `critical`).
+**NVD (`cve_update`):** the API is paged. Request `resultsPerPage=2000` and advance `startIndex` until `totalResults` is reached. The first run downloads everything; later runs ask only for changes (`lastModStartDate` and `lastModEndDate`, a window of at most 120 days; a longer gap is walked in 120-day windows). Stay at or below 5 requests per 30 seconds without a key and 50 with `data.cve.api_key` set. Each NVD page request, including its response-body read, has a 5-minute timeout; only the configured scheduler task deadline bounds the full update. Records are stored as the API's `cve` objects in `nvd.json` (a JSON array); an incremental update replaces records with the same CVE `id`. Transient network timeouts, body-read failures or short bodies, `5xx`, `403`, and `429` are retryable. When `server.scheduler.tasks.cve_update.retry_on_fail` is true, the scheduler retries at most three times in that task run, after 5, 10, and 20 minutes; after exhaustion, the next daily scheduled run starts a fresh retry budget. When it is false, the scheduler does not retry. A failed attempt never commits temporary pages or merged state. Download pages into temporary state and validate the complete response and merged JSON before atomically replacing `nvd.json`; any timeout, short body, parse error, or incomplete pagination keeps the previous file untouched. A first download that never succeeds leaves no partial file. Startup never fails; health is `degraded` while serving a last-known-good file and `error` only when no valid file has ever loaded (never `critical`).
 
 **Trivy DB (`cve_update`, when `data.trivy.enabled`):** pull `data.trivy.source` with an OCI registry client, read the `application/vnd.aquasec.trivy.db.layer.v1.tar+gzip` layer and extract its `trivy.db` and `metadata.json` into `trivy/`. The pull is skipped while `NextUpdate` in the stored `metadata.json` is still in the future.
 
-**Health and freshness.** `cve_update` registers the check `cve_nvd` and, only when `data.trivy.enabled` is true, the check `trivy_db` (a disabled Trivy database is omitted from `checks`). Both use the same fixed `max_age` of 72 hours as the blocklists (three missed daily runs): past it the check is `degraded` and the last good copy stays in use, and a database that never loaded is `error`. Neither is registered `critical`.
+**Health and freshness.** `cve_update` registers the check `cve_nvd` and, only when `data.trivy.enabled` is true, the check `trivy_db` (a disabled Trivy database is omitted from `checks`). Both use the same fixed `max_age` of 72 hours as the blocklists (three missed daily runs): past it the check is `degraded` and the last good copy stays in use. If no valid copy has ever loaded, the check is `error`; this noncritical dataset error leaves the service overall `degraded` and never causes startup failure or maintenance mode. Neither check is registered `critical`, and neither can cause server startup failure or maintenance mode.
 
-**Atomic update (every data set in this section):** download or extract into a temporary file or directory beside the final path, validate it (non-empty, parses, at least one valid entry or record), then rename it over the old one; a directory is swapped by renaming the old one aside and deleting it afterwards. Write the UTC RFC 3339 freshness marker only after the successful atomic replacement. A data set updated as one unit uses its own `.last_updated` marker. GeoIP databases update independently: after validating and atomically replacing one database file, write only its `{database}.last_updated` marker; a failed source leaves its previous database and marker untouched and affects only that database’s freshness and health. Blocklists also update independently, with one `{id}.last_updated` marker per source, so a restart never lets one source’s success stand for another’s. On any failure, the previous data stays untouched and in use, a warning is logged, and only the affected data set’s health check reports it as stale (PART 13).
+**Atomic update (every data set in this section):** download or extract into a temporary file or directory beside the final path, validate it (non-empty, parses, at least one valid entry or record), then rename it over the old one; a directory is swapped by renaming the old one aside and deleting it afterwards. Write the UTC RFC 3339 freshness marker only after the successful atomic replacement. A data set updated as one unit uses its own `.last_updated` marker. GeoIP databases update independently: after validating and atomically replacing one database file, write only its `{database}.last_updated` marker (the City IDs are `city_ipv4` and `city_ipv6`, matching health keys `geoip_city_ipv4` and `geoip_city_ipv6`); a failed source leaves its previous database and marker untouched and affects only that database’s freshness and health. Blocklists also update independently, with one `{id}.last_updated` marker per source, so a restart never lets one source’s success stand for another’s. On any failure, the previous data stays untouched and in use, a warning is logged, and only the affected data set’s health check reports it as stale (PART 13).
 
 ## Display Environment Detection
 
@@ -13206,6 +13206,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     id          TEXT PRIMARY KEY,
     -- Logical FK to admins.id in users.db
     admin_id    INTEGER NOT NULL,
+    -- password or server_token; distinguishes operator-token sessions for targeted revocation
+    auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token')),
     ip_address  TEXT NOT NULL,
     user_agent  TEXT,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -16371,6 +16373,10 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 **The operator token is the built-in ADMIN token: the single global credential for `/debug/*`, `--maintenance` actions and operator-only API/admin operations, kept in `secrets.yml` so it works without the database. It is a server setting, not a user account, and every admin API accepts it exactly like a Server Admin API token.**
 
+**Always enabled:** `server.token` has no enable/disable switch. If missing or blank, generate and persist it before serving requests; blank configuration means generate a token, never disable operator authentication.
+
+**Stable credential:** generate `server.token` only at first startup when its configuration value is absent or empty, then persist that same value in `secrets.yml`. Every later request, frontend page load, and restart reuses it; none may silently mint, rotate, or replace it. It remains valid until an explicit operator rotation or configuration change. The backend accepts it as `Authorization: Bearer`; the shared web login form also accepts it as the operator credential and establishes a persistent `admin_session` for the primary Server Admin. Page loads reuse that session and never request or regenerate the token. The raw token is never stored in JavaScript-readable browser storage. Browser-session expiry does not expire or regenerate `server.token`.
+
 | Aspect | Rule |
 |--------|------|
 | Key | `server.token` in `secrets.yml` (PART 5) |
@@ -16379,8 +16385,8 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | Storage | Never stored in the database or in any API token table. Only `SHA-256(server.token)` is cached in memory at startup; inbound tokens are hashed and compared with a constant-time compare |
 | Logging | The raw value is never logged after the first-start banner, never returned by any API response, never included in a backup export (the backup copy of `secrets.yml` has `server.token` and `server.backup.encryption_password` blanked) or a support bundle |
 | Presented as | `Authorization: Bearer adm_...` |
-| Admin WebUI | Shown masked at `/server/{admin_path}/security` with a "Regenerate" action (sensitive operation per PART 5: re-prompt the admin password, log `security.operator_token_regenerated` to `audit.log`). The new value is displayed once on screen; the previous value stops working immediately |
-| Rotation | Regenerate in the admin WebUI, or blank `server.token` in `secrets.yml` and restart (a new value is generated and printed once). Cluster Mode: a rotated value reaches every node and each node writes it to its own `secrets.yml`, never to `server.yml` |
+| Admin WebUI | Shown masked at `/server/{admin_path}/security` with a "Regenerate" action (sensitive operation per PART 5: require fresh authentication using the current session's method, log `security.operator_token_regenerated` to `audit.log`). The new value is displayed once on screen; the previous value stops working immediately |
+| Rotation | Regenerate in the admin WebUI, or blank `server.token` in `secrets.yml` and restart (a new value is generated and printed once). Rotation revokes sessions authenticated with the old operator token; password-authenticated admin sessions remain valid. Cluster Mode: a rotated value reaches every node and each node writes it to its own `secrets.yml`, never to `server.yml` |
 | Scope | Never implied by `--debug` or development mode: debug only turns endpoints on, it never replaces authentication |
 
 ## Cryptographic Keys
@@ -17138,8 +17144,8 @@ func extractContextFromPath(path string) (*Context, error) {
 
 | Route | Method | Purpose |
 |-------|--------|---------|
-| `/server/auth/login` | GET | Login form (handles both admin and user) |
-| `/server/auth/login` | POST | Process login, redirect based on account type |
+| `/server/auth/login` | GET | Login form for admin/user credentials and the configured operator token |
+| `/server/auth/login` | POST | Validate account credentials or `server.token`; operator-token login acts as the primary Server Admin, applies its configured 2FA, records `auth_method=server_token`, and issues the persistent admin session |
 | `/server/auth/logout` | POST | End session (CSRF-protected form; there is no GET: a GET answers `405`) |
 | `/server/auth/password/forgot` | GET/POST | Request password reset — sends email (if SMTP) |
 | `/server/auth/password/reset` | GET/POST | Set new password with emailed token (if SMTP) |
@@ -21390,7 +21396,7 @@ type StatsInfo struct {
 
 | Kind | Check key | Covers |
 |------|-----------|--------|
-| **GeoIP** | `geoip_{database}` (e.g. `geoip_country`, `geoip_city`, `geoip_asn`) | One check per GeoIP database file the app loads |
+| **GeoIP** | `geoip_{database}` (e.g. `geoip_country`, `geoip_city_ipv4`, `geoip_city_ipv6`, `geoip_asn`); City IPv4 and IPv6 are separate checks | One check per GeoIP database file the app loads |
 | **Blocklists** | `blocklist_{id}` | One check per blocklist (IP, domain, user-agent, ...) the app loads or fetches |
 | **Data files** | `data_{id}` | One check per JSON (or other structured) data file — both embedded files (`src/data`, loaded via `embed`) and external files (downloaded, updated, or operator-supplied) |
 | **Other dependencies** | `{kind}_{id}` | Anything else the app loads and cannot run correctly without (certificates, lookup tables, rule sets, templates fetched at runtime) |
@@ -22238,6 +22244,8 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 **IF A ROUTE EXISTS, IT MUST FOLLOW THESE RULES. NO EXCEPTIONS.**
 
 ### Mandatory Route Rules
+
+**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`. Route tests expand each `GET` row to `HEAD` and verify matching status/metadata, an empty body, and no state change.
 
 | Rule | Requirement | Wrong | Correct |
 |------|-------------|-------|---------|
@@ -27790,7 +27798,7 @@ if ('serviceWorker' in navigator) {
 > When a service worker calls `event.respondWith()` it owns that response completely. If the promise it passes **resolves to `undefined`** (a cache miss on the last fallback) or **rejects** (an uncaught network failure), the browser shows **`net::ERR_FAILED`** — a dead tab — instead of a page. A transient network blip on a page navigation MUST degrade to a real offline/error page, never a broken site. The handler below, and any service worker a project ships, MUST obey:
 >
 > - **Navigations are network-first** — fetch the network first so a new build's HTML is seen immediately (and the `Clear-Site-Data` build-purge has nothing stale to fight); only on failure fall back to the cached page, then to a **synthesized** `Response`.
-> - **Offline copies are for public pages only** — the server adds the internal header `X-Offline-Cache: public` to a navigation response ONLY when the page is identical for every visitor: the request carries no session or owner cookie, and the body holds no signed-in state, owner token or per-visitor value. The CSRF value of the shared header theme form and the consent forms does not count against eligibility: it is only used online, a form submitted from an offline copy fails, and nothing is queued. Theme, language and consent are rendering inputs: the worker stores each copy under the URL plus the values of the theme cookie, the language (cookie or `Accept-Language`) and the consent cookie, and serves it only to a request with the same values, so an offline copy is the page the visitor would see online. `Cache-Control` stays `no-store`; the header is only a signal to the worker. The worker puts a navigation response in the cache only when it also has that header; any other navigation response is not cached, and the worker deletes an existing entry for that URL, so a page that becomes private leaves no old copy. Authenticated pages, token pages, the admin area and every page with a form of its own (the shared header theme and consent forms do not count) never carry the header, and on offline they show the synthesized offline page.
+> - **Offline copies are for public pages only** — the server adds the internal header `X-Offline-Cache: public` to a navigation response ONLY when the page is identical for every visitor: the request carries no session or owner cookie, and the body holds no signed-in state, owner token or per-visitor value. The CSRF value of the shared header theme form and the consent forms does not count against eligibility: it is only used online, a form submitted from an offline copy fails, and nothing is queued. Theme, language and consent are rendering inputs. Every eligible response MUST include `Vary: Cookie, Accept-Language`; Cache API `put`/`match` MUST retain and honor those `Vary` fields (never use `ignoreVary`), so an offline copy is served only to a request with matching preference cookies and language. A variant miss falls through to the synthesized offline page. `Cache-Control` stays `no-store`; the header is only a signal to the worker. The worker puts a navigation response in the cache only when it also has that header; any other navigation response is not cached, and the worker deletes an existing entry for that URL, so a page that becomes private leaves no old copy. Authenticated pages, token pages, the admin area and every page with a form of its own (the shared header theme and consent forms do not count) never carry the header, and on offline they show the synthesized offline page.
 > - **Every `respondWith()` branch ends in a guaranteed `Response`** — a terminal `.catch()` returning a real `Response` (a synthesized 503 offline page for navigations, a 504 for subresources). Never end a chain on `cached || caches.match('/offline…')`: that link can itself miss and resolve `undefined`.
 > - **Only intercept same-origin GET.** Let API calls, cross-origin requests, and non-GET methods fall through untouched — never call `respondWith()` for them.
 > - **The wait for the network is bounded** — a navigation `fetch` races an 8 s timer (`NAV_TIMEOUT_MS`); on timeout the worker falls back to the cached public page, then the synthesized offline page. A server that is restarting, updating or hung never leaves a tab on a blank page with a stuck load bar.
@@ -27896,7 +27904,7 @@ self.addEventListener('fetch', event => {
           return response;
         })
         .catch(async () =>
-          (await caches.match(request))
+          (await (await caches.open(CACHE_NAME)).match(request))
             || (await offlineFallbackResponse())
         )
     );
@@ -27907,7 +27915,7 @@ self.addEventListener('fetch', event => {
   // a failed subresource must never reject respondWith
   if (url.pathname.startsWith('/static/')) {
     event.respondWith(
-      caches.match(request)
+      caches.open(CACHE_NAME).then(cache => cache.match(request))
         .then(cached => cached || fetch(request).then(response => {
           if (response.ok && !response.redirected) {
             const clone = response.clone();
@@ -27924,7 +27932,7 @@ self.addEventListener('fetch', event => {
   event.respondWith(
     fetch(request)
       .catch(async () =>
-        (await caches.match(request))
+        (await (await caches.open(CACHE_NAME)).match(request))
           || new Response('', { status: 504, statusText: 'Gateway Timeout' })
       )
   );
@@ -31546,7 +31554,7 @@ web:
 | Header | Value |
 |--------|-------|
 | `Access-Control-Allow-Origin` | Configured origin(s) or `*` |
-| `Access-Control-Allow-Methods` | `GET, POST, PUT, PATCH, DELETE, OPTIONS` |
+| `Access-Control-Allow-Methods` | `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS` |
 | `Access-Control-Allow-Headers` | `Content-Type, Accept, X-Requested-With, Authorization, X-CSRF-Token, X-XSRF-Token, MCP-Protocol-Version, Mcp-Method, Mcp-Name` |
 | `Access-Control-Allow-Credentials` | `true` (only when specific origin, not `*`) |
 | `Access-Control-Max-Age` | `86400` (24 hours) |
@@ -34523,6 +34531,10 @@ Admin Panel Header:
 │         │  Password: [____] │           │
 │         │                   │           │
 │         │    [  Login  ]    │           │
+│         │  ───── or ─────   │           │
+│         │  Operator token:  │           │
+│         │  [______________] │           │
+│         │  [Login as admin] │           │
 │         │                   │           │
 │         └───────────────────┘           │
 │                                         │
@@ -34536,6 +34548,7 @@ Admin Panel Header:
 - No links to the public site of its own: the login page is not a shell exception, so it carries the shared header and footer (including the shell's brand link to `/`), and the card adds no further public links
 - Version number at bottom (small)
 - No "Forgot password" (admin resets via CLI if needed)
+- The operator-token form submits only by POST with CSRF protection after initial setup. It sends only the `server_token` field; account-credential fields and `server_token` are mutually exclusive, and ambiguous or invalid submissions receive the same generic login error. The field is cleared after every response and its value is never echoed, logged, or stored in browser storage. A valid token creates the persistent server-side admin session; refreshes never re-submit it.
 
 ### Dashboard (`/server/{admin_path}`)
 
@@ -35370,19 +35383,19 @@ Check for valid admin session
        │   Show login form
        │   │
        │   ▼
-       │   User submits credentials
+       │   User submits admin/user credentials OR the operator token
        │   │
        │   ▼
-       │   Validate against admins table
+       │   Validate account credentials against their account store, or constant-time compare server.token and resolve the primary admin
        │   │
        │   ├─► Invalid: Show error, log attempt
        │   │
-       │   └─► Valid credentials
+       │   └─► Valid account credentials or operator token
        │       │
        │       ▼
        │       Check if 2FA enabled (TOTP or Passkey)
        │       │
-       │       ├─► No 2FA: Create session, redirect to dashboard
+       │       ├─► No 2FA: Create session with its auth method, redirect to dashboard
        │       │
        │       └─► 2FA enabled
        │           │
@@ -35391,7 +35404,7 @@ Check for valid admin session
        │           │
        │           ├─► Invalid: Show error, allow retry
        │           │
-       │           └─► Valid: Create session, redirect to dashboard
+       │           └─► Valid: Create session with its auth method, redirect to dashboard
        │
        └─► Valid session
            │
@@ -35406,7 +35419,10 @@ Check for valid admin session
 | Cookie name | `admin_session` | `user_session` |
 | Valid routes | `/server/{admin_path}/**` and the shared `/server/auth/*` routes (login and logout) only: never honored anywhere else | `/**` except `/server/{admin_path}/**` |
 | Stored in | `server.db` (admin_sessions) | `users.db` (user_sessions) |
-| Credentials | `admins` table | `users` table |
+| Credentials | `admins` table or `server.token` for the primary Server Admin | `users` table |
+| Authentication method | `password` or `server_token`; operator-token sessions are revoked when that token rotates | Account login method |
+
+**Existing databases:** startup migration checks the `admin_sessions` columns and adds `auth_method TEXT NOT NULL DEFAULT 'password'` when absent, preserving existing password sessions. This migration is idempotent.
 | Default duration | 30 days | 7 days |
 | MFA | Optional (TOTP) | Optional (TOTP) |
 
@@ -38089,16 +38105,16 @@ GeoIP is always active and has no enable/disable setting. Its databases are NEVE
 
 ## Database Sources (ip-location-db) — Canonical, Single Source Per Category
 
-All databases come from [sapics/ip-location-db](https://github.com/sapics/ip-location-db), distributed as GitHub Release assets (`https://github.com/sapics/ip-location-db/releases/download/latest/{file}`; upstream moved distribution there on June 18, 2026) — no API key, account, or license agreement required at download time. The old jsDelivr `@ip-location-db/*` npm packages stopped updating on June 17, 2026 and MUST NOT be used. No checksum is used: upstream's published `.sha256` files have shipped values that do not match their `.mmdb` files, so a checksum gate would keep valid databases from ever installing. A downloaded file is validated by opening it as an MMDB instead: it must open, carry the expected `database_type`, have sane `build_epoch`, `node_count` and `record_size` metadata, and answer a lookup of a known public address (`8.8.8.8`, or `2001:4860:4860::8888` for an IPv6 database) without error. A valid file replaces the live database atomically (written under a temporary name in the same directory, then renamed). An invalid or failed download keeps the live database and reports the check `degraded`; with no live database the feature runs as GeoIP unavailable (`degraded`) and the download is retried on the next update, so a download fault never turns health into `503`. Every downloaded data URL, including each `extra_sources` blocklist (a list can disappear, for example a 404), follows "Startup Never Fails": a failed or missing source degrades only its own feature and never stops the server.
+All databases come from [sapics/ip-location-db](https://github.com/sapics/ip-location-db), distributed as GitHub Release assets (`https://github.com/sapics/ip-location-db/releases/download/latest/{file}`; upstream moved distribution there on June 18, 2026) — no API key, account, or license agreement required at download time. The old jsDelivr `@ip-location-db/*` npm packages stopped updating on June 17, 2026 and MUST NOT be used. Upstream's published `.sha256` sidecars are known to contain incorrect values and MUST NOT be fetched, parsed, or compared. Do not use a checksum gate for these assets: it rejects valid databases and is the wrong validation mechanism. A downloaded file is validated by opening it as an MMDB instead: it must open, carry the expected `database_type`, have sane `build_epoch`, `node_count` and `record_size` metadata, and answer a lookup of a known public address (`8.8.8.8`, or `2001:4860:4860::8888` for an IPv6 database) without error. A valid file replaces the live database atomically (written under a temporary name in the same directory, then renamed). An invalid or failed download keeps the live database and reports the check `degraded`; with no live database the feature runs as GeoIP unavailable (`degraded`) and the download is retried on the next update, so a download fault never turns health into `503`. Every downloaded data URL, including each `extra_sources` blocklist (a list can disappear, for example a 404), follows "Startup Never Fails": a failed or missing source degrades only its own feature and never stops the server.
 
 **Go library:** use `github.com/oschwald/maxminddb-golang` — NOT `geoip2-golang`. ip-location-db embeds custom `database_type` strings (`asn ipv4`, `city ipv6`, `country ipvAll`, etc.) that `geoip2.Open()` rejects with `InvalidDatabaseError`. Decode into project-defined structs matching the field tables below.
 
-| Category | Package / File | CDN URL | Fields |
-|----------|-----------------|---------|--------|
-| ASN | `iptoasn-asn` → `iptoasn-asn.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-asn.mmdb` | `autonomous_system_number`, `autonomous_system_organization` |
-| Country | `iptoasn-country` → `iptoasn-country.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-country.mmdb` | `country.iso_code` (the GeoLite2 record layout the upstream Country and ASN MMDB files use; the deprecated top-level `country_code` is read only as a fallback when `country.iso_code` is absent) |
-| City (IPv4) | `dbip-city` → `dbip-city-ipv4.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb` | `city`, `country_code`, `state1`, `state2`, `postcode`, `latitude`, `longitude`, `timezone` |
-| City (IPv6) | `dbip-city` → `dbip-city-ipv6.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb` | (same fields as City IPv4) |
+| Category | Package / File | CDN URL | Fields | Health check / database ID |
+|----------|-----------------|---------|--------|--------------------------|
+| ASN | `iptoasn-asn` → `iptoasn-asn.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-asn.mmdb` | `autonomous_system_number`, `autonomous_system_organization` | `geoip_asn` / `asn` |
+| Country | `iptoasn-country` → `iptoasn-country.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-country.mmdb` | `country.iso_code` (the GeoLite2 record layout the upstream Country and ASN MMDB files use; the deprecated top-level `country_code` is read only as a fallback when `country.iso_code` is absent) | `geoip_country` / `country` |
+| City (IPv4) | `dbip-city` → `dbip-city-ipv4.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb` | `city`, `country_code`, `state1`, `state2`, `postcode`, `latitude`, `longitude`, `timezone` | `geoip_city_ipv4` / `city_ipv4` |
+| City (IPv6) | `dbip-city` → `dbip-city-ipv6.mmdb` | `https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb` | (same fields as City IPv4) | `geoip_city_ipv6` / `city_ipv6` |
 
 **No separate "WHOIS" database.** Earlier drafts of this spec described a combined WHOIS lookup exposing a `registrant_org` field — no such dataset exists in ip-location-db. The Country file (`iptoasn-country`) exposes only the country code (`country.iso_code`), derived upstream from iptoasn.com's IP-to-ASN data. Organization-name data available to this project comes solely from the ASN database's `autonomous_system_organization` field (a BGP/RIR-derived AS holder name, not an RDAP/WHOIS registrant record) — use that field directly and do not label it "WHOIS" anywhere in code, config, or docs.
 
@@ -70064,7 +70080,7 @@ make docker
 - [ ] `server.token` is an `adm_` token kept in `secrets.yml`, never in the `tokens` table
 - [ ] Setup token: 32 hex characters, no dashes
 - [ ] Tokens hashed before storage (SHA-256)
-- [ ] Token expiration enforced
+- [ ] Expiry is enforced for tokens that define it; the primary owner token and `server.token` never expire
 - [ ] Token revocation works immediately
 - [ ] No tokens in logs or error messages
 

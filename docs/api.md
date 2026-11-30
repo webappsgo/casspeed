@@ -45,7 +45,9 @@ The browser registration route is `/server/auth/register`; public registration i
 | `GET` | `/api/v1/users/security` | Read the current user's security summary |
 | `PATCH` | `/api/v1/users/email` | Request an account email change |
 | `GET` | `/api/v1/users/security/2fa` | Read authenticator-based two-factor status |
-| `POST` | `/api/v1/users/security/2fa/enable` | Enable two-factor authentication after code confirmation |
+| `POST` | `/api/v1/users/security/2fa/start` | Start TOTP enrollment; requires the current password |
+| `POST` | `/api/v1/users/security/2fa/verify` | Verify the pending code and return one-time recovery keys plus an acknowledgment ID |
+| `POST` | `/api/v1/users/security/recovery-keys/ack` | Activate the pending TOTP enrollment after explicit acknowledgment |
 | `POST` | `/api/v1/users/security/2fa/disable` | Disable two-factor authentication after reauthentication |
 | `GET` | `/api/v1/users/security/recovery` | Read recovery-code status |
 | `POST` | `/api/v1/users/security/recovery/regenerate` | Regenerate recovery codes |
@@ -60,7 +62,12 @@ The browser registration route is `/server/auth/register`; public registration i
 | `DELETE` | `/api/v1/users/tokens/{tokenId}` | Revoke an owned token |
 | `POST` | `/api/v1/users/data/export` | Request a personal data export |
 | `GET` | `/api/v1/users/data/export/{export_id}` | Download a ready export |
-| `POST` | `/api/v1/users/data/delete` | Request account deletion |
+| `POST` | `/api/v1/users/data/delete` | Queue account deletion after fresh identity verification |
+| `GET` | `/api/v1/users/data/requests/{request_id}` | Read the authenticated user's request status |
+| `POST` | `/api/v1/users/data/delete/{request_id}/cancel` | Cancel a queued deletion after fresh identity verification |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/v1/users/avatar` | Read, upload, set an HTTPS URL, or reset the current user's avatar |
+
+Deletion requests remain queued for 24 hours. The account stays usable during this cooling-off period. A successful request returns `202 Accepted` with `request_id`, `status`, `status_url`, and `due_at`. Cancellation requires the current password and, when enrolled, a fresh second-factor code. Avatar URL values are stored as metadata; the server does not fetch or proxy external avatar URLs. Uploaded avatars are served through an owner-aware application route.
 
 API login accepts `identifier` and `password`; a user identifier may be a numeric user ID, username, or email address. API login sets no cookie. A regular-user login returns `data.token` as a one-time-displayed `usr_` Bearer token; an administrator login returns a named `adm_` Bearer token. Both are stored by hash with a 24-hour expiry and can be revoked. When TOTP or a passkey requires another step, login returns `data.requires_2fa` and a five-minute `data.partial_token` instead.
 
@@ -74,7 +81,7 @@ Notification preferences are event-keyed under `notifications.webui` and `notifi
 
 The administrator rate-limit settings are available at `/api/{api_version}/server/{admin_path}/security/ratelimit`. `GET` returns the current always-on limits under `settings`; `PATCH` accepts a partial JSON object with any of `read`, `write`, `health`, `strict`, `auth_failures`, `global_burst`, and `auth`. Each window is expressed in seconds. Values must be positive and within the supported bounds. These routes require an administrator Bearer token; the browser settings page uses a CSRF-protected HTML form at `/server/{admin_path}/security/ratelimit`.
 
-Additional account-security operations include `POST /api/v1/users/security/password` to change a password, `GET /api/v1/users/security/sessions` to list active sessions, `DELETE /api/v1/users/security/sessions/{session_id}` to revoke one, and `POST /api/v1/users/security/recovery-keys/ack` to acknowledge one-time recovery-code display. User token metadata can be read at `GET /api/v1/users/tokens/{token_id}`; token creation and rotation return a raw secret once, and rotation immediately invalidates the previous value while preserving the token's name, scope, and expiry.
+Additional account-security operations include `POST /api/v1/users/security/password` to change a password, `GET /api/v1/users/security/sessions` to list active sessions, `DELETE /api/v1/users/security/sessions/{session_id}` to revoke one, and `POST /api/v1/users/security/recovery-keys/ack` to acknowledge one-time recovery-code display. The acknowledgment body contains the one-time `acknowledgement_id` returned by enrollment verification and `acknowledged: true`; without both values, enrollment remains pending. User token metadata can be read at `GET /api/v1/users/tokens/{token_id}`; token creation and rotation return a raw secret once, and rotation immediately invalidates the previous value while preserving the token's name, scope, and expiry.
 
 Public registration is available only with `server.users.enabled: true` and `server.users.registration.mode: open`; private mode returns 404 for public registration. Server administrators can issue a single-use user setup link in either mode. Users choose their own password through that link. Admin moderation routes are under `/api/v1/server/{admin_path}/moderation/users`; user email addresses are masked in moderation responses.
 

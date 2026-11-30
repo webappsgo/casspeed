@@ -21,7 +21,7 @@ api_version: v1
 - Test duration is configurable, with a default of 10 seconds per phase.
 - Let anonymous visitors run tests. Anonymous results are retained for a configurable period, 30 days by default; anonymous visitors cannot keep account history.
 - Let registered users keep test history, associate tests with named devices, and use API tokens for automation.
-- Let registered users protect their accounts with TOTP or passkeys, use one-time recovery codes, export their personal data, and delete their account.
+- Let registered users protect their accounts with TOTP or passkeys, use one-time recovery codes, export their personal data, and request account deletion with a 24-hour cooling-off period and an authenticated cancellation window.
 - Let a test owner, including an anonymous visitor for the active session's result, explicitly create a shareable result page and export it as PNG or SVG. Shared pages provide social preview metadata.
 - PNG and SVG exports use the same styling as the shared result page.
 - Provide a command-line client with an interactive terminal interface and live test progress.
@@ -43,7 +43,7 @@ api_version: v1
 - **Device:** identifier, owning user, user-defined name, and last-seen time. Device records are private to their owner.
 - **API token:** identifier, owning user, name, hashed user token, and last-used time. The raw token is a secret and is never stored or shown again after creation. Tokens follow the format required by AI.md PART 11.
 - **Share:** an eight-character base62 code associated with a result; valid only while the result exists. A share may expose only the result fields permitted by the owner's sharing preference.
-- Speed-test result records never store a plaintext client IP; they retain only a one-way hash. AI.md requires resolved full client IPs in operational access/security logs and rate-limit/audit records, so those operational records follow the logging rules in AI.md. Deleted user data is removed immediately; anonymous results expire according to configured retention; authenticated history has no automatic expiry. Device names are user-defined and 1–64 characters long.
+- Speed-test result records never store a plaintext client IP; they retain only a one-way hash. AI.md requires resolved full client IPs in operational access/security logs and rate-limit/audit records, so those operational records follow the logging rules in AI.md. A queued deletion request keeps the account usable during the 24-hour cooling-off period; after processing, account data is deleted, subject only to the narrowly scoped anonymized retention rules in AI.md. Anonymous results expire according to configured retention; authenticated history has no automatic expiry. Device names are user-defined and 1–64 characters long.
 
 ### Trust boundaries & external services
 
