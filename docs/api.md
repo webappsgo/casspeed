@@ -19,6 +19,12 @@ CasSpeed's canonical REST base is `/api/{api_version}`, selected by `server.api_
 
 An unshared result is visible only to its owning account or the anonymous browser session that started it. A share link makes the result public. Shared responses omit the plain client IP and user agent. Treat the share URL as public.
 
+## Initial setup
+
+Before setup is complete, the first-start setup token authorizes setup API requests only through `Authorization: Bearer <setup-token>`. The token is not accepted in a request body, cookie, or query parameter. `GET /api/v1/server/{admin_path}/setup` reports completion status. `POST /api/v1/server/{admin_path}/setup/verify` validates the Bearer token; account, token, config, security, TOTP, services, and completion steps use the same Bearer credential. TOTP verification returns one-time recovery keys and an acknowledgment ID; enrollment remains pending until the acknowledgment endpoint accepts that ID.
+
+The browser wizard starts with a no-JavaScript form that POSTs `setup_token` to `/server/{admin_path}/setup`. The first wizard page is rendered at that URL without a redirect. Every subsequent browser form includes the setup token and CSRF value, including the setup-scoped TOTP forms. Setup completion invalidates the setup token.
+
 ## Accounts
 
 The browser registration route is `/server/auth/register`; public registration is available only when `users.enabled` is true and `users.registration.mode` is `open`. Login, logout, registration, and password recovery are also available as API operations:

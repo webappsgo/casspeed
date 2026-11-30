@@ -16867,7 +16867,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 | `adm_` | Server admin | `tokens` table (`owner_type` `admin`); the OPERATOR token `server.token` is the built-in admin token and lives in `secrets.yml` | Once, at creation (`server.token`: printed once at first start) | The operator token and a Server Admin API token are both ADMIN tokens: same prefix, same admin API. Only the operator token also works without the database, so only it can authorize the actions that must work without it: `/debug/*`, `--maintenance` confirmations and secret rotation |
 | `usr_` | User (PART 34) | `tokens` table (`owner_type` `user`) | Once | Reaches the user's own resources and, by role, the orgs the user belongs to |
 | `org_` | Organization (PART 35) | `tokens` table (`owner_type` `org`) | Once | Automation owned by one org that must outlive any member; reaches that org only |
-| `own_` | Anonymous resource owner (API/HYBRID only) | The `api_tokens` table, resolved through the `owners` row; see PART 8 → Owners and Owner Tokens | Primary token is restorable by explicit valid-token submission; linked values are revealed only through explicit owner action | One non-expiring primary per owner; linked tokens are individually scoped, revocable and optionally expiring. Owner tokens are never accepted as admin, user or org credentials |
+| `own_` | Anonymous resource owner (API/HYBRID only; not implemented by SERVER) | API/HYBRID `api_tokens` table, resolved through `owners`; not applicable to SERVER | API/HYBRID primary token is restorable by explicit valid-token submission; linked values are revealed only through explicit owner action | API/HYBRID only: one non-expiring primary per owner; linked tokens are individually scoped, revocable and optionally expiring. Never accepted as admin, user or org credentials |
 | `mtr_` | Metrics scraper | `server.metrics.auth.tokens.*` in `secrets.yml` | Read from the file | `GET /server/metrics` only |
 
 **Agent tokens are not a separate format.** An agent token is an `adm_`, `usr_` or `org_` token whose scope is `agent` (see "Token Properties"): it may only register, send heartbeats and report for its own agent, on the `agents/*` routes of its owner type (and `GET /api/{api_version}/server/auth/check`).
@@ -16876,7 +16876,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 
 ### Token Properties
 
-**Server tokens (adm_, usr_, org_) support these properties.** `own_` primary and linked token properties are defined separately in PART 8 → Owners and Owner Tokens, because their primary/linked lifecycle differs from Server tokens.
+**Server tokens (adm_, usr_, org_) support these properties.** SERVER projects do not implement `own_`; that token type and its primary/linked lifecycle are specified only in the API and HYBRID templates.
 
 | Property | Options | Default |
 |----------|---------|---------|
@@ -17175,7 +17175,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/password/forgot` | GET/POST | Request password reset — sends email (if SMTP) |
 | `/server/auth/password/reset` | GET/POST | Set new password with emailed token (if SMTP) |
 | `/server/auth/invite/server/{code}` | GET | Admin invite acceptance |
-| `/server/auth/invite/server/{code}` | POST | Complete the invite from the web form (username and password; CSRF-protected; `303` to the login page) |
+| `/server/auth/invite/server/{code}` | POST | Complete the invite from the web form (username, email and password; CSRF-protected; `303` to the login page) |
 | `/server/auth/oidc/{provider}` | GET | Start OIDC login for user/admin auth |
 | `/server/auth/oidc/{provider}/callback` | GET | Complete OIDC browser login and apply user/admin mapping rules |
 | `/server/auth/ldap` | GET | LDAP provider chooser when one or more LDAP providers are enabled |
@@ -19158,9 +19158,11 @@ When compliance standards are enabled, password policy automatically upgrades:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/{api_version}/server/{admin_path}/security/tokens` | GET | List all API tokens (admin view) |
-| `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | DELETE | Revoke token |
-| `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | POST | Force token rotation |
+| `/api/{api_version}/server/{admin_path}/security/tokens` | GET | List only the authenticated Server Admin's API tokens |
+| `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | DELETE | Revoke one of the authenticated Server Admin's API tokens |
+| `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | POST | Rotate one of the authenticated Server Admin's API tokens |
+
+**Token API ownership:** all three routes require an authenticated Server Admin and are scoped to that admin's token owner ID. GET returns only that admin's token metadata (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`, and `revoked_at`); it never returns a plaintext token or another admin's records. DELETE revokes only a matching token owned by the caller and returns `204`. Rotation invalidates only the caller-owned token and returns the replacement plaintext exactly once with its metadata; the replacement preserves the token's name, scopes, and expiry policy. A missing ID and an ID owned by another admin both return the same `404`, so this API cannot enumerate other admins' token IDs. There is no administrator-wide exception to the privacy rule.
 
 **Token Expiry (Sane Defaults):**
 
@@ -19599,7 +19601,7 @@ server:
 | `write_timeout` | Write timeout | 30s |
 | `idle_timeout` | Idle connection timeout | 120s |
 
-The keys live in `yaml.d/security.yml` (`server.limits`, "Area Files and Automatic Migration"). `max_active_requests` is an optional integer from 1 through 65,536; when omitted, use `max(32, min(4096, logical CPUs × 64))`. A missing, malformed, zero, negative, or out-of-range override is invalid and the CPU-scaled default applies with one warning. Count executing handlers, not open idle connections. At the limit, reject new work with `503 Service Unavailable` and `Retry-After: 1`; do not create an unbounded waiting queue. The override is project configuration and is independent of limits in other projects. Each timeout is a duration with a unit (`30s`, `2m`) greater than zero and `max_body_size` is a size with a unit; invalid values use their documented default with one warning. All four settings apply by a graceful reload of the HTTP server (no restart, no downtime).
+The keys live in `yaml.d/security.yml` (`server.limits`, "Area Files and Automatic Migration"). `max_active_requests` is an optional integer from 1 through 65,536; when omitted, use `max(32, min(4096, logical CPUs × 64))`. An omitted override is normal and uses the CPU-scaled default without a warning. A present but malformed, zero, negative, or out-of-range override is invalid, uses that default, and emits one warning. Count executing handlers, not open idle connections. At the limit, reject new work with `503 Service Unavailable` and `Retry-After: 1`; do not create an unbounded waiting queue. The override is project configuration and is independent of limits in other projects. Each timeout is a duration with a unit (`30s`, `2m`) greater than zero and `max_body_size` is a size with a unit; invalid values use their documented default with one warning. All four settings apply by a graceful reload of the HTTP server (no restart, no downtime).
 
 ## Response Compression
 
@@ -34271,8 +34273,6 @@ Admin clicks "Invite New Admin"
 ┌─────────────────────────────────────────────────────────────┐
 │  Invite New Server Admin                                    │
 ├─────────────────────────────────────────────────────────────┤
-│  Username: [                    ]                           │
-│                                                             │
 │  Invite expires in: [7 days ▼]                              │
 │                                                             │
 │  [Cancel]  [Generate Invite]                                │
@@ -34283,7 +34283,7 @@ Admin clicks "Invite New Admin"
 ┌─────────────────────────────────────────────────────────────┐
 │  ✅ Admin Invite Created                                     │
 ├─────────────────────────────────────────────────────────────┤
-│  Username: backup-admin                                     │
+│  Invite uses: 1                                             │
 │                                                             │
 │  Invite URL (share with new admin):                         │
 │  ┌─────────────────────────────────────────────────────┐    │
@@ -34301,9 +34301,10 @@ Admin clicks "Invite New Admin"
 **Invite Rules:**
 - Invite link is single-use by default (`max_uses` = 1, invalidated after first use or expiry); admin may raise `max_uses` (0 = unlimited)
 - Default expiry: 7 days (configurable: 1h, 6h, 24h, 48h, 7d)
-- New admin can set their own username (the additional username blocklist is ignored for admins; the reserved-names list is not)
-- New admin sets their own password and optional 2FA
-- API token generated and shown once
+- The invite acceptance form collects username, email and password; username validation ignores the additional-user blocklist for admins but enforces the reserved-name list, and email must be valid and unique
+- The new admin sets their own password and may enroll optional 2FA after activation
+- The invitation creation form does not collect recipient identity; each use of a multi-use invite creates a separate admin with its own submitted username and email
+- Invite completion does not generate or return an API token. After login, the new admin may explicitly create one at `/server/preferences/tokens`; the token is shown once at creation and follows the Server Admin token lifecycle in PART 8.
 - Invite creation logged to audit log
 
 ### OIDC/LDAP/SAML Admin Sync
@@ -35653,7 +35654,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | POST | Reset to default |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | POST | Preview template |
 
-`GET /email` returns host, port, TLS mode, username, sender address/name, enabled state, and a boolean `password_configured`; it never returns an SMTP password. PATCH accepts only those settings plus `smtp.password`; an empty or omitted password preserves the stored secret, and an explicit `null` clears it. Credentials are written only to `secrets.yml` and never echoed. `POST /email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
+`GET /email` returns `{ "smtp": { "host", "port", "username", "tls" }, "from": { "name", "email" }, "available": <boolean>, "password_configured": <boolean> }`; `available` is computed and read-only, and neither it nor `password_configured` is writable. The response never contains the SMTP password. `PATCH /email` accepts a partial JSON object with only `smtp.host` (string), `smtp.port` (integer 1–65535), `smtp.username` (string), `smtp.tls` (`auto|starttls|tls|none`), `smtp.password` (string or null), `from.name` (string), and `from.email` (valid email string). Unknown keys and invalid types/values return `422` without applying any field. Omitted fields remain unchanged; an empty or omitted password preserves the stored secret, a non-empty password replaces it, and explicit `null` clears it. SMTP credentials are written only to `secrets.yml` and never echoed. `POST /email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
 
 ### Admin - Scheduler (`/api/{api_version}/server/{admin_path}/scheduler/`)
 
@@ -40814,8 +40815,11 @@ server:
 | Channel | Considers | Selection |
 |---------|-----------|-----------|
 | `stable` (default) | Full releases only (`v*`) | Newest stable |
-| `beta` | Beta pre-releases (`*-beta`) + all stable releases | Newest of both — beta users are never stuck behind a stable release |
-| `devel` | Rolling `devel` release (rebuilt nightly) + beta + stable | Newest overall — a newer nightly is detected by comparing the release's `published_at` against the running binary's embedded `BUILD_EPOCH` |
+| `beta` | Beta pre-releases (`*-beta`) + all stable releases | Highest stable SemVer and newest beta timestamp, then later `published_at` (stable wins ties) |
+| `devel` | Rolling `devel` release (rebuilt nightly) + beta + stable | Newest candidate by GitHub `published_at` after comparison with the running build |
+
+
+**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running tag is current. When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer; missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
 
 ### Defer Semantics (`defer_days`)
 
@@ -42821,7 +42825,7 @@ https://api.example.com
 - ✓ `beta` - Text version, no v
 - ✓ `v0.2.0` - Numeric version, has v (input: 0.2.0 or v0.2.0)
 - ✓ `v1.2.3` - Numeric version, has v (input: 1.2.3 or v1.2.3)
-- ✓ `20251218-beta` - Timestamp+text, no v
+- ✓ `20251218000000-beta` - Timestamp+text, no v
 
 ```bash
 # Shell function to format version tag (prevents vv prefix, only adds v to numbers)
@@ -42851,7 +42855,7 @@ format_version_tag() {
 # format_version_tag "v0.2.0"        → "v0.2.0" (not vv0.2.0)
 # format_version_tag "dev"           → "dev" (not vdev)
 # format_version_tag "beta"          → "beta" (not vbeta)
-# format_version_tag "20251218-beta" → "20251218-beta" (not v...)
+# format_version_tag "20251218000000-beta" → "20251218000000-beta" (not v...)
 ```
 
 ### Version Priority
@@ -65940,7 +65944,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/auth/saml/{provider}/exchange` | POST | Exchange `request_id` (+ one-time `code`) for a session token once the browser ACS callback has completed; returns `202 pending` until then |
 | `/api/{api_version}/server/auth/saml/{provider}/slo` | POST | Initiate SP-initiated Single Logout for the current session; returns `{ redirect_url }` to open in the browser |
 
-**Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }`, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
+**Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
 
 **Provider route mount conditions:** OIDC provider and callback routes carry `x-mounted-when: OIDC provider {provider} enabled`; LDAP provider login carries `x-mounted-when: LDAP provider {provider} enabled` and the provider list is mounted only when at least one LDAP provider is enabled; SAML routes carry the matching provider-enabled condition and its provider list is mounted only when at least one SAML provider is enabled. The router and served OpenAPI document use the same predicate and omit disabled operations. LDAP listing returns `{ "providers": [{ "id", "display_name" }] }` for enabled providers only. LDAP login accepts `{ "username": "…", "password": "…" }`; MFA returns `202 { "requires_2fa": true, "partial_token": "…", "expires_in": 300 }`, otherwise it returns the normal Bearer token response. Invalid provider, username, password, or disabled account share `401 INVALID_CREDENTIALS`; rate limits return `429`.
 
@@ -66988,7 +66992,7 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `id` | String | Node ID (default: hostname) |
+| `id` | String | Stable cluster node ID, 1–63 lowercase ASCII slug; default and mutability rules are in Node Identity |
 | `hostname` | String | Server hostname |
 | `ip_address` | String | Node IP address (internal use only; never exposed in health output or to clients) |
 | `public_url` | String | The node's externally reachable HTTPS origin (Node Identity → Public URL); the source of `cluster.primary` and `cluster.nodes` in the health response |
@@ -67117,11 +67121,11 @@ func updateHeartbeat(db *sql.DB, nodeID string) {
 
 | Setting | Default | Changeable |
 |---------|---------|------------|
-| Node ID | `{hostname}` | Yes, via `/server/{admin_path}/nodes/settings` |
+| Node ID | normalized hostname label, or `node-{random 8 lowercase hex}` when unavailable/invalid | Only before joining a cluster; immutable after join |
 | Display Name | `{hostname}` | Yes |
 | Public URL | `https://{fqdn}`, built from the node's resolved FQDN (PART 8 → "Resolution Order") | Yes, via `/server/{admin_path}/nodes/settings` |
 
-The Public URL is validated on save: scheme `https`, a public domain name as host (no IP literal, `localhost`, single-label or internal name), no userinfo, path, query or fragment, and the node's own `/server/healthz` must answer at it. A node without a valid Public URL is left out of `cluster.nodes`; its hostname or IP is never published instead.
+A node ID is 1–63 lowercase ASCII characters matching `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`; IDs are unique within the cluster. Before joining, the operator may set an ID through `/server/{admin_path}/nodes/settings`; after the first successful join it is immutable. The default is the lowercased first DNS label of the hostname when valid, otherwise `node-{random 8 lowercase hex}`. The Public URL is validated on save: scheme `https`, a public DNS name as host (no IP literal, `localhost`, single-label or internal name), no userinfo, path, query or fragment. Resolve the name and reject the URL unless every A/AAAA answer is globally reachable unicast; pin one validated address for the health request while preserving TLS SNI and the HTTP Host, disable redirects, require a valid certificate, and use a five-second timeout. The node's own `/server/healthz` must answer HTTP 200 with the documented healthy response. A node without a valid Public URL is left out of `cluster.nodes`; its hostname or IP is never published instead.
 
 #### First Node Behavior
 
@@ -67174,7 +67178,7 @@ On confirm:
 
 **Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope. `POST .../nodes/token` accepts `{ "label": "optional operator label" }` (trimmed, 1–80 Unicode characters; omitted label is empty) and returns `201` with `{ "token": "node_<secret>", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
 
-`GET .../nodes` returns `{ "nodes": [...] }` with `id`, `display_name`, `public_url`, `hostname`, `version`, `commit_hash`, `status`, `last_heartbeat`, and `joined_at`; omit private IPs. `GET .../nodes/{node}` returns that node plus `system`, `database`, and `tor` objects sourced only from its latest heartbeat: system has `cpu_percent`, `memory_used_bytes`, `memory_total_bytes`, `disk_used_bytes`, `disk_total_bytes`; database has `status` (`healthy`, `degraded`, `unavailable`) and `latency_ms` or null; Tor has `status` (`enabled`, `disabled`, `unavailable`) and public onion address or null. Missing/stale heartbeat fields are null and mark the corresponding section degraded; do not probe remote nodes during the GET. `GET .../nodes/settings` returns `{ "id", "display_name", "public_url" }`. `PATCH` accepts those same writable fields; ID must match the stable node-ID syntax and cannot collide, display name is 1–80 characters, and URL follows the Public URL rules above. Identity is persisted in the node-local `server.yml` cluster identity section and atomically applied to the local node registry before the next heartbeat. A failed write leaves both old identity and registry state intact. Public URL validation uses a five-second GET to `/server/healthz`, requires a valid TLS certificate, forbids redirects, and requires HTTP 200 with the documented healthy response. Errors use `400` invalid input, `401` unauthenticated, `403` insufficient role, `404` unknown node, `409` duplicate identity or cluster-not-ready, and `500` persistence failure.
+`GET .../nodes` returns `{ "nodes": [...] }` with `id`, `display_name`, `public_url`, `hostname`, `version`, `commit_hash`, `status`, `last_heartbeat`, and `joined_at`; omit private IPs. `GET .../nodes/{node}` returns that node plus `system`, `database`, and `tor` objects sourced only from its latest heartbeat: system has `cpu_percent`, `memory_used_bytes`, `memory_total_bytes`, `disk_used_bytes`, `disk_total_bytes`; database has `status` (`healthy`, `degraded`, `unavailable`) and `latency_ms` or null; Tor has `status` (`enabled`, `disabled`, `unavailable`) and public onion address or null. Missing/stale heartbeat fields are null and mark the corresponding section degraded; do not probe remote nodes during the GET. `GET .../nodes/settings` returns `{ "id", "display_name", "public_url" }`. `PATCH` accepts `display_name` and `public_url`; `id` is accepted only before the node has joined a cluster and must match the node-ID syntax above without colliding. Display name is 1–80 characters, and URL follows the Public URL rules above. Identity is persisted in the node-local `server.yml` cluster identity section and atomically applied to the local node registry before the next heartbeat. A failed write leaves both old identity and registry state intact. Public URL validation uses a five-second GET to `/server/healthz`, requires a valid TLS certificate, forbids redirects, and requires HTTP 200 with the documented healthy response. Errors use `400` invalid input, `401` unauthenticated, `403` insufficient role, `404` unknown node, `409` duplicate identity or cluster-not-ready, and `500` persistence failure.
 
 ### Supported Remote Databases
 
