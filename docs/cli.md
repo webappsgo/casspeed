@@ -34,9 +34,9 @@ Unshared speed-test results remain private to the originating anonymous session 
 
 ## Updating the CLI
 
-The CLI checks `/api/autodiscover` on each invocation. `--update check` reports the release for the current operating system and architecture without installing it. When an update is available in an interactive terminal, the CLI asks before installing it. In a non-interactive shell, installation requires both `--update yes` and `update.auto: true` in `cli.yml`; otherwise the command continues without changing the binary.
+The CLI checks `/api/autodiscover` on each invocation. `--update check` reports the release for the current operating system and architecture without installing it. When an update is available during a normal interactive invocation, the CLI asks before installing it. `--update yes` explicitly approves installation without a prompt. In a non-interactive shell, `update.auto: true` enables silent installation; otherwise the command continues without changing the binary.
 
-Updates are downloaded from the configured server over HTTPS (HTTP is accepted only for loopback development servers), optionally with the saved bearer token. The CLI verifies the downloaded file against the server's published SHA-256 checksum and stages it in a private project-scoped temporary directory. It atomically replaces the installed binary on Unix systems and uses a Windows sidecar swap on Windows, then starts the new version with the original arguments. If the install location is not writable, move the binary to a writable location or ask an administrator to update it. On Windows, the running binary is renamed to a `.old` sidecar and scheduled for removal at reboot before the new version is started.
+Updates are downloaded from the configured server over HTTPS (HTTP is accepted only for loopback development servers), optionally with the saved bearer token. The CLI verifies the downloaded file against the server's published SHA-256 checksum and stages it at `${TMPDIR:-$HOME/.local/tmp}/casapps/casspeed/runs/{run-id}/cli.update.tmp`. It atomically replaces the installed binary on Unix systems and uses a Windows sidecar swap on Windows, then starts the new version with the original arguments. If the install location is not writable, move the binary to a writable location or ask an administrator to update it. On Windows, the running binary is renamed to a `.old` sidecar and scheduled for removal at reboot before the new version is started. Stable releases use numeric SemVer, beta releases use `YYYYMMDDHHMMSS-beta` timestamps, and devel releases compare seven-character commit IDs for exact inequality.
 
 The `update.auto` setting defaults to `false`:
 
@@ -44,7 +44,6 @@ The `update.auto` setting defaults to `false`:
 update:
   auto: false
   check_interval: per_invocation
-  channel: stable
 ```
 
-The default configuration file is `~/.config/casapps/casspeed/cli.yml`. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.
+The default configuration file is `~/.config/casapps/casspeed/cli.yml`; the CLI follows the release channel published by the server and has no channel setting. CLI update audit events are appended to `~/.local/log/casapps/casspeed/cli.log` and printed to stderr. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.
