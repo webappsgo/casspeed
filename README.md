@@ -14,6 +14,7 @@ Run the server on your own infrastructure and test against that server. Anonymou
 ## Features
 
 - Browser tests with live progress and measurements for latency, jitter, packet loss, download, and upload
+- Installable progressive web app with offline copies of the public About and Terms pages
 - Anonymous testing and registered-user history
 - Private device, API-token, and account-security management, including TOTP and passkeys
 - Personal-data export and account deletion controls
@@ -65,8 +66,11 @@ On Linux systems using systemd, install the service unit and start it:
 
 ```sh
 sudo casspeed --service --install
-sudo systemctl enable --now casspeed
 ```
+
+The installer creates the service account, enables and starts the service. On
+systems without a supported service manager, run `casspeed --service help` to
+see the available user service options.
 
 ### Docker Compose
 

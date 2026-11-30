@@ -4,6 +4,29 @@ CasSpeed reads `server.yml` from its configuration directory and applies built-i
 
 If only the legacy `server.yaml` exists, startup migrates it to `server.yml`. Configuration overlays in `yaml.d/` are loaded after `server.yml`, in filename order, and `secrets.yml` has final file precedence. YAML maps merge recursively, while lists replace earlier lists except LDAP and OIDC provider lists, which merge entries by `name`. Only regular `.yml` and `.yaml` files are read; hidden files, backups, subdirectories, and symlinks that resolve outside `yaml.d/` are ignored. Loaded files and the directory are secured to mode `0600` and `0700`. An unparseable file is ignored with a warning, leaving valid earlier files and defaults in effect.
 
+`server.yml` is for node-local settings. Shared settings belong in an area file, and credentials belong in `secrets.yml`. Files merge in this order: built-in defaults, `server.yml`, drop-ins sorted byte-wise by filename, then `secrets.yml`. A later file wins for duplicate settings. The server logs loaded drop-ins in order and identifies overridden keys by file at debug level without logging secret values.
+
+| File | Settings |
+|---|---|
+| `server.yml` | Node identity and listeners, debug settings, database, cache, SSL, trusted proxies, and cluster settings |
+| `yaml.d/branding.yml` | `server.branding`, `server.seo`, and `web.ui` |
+| `yaml.d/web.yml` | `web.*` except `web.ui`; CSRF, URL detection, compression, health checks, and i18n |
+| `yaml.d/pages.yml` | `server.pages` |
+| `yaml.d/contact.yml` | `server.contact` |
+| `yaml.d/privacy.yml` | Privacy, compliance, and tracking |
+| `yaml.d/security.yml` | Security, rate limits, GeoIP, limits, token policy, and `data.*` |
+| `yaml.d/logs.yml`, `metrics.yml`, `notifications.yml`, `tor.yml`, `i2p.yml` | The corresponding `server.logs`, `server.metrics`, `server.notifications`, `server.tor`, or `server.i2p` settings |
+| `yaml.d/maintenance.yml` | Maintenance, scheduler, update, backup, restore, import, and top-level CLI settings |
+| `yaml.d/accounts.yml` | Authentication, users, organizations, sessions, administration, and admin path |
+| `yaml.d/app.yml` | Other project-defined settings |
+| `secrets.yml` | Credentials listed in AI.md PART 5 |
+
+The full configuration contract also specifies that startup migrates area settings from a legacy all-in-one `server.yml` into these files, retaining a `server.yml.bak`; migration preserves effective values and is skipped with one warning if the config directory is read-only. Admin edits are written to the file assigned to each setting. If another file overrides a setting, the admin page shows it as read-only with the winning filename. These migration and ownership workflows are still being completed; until then, treat manual edits to the listed area files as authoritative and back up configuration before reorganizing it.
+
+The coordinated-disclosure policy is `server.pages.security_policy` in `yaml.d/pages.yml`. The security policy editor writes the complete `server.pages` section there so existing help and contact-page settings are retained; CAPTCHA secrets remain in `secrets.yml`.
+
+The watcher observes `server.yml`, `yaml.d/`, `secrets.yml`, and `assets/`. Valid edits are merged and applied without restarting where supported; listener, database, and SSL setting changes are reported as restart-required. Invalid YAML retains that file's last known-good contents. Branding assets are read from disk when requested, and TLS certificates are selected from disk for each handshake, so replacing those files takes effect without a process restart. SMTP configuration is rebuilt when the watched configuration changes.
+
 ## Paths and listener
 
 Command-line path flags take precedence over their matching environment variables, which take precedence over operating-system defaults:
@@ -215,7 +238,7 @@ test:
   timeout: 60
 ```
 
-`server.auth` configures external identity providers. The family-level `enabled` switch and each provider's `enabled` switch must both be true for its provider to be offered; all families and provider lists are disabled or empty in the example. Provider client secrets, LDAP bind passwords, and SAML private keys are stored encrypted in `secrets.yml`, not in the provider's `server.yml` entry. OIDC requires HTTPS plus PKCE, state, and nonce validation; browser and native API flows keep state and verifier data in short-lived server transactions. LDAP requires LDAPS or StartTLS; plaintext is limited to loopback testing. SAML uses the maintained `github.com/supatype/saml` fork selected for the Go advisory fix recorded in [IDEA.md](../IDEA.md). Provider management, OIDC/LDAP/SAML login, external-account username confirmation, and SAML single logout are implemented. Automatic pre-expiry SAML key rotation remains pending.
+`server.auth` configures external identity providers. The family-level `enabled` switch and each provider's `enabled` switch must both be true for its provider to be offered; all families and provider lists are disabled or empty in the example. Provider client secrets, LDAP bind passwords, and SAML private keys are stored encrypted in `secrets.yml`, not in the provider's `server.yml` entry. OIDC requires HTTPS plus PKCE, state, and nonce validation; browser and native API flows keep state and verifier data in short-lived server transactions. LDAP requires LDAPS or StartTLS; plaintext is limited to loopback testing. SAML uses the maintained `github.com/supatype/saml` fork selected for the Go advisory fix recorded in [IDEA.md](../IDEA.md). Automatically generated SAML certificates rotate daily when they are within 30 days of expiry; the SP metadata endpoint then publishes the replacement certificate. Administrators must hand updated metadata or the new certificate to IdPs that pin the previous certificate. Provider management, OIDC/LDAP/SAML login, external-account username confirmation, and SAML single logout are implemented.
 
 `server.session.admin` and `server.session.user` set the cookie name, absolute maximum age, and idle timeout for each session type. Durations accept Go duration units and day suffixes such as `30d`. `extend_on_activity` refreshes the idle expiry on requests; `secure` accepts `auto`, `true`, or `false`; `http_only` controls the HttpOnly cookie attribute; and `same_site` accepts `strict`, `lax`, or `none`. Defaults are 30 days for administrator max age, 7 days for user max age, and 24 hours for both idle timeouts.
 
