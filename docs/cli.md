@@ -2,6 +2,15 @@
 
 `casspeed-cli` runs a speed test from a terminal or script. In an interactive terminal, starting it without a command opens the TUI. In a non-interactive shell, it runs a speed test.
 
+## Server maintenance commands
+
+The server binary also accepts maintenance operations. `--maintenance backup test [file]` verifies the selected backup without restoring it; when `file` is omitted it selects the newest full backup by its filename. For an encrypted archive, set `CASSPEED_BACKUP_PASSWORD` or run from an interactive terminal to enter the password securely. Verification authenticates and extracts the archive in a private temporary directory, then checks its manifest and every content-file checksum. The current CLI test command verifies one full archive; daily/hourly incremental and base-pair verification remains incomplete.
+
+```sh
+casspeed --maintenance backup test
+casspeed --maintenance backup test /path/to/backup.tar.gz.enc
+```
+
 ```sh
 casspeed-cli --help
 casspeed-cli --server https://speed.example.org test
