@@ -584,7 +584,7 @@ primaryIP := "192.168.1.50"
 - Scale horizontally behind a load balancer once a single instance's OS file-descriptor limit or hardware ceiling is reached — the code itself must not be the bottleneck
 - This is why the security and resource-safety rules elsewhere in this spec are non-negotiable: bounded queues, closed file handles/sockets, capped goroutines, panic/recover boundaries, and leak-free code are what keeps a fault that's harmless at 100 connections from becoming an outage at 500,000
 
-**Connection-capacity acceptance contract:** Open 500,000 real HTTP/1.1 keep-alive connections to the production HTTP server. Each connection first makes `GET /server/healthz`, then sends that same existing health request at staggered intervals shorter than half the configured `server.limits.idle_timeout` (60 seconds when it is 120 seconds). Count only connections that remain established and receive a valid response; do not count timed-out sockets or add a test-only endpoint. Hold the target for the explicitly selected capacity-check duration. Run the 24-hour soak as a separate, explicitly started performance run; neither check is part of routine `make test`.
+**Connection-capacity acceptance contract:** Open 500,000 real HTTP/1.1 keep-alive connections to the production HTTP server. Each connection first makes `GET /server/healthz`, then sends that same existing health request at staggered intervals shorter than half the configured `server.limits.idle_timeout` (60 seconds when it is 120 seconds). Count only connections that remain established and receive a valid response; do not count timed-out sockets or add a test-only endpoint. Hold the target for the explicitly selected capacity-check duration. Run the 24-hour soak as a separate, explicitly started performance run; neither check is part of routine `make test`. The load generator's source addresses are on the allowlist (`server.security.allowlist`) for the run, so the per-IP limiter does not distort the measurement; the limits themselves are never raised for it.
 
 **Example scaling:**
 ```go
@@ -17148,13 +17148,15 @@ func extractContextFromPath(path string) (*Context, error) {
 
 **ALL projects require auth routes. The same routes handle both Server Admins and regular users (if multi-user enabled).**
 
-**Required Routes (all projects):**
+**Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are always routed so the router and OpenAPI document stay identical across projects, but each answers `404` until at least one provider of that kind is configured and enabled; a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
 
 | Route | Method | Purpose |
 |-------|--------|---------|
 | `/server/auth/login` | GET | Login form for admin/user credentials and the configured operator token |
 | `/server/auth/login` | POST | Validate account credentials or `server.token`; operator-token login acts as the primary Server Admin, applies its configured 2FA, records `auth_method=server_token`, and issues the persistent admin session |
 | `/server/auth/logout` | POST | End session (CSRF-protected form; there is no GET: a GET answers `405`) |
+| `/server/auth/password/change-required` | GET | Forced password change form (only inside a restricted `must_change_password` session) |
+| `/server/auth/password/change-required` | POST | Submit `new_password` (CSRF-protected form); the API mirror is `POST /api/{api_version}/server/auth/password/change-required` |
 | `/server/auth/password/forgot` | GET/POST | Request password reset — sends email (if SMTP) |
 | `/server/auth/password/reset/{token}` | GET/POST | Set a new password with the emailed one-time token; GET validates and renders without consuming it, CSRF-protected POST changes the password and consumes it atomically |
 | `/server/auth/invite/server/{code}` | GET | Admin invite acceptance |
@@ -18090,7 +18092,7 @@ server:
 | `admin.mfa_enabled` | Admin enabled 2FA | Admin username, method (TOTP, WebAuthn) |
 | `admin.mfa_disabled` | Admin disabled 2FA | Admin username, method |
 | `admin.token_regenerated` | Admin API token regenerated | Admin username, IP |
-| `admin.session_expired` | Admin session timed out | Admin username, session ID |
+| `admin.session_expired` | Admin session timed out (logged once per session: when a request first presents the timed-out session, or when the purge removes it, whichever comes first) | Admin username, session ID |
 | `admin.session_revoked` | Admin session manually ended | Admin username, revoked by |
 
 ### User Events (Multi-User Mode)
@@ -18369,6 +18371,8 @@ server:
     audit:
       # Basic options (same as other logs)
       enabled: true
+      # The file name inside {log_dir}. Every other section writes `audit.log` for this configured name; permissions, rotation,
+      # the hash-chain anchor, backup and retention all follow it, and a changed name takes effect at the next start
       filename: audit.log
       # json only - must be machine-parseable
       format: json
@@ -18774,6 +18778,15 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/users/consents` | POST | Update consent preferences (CSRF-protected form action; the API mirror uses `PATCH`) |
 | `/users/settings` | GET | User settings page |
 | `/users/settings` | POST | Save user settings (CSRF-protected form action; the API mirror uses `PATCH`) |
+| `/users/data/requests/{request_id}/status` | GET | One-time deletion-status capability page: renders a form asking for the status capability token; no state change |
+| `/users/data/requests/{request_id}/status` | POST | Submit the capability token (CSRF-protected); shows the request state once and consumes the capability |
+| `/users/settings/email` | GET | Email settings page (account email and notification email) |
+| `/users/settings/email/account` | POST | Change the account email (fields `email`, `current_password`); sends a verification link and keeps the previous address active until it is used |
+| `/users/settings/email/notification` | POST | Set or change the notification email (field `email`); sends a verification link |
+| `/users/settings/email/notification/remove` | POST | Remove the notification email (no fields) |
+| `/users/settings/email/use-account` | POST | Use the account email for all notifications (field `use_account_email`, `on` or absent) |
+| `/users/security/recovery` | GET | Recovery keys page: remaining count and the regenerate form |
+| `/users/security/recovery/regenerate` | POST | Regenerate the recovery keys (fields `password` and, when 2FA is on, `totp_code`); the old keys stop working and the new keys are shown ONCE |
 | `/server/privacy` | GET | Privacy policy |
 | `/server/dpo` | GET | Data Protection Officer contact (GDPR) |
 
@@ -19206,6 +19219,8 @@ server:
       # Remind admin to rotate after 90 days
       rotation_reminder: 90d
 ```
+
+**Rotation and `max_expiry`.** Rotation preserves the token's remaining lifetime, never past the current `max_expiry`: when an operator lowers `max_expiry`, a rotated token's expiry becomes `min(old expiry, now + max_expiry)`. Tokens already issued keep working until their own expiry unless the operator revokes them.
 
 **Allowlist (Trusted IPs):**
 
@@ -25603,7 +25618,7 @@ func detectClientType(r *http.Request) string {
 
 2. **API Endpoints** (programmatic):
    ```bash
-   curl -q -LSsf -X POST /api/{api_version}/server/auth/register -d '{"username":"test","email":"test@example.com"}'
+   curl -q -LSsf -X POST /api/{api_version}/server/auth/register -d '{"username":"test","email":"test@example.com","password":"{password}"}'
    # Current user
    curl -q -LSsf -X PATCH /api/{api_version}/users -d '{"email":"new@test.com"}'
    # Admin
@@ -25615,7 +25630,7 @@ func detectClientType(r *http.Request) string {
 3. **Frontend Direct** (CLI/scripting):
    ```bash
    # Form-encoded
-   curl -q -LSsf -X POST /server/auth/register -d 'username=test&email=test@example.com'
+   curl -q -LSsf -X POST /server/auth/register -d 'username=test&email=test@example.com&password={password}'
    # Returns text (auto-detected) - public profile
    curl -q -LSsf /{username}
    ```
@@ -28294,7 +28309,7 @@ self.addEventListener('notificationclick', event => {
 });
 ```
 
-**Admin Panel Settings (`/server/{admin_path}/notifications`), shown only when the conditional push contract is built:**
+**Push section of the Notifications page (`/server/{admin_path}/notifications`; the page itself always exists, this section is shown only when the conditional push contract is built):**
 - Enable/disable push notifications
 - VAPID key generation
 - Test push functionality
@@ -34708,7 +34723,7 @@ Admin Panel Header:
 | `/server/{admin_path}/email` | GET | Email | SMTP settings, templates |
 | `/server/{admin_path}/logs` | GET | Logs | View access, error, audit logs |
 | `/server/{admin_path}/security/auth` | GET | Authentication | Password, MFA, sessions, OIDC/LDAP/SAML provider overview |
-| `/server/{admin_path}/security/tokens` | GET | API Tokens | Generate, revoke tokens |
+| `/server/{admin_path}/security/tokens` | GET | API Tokens | List, revoke and rotate the admin's own tokens (a new token comes from regenerating the current one on the admin profile; there is no named-token creation) |
 | `/server/{admin_path}/security/ratelimit` | GET | Rate Limiting | Configure rate limits |
 | `/server/{admin_path}/security/firewall` | GET | Firewall | IP allow/block lists |
 | `/server/{admin_path}/security/allowlist` | GET | Allowlist | Trusted IPs (bypass blocklist/ratelimit/geoip) |
@@ -34964,6 +34979,18 @@ Admin Panel Header:
 | `update.defer_days` | Number | `0` | No | 0-365. A release is eligible for the scheduled task only once it is this many days old; manual `--update check` / `--update yes` ignore it. See Defer Semantics for per-channel behavior |
 | `server.update.cli_min_version` | Text | (empty) | No | Minimum CLI version the server accepts, using the active channel's version format; returned verbatim as `cli_min_version` by `/api/autodiscover`. Empty means no minimum is enforced. Never derived from the server version |
 | `server.update.agent_min_version` | Text | (empty) | No | Minimum agent version the server accepts. Returned verbatim as `agent_min_version` by `/api/autodiscover`; empty means no minimum is enforced. Never derived from the server version |
+
+**Update page routes.** The page is `GET`; its settings and actions are paired web forms (CSRF, admin session, `303` back to the page, no JavaScript needed) and API routes (admin token):
+
+| Web action | Form fields | Paired API route |
+|------------|-------------|------------------|
+| `POST /server/{admin_path}/updates` | the settings above (`update.branch`, `update.auto_install`, `update.defer_days`, the two minimum versions) | `PATCH /api/{api_version}/server/{admin_path}/updates` |
+| `POST /server/{admin_path}/updates/check` | none | `POST /api/{api_version}/server/{admin_path}/updates/check`: runs the update check and returns `{ "current", "latest", "channel", "update_available" }` |
+| `POST /server/{admin_path}/updates/apply` | `confirm` (the typed word `UPDATE`) | `POST /api/{api_version}/server/{admin_path}/updates/apply`: stages the release as in "Update Flow" and restarts; `409 NOT_ELEVATED` (with the manual command) when the server was not started elevated |
+| `POST /server/{admin_path}/restart` | `confirm` (the typed word `RESTART`) | `POST /api/{api_version}/server/{admin_path}/restart` |
+
+`GET /api/{api_version}/server/{admin_path}/updates` returns the current version, the channel, the staged version and the pending-update state.
+
 
 #### Email/SMTP Section (`/server/{admin_path}/email`)
 
@@ -35633,6 +35660,9 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | POST | Regenerate the recovery keys (the old keys stop working; returns the new keys ONCE) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | PATCH | Rename a passkey |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | DELETE | Revoke one passkey |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions` | GET | List the signed-in admin's own sessions: `id`, `created_at`, `last_seen_at`, `ip`, `user_agent`, `current` (true for the session making the request) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions/{id}` | DELETE | End one of the admin's own sessions (not the current one); audit `admin.session_revoked` with revoked by = the admin |
+| `/server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke` | POST | Web form of the row above (CSRF-protected, no fields); `303` back to the security page |
 
 Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode characters and rejects control characters. `{id}` is the decimal `passkeys.id` database row ID, never the WebAuthn credential ID. Success returns `200` with `{ "id", "name", "created_at", "last_used_at" }`; unknown IDs return `404`, invalid names `422`. Names are metadata only and do not alter the credential or challenge data.
 | `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Body `{ "acknowledgement_id": "…", "acknowledged": true }`; Web form of the recovery-key acknowledgement (CSRF-protected; `303` back to the profile security page) |
@@ -35669,6 +35699,21 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | DELETE | Cancel vanity generation |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity/apply` | POST | Apply vanity address |
 | `/api/{api_version}/server/{admin_path}/network/tor/import` | POST | Import external keys |
+
+**Tor and I2P web actions (HTML, no JavaScript).** Each row is a CSRF-protected form `POST` from an admin session, `303` back to the page, calling the same service as the paired API route. The Tor page is registered whenever the `tor` binary was found; the I2P page is ALWAYS registered (I2P is built into every server), and the opt-in toggle lives on that page, so an operator can reach a disabled eepsite to enable it.
+
+| Web action | Form fields | Paired API route |
+|------------|-------------|------------------|
+| `POST /server/{admin_path}/network/tor` | the Tor settings fields | `PATCH .../network/tor` |
+| `POST /server/{admin_path}/network/tor/regenerate` | `confirm` (the typed word `REGENERATE`) | `POST .../network/tor/regenerate` |
+| `POST /server/{admin_path}/network/tor/vanity` | `prefix` | `POST .../network/tor/vanity` |
+| `POST /server/{admin_path}/network/tor/vanity/cancel` | none | `DELETE .../network/tor/vanity` |
+| `POST /server/{admin_path}/network/tor/vanity/apply` | none | `POST .../network/tor/vanity/apply` |
+| `POST /server/{admin_path}/network/tor/import` | the key files (`multipart/form-data`) | `POST .../network/tor/import` |
+| `POST /server/{admin_path}/network/i2p` | the I2P settings fields including the `enabled` toggle | `PATCH .../network/i2p` |
+| `POST /server/{admin_path}/network/i2p/regenerate` | `confirm` (the typed word `REGENERATE`) | `POST .../network/i2p/regenerate` |
+| `POST /server/{admin_path}/network/i2p/restart` | none | `POST .../network/i2p/restart` |
+
 
 ### Admin - Web (`/api/{api_version}/server/{admin_path}/web/`)
 
@@ -58796,7 +58841,7 @@ export {PROJECT_NAME}_TOKEN="usr_abc123..."
 | `%APPDATA%\{internal_org}\{internal_name}\cli.yml` (Windows) | ACL: only the running user (no `Everyone`, no `Users`) | Same warning + refusal |
 | `%APPDATA%\{internal_org}\{internal_name}\token` (Windows) | Same | Same |
 
-**The CLI's `login` command writes new files with the correct perms via `os.WriteFile(..., 0600)` then `os.Chmod(..., 0600)` (defense in depth — Windows ignores the mode bit, ACL inheritance handles it). The check on read uses `os.Stat()` and bails if `info.Mode().Perm() & 0o077 != 0`.**
+**The CLI's `login` command writes new files with the correct perms via `os.WriteFile(..., 0600)` then `os.Chmod(..., 0600)` (defense in depth — Windows ignores the mode bit, ACL inheritance handles it). The check on read: on Unix it uses `os.Stat()` and bails if `info.Mode().Perm() & 0o077 != 0`; on Windows, where mode bits say nothing, it reads the file's DACL (`GetNamedSecurityInfo`) and bails when any ACE grants access to `Everyone`, `BUILTIN\Users` or any principal other than the running user, `SYSTEM` and `BUILTIN\Administrators`.**
 
 ## CLI Token Revocation Handling
 
@@ -65988,7 +66033,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/auth/saml/{provider}/exchange` | POST | Exchange `request_id` (+ one-time `code`) for a session token once the browser ACS callback has completed; returns `202 pending` until then |
 | `/api/{api_version}/server/auth/saml/{provider}/slo` | POST | Initiate SP-initiated Single Logout for the current session; returns `{ redirect_url }` to open in the browser |
 
-**Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
+**Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /api/{api_version}/server/auth/register` accepts `{ "username", "email", "password" }` with the same validation as the web form and answers `201` with `{ "status": "pending_verification" }` (when `require_email_verification` is on and SMTP works: the account stays pending until the emailed link is used) or `{ "status": "active" }`; a taken username or email answers the same generic registration message as the web form. `POST /server/auth/password/forgot` accepts `{ "email": "…" }` or `{ "username": "…" }` (exactly one identifier), always returns `202` with the same generic message, and sends the reset email only when a verified account matches and SMTP works; the response never confirms whether an account exists. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
 
 **Provider route mount conditions:** OIDC provider and callback routes carry `x-mounted-when: OIDC provider {provider} enabled`; LDAP provider login carries `x-mounted-when: LDAP provider {provider} enabled` and the provider list is mounted only when at least one LDAP provider is enabled; SAML routes carry the matching provider-enabled condition and its provider list is mounted only when at least one SAML provider is enabled. The router and served OpenAPI document use the same predicate and omit disabled operations. LDAP listing returns `{ "providers": [{ "id", "display_name" }] }` for enabled providers only. LDAP login accepts `{ "username": "…", "password": "…" }`; MFA returns `202 { "requires_2fa": true, "partial_token": "…", "expires_in": 300 }`, otherwise it returns the normal Bearer token response. Invalid provider, username, password, or disabled account share `401 INVALID_CREDENTIALS`; rate limits return `429`.
 
