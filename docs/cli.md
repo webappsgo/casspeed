@@ -1,43 +1,72 @@
 # Command-line client
 
-`casspeed-cli` runs a speed test from a terminal or script. In an interactive terminal, starting it without a command opens the TUI. In a non-interactive shell, it runs a speed test.
+`casspeed-cli` runs a speed test from a terminal or script. Set the server with `--server URL` or `CASSPEED_SERVER_PRIMARY`; the client does not guess a local or public-site URL. In an interactive terminal, starting it without a command opens the TUI. In a non-interactive shell, provide a command; starting without one returns a usage error.
 
 ## Server maintenance commands
 
-The server binary also accepts maintenance operations. `--maintenance backup test [file]` verifies the selected backup without restoring it; when `file` is omitted it selects the newest full backup by its filename. For an encrypted archive, set `CASSPEED_BACKUP_PASSWORD` or run from an interactive terminal to enter the password securely. Verification authenticates and extracts the archive in a private temporary directory, then checks its manifest and every content-file checksum. The current CLI test command verifies one full archive; daily/hourly incremental and base-pair verification remains incomplete.
+The server binary also accepts maintenance operations. `--maintenance backup test [file]` verifies the selected backup without restoring it; when `file` is omitted it selects the newest full backup by its filename. It also verifies the daily and hourly incremental archives when present, including each full base. For encrypted archives, set `CASSPEED_BACKUP_PASSWORD` or run from an interactive terminal to enter the password securely. Encrypted restore also requires `CASSPEED_BACKUP_PASSWORD_NEW` for the future scheduled-backup password. Verification authenticates and extracts each archive in a private temporary directory, then checks its manifest and every content-file checksum. Incremental verification checks its full base and restore applies the delta over that base. Restore stages and installs the archived `config/`, `data/`, and `db/` roots as one rollback-capable operation, preserving live roots if validation or installation fails. Interactive restore asks you to type `RESTORE`; non-interactive restore requires `CASSPEED_RESTORE_CONFIRM=RESTORE`.
+
+Restore authorization follows the server restore policy: first-run restore and root restore are allowed, while the installed service account must authenticate an enabled administrator interactively. Other local users are denied. Typed confirmation is still required after authorization; set `CASSPEED_RESTORE_CONFIRM=RESTORE` for non-interactive runs.
 
 ```sh
 casspeed --maintenance backup test
 casspeed --maintenance backup test /path/to/backup.tar.gz.enc
 ```
 
+The server binary supports manual update checks and installation. `--update branch` selects the server's published release channel; the client follows the channel published by its connected server.
+
 ```sh
-casspeed-cli --help
-casspeed-cli --server https://speed.example.org test
-casspeed-cli --server https://speed.example.org --output json test
-casspeed-cli --server https://speed.example.org health
-casspeed-cli --server https://speed.example.org --token-file ./token history
-casspeed-cli --server https://speed.example.org login YOUR_TOKEN
-casspeed-cli --server https://speed.example.org --update check
-casspeed-cli --server https://speed.example.org --update yes
+casspeed --update check
+casspeed --update yes
+casspeed --update branch beta
 ```
 
-Commands are `test`, `health`, `history`, `share TEST_ID`, and `login [TOKEN]`. The `login` command saves a supplied token to the per-user configuration directory with mode `0600`; token files with group or world permissions are rejected. Token lookup order is `--token`, `--token-file`, `CASSPEED_TOKEN`, then the saved per-user token. Supported interface languages are `en`, `es`, `fr`, `de`, `it`, and `ar`; select one with `--lang CODE`.
+Channels are cumulative: `stable` follows stable releases, `beta` follows beta and stable releases, and `devel` follows rolling devel, beta, and stable releases. The scheduled `update_check` task runs daily at 06:00, applies `server.update.defer_days` to stable and beta releases, and sends update notifications to administrators. Manual checks and installs do not use the defer window.
+
+Successful manual and scheduled checks are stored locally. `casspeed --status` reports the saved result as `available` or `current` only when it is at most 48 hours old and matches the running version; otherwise it reports `unknown` and includes the last successful check time when available. The status command does not contact the release service.
+
+Both binaries provide shell integration without separate completion files. Bash, zsh, fish, PowerShell, and pwsh support completions. `sh`, `dash`, and `ksh` support only `init`, which prints a comment that is safe to evaluate.
+
+```sh
+casspeed --shell completions bash
+casspeed --shell init zsh
+casspeed-cli --shell completions powershell
+casspeed-cli --shell init fish
+```
+
+```sh
+casspeed-cli --help
+casspeed-cli --server https://YOUR_SERVER test
+casspeed-cli --server https://YOUR_SERVER --output json test
+casspeed-cli --server https://YOUR_SERVER health
+casspeed-cli --server https://YOUR_SERVER --token-file ./token history
+casspeed-cli --server https://YOUR_SERVER login YOUR_TOKEN
+casspeed-cli --server https://YOUR_SERVER --update check
+casspeed-cli --server https://YOUR_SERVER --update yes
+```
+
+Commands are `test`, `health`, `history`, `share TEST_ID`, and `login [TOKEN]`. The `login` command saves a supplied token to the per-user configuration directory. Unix config and token files require mode `0600`; Windows config and token files require an ACL granting access only to the current user. The CLI refuses unsafe files. Token lookup order is `--token`, `--token-file`, `CASSPEED_TOKEN`, `auth.token` in the selected config, then its standalone `token` file (or the default per-user token file). Supported interface languages are `en`, `es`, `fr`, `it`, `de`, and `ar`; select one with `--lang CODE`.
 
 ## Options
 
 | Option | Default | Description |
 |---|---|---|
-| `--server URL` | `http://localhost:64580` | Server base URL; it must be an absolute HTTP or HTTPS URL |
+| `--server URL` | `server.primary` from the selected `cli.yml` | Server base URL; resolution order is this flag, `CASSPEED_SERVER_PRIMARY`, then the selected config value; it must be an absolute HTTP or HTTPS URL |
+| `--config FILE` | Default `cli.yml` | Load a named profile from the CLI config directory or a specific config file |
 | `--lang CODE` | Automatic | Output and request language; otherwise the client uses `LC_ALL`, then `LANG` |
+| `--shell ACTION [SHELL]` | — | Print built-in completions or an init command for bash, zsh, fish, PowerShell, or pwsh; sh, dash, and ksh init is a safe no-op |
+| `--debug` | Off | Print request diagnostics to stderr |
+| `--color MODE` | `auto` | TTY-only color policy: `auto`, `yes`, or `no`; pipes and files remain uncolored |
 | `--token TOKEN` | None | API bearer token |
 | `--token-file FILE` | None | Read the bearer token from a permission-restricted file |
-| `--output FORMAT` | `table` | Select `table` or `json` output |
+| `--output FORMAT` | `table` | Select `table`, `json`, or `plain` output |
 | `--update ACTION` | Automatic check | `check` reports the available release; `yes` requests an update |
 | `-h`, `--help` | — | Show usage and exit |
 | `-v`, `--version` | — | Show build version and exit |
 
-Starting without a command opens the TUI when run from an interactive terminal; in a non-interactive shell it runs `test`. The global options go before the command. `login TOKEN` is equivalent to `login --token TOKEN`; it saves the token for later commands. `history` and `share TEST_ID` need an authenticated user token.
+There is no compiled-in server address. Resolution order is `--server`, `CASSPEED_SERVER_PRIMARY`, then `server.primary` in the selected `cli.yml`; an interactive first run prompts for a URL and saves it only when the configured value is empty or invalid. Non-interactive use without a resolved URL exits with setup instructions. Config and token files must be private: mode `0600` on Unix and a current-user-only ACL on Windows.
+
+Starting without a command opens the TUI when run from an interactive terminal. A non-interactive invocation must provide a command. The global options go before the command. `login TOKEN` is equivalent to `login --token TOKEN`; it saves the token for later commands. `history` and `share TEST_ID` need an authenticated user token. Shell completions are built in: use `casspeed-cli --shell completions SHELL` or `casspeed-cli --shell init SHELL`; bash, zsh, fish, PowerShell, and pwsh have completions, while sh, dash, and ksh receive a safe no-op init line.
 
 Unshared speed-test results remain private to the originating anonymous session or owning account. `share TEST_ID` explicitly creates a public share for an authenticated result. See the [API guide](api.md) for ownership and sharing behavior.
 
@@ -54,5 +83,7 @@ update:
   auto: false
   check_interval: per_invocation
 ```
+
+When a request returns `401 TOKEN_REVOKED` or `401 TOKEN_EXPIRED`, the CLI prints a re-login instruction and exits with code `77`. It clears the token from the selected config, its standalone token file, the default token file, and any explicitly selected `--token-file` so later invocations do not reuse the rejected credential.
 
 The default configuration file is `~/.config/casapps/casspeed/cli.yml`; the CLI follows the release channel published by the server and has no channel setting. CLI update audit events are appended to `~/.local/log/casapps/casspeed/cli.log` and printed to stderr. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.

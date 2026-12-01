@@ -33,7 +33,7 @@ sudo install -m 0755 casspeed /usr/local/bin/casspeed
 sudo casspeed --service --install
 ```
 
-The service manager runs the server in the foreground and owns its lifecycle. The first start creates the runtime configuration and prints the one-time operator setup credential; save it securely. Use `casspeed --help`, `casspeed --service help`, and `casspeed --maintenance help` for the commands available on your platform. Do not run the server with `--daemon`; service managers and containers supervise foreground processes.
+The service manager runs the server in the foreground and owns its lifecycle. On a first start with an interactive operator terminal, the server displays the one-time setup credential once. A service manager normally has no interactive terminal, so after startup run `sudo casspeed --maintenance setup-token` from an interactive terminal to rotate and display the pending credential. The command requires root and a TTY; store the displayed credential securely. Use `casspeed --help`, `casspeed --service --help`, and `casspeed --maintenance --help` for the commands available on your platform. Do not run the server with `--daemon`; service managers and containers supervise foreground processes.
 
 Install the CLI separately if needed:
 

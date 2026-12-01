@@ -69,7 +69,7 @@ sudo casspeed --service --install
 ```
 
 The installer creates the service account, enables and starts the service. On
-systems without a supported service manager, run `casspeed --service help` to
+systems without a supported service manager, run `casspeed --service --help` to
 see the available user service options.
 
 ### Docker Compose
@@ -98,7 +98,7 @@ See the [CLI guide](https://casapps-casspeed.readthedocs.io/en/latest/cli/) for 
 
 ## Configuration
 
-The server creates its configuration in the operating system's configuration directory. On first run, it prints the one-time administrator setup credential; save it securely. Runtime configuration is managed through the server settings and administration interface. See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/).
+The server creates its configuration in the operating system's configuration directory. On first run, the one-time administrator setup credential is displayed only on an interactive operator terminal. If no terminal is available, root can rotate the pending credential with `casspeed --maintenance setup-token` from an interactive terminal. Runtime configuration is managed through the server settings and administration interface. See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/).
 
 ## API
 
@@ -139,6 +139,11 @@ make test      # CI quality gates, unit tests, coverage, and isolated container 
 make docker    # Build and load the local host-platform image; does not push
 make release   # Build release artifacts
 ```
+
+Run the separately started 500,000-connection acceptance check with
+`CASPEED_CAPACITY_DURATION=2m bash tests/run_tests.sh capacity`. It is not part
+of `make test`; see the [development guide](https://casapps-casspeed.readthedocs.io/en/latest/development/)
+for its resource limits and other settings.
 
 See the [development guide](https://casapps-casspeed.readthedocs.io/en/latest/development/) for source layout and contribution workflow.
 
