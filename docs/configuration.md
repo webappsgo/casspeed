@@ -102,6 +102,16 @@ server:
   mode: production
   admin_path: administration
   api_version: v1
+  maintenance:
+    self_healing:
+      retry_interval: 30s
+      max_attempts: 0
+    cleanup:
+      disk_threshold: 90
+      log_retention_days: 7
+    notify:
+      on_enter: true
+      on_exit: true
   session:
     admin:
       cookie_name: admin_session
@@ -151,6 +161,10 @@ server:
   cache:
     type: memory
   notifications:
+    webui:
+      position: top-right
+      duration: 3
+      warning_duration: 5
     email:
       smtp:
         host: ""
@@ -238,7 +252,7 @@ test:
   timeout: 60
 ```
 
-`server.auth` configures external identity providers. The family-level `enabled` switch and each provider's `enabled` switch must both be true for its provider to be offered; all families and provider lists are disabled or empty in the example. Provider client secrets, LDAP bind passwords, and SAML private keys are stored encrypted in `secrets.yml`, not in the provider's `server.yml` entry. OIDC requires HTTPS plus PKCE, state, and nonce validation; browser and native API flows keep state and verifier data in short-lived server transactions. LDAP requires LDAPS or StartTLS; plaintext is limited to loopback testing. SAML uses the maintained `github.com/supatype/saml` fork selected for the Go advisory fix recorded in [IDEA.md](../IDEA.md). Automatically generated SAML certificates rotate daily when they are within 30 days of expiry; the SP metadata endpoint then publishes the replacement certificate. Administrators must hand updated metadata or the new certificate to IdPs that pin the previous certificate. Provider management, OIDC/LDAP/SAML login, external-account username confirmation, and SAML single logout are implemented.
+`server.auth` configures external identity providers. The family-level `enabled` switch and each provider's `enabled` switch must both be true for its provider to be offered; all families and provider lists are disabled or empty in the example. Provider client secrets, LDAP bind passwords, and SAML private keys are stored encrypted in `secrets.yml`, not in the provider's `server.yml` entry. OIDC requires HTTPS plus PKCE, state, and nonce validation; browser and native API flows keep state and verifier data in short-lived server transactions. LDAP requires LDAPS or StartTLS; plaintext is limited to loopback testing. SAML uses the maintained `github.com/supatype/saml` fork selected for the Go advisory fix recorded in [the project IDEA.md](https://github.com/webappsgo/casspeed/blob/main/IDEA.md). Automatically generated SAML certificates rotate daily when they are within 30 days of expiry; the SP metadata endpoint then publishes the replacement certificate. Administrators must hand updated metadata or the new certificate to IdPs that pin the previous certificate. Provider management, OIDC/LDAP/SAML login, external-account username confirmation, and SAML single logout are implemented.
 
 `server.session.admin` and `server.session.user` set the cookie name, absolute maximum age, and idle timeout for each session type. Durations accept Go duration units and day suffixes such as `30d`. `extend_on_activity` refreshes the idle expiry on requests; `secure` accepts `auto`, `true`, or `false`; `http_only` controls the HttpOnly cookie attribute; and `same_site` accepts `strict`, `lax`, or `none`. Defaults are 30 days for administrator max age, 7 days for user max age, and 24 hours for both idle timeouts.
 
@@ -276,6 +290,22 @@ Let's Encrypt supports `http-01`, `tls-alpn-01`, and `dns-01`. HTTP-01 challenge
 ## Live configuration reload
 
 While the server is running, it watches `server.yml`, `secrets.yml`, YAML files under `yaml.d/`, and files under `assets/`. Changes are debounced and valid configuration is reloaded without restarting the process. Invalid YAML keeps that file's last valid contents; a configuration that fails validation keeps the active settings. The server applies hot-reloadable values, updates notification retention and SMTP delivery, and updates the Tor runtime when its settings change. Changes to listener ports or addresses, TLS listener settings, database settings, daemonization, PID file, admin path, or API version are retained for the next start; the server logs which settings require a restart, and admin pages show the restart notice. SMTP configuration is rebuilt after a valid reload. TLS certificate files are read from disk during each handshake, including renewed managed certificates, and branding assets are served from disk on each request. Replacing either file takes effect without restarting the process. Graceful replacement of the running HTTP server's timeout settings is not implemented yet.
+
+## Maintenance mode
+
+`server.maintenance.self_healing.retry_interval` controls the interval between database and required data-directory health retries (default `30s`). `max_attempts: 0` retries without a limit; a positive value stops retries after that many failures. Invalid retry values use the defaults. A database startup failure still starts a restricted listener with health and maintenance guidance. Database failures and inaccessible or full data storage change health to `maintenance`; HTTP write requests receive `503 Service Unavailable` with `Retry-After`, `X-Maintenance-Mode`, and `X-Maintenance-Reason` headers. The maintenance dashboard remains available without an admin session only while the session database is unavailable and displays the maintenance health diagnostics and recovery guidance. With storage available, the page requires the normal admin session.
+
+## Scheduler
+
+The built-in scheduler starts with the server and stores task state and run history in `server.db`. `server.scheduler.timezone` selects an IANA timezone (default `America/New_York`), and `server.scheduler.catch_up_window` sets how late a persisted run may be and still run after startup (default `1h`). Each entry under `server.scheduler.tasks` can set `schedule`, `enabled`, `retry_on_fail`, `retry_delay`, and `timeout`. Schedules accept five-field cron expressions and aliases such as `@hourly`, `@daily`, `@weekly`, and `@monthly`, plus `@every` intervals of at least ten seconds. The admin Scheduler page shows registered jobs and run history.
+
+The current built-in task IDs are `session_cleanup`, `token_cleanup`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `healthcheck_self`, `saml_certificate_rotation`, and `data_deletion`. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. Task activity is written to the server log. Backup, update-check, public-IP refresh, log rotation, and cluster task handlers and cluster execution behavior are still being implemented.
+
+## GeoIP rules
+
+GeoIP is always active; there is no enable switch. It fails open if a database is missing, stale, or unavailable. `server.geoip.deny_countries` blocks listed ISO 3166-1 alpha-2 codes; a non-empty `allow_countries` allows only those codes and takes precedence. `unknown_behavior` and `tor_behavior` accept `allow` or `block`, both defaulting to `allow`. The allowlist in `server.security` bypasses country blocking.
+
+`content_restrictions` maps a country code, `UNKNOWN`, or `TOR` to stable public content IDs. CasSpeed shared test results use `speedtest:{id}`; these rules cover the HTML share page, its JSON API, and PNG/SVG images. `presets` maps operator-defined names to country-code lists for reuse; presets are not bundled and are never applied automatically. The GeoIP admin page edits these settings and reports each database's health. Database refresh timing is controlled by the `geoip_update` scheduler task.
 
 ## Configuration sections
 
@@ -322,7 +352,7 @@ The following URL forms describe the intended configuration syntax. Only SQLite 
 
 For remote database or cache URLs, choose a TLS mode explicitly. `sslmode=verify-full` verifies a database certificate chain and hostname; `tls_skip_verify: false` enables cache verification. Credentials in connection URLs are secrets: use deployment secret injection for first-run variables, keep the saved secret file private, and never add a real URL to a public example.
 
-SMTP settings may be supplied in `server.notifications.email.smtp` and `server.notifications.email.from`, or through `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_FROM_NAME`, and `SMTP_FROM_EMAIL`. With no SMTP server, notification records remain available in the application but email delivery is skipped.
+SMTP settings may be supplied in `server.notifications.email.smtp` and `server.notifications.email.from`, or through `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_FROM_NAME`, and `SMTP_FROM_EMAIL`. The service checks the SMTP greeting and EHLO exchange at startup and after an email configuration change; email is available only after that probe succeeds. With no available SMTP transport, notification records remain available in the application but email delivery is skipped. User security notifications go to the verified account email. Other user notification emails go to the verified notification email when configured, falling back to the verified account email. Per-event WebUI and email preferences are independent; administrator-managed templates are rendered for events that support email.
 
 Other `server` settings include contact recipients and webhooks, DPO details, contact-form CAPTCHA and abuse controls, SSL certificates and Let's Encrypt, scheduler tasks and timezone, and rate limits. Branding and SEO settings live in `yaml.d/branding.yml`. A security PGP public key is served at `/.well-known/pgp-key.asc` while a keypair exists. Do not put secrets in public documentation or expose them through public configuration APIs.
 

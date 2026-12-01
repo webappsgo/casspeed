@@ -504,6 +504,6 @@ This software includes the following open-source libraries. All licenses are com
 
 **Required city-data attribution:** [IP Geolocation by DB-IP](https://db-ip.com/)  
 **IP geolocation city data (CC BY 4.0)** - [DB-IP](https://db-ip.com/), distributed by [sapics/ip-location-db](https://github.com/sapics/ip-location-db)  
-**IP geolocation ASN and country data (PDDL)** - [iptoasn.com](https://iptoasn.com/), distributed by [sapics/ip-location-db](https://github.com/sapics/ip-location-db)
+**IP geolocation ASN and country data (PDDL)** - public routing and network data distributed by [sapics/ip-location-db](https://github.com/sapics/ip-location-db)
 
 Full license texts available in respective package repositories.

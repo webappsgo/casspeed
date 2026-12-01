@@ -85,7 +85,9 @@ Web sessions can be refreshed through `POST /server/auth/refresh` or `POST /api/
 
 User self-management routes require an authenticated user identity. API tokens are sent as `Authorization: Bearer <token>`; browser forms use the account session and CSRF protection. Routes identify the current user from the credential and do not accept a caller-selected user ID. There is no API to read another user's profile, devices, tokens, or test history. The live OpenAPI document is the authoritative request/response schema.
 
-Notification preferences are event-keyed under `notifications.webui` and `notifications.email`. Required security events are always enabled; `api_token_created`, `api_token_revoked`, and `profile_updated` are optional WebUI events. Unknown event keys and attempts to disable required security events are rejected. The browser settings page is `/users/settings/notifications` and includes native form submissions for those optional WebUI events.
+Notification preferences are event-keyed under `notifications.webui` and `notifications.email`. The required security events `password_changed`, `two_factor_changed`, `login_alert`, `recovery_key_used`, and `recovery_keys_low` stay enabled in WebUI. Email preferences exist only for events with a configured template; the recovery-key email-template gap is tracked separately. Optional `api_token_created`, `api_token_revoked`, and `profile_updated` events are WebUI-only. WebUI and email choices are independent, unknown event keys are rejected, and required events cannot be disabled. The no-JavaScript settings form at `/users/settings/notifications` lists the applicable event/channel choices and reports SMTP availability. Security email uses the verified account address. General notification email uses the separately verified notification address when set, otherwise the verified account address. Emails render the administrator-managed event template.
+
+The browser notification center connects to the same-origin WebSocket at `/users/notifications/ws` with the configured user session cookie. It receives an initial `connected` event with `unread_count`, then owner-scoped `notification` events after the record is persisted. Titles and messages are localized to the connected user's language. The browser reconnects with exponential backoff and jitter, shows a localized reconnect status, and refreshes the unread badge and notification list through `GET /api/v1/users/notifications`. Failed HTTP refreshes honor `Retry-After` when present. Live events use the shared accessible toast queue; errors remain until dismissed, while configured success, info, and warning durations are served by `/static/css/runtime.css`.
 
 ## Administration
 
@@ -140,6 +142,14 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/pages/privacy` | Privacy settings compatibility path |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/tracking` | Read or update analytics settings |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/ratelimit` | Read or update always-on request limits |
+| `GET`, `POST` | `/api/v1/server/{admin_path}/security/blocked-ips` | List or create IP/CIDR blocks |
+| `GET`, `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/{ip}` | Read or release an exact IP/CIDR block; released records remain in history |
+| `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/expired` | Purge expired, unreleased, non-permanent blocks |
+| `GET`, `POST` | `/api/v1/server/{admin_path}/security/allowlist` | List or add trusted IP/CIDR entries |
+| `DELETE` | `/api/v1/server/{admin_path}/security/allowlist/{id}` | Remove an allowlist entry by its normalized CIDR identifier |
+| `GET` | `/api/v1/server/{admin_path}/security/allowlist/check/{ip}` | Check whether an address matches the allowlist |
+| `GET` | `/api/v1/server/{admin_path}/security/locked-accounts` | List currently locked user and administrator accounts |
+| `DELETE` | `/api/v1/server/{admin_path}/security/locked-accounts/{kind}/{id}` | Unlock one user or administrator account |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/auth` | Read or update password, two-factor, and external-provider enablement settings |
 | `GET` | `/api/v1/server/{admin_path}/compliance` | Read enabled standards, per-standard scores, control statuses, findings, and breach counts |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
