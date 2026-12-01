@@ -301,6 +301,8 @@ The built-in scheduler starts with the server and stores task state and run hist
 
 The current built-in task IDs are `session_cleanup`, `token_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `healthcheck_self`, `saml_certificate_rotation`, and `data_deletion`. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. Task activity is written to the server log. Backup, update-check, cluster heartbeat, and cluster task execution behavior are still being implemented.
 
+`server.update.branch` defaults to `stable`; `--update branch <stable|beta|devel>` persists a selected channel in `yaml.d/maintenance.yml`, and `daily`, `rolling`, `dev`, and `development` are normalized to `devel`. `server.update.auto_install` defaults to `false`, and `server.update.defer_days` accepts `0` through `365` (default `0`). The manual and scheduled release checks do not yet consume the selected channel or defer setting, and scheduled server update checks are not registered.
+
 ## GeoIP rules
 
 GeoIP is always active; there is no enable switch. It fails open if a database is missing, stale, or unavailable. `server.geoip.deny_countries` blocks listed ISO 3166-1 alpha-2 codes; a non-empty `allow_countries` allows only those codes and takes precedence. `unknown_behavior` and `tor_behavior` accept `allow` or `block`, both defaulting to `allow`. The allowlist in `server.security` bypasses country blocking.
