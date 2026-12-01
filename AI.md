@@ -34737,7 +34737,7 @@ Admin Panel Header:
 | `/server/{admin_path}/admins` | GET | Administrators | Server Admin accounts and invitations (`/admins/invite`) |
 | `/server/{admin_path}/security/auth/oidc` | GET | OIDC Providers | Identity providers (also `ldap` and `saml`; each has `/new` and `/{provider}`) |
 | `/server/{admin_path}/nodes/settings` | GET | Node Settings | Cluster settings (also `/nodes/remove` and `/nodes/{node}`) |
-| `/server/{admin_path}/agents` | GET | Agents | Agent management (when agents are used; `/agents/add`, `/agents/remove`, `/agents/{name}`) |
+| `/server/{admin_path}/agents` | GET | Agents | Agent management (only when the project has an agent component; `/agents/add`, `/agents/remove`, `/agents/{name}`) |
 
 **Page registry and HTML action registry are distinct.** This table is the exhaustive registry of mounted HTML admin pages; every listed page route is `GET`. The union of explicit-method HTML action rows in the owning feature contracts is the canonical action registry: each non-`GET`/`HEAD` server-rendered action is a separate row with its exact path and method, owning page/action, form fields, CSRF requirement, content type/encoding, and paired API route (or `N/A`). A form may `POST` to the same path as its `GET` page; list both methods as separate rows. Every mutating HTML form is `POST` and CSRF-protected. No action may be prose-only or inferred from an API route, and no unlisted action route may be mounted. Route tests compare all mounted page and action registrations with their respective inventories. **Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every page and action is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above); mutations use plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
 ### Settings Page Layout
@@ -35760,7 +35760,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 ## Agent Management (OPTIONAL - When Agent is Enabled)
 
-**Agent management routes are only available when the project includes an agent component.**
+**Agent management routes are only available when the project includes an agent component.** The enablement signal is the declaration in IDEA.md of an agent component, which is also what makes the project ship `src/agent/`; without it the agent pages and API routes are not mounted, are omitted from the page registry, the route inventory and the OpenAPI document, and the route-drift and page-conformance tests skip them.
 
 **See PART 33 for full agent binary and setup details.**
 
