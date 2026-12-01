@@ -301,6 +301,10 @@ The built-in scheduler starts with the server and stores task state and run hist
 
 The current built-in task IDs are `session_cleanup`, `token_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `healthcheck_self`, `saml_certificate_rotation`, and `data_deletion`. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. Task activity is written to the server log. Backup, update-check, cluster heartbeat, and cluster task execution behavior are still being implemented.
 
+## Blocklist sources
+
+`server.security.blocklists` controls filtering and feed updates. `enabled` and `auto_update` default to true; `action` is `reject` (403) or `drop`, and `reject_message` is optional and limited to 512 UTF-8 bytes. The built-in `firehol_level1` IP source is always active. Add operator-managed feeds under `extra_sources` with a unique lowercase `id`, required `type` (`ip` or `domain`), HTTPS `url`, optional `format` (`auto`, `plain`, `cidr`, or `hosts`; default `auto`), and optional `enabled` (default true). `cidr` and `hosts` require `type: ip`. Source updates retain the previous good copy if a download or validation fails. Attempts are limited to one per source per hour; a forced update bypasses only that interval. A source becomes degraded after 72 hours without a successful update, and a source that has never loaded is also degraded. See the blocklist API and administration pages for management details.
+
 `server.update.branch` defaults to `stable`; `--update branch <stable|beta|devel>` persists a selected channel in `yaml.d/maintenance.yml`, and `daily`, `rolling`, `dev`, and `development` are normalized to `devel`. `server.update.auto_install` defaults to `false`, and `server.update.defer_days` accepts `0` through `365` (default `0`). The manual and scheduled release checks do not yet consume the selected channel or defer setting, and scheduled server update checks are not registered.
 
 ## GeoIP rules

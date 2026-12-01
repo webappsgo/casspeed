@@ -157,7 +157,7 @@ A feature that builds or runs user-supplied source (a PaaS build path) also defi
 
 | IDEA.md MAY | IDEA.md MAY NOT |
 |-------------|-----------------|
-| Define the product's features, data models, business rules and audience, and its API surface: the `### API routes` inventory of what callers can do (method, path, auth, purpose, request/response summary), never how a handler is written | Remove, weaken or waive a mandatory AI.md requirement (server baseline, configuration, security, health, build, CI/CD, i18n, accessibility, documentation, testing) |
+| Define product features, conceptual data models (entities, fields, sensitivity, and ownership in product terms), business rules and audience, and its API surface: the `### API routes` inventory of what callers can do (method, path, auth, purpose, request/response summary), never how a handler is written | Remove, weaken or waive a mandatory AI.md requirement (server baseline, configuration, security, health, build, CI/CD, i18n, accessibility, documentation, testing) |
 | Choose which of the template's explicitly OPTIONAL capabilities the project uses (the PARTs the template labels optional; for PARTS 34-36 IDEA.md only DESCRIBES the feature, and SPEC.md alone activates it) | Change how a mandatory requirement is implemented |
 | State non-goals in product terms (for example "no user accounts") | Use a non-goal as a reason to skip a mandatory part |
 
@@ -2320,7 +2320,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 **Setup Token Storage (file-based):**
 - File: `{config_dir}/setup_token.txt` (contains SHA-256 hash of token)
 - Generated on first-run if no admins exist in database
-- Only the SHA-256 hash is stored; disclose plaintext once on an interactive operator TTY, or require root-only CLI retrieval when no TTY is available
+- Only the SHA-256 hash is stored in an owner-only file written atomically; disclose plaintext once on an interactive operator TTY. If unavailable, root may rotate the pending token with `--maintenance setup-token`, which requires an interactive TTY, replaces the hash atomically, invalidates the previous token immediately, and prints the replacement once. Never persist plaintext in a file, log, journal, or service-manager output.
 - Token invalidated (file deleted) after successful setup completion
 - File-based because database may not exist yet on first run
 
@@ -5311,95 +5311,31 @@ By using this software, you acknowledge that you have read and understood this d
 
 #### URL Standards (PROJECT-WIDE)
 
-**Two different URL formats depending on context:**
+`official_site` is public project metadata and may be a GitHub repository URL. It is never a service endpoint or CLI server connection URL.
 
-| Context | URL Format | Example |
-|---------|------------|---------|
-| **Documentation** (README, docs/, examples) | `{official_site}/path` | `GET https://api.example.com/server/healthz` |
-| **Embedded code** (Go, JS, templates) | `{fqdn}/path` | `BuildURL(r, "/server/healthz")` |
+| Context | URL format | Rule |
+|---------|------------|------|
+| Project or source links | `{official_site}/path` only when the supplied value is a base URL that supports that path | Never assume a repository URL is a website or API host |
+| API/service examples | Relative endpoint paths by default; a full URL only when the user supplies a distinct deployed server URL for the documentation | Do not derive a server URL from `official_site`, `site.txt`, or `OFFICIAL_SITE` |
+| Embedded code (Go, Rust, JavaScript, templates) | `{fqdn}/path` | Resolve the request host per PART 8; never hardcode a host or use `server.fqdn` as a URL source |
 
-**Why the distinction:**
-- **Documentation**: Users copy-paste. Full URLs work immediately.
-- **Embedded code**: Must use the `{fqdn}` resolved for the request (PART 8 -> "Resolution Order"; the operator fixes it with `DOMAIN`), never a hardcoded host and never the `server.fqdn` key, which is not a URL source.
+**API and client examples:** list endpoint paths such as `GET /server/healthz` and `GET /api/{api_version}/items`. For a runnable `curl` example without a supplied deployment URL, use `https://YOUR_SERVER` and say the operator must replace it. CLI examples use `--server https://YOUR_SERVER` or the configured `server.primary`; interactive CLI use may prompt when no connection URL resolves, while noninteractive use requires an explicit URL.
 
----
+**Documentation links to runtime pages:** include a full link only when a user supplied a deployed server URL specifically for that documentation. Otherwise show the route as code text, without linking it through `{official_site}`.
 
-**{official_site} - Documentation URLs (README, docs/, API docs, examples)**
-
-If `{official_site}` is defined, ALL documentation examples MUST use the full URL.
-
-| Scenario | Example Format |
-|----------|----------------|
-| **{official_site} is set** | `GET https://api.example.com/v1/users` |
-| **{official_site} is NOT set** | `GET /v1/users` |
-
-**Applies to:**
-- README.md
-- docs/ directory
-- API documentation
-- Swagger/OpenAPI examples
-- GraphQL documentation
-- Installation guides
-- Troubleshooting guides
-- Any user-facing documentation
-
-**Example transformation when {official_site} = `https://api.example.com`:**
+**Examples:**
 
 ```markdown
-# ❌ WRONG - Relative paths when officialsite exists
-GET /server/healthz
-GET /api/v1/items
-GET /api/autoconfig
-curl http://localhost:8080/api/v1/data
-
-# ✅ CORRECT - Full URLs using officialsite
-GET https://api.example.com/server/healthz
-GET https://api.example.com/api/v1/items
-GET https://api.example.com/api/autoconfig
-curl -q -LSsf https://api.example.com/api/v1/data
-```
-
-**Rules:**
-1. **API examples**: Always use `{official_site}` as base URL
-2. **curl commands**: Use `{official_site}`, not `localhost` or relative paths
-3. **Client examples**: Show connecting to `{official_site}` by default
-4. **Endpoint tables**: Show full URLs: `GET {official_site}/api/v1/items`
-5. **Docker examples**: a labelled local try-out command may use `localhost` (the Display Rules exception, PART 8); nowhere else in user-facing documentation
-6. **Development section**: labelled local development and debug commands may use `localhost` (the same exception)
-
-**Template variables:**
-```markdown
-## API
-
 | Endpoint | Description |
 |----------|-------------|
-| `GET {official_site}/server/healthz` | Health check |
-| `GET {official_site}/api/v1/items` | List items |
-| `POST {official_site}/api/v1/items` | Create item |
-| `GET {official_site}/api/autoconfig` | Auto-configuration |
+| `GET /server/healthz` | Health check |
+| `GET /api/{api_version}/items` | List resources |
 
-### Examples
-
-```bash
-# Get server status
-curl -q -LSsf {official_site}/server/healthz
-
-# List all users (requires auth)
-curl -q -LSsf -H "Authorization: Bearer TOKEN" {official_site}/api/v1/items
-
-# Auto-config for clients
-curl -q -LSsf {official_site}/api/autoconfig
-```
+curl -q -LSsf https://YOUR_SERVER/server/healthz
+{project_name}-cli --server https://YOUR_SERVER --token YOUR_API_TOKEN
 ```
 
-**If {official_site} is not defined:**
-- Use relative paths: `GET /server/healthz`, `GET /api/v1/items`
-- Use placeholder in curl: `curl -q -LSsf http://YOUR_SERVER/server/healthz`
-- Document that user must specify their server URL
-
----
-
-**{fqdn} - Embedded Code URLs (Go, JavaScript, templates)**
+**{fqdn} - Embedded Code URLs**
 
 For code that runs in the application, NEVER use bare `/path` where an ABSOLUTE URL is needed (emails, notifications, JSON fields, redirects, Swagger, `security.txt`, canonical and `og:*` tags, links shown as text). Always use `{fqdn}/path` there, built per request with `BuildURL(r, ...)`. Same-origin links, form actions and asset URLs inside a rendered HTML page are the one exception: they are ORIGIN-RELATIVE paths produced by the `path` template helper (`{baseurl}` + path, where `{baseurl}` is the detected or configured prefix, empty for `/`), so they stay correct on the clearnet, `.onion` and `.i2p` origins and behind a reverse-proxy prefix. Examples in this spec write `href="/server/x"` as shorthand for `{{ path "/server/x" }}` when `{baseurl}` is `/`.
 
@@ -5578,9 +5514,9 @@ sudo mv {project_name}-cli-linux-amd64 /usr/local/bin/{project_name}-cli
 ### Configure
 
 ```bash
-# Connect to official server (creates ~/.config/{internal_org}/{internal_name}/cli.yml)
+# Connect to a server URL supplied by the operator (creates ~/.config/{internal_org}/{internal_name}/cli.yml)
 # {official_site} not defined: use --server https://YOUR_SERVER instead
-{project_name}-cli --server {official_site} --token YOUR_API_TOKEN
+{project_name}-cli --server https://YOUR_SERVER --token YOUR_API_TOKEN
 ```
 
 ### Usage
@@ -5600,21 +5536,21 @@ Key settings:
 
 ## API
 
-API documentation available at `{official_site}/api/{api_version}` when running.
+API documentation is available at `/api/{api_version}` when running; show this as a route unless a deployment URL is explicitly supplied.
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET {official_site}/server/healthz` | Health check |
-| `GET {official_site}/api/{api_version}/...` | API endpoints |
+| `GET /server/healthz` | Health check |
+| `GET /api/{api_version}/...` | API endpoints |
 
 ### Examples
 
 ```bash
 # Health check
-curl -q -LSsf {official_site}/server/healthz
+curl -q -LSsf https://YOUR_SERVER/server/healthz
 
 # API request (requires auth)
-curl -q -LSsf -H "Authorization: Bearer TOKEN" {official_site}/api/{api_version}/resource
+curl -q -LSsf -H "Authorization: Bearer TOKEN" https://YOUR_SERVER/api/{api_version}/resource
 ```
 
 ## Other
@@ -5622,7 +5558,7 @@ curl -q -LSsf -H "Authorization: Bearer TOKEN" {official_site}/api/{api_version}
 ### Troubleshooting
 
 - Check logs: `docker logs {project_name}`
-- Health check: `curl -q -LSsf {official_site}/server/healthz`
+- Health check: `curl -q -LSsf https://YOUR_SERVER/server/healthz`
 
 ## Development
 
@@ -8368,7 +8304,7 @@ There is no `_cache` block: the area files in `yaml.d/` are the last synced copy
 
 **Table names:** the SQLite single-instance names are the unprefixed names (`admins`, `users`, `audit_log`), split across two files: tables in the Server list live in `server.db`, tables in the User list live in `users.db`. In a remote PostgreSQL/MySQL database (Cluster Mode) the same tables share one database and carry a prefix that follows the file they would live in: `srv_` for the Server list, `usr_` for the User list (`admins` becomes `usr_admins`, `audit_log` becomes `srv_audit_log`). There is no other prefix (never `server_`), and each table has exactly these two names, one per mode.
 
-**Project-owned tables.** A table the project defines follows who owns its rows: user-owned content (rows that belong to a Regular User, such as profiles and links, each with a `user_id`) lives in `users.db` (the `usr_` prefix in a remote database), so a user's export, deletion and backup boundary is one file; project data that no user owns (catalogs, reference data, project-wide settings records) lives in `server.db` (`srv_`). A project declares each of its tables as one or the other in `IDEA.md`.
+**Project-owned tables.** A table the project defines follows who owns its rows: user-owned content (rows that belong to a Regular User, such as profiles and links, each with a `user_id`) lives in `users.db` (the `usr_` prefix in a remote database), so a user's export, deletion and backup boundary is one file; project data that no user owns (catalogs, reference data, project-wide settings records) lives in `server.db` (`srv_`). A project-specific table’s owning entity, user-owned or project-wide scope, and any placement exception are declared in `SPEC.md`; `IDEA.md` describes only the product entity and ownership in words. If `SPEC.md` has no exception, PART 10 determines placement.
 
 **Server Tables (srv_* prefix in remote DB, or server.db in SQLite):**
 
@@ -8389,6 +8325,7 @@ There is no `_cache` block: the area files in `yaml.d/` are the last synced copy
 |-------|---------|
 | `admins` / `usr_admins` | Admin accounts |
 | `users` / `usr_users` | Regular user accounts |
+| `server_roles` / `usr_server_roles` | Built-in and custom regular-user roles; referenced by `users.role_id` |
 | `tokens` / `usr_tokens` | Unified API tokens: admin, user, org and agent (PART 11) |
 | `password_resets` / `usr_password_resets` | Password reset tokens |
 | `password_history` / `usr_password_history` | Recent password hashes, isolated by `account_kind` and `account_id` |
@@ -9230,7 +9167,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 | `--maintenance restore` | 🔐 Auth | Requires admin auth OR root OR first-run | N/A |
 | `--maintenance update` | ⚠️ Check | Can write to binary path? | None (error) |
 | `--maintenance setup` | 🔐 Auth | First-run initialization; installed server requires root + typed recovery-scope confirmation, and a one-time token only completes the initiated password/API recovery | N/A |
-| `--maintenance setup-token` | 🔐 Root | Print the pending first-run setup token to stdout only; requires root, does not log or consume it, and is unavailable after setup completes | N/A |
+| `--maintenance setup-token` | 🔐 Root + interactive TTY | Rotate a pending first-run token: atomically replace its SHA-256 hash (invalidating the prior token immediately), then print the new plaintext token once to the TTY; refuse non-TTY output and refuse after setup completes | N/A |
 | `--maintenance mode` | 🔐 Auth | Requires admin auth OR root | N/A |
 | `--maintenance secret rotate <name>` | 🔐 Auth | Requires `server.token` OR root | N/A |
 | (normal start) | ❌ No | Adapts paths to current user | N/A |
@@ -9244,7 +9181,7 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 | Operation | Danger | Authorization Required |
 |-----------|--------|----------------------|
 | `--maintenance setup` | Initializes missing first-run state or recovers the primary admin; never resets configuration | First-run only OR root with typed confirmation; a one-time setup token may complete password/API recovery |
-| `--maintenance setup-token` | Retrieves the pending first-run token; never changes state | Root only; stdout only, no logger/file/journal, unavailable after setup completes |
+| `--maintenance setup-token` | Rotates the pending first-run token and discloses the replacement once | Root plus interactive TTY; atomically replaces the stored hash before disclosure; refuses non-TTY output and after setup completes; plaintext is never logged or persisted |
 | `--maintenance restore` | Overwrites ALL data | Admin auth OR root OR empty database |
 | `--maintenance mode` | Changes server behavior | Admin auth OR root |
 | `--maintenance pgp export private` / `import` / `delete` | Exposes, replaces, or destroys the security private key | `server.token` OR root + re-entered admin password when authorized as admin, exact typed action phrase, reason, audit event; export limited to 1 per hour per admin |
@@ -13450,14 +13387,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_preferences_admin ON admin_preferenc
 -- (Or handle in application code - create on first access)
 
 -- ----------------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- Regular-user roles (stored with users in users.db; `usr_server_roles` in cluster mode)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS server_roles (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL UNIQUE,
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    builtin          INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at       INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+-- Built-in admin, moderator and user roles are seeded once from server.users.roles;
+-- custom roles use the same table and canonical permission catalogue.
+-- On upgrade, add users.role_id and backfill it from the legacy users.role slug
+-- after seeding. Preserve recognized custom roles and their configured permissions;
+-- if a legacy slug has no role definition, stop migration without changing the
+-- account or granting permissions. Keep the old column read-only until migration
+-- completes; role_id is the sole authorization source after backfill.
+
 -- Regular Users (app users - ONLY if project has user accounts)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     username    TEXT NOT NULL UNIQUE,
     email       TEXT UNIQUE,
-    -- Argon2id hash
-    password    TEXT NOT NULL,
+    -- Argon2id hash; NULL only while account_status is pending_activation
+    password    TEXT,
+    account_status TEXT NOT NULL DEFAULT 'active', -- active or pending_activation
     display_name TEXT,
     -- Short biography (max 500 chars)
     bio         TEXT,
@@ -13477,8 +13435,8 @@ CREATE TABLE IF NOT EXISTS users (
     timezone    TEXT,
     -- Preferred language
     language    TEXT NOT NULL DEFAULT 'en',
-    -- user, moderator, premium, etc. Validated in code, NEVER a CHECK constraint (a CHECK cannot be widened by an additive migration)
-    role        TEXT NOT NULL DEFAULT 'user',
+    -- FK to server_roles.id; built-in roles are admin, moderator and user, with project-defined custom roles stored in the same table
+    role_id     INTEGER NOT NULL REFERENCES server_roles(id),
     enabled     INTEGER NOT NULL DEFAULT 1,
     -- Email verified
     verified    INTEGER NOT NULL DEFAULT 0,
@@ -14030,7 +13988,7 @@ func buildHealthResponse() *HealthResponse {
         Features: FeaturesInfo{
             MultiUser:     cfg.Features.MultiUser,
             Organizations: cfg.Features.Organizations,
-            GeoIP:         true,
+            GeoIP:         "active",
             Tor: TorInfo{
                 // true when a tor binary was found (no toggle)
                 Enabled:  torManager.Enabled(),
@@ -18845,7 +18803,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 `POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. If the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred; never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction, and marks the request `completed`; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
 
-**Identity proof contract:** `POST /api/{api_version}/users/reauthenticate` accepts `{ "password": "…", "second_factor": { "type": "totp|recovery_key|passkey", "proof": "…" } }`. For `passkey`, `proof` is a WebAuthn assertion response object, not an arbitrary string or credential ID. First issue a five-minute, single-use challenge via `POST /api/{api_version}/users/reauthenticate/passkey/challenge`; bind it server-side to the account, session or token fingerprint, origin, and RP ID. The assertion consumes that challenge and must pass signature, origin, RP ID, user-verification, and credential checks. A successful proof is bound to the authenticated account and exact session or token fingerprint, stored server-side for 15 minutes, and returns `{ "verified": true, "expires_at": "<RFC3339 UTC>" }`; it cannot be transferred to another session or credential. When MFA is enrolled, omitting second-factor proof fails. Proof is single-use for export, delete, or cancellation; replay, expiry, and invalid proof return the same `401 REAUTHENTICATION_REQUIRED`. Passwords and proofs are never logged or retained after verification.
+**Identity proof contract:** `POST /api/{api_version}/users/reauthenticate` accepts `{ "password": "…", "second_factor": { "type": "totp|recovery_key|passkey", "proof": "…", "challenge_id": "…" } }`; `challenge_id` is required only for `passkey` and forbidden for other types. For `passkey`, `proof` is a WebAuthn assertion response object, not an arbitrary string or credential ID. First issue a five-minute, single-use challenge via `POST /api/{api_version}/users/reauthenticate/passkey/challenge`; it returns `{ "challenge_id": "<opaque handle>", "public_key": { ...WebAuthn request options... } }`. Bind the challenge server-side to the account, session or token fingerprint, origin, and RP ID. The assertion request MUST include that exact `challenge_id` alongside the assertion in `second_factor`; consume the stored challenge atomically and verify the assertion against its stored challenge and bindings, including signature, origin, RP ID, user-verification, and credential checks. A successful proof is bound to the authenticated account and exact session or token fingerprint, stored server-side for 15 minutes, and returns `{ "verified": true, "expires_at": "<RFC3339 UTC>" }`; it cannot be transferred to another session or credential. When MFA is enrolled, omitting second-factor proof fails. Proof is single-use for export, delete, or cancellation; replay, expiry, and invalid proof return the same `401 REAUTHENTICATION_REQUIRED`. Passwords and proofs are never logged or retained after verification.
 
 **Consent history and account updates:** anonymous `cookie_consent` is percent-encoded compact JSON, not a signed credential or proof of identity. `PATCH /api/{api_version}/users/consents` accepts `{ "consents": { "preferences": true, "analytics": false } }`; the map may contain either or both optional categories, each value must be a JSON boolean, `essential` is always true and must not be supplied, and unknown categories or extra fields are rejected with `400`. The authenticated account's accepted values are appended as separate `user_consents` rows; the server supplies the current `server.privacy.consent.policy.version` and source `account_update`, and never accepts a caller-supplied user ID, policy version, or source. An authenticated user may explicitly import the current cookie value using `POST /api/{api_version}/users/consents/import` with `{ "cookie_consent": "<percent-encoded compact JSON>" }`; validate its encoding and exact consent schema (`essential`, `preferences`, `analytics`, and Unix-seconds `timestamp`), bind the imported snapshot to the authenticated account, mark its source `user_import`, and never accept a caller-supplied owner ID. The import records the user's assertion of their current browser choice; it does not prove when or how that choice was made. GET returns each category's latest value and append-only history; PATCH and import never overwrite history. Missing or malformed values are `400`; another account's history is inaccessible.
 
@@ -22145,7 +22103,8 @@ When not in cluster mode:
 | `cluster.primary` | Primary node URL (for failover) |
 | `cluster.nodes` | Array of all node URLs (for failover) |
 | `cluster.role` | primary, member |
-| `features.*` | Enabled features (bool or object) |
+| `features.*` | Feature status; shape is feature-specific |
+| `features.geoip` | Always the literal string `active`; dataset availability appears only in `checks.geoip_*` |
 | `features.tor.enabled` | The `tor` binary was found, so the hidden service is active on this instance (there is no toggle) |
 | `features.tor.running` | The hidden service is serving |
 | `features.tor.state` | Full lifecycle for operators: `disabled`, `no_provider`, `starting`, `building`, `running`, `error` (the same values as CLI `--status`, PART 32.1) |
@@ -22558,7 +22517,7 @@ Before adding ANY route, verify:
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}` | PATCH | Edit a specific user (admin; only when PART 34 is activated) |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}` | DELETE | Delete a user (admin; only when PART 34 is activated) |
 
-`POST /api/{api_version}/server/{admin_path}/users` accepts `{ "username": "…", "email": "…", "role": "user|moderator" }`; `role` defaults to `user`. Validate the canonical username/email rules and reject duplicates with `409`. Create an account in `pending_activation` with no password hash, then create a random one-use activation token whose SHA-256 hash, target user ID, creation/expiry times, and used state are stored in `user_activations`; raw token exists only in the one response/email. Return `201` with `{ "id", "username", "email": "masked", "status": "pending_activation", "activation_url": "…"|null, "delivery": "sent|unavailable" }`; return the URL only when email is unavailable or delivery fails, and never log it. Email is attempted only when SMTP is configured; it is never queued or retried. Completing activation sets the password hash and `password_changed_at` atomically and consumes the token. This direct flow does not permit the admin to choose a password.
+`POST /api/{api_version}/server/{admin_path}/users` accepts `{ "username": "…", "email": "…", "role": "admin|moderator|user" }`; `role` defaults to `user`. These are the complete built-in regular-user role slugs, resolved to seeded `server_roles` records and stored through `users.role_id`; custom roles use the same role table and are assigned through the role-management flow. No regular-user role grants Server Admin access, which is controlled only by the separate `admins` table. Validate the canonical username/email rules and reject duplicates with `409`. Create an account in `pending_activation` with no password hash, then create a random one-use activation token whose SHA-256 hash, target user ID, creation/expiry times, and used state are stored in `user_activations`; it expires exactly 24 hours after creation (fixed, not configurable), and raw token exists only in the one response/email. Return `201` with `{ "id", "username", "email": "masked", "status": "pending_activation", "activation_url": "…"|null, "delivery": "sent|unavailable" }`; return the URL only when email is unavailable or delivery fails, and never log it. Build the URL only from `server.public_origin` (also accepted as `PUBLIC_ORIGIN`) when configured; otherwise use the first valid hostname in `DOMAIN` using HTTPS for clearnet; when a reverse proxy supplies the scheme, accept `X-Forwarded-Proto` only from a configured trusted proxy. `server.public_origin` must be an absolute origin with no path, query, fragment or userinfo; require HTTPS for clearnet origins. Never use the request `Host` as the activation-link origin, even when it passes normal page URL resolution. If neither configured origin is available, return `503 PUBLIC_ORIGIN_REQUIRED` before creating the account or token. A mismatched or invalid request `Host` is rejected under the standard host-validation rules and cannot influence generated links. Email is attempted only when SMTP is configured; it is never queued or retried. Completing activation sets the password hash, changes `account_status` to `active`, and sets `password_changed_at` atomically while consuming the token. Existing databases gain `account_status` through an additive startup migration with default `active`, preserving existing accounts. Login MUST reject `pending_activation` accounts and null-password local-login attempts with the same generic `401 INVALID_CREDENTIALS` response as invalid credentials; never issue a session or token. This direct flow does not permit the admin to choose a password.
 
 ### Org Routes - Slug Required
 
@@ -25042,7 +25001,7 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 
 **Note:** Setup token is displayed ONCE on first run. After setup wizard is completed, this section never appears again.
 
-**Setup-token delivery is separate from the startup banner.** On first run, the token is displayed once only when stdout is an interactive operator TTY. Never send it to loggers, files, journals, service-manager capture, or non-interactive stdout. If no secure TTY is available, keep it pending for root-authorized CLI retrieval. The banner contains no token.
+**Setup-token delivery is separate from the startup banner.** On first run, the token is displayed once only when stdout is an interactive operator TTY. Never send it to loggers, files, journals, service-manager capture, or non-interactive stdout. If no secure TTY is available, keep only its SHA-256 hash pending; an authorized root must later rotate it through the TTY-only `--maintenance setup-token` command. The banner contains no token.
 
 ---
 
@@ -34217,7 +34176,7 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 
 ### Setup Flow
 
-On first run, a one-time setup token is generated and displayed once only to an interactive operator TTY over the process standard output, with terminal echo disabled where input is involved. This is a credential-delivery display, not a log event: never send it to a logger, file, journal, service manager capture, or non-interactive stdout; if no secure TTY is available, keep it pending and require root-authorized CLI retrieval. Admin setup follows this flow:
+On first run, a one-time setup token is generated and displayed once only to an interactive operator TTY over the process standard output, with terminal echo disabled where input is involved. This is a credential-delivery display, not a log event: never send it to a logger, file, journal, service manager capture, or non-interactive stdout; if no secure TTY is available, keep only its hash pending; root can later rotate it with `--maintenance setup-token` from an interactive TTY. Admin setup follows this flow:
 
 | Step | Action |
 |------|--------|
@@ -34277,7 +34236,7 @@ During setup, the no-JavaScript TOTP enrollment forms post to `/server/{admin_pa
 - Generated on first run ONLY
 - Displayed in console ONCE (never stored in plain text)
 - Single use - invalidated after setup complete
-- If the first-run token is lost before setup completes, root may use `{project_name} --maintenance setup` to regenerate only the pending setup token after typed confirmation; installed-server recovery follows the separate primary-admin recovery flow. Existing configuration and database state are never reset
+- If the first-run token is lost before setup completes, root may use `{project_name} --maintenance setup-token` from an interactive TTY to rotate only the pending setup token; this atomically replaces its hash and immediately invalidates the old token; installed-server recovery follows the separate primary-admin recovery flow. Existing configuration and database state are never reset
 - Format: 32 hexadecimal characters (128-bit random)
 
 ## Multiple Server Admins
@@ -34720,41 +34679,40 @@ Admin Panel Header:
 **This is the exhaustive registry for mounted HTML admin pages. Optional-feature rows exist only when that feature is enabled. Every registered page must appear here and in its owning feature route contract; route tests compare router registrations against this list.**
 
 
-| Route | Page | Description |
-|-------|------|-------------|
-| `/server/{admin_path}` | Dashboard | Overview, stats, quick actions; unauthenticated requests redirect to `/server/auth/login` (there is no separate admin login page) |
-| `/server/{admin_path}/settings` | Server Settings | Port, mode, FQDN, etc. |
-| `/server/{admin_path}/branding` | Branding | Title, logo, favicon, colors |
-| `/server/{admin_path}/billing` | Billing | Plans, invoices, and provider status (when billing is enabled) |
-| `/server/{admin_path}/network` | Network | Network settings and listener status |
-| `/server/{admin_path}/privacy` | Privacy | Consent, data requests, and privacy controls |
-| `/server/{admin_path}/security` | Security | Security overview and policy controls |
-| `/server/{admin_path}/users` | Users | User account management (when multi-user is enabled) |
-| `/server/{admin_path}/ssl` | SSL/TLS | Certificates, Let's Encrypt |
-| `/server/{admin_path}/scheduler` | Scheduler | View/edit scheduled tasks |
-| `/server/{admin_path}/email` | Email | SMTP settings, templates |
-| `/server/{admin_path}/logs` | Logs | View access, error, audit logs |
-| `/server/{admin_path}/security/auth` | Authentication | Password, MFA, sessions, OIDC/LDAP/SAML provider overview |
-| `/server/{admin_path}/security/tokens` | API Tokens | Generate, revoke tokens |
-| `/server/{admin_path}/security/ratelimit` | Rate Limiting | Configure rate limits |
-| `/server/{admin_path}/security/firewall` | Firewall | IP allow/block lists |
-| `/server/{admin_path}/security/allowlist` | Allowlist | Trusted IPs (bypass blocklist/ratelimit/geoip) |
-| `/server/{admin_path}/network/tor` | Tor | View .onion address, status (auto-enabled if installed) |
-| `/server/{admin_path}/network/i2p` | I2P | Enable toggle, view .b32.i2p address, provider status (opt-in) |
-| `/server/{admin_path}/network/geoip` | GeoIP | Country blocking, database updates |
-| `/server/{admin_path}/network/blocklists` | Blocklists | IP/domain blocklists |
-| `/server/{admin_path}/moderation/users` | Users | User moderation (if multi-user) |
-| `/server/{admin_path}/users/invites` | Invites | Invite codes (if multi-user) |
-| `/server/{admin_path}/backup` | Backup | Create/restore backups |
-| `/server/{admin_path}/maintenance` | Maintenance | Read-only status and fix guidance of the maintenance state (PART 5): maintenance is entered automatically after a critical failure and left by self-healing or the CLI, never by a toggle on this page; the self-healing pacing is edited under the Maintenance settings |
-| `/server/{admin_path}/updates` | Updates | Check/apply updates |
-| `/server/{admin_path}/info` | Server Info | Version, environment, deps |
-| `/server/{admin_path}/nodes` | Nodes | Cluster node management (add, remove, settings and `/nodes/{node}` live under it, PART 34) |
-| `/server/{admin_path}/nodes/add` | Add Node | Generate join token |
-| `/server/{admin_path}/pages/help` | Help | Edit help page content (matches the `{admin_path}/pages/help` API route below and the `/server/{admin_path}/pages` grouping used by About/Privacy/Contact/Terms) |
+| Route | Method | Page | Description |
+|-------|--------|------|-------------|
+| `/server/{admin_path}` | GET | Dashboard | Overview, stats, quick actions; unauthenticated requests redirect to `/server/auth/login` (there is no separate admin login page) |
+| `/server/{admin_path}/settings` | GET | Server Settings | Port, mode, FQDN, etc. |
+| `/server/{admin_path}/branding` | GET | Branding | Title, logo, favicon, colors |
+| `/server/{admin_path}/billing` | GET | Billing | Plans, invoices, and provider status (when billing is enabled) |
+| `/server/{admin_path}/network` | GET | Network | Network settings and listener status |
+| `/server/{admin_path}/privacy` | GET | Privacy | Consent, data requests, and privacy controls |
+| `/server/{admin_path}/security` | GET | Security | Security overview and policy controls |
+| `/server/{admin_path}/users` | GET | Users | User account management (when multi-user is enabled) |
+| `/server/{admin_path}/ssl` | GET | SSL/TLS | Certificates, Let's Encrypt |
+| `/server/{admin_path}/scheduler` | GET | Scheduler | View/edit scheduled tasks |
+| `/server/{admin_path}/email` | GET | Email | SMTP settings, templates |
+| `/server/{admin_path}/logs` | GET | Logs | View access, error, audit logs |
+| `/server/{admin_path}/security/auth` | GET | Authentication | Password, MFA, sessions, OIDC/LDAP/SAML provider overview |
+| `/server/{admin_path}/security/tokens` | GET | API Tokens | Generate, revoke tokens |
+| `/server/{admin_path}/security/ratelimit` | GET | Rate Limiting | Configure rate limits |
+| `/server/{admin_path}/security/firewall` | GET | Firewall | IP allow/block lists |
+| `/server/{admin_path}/security/allowlist` | GET | Allowlist | Trusted IPs (bypass blocklist/ratelimit/geoip) |
+| `/server/{admin_path}/network/tor` | GET | Tor | View .onion address, status (auto-enabled if installed) |
+| `/server/{admin_path}/network/i2p` | GET | I2P | Enable toggle, view .b32.i2p address, provider status (opt-in) |
+| `/server/{admin_path}/network/geoip` | GET | GeoIP | Country blocking, database updates |
+| `/server/{admin_path}/network/blocklists` | GET | Blocklists | IP/domain blocklists |
+| `/server/{admin_path}/moderation/users` | GET | Users | User moderation (if multi-user) |
+| `/server/{admin_path}/users/invites` | GET | Invites | Invite codes (if multi-user) |
+| `/server/{admin_path}/backup` | GET | Backup | Create/restore backups |
+| `/server/{admin_path}/maintenance` | GET | Maintenance | Read-only status and fix guidance of the maintenance state (PART 5): maintenance is entered automatically after a critical failure and left by self-healing or the CLI, never by a toggle on this page; the self-healing pacing is edited under the Maintenance settings |
+| `/server/{admin_path}/updates` | GET | Updates | Check/apply updates |
+| `/server/{admin_path}/info` | GET | Server Info | Version, environment, deps |
+| `/server/{admin_path}/nodes` | GET | Nodes | Cluster node management (add, remove, settings and `/nodes/{node}` live under it, PART 34) |
+| `/server/{admin_path}/nodes/add` | GET | Add Node | Generate join token |
+| `/server/{admin_path}/pages/help` | GET | Help | Edit help page content (matches the `{admin_path}/pages/help` API route below and the `/server/{admin_path}/pages` grouping used by About/Privacy/Contact/Terms) |
 
-**Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every route in this table is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above) and its mutations (`Save`, `Create`, `Delete`, etc.) are plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
-
+**Page registry and HTML action registry are distinct.** This table is the exhaustive registry of mounted HTML admin pages; every listed page route is `GET`. The union of explicit-method HTML action rows in the owning feature contracts is the canonical action registry: each non-`GET`/`HEAD` server-rendered action is a separate row with its exact path and method, owning page/action, form fields, CSRF requirement, content type/encoding, and paired API route (or `N/A`). A form may `POST` to the same path as its `GET` page; list both methods as separate rows. Every mutating HTML form is `POST` and CSRF-protected. No action may be prose-only or inferred from an API route, and no unlisted action route may be mounted. Route tests compare all mounted page and action registrations with their respective inventories. **Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every page and action is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above); mutations use plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
 ### Settings Page Layout
 
 **Standard layout for all settings pages.**
@@ -35575,7 +35533,7 @@ The admin panel MUST include a scheduler section with:
 
 **These admin API routes are ALWAYS available, regardless of whether Multi-User (PART 34) is implemented.**
 
-**Direct user activation:** `GET /server/auth/activate/{token}` and its API mirror validate the token without consuming it and return a generic validity response or activation form. The CSRF-protected web `POST` and `POST /api/{api_version}/server/auth/activate/{token}` require `{ "password": "…" }`, set the password and consume the token in one transaction. Invalid, expired, and consumed tokens return the same generic `404 INVALID_ACTIVATION`; GET never changes state.
+**Direct user activation:** `GET /server/auth/activate/{token}` and its API mirror validate the token without consuming it and return a generic validity response or activation form. Each token expires exactly 24 hours after creation; this lifetime is fixed and not configurable. The CSRF-protected web `POST` and `POST /api/{api_version}/server/auth/activate/{token}` require `{ "password": "…" }`, set the password, change `account_status` to `active`, and consume the token in one transaction. Invalid, expired, and consumed tokens return the same generic `404 INVALID_ACTIVATION`; GET never changes state.
 
 ### Admin - Server (`/api/{api_version}/server/{admin_path}`)
 
@@ -37618,19 +37576,19 @@ User Notification Preferences (/users/settings/notifications)
     "webui": {
       "backup_complete": true,
       "backup_failed": true,
-      "ssl_expiring": true,
+      "ssl_expiring": true
     },
     "email": {
       "backup_complete": false,
       "backup_failed": true,
       "ssl_expiring": true,
-      "ssl_renewal_failed": true,
+      "ssl_renewal_failed": true
     },
     "webpush": {
       "backup_complete": false,
       "backup_failed": false,
       "ssl_expiring": false,
-      "ssl_renewal_failed": false,
+      "ssl_renewal_failed": false
     }
   }
 }
@@ -38382,7 +38340,7 @@ it in a compliance-sensitive form.
 
 ## Overview
 
-**ALL projects MUST have built-in Prometheus-compatible metrics support for production monitoring.**
+**All projects MUST provide built-in monitoring services: Prometheus-compatible exposition under the `prometheus` service, a Grafana dashboard JSON document, and a read-only Loki delivery-status JSON endpoint.**
 
 | Feature | Description |
 |---------|-------------|
@@ -40707,7 +40665,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 |--------|-------------|
 | **Resets selected primary-admin credential** | The explicitly selected password/API credential is invalidated or replaced through the one-time recovery flow |
 | **Does not reset MFA by default** | Existing MFA settings remain unless root separately selects and confirms the primary-admin MFA recovery action |
-| **Generates new setup token** | Root-only maintenance CLI retrieves the pending token on a TTY; the token is never printed to server logs or exposed through an unauthenticated endpoint |
+| **Generates new setup token** | Root-only `--maintenance setup-token` rotates the pending token and prints the replacement only to an interactive TTY; it refuses non-TTY output and never writes the plaintext token to logs or files |
 | **Keeps the primary admin row** | Its `id`, username, and MFA state stay unless root explicitly selects the MFA-reset recovery action, which requires its own typed confirmation and audit event. The web setup wizard runs only while NO admin exists; the recovery token page asks for a new password for that same account and then issues a new API token |
 | **Preserves everything else** | User accounts, data, configuration unchanged |
 
@@ -42843,15 +42801,11 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 - Single line containing the official site URL, exactly as the user gave it
 - **NEVER guess or assume** - must be explicitly created by the user, and never written by AI
 - Canonical single-line official site source when present
-- If `site.txt` exists, it wins over `IDEA.md`, README, env vars, CI secrets, and other fallbacks
-- `IDEA.md` `official_site` only resolves the `{official_site}` placeholder in README and docs; it is NOT an operational source. The placeholder resolves in its own order: `site.txt` first, then IDEA.md `official_site` (the operational order, `site.txt`, then `OFFICIAL_SITE`, then CI secrets, is separate and never reads IDEA.md). A populated `site.txt` therefore also supplies the README and docs URL examples when IDEA.md omits `official_site`; with neither, the placeholder is unset and the examples use relative paths. The embedded `OfficialSite` and the CLI's default server come only from `site.txt`, `OFFICIAL_SITE` or CI secrets, so with none of them the CLI requires `--server` even when IDEA.md has a value. When both exist, `IDEA.md` should match `site.txt`; `site.txt` is the easy-to-update operational override
-- If not present, CLI/Agent users must always specify `--server` flag
-- Sources checked in order:
-  1. File: `site.txt` in project root
-  2. Environment variable: `OFFICIAL_SITE=<url>`
-  3. CI/CD secrets (repository secrets)
-  4. Empty (self-hosted projects)
-- **Unset means unset:** when the user has not given an official site, `official_site` is absent from IDEA.md, there is no `site.txt`, `OFFICIAL_SITE` is empty in the Makefile, Docker build args and CI, the embedded `OfficialSite` is the empty string, and the CLI requires `--server` (only when every operational source, `site.txt`, `OFFICIAL_SITE` and CI secrets, is empty: a project that sets any of them has a compiled default server). Never fill it from the project name, the organization, `server.fqdn`, a git remote, or an `example.com` / `example.org` domain, and never use a placeholder host such as `xxx.example.com`; the Official Site README section is omitted and every `{official_site}` example uses its not-defined form. Reserved example domains appear only inside this specification's illustrations, never in a project file or variable.
+- If `site.txt` exists, it is a user-supplied public-site metadata value; it never configures a CLI or Agent server connection.
+- `site.txt` may provide public-site metadata and may differ from IDEA.md `official_site`; neither value supplies a CLI or Agent server URL.
+- If no CLI connection URL is configured, interactive CLI users are prompted; noninteractive users must supply an explicit connection URL
+- Public-site metadata sources are user-provided IDEA.md `official_site` and optional `site.txt`; neither is a CLI connection source.
+- **Unset means unset:** when the user has supplied no public-site metadata, omit `official_site`, leave `site.txt` absent and keep embedded `OfficialSite` empty. CLI connection resolution is independent: interactive use prompts when no URL resolves; noninteractive use requires an explicit configured URL.
 
 **Illustration only** (`example.com` is a reserved documentation domain; never write it into a project as a value. The one exception is a reserved-name BLOCKLIST, such as the custom-domain `reserved:` list with `*.example`, `*.test`, `*.invalid`, which contains these names precisely to refuse them):
 ```
@@ -43040,7 +42994,7 @@ COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 # Sources (in order of precedence):
 #   1. File: site.txt in project root (single line, URL only)
 #   2. Environment variable: OFFICIAL_SITE=<url>
-#   3. Empty (self-hosted projects - users must use --server flag)
+#   3. Empty (no public-site metadata configured)
 # NEVER infer from project name, domain, or any other source
 OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
 
@@ -43269,7 +43223,7 @@ Every binary MUST have these values embedded at build time:
 | `CommitID` | `a1b2c3d` | Git short commit hash |
 | `BuildDate` | `2025-12-04T13:05:13Z` | Build timestamp (ISO 8601 / RFC 3339 UTC per `version_conventions.md`) — derived from `BuildEpoch` in `init()`, NOT set via `-ldflags` |
 | `BuildEpoch` | `1765112713` | Unix build timestamp (seconds, UTC), set via `-ldflags` — the single captured time source; used by the updater's devel-channel check and to derive `BuildDate` |
-| `OfficialSite` | the user's URL, or empty | Default server URL (empty when no official site is defined) |
+| `OfficialSite` | user-supplied public-site metadata, or empty | Build/documentation metadata only; never a CLI or Agent server connection default |
 
 **Go code requirement** (in `src/version.go`, package `main`: never in `main.go`, which holds only `main()`; the package name stays `main`, so every `-X main.*` flag stays valid; the `app` package never imports `main`: it receives the metadata through the configuration value that `main()` fills from these variables, PART 28):
 
@@ -43282,7 +43236,7 @@ var (
     BuildDate    = "N/A"
     // BuildEpoch is the Unix build timestamp (seconds, UTC) set via -ldflags; "0" when unset
     BuildEpoch   = "0"
-    // Empty = users must use --server flag
+    // Public-site metadata only; connection URLs come from CLI/configuration
     OfficialSite = ""
 )
 
@@ -43296,7 +43250,7 @@ func init() {
 
 **Build date format:** RFC 3339 UTC, derived from `BuildEpoch` at process start — not build-system timezone dependent.
 
-**OfficialSite usage:** If set, CLI/Agent use this as default `--server` value. If empty, users must provide `--server` flag or configure in cli.yml/agent.yml.
+**OfficialSite usage:** This value is public-site/build metadata only. It never configures a CLI or Agent server connection. Interactive CLI use prompts when no connection URL resolves; noninteractive use requires an explicit configured URL.
 
 ## Go Module Caching
 
@@ -51134,11 +51088,11 @@ docker run --rm \
     # Test ALL project-specific endpoints defined in IDEA.md
 
     echo '=== Admin Setup & API Token Creation ==='
-    # Retrieve the pending setup token through the root-only CLI; never scrape logs
-    SETUP_TOKEN=\$(/app/\${PROJECT_NAME} --maintenance setup-token 2>/dev/null || echo '')
+    # Rotate the pending setup token through a root-only TTY command; never scrape logs
+    SETUP_TOKEN=\$(script -qefc "/app/\${PROJECT_NAME} --maintenance setup-token" /dev/null | sed -n 's/^Setup token (shown once): //p' | tr -d '\r')
 
     if [ -n \"\$SETUP_TOKEN\" ]; then
-        echo \"Setup token retrieved through the root-only CLI\"
+        echo \"Setup token rotated through the root-only TTY command\"
 
         # Create admin account
         curl -q -LSsf -X POST \\
@@ -51991,7 +51945,7 @@ echo '=== Admin Authentication Tests ==='
 mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
 LOG_DIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs/${INTERNAL_NAME}-XXXXXX")
 
-# Start server normally (authentication required); the setup token is retrieved separately through the root-only CLI
+# Start server normally (authentication required); rotate and disclose the pending setup token separately through the root-only TTY command
 /app/${PROJECT_NAME} --port 64580 > "$LOG_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 sleep 3
@@ -52008,16 +51962,16 @@ else
     exit 1
 fi
 
-# 2. Retrieve the pending setup token through the root-only CLI; never scrape logs
-SETUP_TOKEN=$(/app/${PROJECT_NAME} --maintenance setup-token)
+# 2. Rotate the pending setup token through a root-only TTY command; never scrape logs
+SETUP_TOKEN=$(script -qefc "/app/${PROJECT_NAME} --maintenance setup-token" /dev/null | sed -n 's/^Setup token (shown once): //p' | tr -d '\r')
 
 if [ -z "$SETUP_TOKEN" ]; then
-    echo "✗ FAILED: Root-only setup-token retrieval failed"
+    echo "✗ FAILED: Root-only setup-token rotation failed"
     kill $SERVER_PID
     exit 1
 fi
 
-echo "✓ Setup token retrieved through the root-only CLI"
+echo "✓ Setup token rotated through the root-only TTY command"
 
 # 3. Verify the setup token and complete all six setup steps in order: account, API token, configuration, security, services, complete. The API sequence uses the same required steps as the web wizard; no implicit skip path exists.
 echo "Verifying the setup token..."
@@ -53112,11 +53066,11 @@ docker run --rm --name "{project_name}-$(head -c6 /dev/urandom | od -An -tx1 | t
 ## Links
 
 - [Repository]({PLATFORM_REPO_URL})
-- [Live Demo]({official_site}) (if applicable)
-- [API Documentation]({official_site}/server/docs/swagger) (Swagger UI)
-- [GraphiQL]({official_site}/server/docs/graphql)
+- [Project site or source repository]({official_site}) (when supplied)
+- API documentation route: `/server/docs/swagger` (link only when an explicit deployment URL is supplied)
+- GraphiQL route: `/server/docs/graphql` (link only when an explicit deployment URL is supplied)
 
-Documentation is hosted away from the running server, so a root-relative `/server/docs/...` link would resolve on the documentation host. Link to the runtime pages only through `{official_site}`; with no `official_site` (never invented), name the path as plain code text without a link.
+Documentation is hosted away from the running server, so a root-relative `/server/docs/...` link would resolve on the documentation host. Link to runtime pages only when a distinct deployed server URL has been explicitly supplied; otherwise show the route as plain code text.
 
 ## License
 
@@ -53226,11 +53180,11 @@ Document:
 
 ## Swagger UI
 
-Interactive API documentation: `{official_site}/server/docs/swagger` (linked only when `official_site` is set)
+Interactive API documentation route: `/server/docs/swagger` (link only when an explicit deployment URL is supplied)
 
 ## GraphQL
 
-GraphiQL: `{official_site}/server/docs/graphql` (linked only when `official_site` is set)
+GraphiQL route: `/server/docs/graphql` (link only when an explicit deployment URL is supplied)
 
 ### Schema
 
@@ -60669,7 +60623,7 @@ func resolveYamlExtension(path string) string {
 
 # Server connection
 server:
-  # Server URL (empty = use {official_site} or prompt)
+  # Empty prompts only in an interactive CLI; noninteractive use requires --server, SERVER_PRIMARY, or server.primary
   primary: ""
   # Auto-discovered cluster nodes
   cluster: []
@@ -60807,8 +60761,7 @@ On every CLI command:
 2. `{PROJECT_NAME}_SERVER_PRIMARY` environment variable (if set)
 3. `server.primary` in `cli.yml` (if set)
 4. `server.cluster` nodes (only if the primary fails)
-5. The compiled official-site default (from `site.txt` or `OFFICIAL_SITE` at build time, PART 26 → "Official Site Files"; IDEA.md's `official_site` never feeds it), if the project has an official site
-6. Error with setup instructions
+5. Prompt only in interactive CLI; fail with setup instructions in noninteractive use
 
 **Behavior:**
 
@@ -60818,8 +60771,8 @@ On every CLI command:
 | `{PROJECT_NAME}_SERVER_PRIMARY` set (and no `--server`) | Use that server; nothing is saved |
 | `server.primary` in cli.yml | Use configured primary server |
 | Primary fails, cluster exists | Silently try cluster nodes |
-| Project has `{official_site}` | Use official site as default |
-| No server available | Error with setup instructions |
+| No server URL resolves and CLI has an interactive TTY | Prompt for a URL, validate it, then save to `server.primary` only if that value is empty or invalid |
+| No server URL resolves in noninteractive use | Fail with setup instructions; require `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `server.primary`, or a configured `server.cluster` node; never prompt or infer from public-site metadata |
 
 **Config save rule: Validate everything, only save valid, never clear valid.**
 
@@ -60847,61 +60800,13 @@ func saveIfUnset(current, newValue string, validate func(string) bool) (string, 
 | **Only save valid** | Never save invalid values to config |
 | **Never clear valid** | Don't overwrite existing valid config |
 
-**Error when no server configured (projects without official site):**
+**No server URL resolves:** The interactive CLI prompts for a URL and saves a validated answer only when `server.primary` is empty or invalid. Noninteractive use fails with setup instructions; it never prompts or derives a server URL from IDEA.md `official_site`.
 
-```bash
-$ {project_name}-cli list
-Error: no server configured
+**Help behavior:** `--server` has no compiled default. Never derive a connection URL from `site.txt`, `OFFICIAL_SITE`, IDEA.md `official_site`, or `{project_name}`.
 
-To configure a server, run:
-  {project_name}-cli --server https://your-server.example.com list
+**Public-site metadata and server connections are separate.** `site.txt`, `OFFICIAL_SITE`, and IDEA.md `official_site` provide public-site/build metadata; none is a CLI or Agent server address. Connection URLs come only from `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `server.primary`, or configured `server.cluster` nodes when that feature exists. If none resolves, the interactive CLI prompts and saves a validated URL only when `server.primary` is empty or invalid; noninteractive use fails with setup instructions. Never derive a connection URL from public-site metadata.
 
-This will save the server address for future commands.
-Or edit ~/.config/{internal_org}/{internal_name}/cli.yml directly.
-```
-
-**Projects with official site show default in help:**
-
-```bash
-$ {project_name}-cli --help
-...
-Flags:
-      --server string    Server address (default: https://{project_name}.example.com)
-...
-```
-
-**The operational official site (the CLI's compiled default server) is taken from `site.txt` when that file exists, otherwise from the `OFFICIAL_SITE` environment variable or CI secret (PART 26 -> "Official Site File"). `IDEA.md` `official_site` only resolves the `{official_site}` placeholder in README and docs; it is never a CLI default.**
-
-**What official site affects:**
-- README.md: Default production site URL in examples
-- CLI/Agent: Default `--server` URL (so users don't need to specify)
-
-**What official site does NOT affect:**
-- Docker labels (use `{project_org}`, `{project_name}`, `{fqdn}`)
-- Documentation structure or content
-- Build artifacts or binary metadata
-- Any runtime behavior (just a compiled default)
-
-Sources for the operational official site (check in order):
-1. `site.txt`: single line URL `https://...`
-2. `OFFICIAL_SITE` environment variable or CI secret
-3. AI asks the user, and when a URL is given the user creates `site.txt` (never written by AI)
-4. If the user selects "none", the project has no default server and the CLI requires `--server`
-
-**Conflict rule:** if `site.txt` and `IDEA.md` `official_site` both exist and disagree, `site.txt` wins; update `IDEA.md` to match (it documents the same value) or remove the stale `official_site` entry.
-
-**AI should ask if not defined:**
-```
-Official site not found in site.txt or OFFICIAL_SITE.
-What is the official site for this project?
-
-1) https://projectname.example.com
-2) https://api.example.com/projectname
-3) None (users must configure with --server)
-4) Other (specify URL)
-
-Enter choice [1-4]:
-```
+**Public project URL metadata:** If IDEA.md `official_site` is unset, ask whether to include the exact source-repository URL or public project homepage. It may be a repository URL; allow the user to leave it unset. Never invent a URL. This value does not configure the CLI server connection.
 
 ## Standard Flags
 
@@ -64271,7 +64176,7 @@ The Server Admin (administrator with access to the server/binary) has ONE recove
 
 **This requires:**
 - Console/SSH access to the server to run the binary
-- An interactive operator TTY for one-time disclosure, or root-only CLI retrieval when no TTY is available
+- An interactive operator TTY for one-time disclosure; if the token is lost, root can rotate it with `--maintenance setup-token` from an interactive TTY
 - The service should be stopped first
 
 **This does NOT require:**
@@ -64964,9 +64869,10 @@ server:
       invite_expiration: 7d
 
     roles:
-      # Available roles
+      # Built-in admin, moderator and user roles plus project-defined custom roles
       available:
         - admin
+        - moderator
         - user
       # Default role for new users
       default: user
@@ -65010,12 +64916,13 @@ server:
 
 | Role | Description | Default Permissions |
 |------|-------------|---------------------|
-| `admin` | Full access | All permissions |
+| `admin` | Full regular-user access; does not grant Server Admin access | `read`, `write`, `delete`, `moderate` |
+| `moderator` | Moderates project resources while retaining normal user access | `read`, `write`, `moderate`; no `delete` |
 | `user` | Standard user | Read, own profile, own API tokens |
 
-### Custom Roles
+### Built-in and Custom Roles
 
-Projects can define custom roles with specific permissions for regular-user accounts only. They do not apply to organization memberships; organization roles are the fixed `owner`, `admin`, and `member` roles defined in PART 35:
+The immutable built-in regular-user roles are `admin`, `moderator`, and `user`; they do not apply to organization memberships, which use the fixed `owner`, `admin`, and `member` roles defined in PART 35. `moderator` has `read`, `write`, and `moderate`, but not `delete`. `admin` has all four regular-user permissions but does not grant Server Admin access; that access is controlled separately by the `admins` table. Projects may define additional custom regular-user roles:
 
 ```yaml
 server:
@@ -65028,15 +64935,13 @@ server:
         - readonly
       default: user
       permissions:
-        moderator:
-          - read
-          - write
-          - moderate
         readonly:
           - read
 ```
 
-**Canonical regular-user permission catalogue:** `read` permits reads of resources the account may otherwise see; `write` permits creating resources and updating resources owned by that account; `delete` permits deleting resources owned by that account; `moderate` permits the project's declared moderation actions on any account's resources. These permissions do not bypass ownership, visibility, or other route checks. Every protected regular-user route uses this exact method mapping unless its route contract states an explicit override: `GET`/`HEAD` reads require `read`; `POST`/`PUT`/`PATCH` resource mutations require `write`; `DELETE` requires `delete`; cross-account moderation requires `moderate` in addition to the method permission. Route contracts MUST identify exceptions such as a `POST` that only reads or a `GET` that changes state; do not infer permissions from a handler or UI. Add every protected route to its inventory before implementation. No permission implies another. The built-in roles are immutable, including their permission sets: `admin` always grants all four permissions and `user` retains its fixed baseline. Neither role grants Server Admin access, which is controlled separately by the `admins` table. Custom role definitions may use only the catalogue above, and a project that adds a permission must define its name, effect, and route assignments in this section before it is used.
+The `permissions` mapping defines custom roles only. Built-in permission sets are fixed and cannot be changed by configuration, UI, or API.
+
+**Canonical regular-user permission catalogue:** `read` permits reads of resources the account may otherwise see; `write` permits creating resources and updating resources owned by that account; `delete` permits deleting resources owned by that account; `moderate` permits the project's declared moderation actions on any account's resources. These permissions do not bypass ownership, visibility, or other route checks. Every protected regular-user route uses this exact method mapping unless its route contract states an explicit override: `GET`/`HEAD` reads require `read`; `POST`/`PUT`/`PATCH` resource mutations require `write`; `DELETE` requires `delete`; cross-account moderation requires `moderate` in addition to the method permission. Route contracts MUST identify exceptions such as a `POST` that only reads or a `GET` that changes state; do not infer permissions from a handler or UI. Add every protected route to its inventory before implementation. No permission implies another. Built-in roles are immutable, including their permission sets: `admin` grants all four permissions, `moderator` grants `read`, `write`, and `moderate` but not `delete`, and `user` retains its fixed baseline. None grants Server Admin access, which is controlled separately by the `admins` table. Custom role definitions may use only the catalogue above, and a project that adds a permission must define its name, effect, and route assignments in this section before it is used.
 
 ## User Features
 
@@ -69371,7 +69276,7 @@ maintainer_email: {maintainer_email}
 **Rules for the example contents above:**
 
 - Routes appear only under `### API routes`, and only the routes the project defines beyond the template's own (AI.md PART 14 defines the template routes); everywhere else describe the behavior ("Get random joke"), not the path.
-- The data model is described in words (entities, fields, which are sensitive), never as DDL or schema code: AI.md PART 10 defines HOW it is stored.
+- The data model is described in words (entities, fields, sensitivity and product ownership), never as DDL or schema code. Physical table names, table ownership and placement in `users.db`/`server.db`, SQL schemas, and migrations are implementation contracts documented in `SPEC.md`; `IDEA.md` never specifies them. If a project needs a placement exception, its SPEC.md identifies the owning entity, user-owned or project-wide scope, database file/prefix, and export, deletion and backup boundary; otherwise PART 10 rules determine placement.
 - The examples below are condensed: they omit some of the required `## Business logic` subsections for brevity, and a real IDEA.md MUST contain all seven (PART 0 → "IDEA.md Required Layout").
 - No implementation details — describe behavior, not algorithms or libraries. AI.md PARTS 0–36 define HOW.
 - Cross-reference AI.md PARTs by number for any pattern that already exists there (database → PART 10, security → PART 11, scheduler → PART 19, etc.).
@@ -70681,7 +70586,7 @@ make docker
 - [ ] Generated on first run if no admins exist
 - [ ] 32-character hex string (no dashes)
 - [ ] Stored as SHA-256 hash in `{config_dir}/setup_token.txt`
-- [ ] Plaintext token disclosed once on an interactive operator TTY outside the banner and logs; otherwise root-only CLI retrieval
+- [ ] Plaintext token disclosed once on an interactive operator TTY outside the banner and logs; if unavailable, root can rotate it with `--maintenance setup-token` from an interactive TTY (never retrieve a token from its hash)
 - [ ] File deleted after successful setup completion
 - [ ] Setup URL displayed: `{proto}://{fqdn}/server/{admin_path}/setup`
 - [ ] Token section only appears on first run (never again after setup)
