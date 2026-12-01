@@ -7983,7 +7983,7 @@ func onConfigChange(db *sql.DB, key string, value interface{}) {
 | **Admin panel** | Accessible with fix instructions |
 | **Writes** | Rejected with 503 |
 | **Self-healing** | Continuously attempting in background |
-| **Recovery** | Automatic when issue resolved |
+| **Recovery** | Automatic while self-healing attempts remain (a resolved cause exits maintenance); after `max_attempts` is exhausted only an operator restart does ("Self-healing limit") |
 
 ### Self-Healing Process
 
@@ -14968,7 +14968,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 | Native routes | `/api/{api_version}/**`, the MCP endpoint, and web management actions that accept a bearer credential: `Authorization: Bearer {token}` is the ONLY accepted form |
 | Other headers | `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Token`, `Token`, Basic and Digest are NOT credentials on native routes — they are ignored, so the request is anonymous |
 | Query string | A `?token=` parameter is never read as a credential: tokens in URLs leak through server logs, browser history and `Referer`. It is ignored and never logged (the one exception is the one-shot link token in the next row) |
-| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (security-report status, password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL |
+| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (security-report status, password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL. A failed one-shot token never says why: a link `GET` renders the generic not-found page (`404`) and the JSON `POST /server/auth/verify` answers `400 INVALID_VERIFICATION_TOKEN`, the same body for malformed, invalid, expired and replayed tokens |
 | Compatibility-layer routes | Accept exactly the credential form the emulated protocol defines (for example an API-key header), on that layer's routes only |
 | Priority | There is no priority list: no `Authorization` header means anonymous |
 | `401` | A missing, invalid, expired or revoked token returns `401` with `WWW-Authenticate: Bearer realm="{project_name}"` (RFC 6750 §3); an invalid, expired or revoked token adds `error="invalid_token"` |
@@ -18082,7 +18082,9 @@ server:
 | `admin.login` | Admin logged in | IP, user agent, MFA used, admin username |
 | `admin.logout` | Admin logged out | Admin username, session duration |
 | `admin.login_failed` | Failed login attempt | IP, user agent, reason, attempted username |
-| `admin.created` | New admin account created | New admin username, created by (admin username) |
+| `admin.disabled` | Admin account disabled | Admin username, disabled by (username), reason (optional) |
+| `admin.enabled` | Admin account enabled | Admin username, enabled by (username) |
+| `admin.created` | New admin account created | New admin username, created by (the admin's username, or `system` plus the identity provider name for a group-provisioned admin) |
 | `admin.deleted` | Admin account removed | Deleted admin username, deleted by (admin username) |
 | `admin.password_changed` | Admin changed password | Admin username, IP (NEVER log password) |
 | `admin.mfa_enabled` | Admin enabled 2FA | Admin username, method (TOTP, WebAuthn) |
@@ -18121,16 +18123,16 @@ server:
 | `org.settings_updated` | Org settings changed | Org ID, changed keys, changed by |
 | `org.member_invited` | Member invitation sent | Org ID, invited email (masked), role, invited by |
 | `org.member_joined` | Member joined org | Org ID, user ID, role, join method (invite, direct) |
-| `org.member_removed` | Member removed from org | Org ID, user ID, removed by, reason |
+| `org.member_removed` | Member removed from org | Org ID, user ID, removed by, reason (optional, at most 200 characters; `none` when omitted) |
 | `org.member_left` | Member left org voluntarily | Org ID, user ID |
 | `org.role_changed` | Member role changed | Org ID, user ID, old role, new role, changed by |
-| `org.role_created` | Custom role created | Org ID, role name, permissions, created by |
+| `org.role_created` | Custom role created (only a project that defines custom organization roles emits the three `org.role_*` custom-role events; the template's roles are fixed) | Org ID, role name, permissions, created by |
 | `org.role_updated` | Custom role modified | Org ID, role name, changed permissions, updated by |
 | `org.role_deleted` | Custom role deleted | Org ID, role name, deleted by |
 | `org.token_created` | Org API token created | Org ID, token ID (partial), permissions, created by |
 | `org.token_revoked` | Org API token revoked | Org ID, token ID (partial), revoked by |
 | `org.ownership_transferred` | Org ownership transferred | Org ID, old owner, new owner |
-| `org.billing_updated` | Billing settings changed | Org ID, changed by (NOT payment details) |
+| `org.billing_updated` | Billing settings changed (only when the project defines organization billing) | Org ID, changed by (NOT payment details) |
 
 ### Organization Audit Compliance
 
@@ -18807,7 +18809,7 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 
 Data requests are self-service: the authenticated account can request only its own data. Require a successful password check within the previous 15 minutes and, when enrolled, a fresh second-factor check; administrator authentication alone never impersonates a subject. A failed or stale check creates no request and returns `401` with a reauthentication challenge.
 
-`POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` to `ready` or `failed`; repeated requests for the same subject and kind while one is active return the existing request. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
+`POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` (stamping `claimed_at`, `claimed_by` and an `attempts` counter) to `ready` or `failed`; a request still `processing` 15 minutes after `claimed_at` is considered abandoned by a crashed worker and the `privacy_request_worker` task re-queues it (at most 3 attempts, then `failed` with reason `worker_lost`); repeated requests for the same subject and kind while one is active return the existing request. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
 `POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. If the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred; never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction, and marks the request `completed`; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
 
@@ -19916,6 +19918,8 @@ server:
 | Login | 5 req / 15 min | 900s | Per IP + per identifier |
 | Password reset | 3 req / 1 hr | 3600s | Per IP, no email hint on exceed |
 | Registration | 5 req / 1 hr | 3600s | Per IP |
+
+**Machine-only transfer routes.** A route that IDEA.md declares for sustained machine traffic (a speed-test transfer, a bulk sync) has its own class under `server.rate_limit` that IDEA.md names with its limits; it is excluded from the `write` class and from `global_burst`, which keep the defaults above for every other route.
 
 **Response when limited:** `429 Too Many Requests` with `Retry-After` header set to seconds until the window resets. Body: the canonical error body `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}`; the wait is in the `Retry-After` header only, never a body field.
 
@@ -24609,7 +24613,7 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
     useEmojis := output.EmojiEnabled()
     useColors := output.ColorEnabled(forceColor)
 
-    // Plain mode: no emojis (NO_COLOR, TERM=dumb, or --color=no)
+    // Plain mode: EmojiEnabled() is false (TERM=dumb, NO_COLOR without an explicit output.emoji: true, or output.emoji: false); --color=no alone disables ANSI only
     if !useEmojis {
         printServerBannerPlain(info, lang)
         return
@@ -35573,6 +35577,22 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` | POST | Acknowledge saved recovery keys and activate the pending TOTP credential |
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
+
+**Setup web actions (HTML, no JavaScript).** Every row is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL).
+
+| Web action | Form fields | Paired API route |
+|------------|-------------|------------------|
+| `POST /server/{admin_path}/setup` | `setup_token` | `POST .../setup/verify` |
+| `POST /server/{admin_path}/setup/account` | `username`, `email`, `password`, `password_confirm` | `POST .../setup/account` |
+| `POST /server/{admin_path}/setup/token` | none | `POST .../setup/token`; the generated API token is rendered ONCE in this response with a copy control and an acknowledgement checkbox |
+| `POST /server/{admin_path}/setup/config` | the server-config fields; `token_ack=1` (the checkbox of the previous step is required, otherwise the token step is shown again) | `POST .../setup/config` (the API has no acknowledgement field: its response is the one disclosure) |
+| `POST /server/{admin_path}/setup/security` | backup password and its confirmation, `two_factor` choice | `POST .../setup/security` |
+| `POST /server/{admin_path}/setup/totp/setup`, `.../totp/verify`, `.../totp/recovery-keys/ack` | the TOTP code, the acknowledgement ID | `POST .../setup/totp/setup`, `.../totp/verify`, `.../totp/recovery-keys/ack` |
+| `POST /server/{admin_path}/setup/services` | the service toggles | `POST .../setup/services` |
+| `POST /server/{admin_path}/setup/complete` | none | `POST .../setup/complete` |
+
+Setup writes the server-node settings (Step 3) to `server.yml` and its branding choices to `{config_dir}/yaml.d/branding.yml` (never the other way round).
+
 | `/api/{api_version}/server/{admin_path}/settings` | GET | Get server settings |
 | `/api/{api_version}/server/{admin_path}/settings` | PATCH | Update server settings |
 | `/api/{api_version}/server/{admin_path}/status` | GET | Server status (detailed) |
@@ -35601,9 +35621,9 @@ The admin panel MUST include a scheduler section with:
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | GET | Get admin profile |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | PATCH | Update admin profile |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change admin password |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | Get current API token (masked) |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | POST | Regenerate API token |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change the signed-in admin's password: body `{ "current_password", "new_password" }`; the current password is verified in constant time, the password policy and history apply, every OTHER session of the admin is revoked, `204` on success; audit `admin.password_changed` and the `password_changed` notification |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | POST | Regenerate THAT current token only: `200` with the new value shown once, the old value stops working at once; the admin's other named tokens are untouched |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | GET | Get admin MFA status (TOTP enabled, passkey list, recovery keys remaining) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | POST | Start TOTP setup (requires current password; returns secret and QR payload) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | POST | Verify the 6-digit code; returns recovery keys ONCE and leaves TOTP pending acknowledgement |
@@ -35633,7 +35653,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/ssl` | GET | Get SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl` | PATCH | Update SSL settings |
-| `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source |
+| `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source. The renewal is synchronous (bounded by 60 seconds): `200` with `{ "renewed": true, "expires_at": "RFC 3339" }`, or `502 RENEWAL_FAILED` with the ACME error class (never provider secrets); a failure also fires the `ssl_renewal_failed` event |
 
 `GET /ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.provider`, and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. TLS listener or certificate-path changes return `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
 
@@ -37786,6 +37806,7 @@ Every project MUST include these scheduled tasks:
 | `backup_daily` | Daily at 02:00 | Full backup + daily incremental (2 files per run and 3 on disk; the first run has no previous full, so it creates only the full backup, "Incremental Backup Contract") | Yes |
 | `backup_hourly` | Hourly | Hourly incremental (disabled by default) | Yes |
 | `healthcheck_self` | Every 5 minutes | Self-health verification | No |
+| `health_probe` | Every 30 seconds (`@every 30s`) | Refresh the cached core health probes behind `checks.*` (the 30-second refresh of "Health Checks"; the `healthcheck_self` task is the separate 5-minute end-to-end self-request) | No |
 | `tor_health` | Every 10 minutes | Check Tor connectivity, restart if needed | No (when Tor installed) |
 | `i2p_health` | Every 10 minutes | Check I2P provider, restart if needed | No (only when I2P is enabled: the resolved `server.i2p.enabled`) |
 | `cluster_heartbeat` | Every 30 seconds | Cluster node heartbeat (cluster mode only) | No |
@@ -37799,6 +37820,7 @@ Task activity is logged to log files only — the scheduler NEVER prints to the 
 | **Mode-bound tasks** | A task marked "(cluster mode only)" in the table (`cluster_heartbeat`) and any task for a feature that is off (`tor_health` without Tor, `i2p_health` without I2P) is NOT registered: it never runs and never logs. In single-instance mode there is no `cluster_heartbeat`. |
 | **Run logging** | A successful run is logged at DEBUG; a failed run at WARN (ERROR when its retries are exhausted). A task that runs more often than every 5 minutes (`cluster_heartbeat`, `notification_queue`, project pollers) never logs success above DEBUG. Startup logs ONE INFO line listing the registered tasks |
 | **Timezone** | `server.scheduler.timezone` is an IANA name. The binary embeds the zone database (Go: `import _ "time/tzdata"` or the `timetzdata` build tag; Rust: `chrono-tz`), so a scratch or minimal image works without tzdata files. An unknown name logs ONE warning that names the key and the default, and the default is used; if the default itself cannot load, the scheduler uses `UTC` and the warning says so. A message such as `invalid scheduler.timezone "X", using default "X"` is a bug |
+| **DST** | Cron expressions are evaluated in that timezone. A local time that does not exist (the spring-forward gap) runs once at the first valid instant after the gap; a local time that occurs twice (the autumn overlap) runs once, at its first occurrence. `@every` and UTC schedules are unaffected |
 
 ### Task Configuration
 
@@ -40585,7 +40607,9 @@ Restoring...
 POST /api/{api_version}/server/{admin_path}/backup/restore
 {
   "backup_file": "backup_2025-01-15.tar.gz.enc",
-  "password": "backup-encryption-password"
+  "password": "backup-encryption-password",
+  "scheduled_backup_password": "new-scheduled-backup-password",
+  "confirm": "RESTORE"
 }
 
 # Unencrypted backup - no password
@@ -43327,11 +43351,11 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 1. Downloads Go modules (cached)
 2. Runs tests inside Docker container (`casjaysdev/go:latest`)
 3. Mounts project directory to `/app`
-4. Runs every gate CI runs, first: `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage
+4. Runs the code-quality gates CI runs, first: `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage
 5. Tests all packages (`./...`)
 6. Container removed after completion (`--rm`)
 7. Then runs `./tests/run_tests.sh` (the basic tier of Phase 2): it builds the host-platform debug binaries and checks that the server starts without errors and that `--help`, `--version` and the CLI work
-8. A green `make test` means CI's quality gates pass for the same commit: every gate CI runs is run here too (`make test` adds the binary checks of the basic tier), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
+8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only jobs (license check, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
 
 **When to use (Local Development - NOT CI/CD):**
 
@@ -45272,7 +45296,7 @@ networks:
 **CI/CD workflows MUST NOT:**
 - Do not store caches in home directories, bare `/tmp`, or secondary cache trees. Use the canonical paths in "Go Module Caching" locally; CI may persist only those same paths using a provider-native cache service.
 - Use Makefile targets (commands must be explicit for visibility)
-- Require a runner-host Docker daemon or invoke `docker run` for the toolchain; CI jobs use the configured `casjaysdev/go:latest` job container, which supplies Go without installing it on the runner
+- Require a runner-host Docker daemon or invoke `docker run` for the toolchain; CI jobs use the configured `casjaysdev/go:latest` job container, which supplies Go without installing it on the runner (Jenkins is the one exception: its labeled agents (`amd64`, `arm64`) must provide a Docker daemon, and the Jenkinsfile runs the toolchain with `docker run` exactly as the Makefile does)
 - Cross-cancel different release refs - only older runs for the exact same branch/tag ref may be auto-canceled
 
 | Provider | CI System | Config Location | Self-Hosted |
@@ -45746,7 +45770,7 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run computes one
+          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run selects that existing tag as its ref and never computes a new stamp
           if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; STAMP="${GITHUB_REF_NAME%-beta}"
           VERSION="${STAMP}-beta"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -47040,7 +47064,7 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run computes one
+          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run selects that existing tag as its ref and never computes a new stamp
           if [[ "${GITEA_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; STAMP="${GITEA_REF_NAME%-beta}"
           VERSION="${STAMP}-beta"
           echo "version=$VERSION" >> "$GITEA_OUTPUT"
@@ -48942,6 +48966,9 @@ pipeline {
 
         // =========================================================================
         // GIT PROVIDER CONFIGURATION
+        // Credential scope: the multibranch source trusts NOBODY for fork pull requests, so a fork build never has
+        // GIT_TOKEN bound, and every stage that uses it (registry login, release upload) runs only for branch 'main', a tag or a release
+        // BUILD_TYPE, conditions a change request never satisfies
         // Uncomment ONE block below based on your git hosting platform
         // =========================================================================
 
@@ -48990,7 +49017,7 @@ pipeline {
                         env.BUILD_TYPE = 'devel'
                         env.VERSION = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     } else {
-                        // Other branches - dev build
+                        // Other branches exist only as change requests from forks or bots (the project's own branches are never pushed): dev build, never published
                         env.BUILD_TYPE = 'dev'
                         env.VERSION = sh(script: 'date -u +"%Y%m%d%H%M%S"', returnStdout: true).trim() + '-dev'
                     }
@@ -49529,9 +49556,19 @@ pipeline {
                 stage('Secret scan') {
                     agent { label 'amd64' }
                     steps {
+                        // Scheduled (timer) and manual (user) builds scan the full history with verified results only;
+                        // every other build scans the new commit with verified,unknown (the same contract as ci.yml)
+                        script {
+                            env.SCAN_FULL = (currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause') || currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause')) ? 'true' : 'false'
+                        }
                         sh '''
+                            if [ "${SCAN_FULL}" = true ] || ! git rev-parse -q --verify HEAD~1 >/dev/null 2>&1; then
+                                SCAN_ARGS="--results=verified"
+                            else
+                                SCAN_ARGS="--since-commit HEAD~1 --results=verified,unknown"
+                            fi
                             docker run --rm -v ${WORKSPACE}:/repo -w /repo trufflesecurity/trufflehog:latest \
-                                git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+                                git file://. ${SCAN_ARGS} --exclude-paths=.github/trufflehog-exclude.txt --fail
                         '''
                     }
                 }
@@ -50263,7 +50300,7 @@ Use mode `0700` for the project root and run directories when they may hold cred
 | **Named by convention** | `--name "{project_name}-XXXXXXXX"` (8 random characters), so every container of the project is found with `docker ps -a --filter "name=^{project_name}-"`. A script that must stop a container later records its name in a variable |
 | **Shared run prefix** | Ad-hoc runs reuse the Makefile prefix flags: `--rm --no-healthcheck`, `--memory`, `--cpus`, `--cpu-shares` and the cache mounts. `--no-healthcheck` stops the toolchain image's service `HEALTHCHECK` from polling a one-shot container. Examples in this specification may show a shortened `docker run` (without `--name` or the shared prefix) to keep one subject visible; the rule governs every command a project ships (Makefile, scripts, docs, CI), where the full flags are written out |
 | **One container per phase** | Steps that belong together run in ONE `docker run ... sh -c "a && b && c"`, never a container per step (`go mod tidy`, then `go mod download`, then `gofmt`, then `go vet`, then one package's tests). Checks a Makefile target does not cover are batched into one container as well. The Makefile targets follow the same rule: `build`, `test` and `release` each run in ONE container, the cross-compile loop over every platform included |
-| **Gate once per change set** | `make test` is the bounded routine source-code gate and runs ONCE after the edits for a change are finished. It excludes load, stress and soak tests; `INCUS_TESTS=1` selects Incus checks only and never enables a soak. A failure is fixed, then the full gate runs again; no container per hypothesis, per file or per formatting fix |
+| **Gate once per change set** | `make test` is the bounded routine source-code gate and runs ONCE after the edits for a change are finished. It excludes load, stress and soak tests; `INCUS_TESTS=1` is read only by `tests/incus.sh` (it selects that script's Incus checks and never enables a soak); `make test` does not read it. A failure is fixed, then the full gate runs again; no container per hypothesis, per file or per formatting fix |
 | **Capture once** | Every long-running command an AI session runs (`make test`, `make build`, an image build, a `tests/*.sh` script, a sync) is captured to a log from its FIRST run, never rerun just to see its output. The log is a project-scoped temp file under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` (never in the project tree), written with `cmd 2>&1 | tee "$LOG" | tail -n 40` so the terminal shows only a short tail; the exit status is the command's own (`set -o pipefail`). After a failure the log is read with `grep` or `tail`, and the command is rerun only after a change that could alter the result. The log is removed when the task is done |
 | **Project-scoped concurrency** | At most ONE toolchain container (a `make` target, a `tests/*.sh` script or an ad-hoc run) for this project at any moment; coordinate only within this repository. Independent repositories may run concurrently and must not wait on a host-wide make/container lock. Sub-agents and forks never start containers: the main session runs the gate |
 | **Bounded** | Every routine container run has a time ceiling: the Makefile prefix wraps `docker run` in `timeout -k 30 $(DOCKER_TIMEOUT)` (default `3600`), and a script or an ad-hoc run does the same. Routine `make test` never includes performance, stress or soak runs. The 24-hour soak and 500,000-connection acceptance checks are explicit, manually started performance runs with their own documented resource and time limits; never pass their opt-in settings through the routine test target or its container. A timed-out run is diagnosed, never retried with the same value. The signal is forwarded to the container's PID 1, and anything that survives is removed by exact name (Docker Container Rules) |
@@ -65415,6 +65452,17 @@ PATCH /api/{api_version}/users/settings
 | Activity | Login history, API usage |
 | Actions | Disable, enable, delete; each state change targets this user ID and disabling revokes active sessions |
 
+**Moderation actions (HTML and API pairs).** There is no `PATCH` on a moderated user: a Server Admin never edits a profile field, email, password or avatar. The only permitted changes are the state and role actions below. Every row requires the admin session plus CSRF (web) or the admin token (API), targets the user by `{id}` (the integer `users.id`; for an upgraded database whose keys are `TEXT`, the stored key value, which is never converted), and appends an audit event.
+
+| Web action (form `POST`, then `303` to the detail page) | Form fields | Paired API route | Audit event |
+|-----|-----|-----|-----|
+| `POST /server/{admin_path}/moderation/users/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/disable` | `user.disabled` |
+| `POST /server/{admin_path}/moderation/users/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | `user.enabled` |
+| `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": "{username}" }` | `user.deleted` |
+| `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke`: `200` with `{ "revoked": 3 }` (the number of sessions ended; `0` is a success) | `user.sessions_revoked` |
+| `POST /server/{admin_path}/moderation/users/{id}/role` | `role` (an existing role name) | `PUT /api/{api_version}/server/{admin_path}/moderation/users/{id}/role` with `{ "role": "name" }` | `user.role_changed` (old role, new role, changed by) |
+
+
 ### /server/{admin_path}/roles (Role Management)
 
 | Element | Type | Description |
@@ -66018,6 +66066,9 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | PATCH | Update member role | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members/me` | DELETE | Leave the organization (`409 LAST_OWNER` for the last owner) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | DELETE | End one member session (owner or admin; an admin cannot end an owner's session) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/invite/accept/{token}` | POST | Accept an organization invitation (signed-in invited account) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/invites` | GET | List pending invites | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/invites` | POST | Create invite | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | DELETE | Revoke invite | PART 35 Organizations enabled |
@@ -66074,6 +66125,13 @@ User registration invite codes (multi-user apps only).
 | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | GET | Get invite details |
 | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | DELETE | Revoke invite |
 
+**Invite page actions (`/server/{admin_path}/users/invites`).** The page is `GET`; its two actions are forms that work without JavaScript, CSRF-protected and form-encoded.
+
+| Web action | Form fields | Paired API route | Result |
+|-----|-----|-----|-----|
+| `POST /server/{admin_path}/users/invites` | `username`, `expires_at` (optional RFC 3339) | `POST /api/{api_version}/server/{admin_path}/users/invites` | `303` back to the page; the raw invite code is shown ONCE on that page load (the one-use view cookie of "Token delivery") and only its SHA-256 is stored |
+| `POST /server/{admin_path}/users/invites/{id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/users/invites/{id}` | `303`; a revoked or used code stops working at once and the row stays for the audit trail |
+
 ### Admin - Server Admins (`/api/{api_version}/server/{admin_path}/admins/`)
 
 | Endpoint | Method | Description |
@@ -66095,6 +66153,8 @@ User registration invite codes (multi-user apps only).
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}` | DELETE | Delete user |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}/disable` | POST | Disable the identified user; no request body; idempotently set status to `disabled`, revoke all active sessions, and return `{ "id": "…", "status": "disabled" }` |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | POST | Enable the identified user; no request body; idempotently set status to `active` unless email verification is pending, and return `{ "id": "…", "status": "active|pending_verification" }` |
+| `/api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke` | POST | End every session of the identified user; `200` with `{ "revoked": n }` |
+| `/api/{api_version}/server/{admin_path}/moderation/users/{id}/role` | PUT | Assign an existing role: `{ "role": "name" }`; audit `user.role_changed` |
 
 Moderation detail includes assigned role, the last 20 successful/failed login timestamps, and daily aggregate API request counts for 30 days. Store `user_activity` events with user ID, event type, timestamp, and coarse result; never store credentials, request content, or full IPs. Retain login events for 90 days and daily aggregates for 13 months. The no-JavaScript session-revoke action is `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke`, CSRF-protected and bodyless; revoke sessions in one transaction, audit actor/count, and return `303` to the detail page. API equivalent returns `200 { "revoked": <count> }`. User DELETE requires `{ "confirm": true, "username": "…", "reason": "…" }`, exact username confirmation, and a 10–500 character reason; disable login and revoke sessions immediately, return `202` with `purge_after` 30 days later, then apply normal deletion/retention policy. This moderator action has no 24-hour self-service cancellation window.
 
@@ -66119,8 +66179,8 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | GET | Get admin profile |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | PATCH | Update admin profile (`username`, `email`, `notification_email`); changing either address needs the current password and, when `server.users.registration.require_email_verification` is true and SMTP works, a verification link (`email_verifications` with `user_type` `admin` and `user_id` set to `admins.id`); the previous address stays active until the new one is verified |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change admin password |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | Get current API token (masked) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change the signed-in admin's password: body `{ "current_password", "new_password" }`; the current password is verified in constant time, the password policy and history apply, every OTHER session of the admin is revoked, `204` on success; audit `admin.password_changed` and the `password_changed` notification |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | POST | Regenerate API token (returns new token ONCE) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | GET | Get admin MFA status (TOTP enabled, passkey list, recovery keys remaining) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | POST | Start TOTP setup (requires current password; returns secret and QR payload) |
@@ -66149,7 +66209,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/ssl` | GET | Get SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl` | PATCH | Update SSL settings |
-| `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source |
+| `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source. The renewal is synchronous (bounded by 60 seconds): `200` with `{ "renewed": true, "expires_at": "RFC 3339" }`, or `502 RENEWAL_FAILED` with the ACME error class (never provider secrets); a failure also fires the `ssl_renewal_failed` event |
 
 ### Admin - Tor (`/api/{api_version}/server/{admin_path}/network/tor/`)
 
@@ -67904,6 +67964,22 @@ GET /api/{api_version}/orgs/acme-corp/settings
     }
 }
 ```
+
+### Organization Contracts (the definitions the route tables rely on)
+
+| Topic | Contract |
+|-------|----------|
+| **Member detail** `GET /api/{api_version}/orgs/{slug}/members/{member_id}` | Readable by any member of the organization. A non-member may read it only when the org is public AND that member's org visibility is public (otherwise `404`). Fields: `id` (the membership row), `username`, `display_name`, `role`, `joined_at`; `email` only for the org `owner` and `admin`. A hidden member answers `404` to everyone except owners and admins |
+| **Org-wide sessions** `GET /api/{api_version}/orgs/{slug}/security/sessions` | Org `owner` and `admin` only; read-only (it never revokes). Lists the active sessions of the org's members: `session_id` (short opaque id), `user_id`, `username`, `created_at`, `last_seen_at`, `ip`, `user_agent`. Paginated with `page` (default 1) and `per_page` (default 25, maximum 100). Ending a session is `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}` (owner or admin; an admin cannot end an owner's session) |
+| **Delete organization** `DELETE /api/{api_version}/orgs/{slug}` | Owner only, authenticated with the owner's own session or user token. Body `{ "password": "…", "confirm": "{slug}" }` (the same two checks as the Danger Zone form); `204` on success, `403` for a non-owner, `400 VALIDATION_FAILED` for a wrong confirmation, `401` for a wrong password. Audit `org.deleted` |
+| **Token lifetime** | `server.orgs.tokens.max_expiry_days` (integer, default `365`, allowed `1` to `3650`) bounds every organization token; an explicit `expiration_days` above it answers `400 VALIDATION_FAILED`. The default for a token created without a value is `server.orgs.tokens.expiration_days` (default `90`, never above the maximum) |
+| **Audit export** `POST /api/{api_version}/orgs/{slug}/security/audit/export` | Owner and `admin`. Body `{ "format": "json"\|"csv"\|"pdf", "from": "RFC 3339", "to": "RFC 3339" }` (`from`/`to` optional, default the retained window). Asynchronous: `202` with `{ "id", "status": "queued" }`; one active export per organization (`409 EXPORT_IN_PROGRESS`). The finished file is stored under `{data_dir}/exports/orgs/{id}` and `GET /api/{api_version}/orgs/{slug}/security/audit/export/{id}` returns it only to the requester or an org owner (`404` before it is ready or after the 7-day retention, which the `token_cleanup` task enforces). Audit `org.audit_exported` (format, range, requested by) |
+| **Leave** | A member leaves with `POST /orgs/{slug}/members/leave` (form, CSRF, no fields) or `DELETE /api/{api_version}/orgs/{slug}/members/me`. The last owner cannot leave: `409 LAST_OWNER` (transfer ownership first). Audit `org.member_left` |
+| **Remove with a reason** | `DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` and the removal form accept an optional `reason` (at most 200 characters); the `org.member_removed` event stores it, or `none` when omitted |
+| **Invitation accept** | `GET /orgs/invite/accept/{token}` shows the confirmation page (no authentication required to view; accepting requires the signed-in invited account) and `POST /orgs/invite/accept/{token}` (session, CSRF) accepts it; the API form is `POST /api/{api_version}/orgs/invite/accept/{token}`. An invalid, expired or used token answers the generic `404` |
+| **Invitation lifetime** | `server.orgs.invites.expiration_days` (allowed `1`, `7`, `14`, `30`; default `7`). It is separate from the user registration invite lifetime `server.users.registration.invite_expiration` (`1h`, `6h`, `24h`, `48h`, `7d`) |
+| **Billing** | The template defines no organization billing model. The owner-only `/orgs/{slug}/billing` page and the `org.billing_updated` event exist only when IDEA.md defines organization billing, and then IDEA.md defines the account, actions and relation to user billing |
+| **Public profile identity** | The public organization API identifies an organization by `slug`; the numeric `id` is internal and is never returned by a public route |
 
 ## Org-Scoped User Visibility
 
