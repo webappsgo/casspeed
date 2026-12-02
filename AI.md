@@ -13458,8 +13458,11 @@ CREATE TABLE IF NOT EXISTS users (
     -- FK to server_roles.id; built-in roles are admin, moderator and user, with project-defined custom roles stored in the same table
     role_id     INTEGER NOT NULL REFERENCES server_roles(id),
     enabled     INTEGER NOT NULL DEFAULT 1,
-    -- Email verified
+    -- Account email verified
     verified    INTEGER NOT NULL DEFAULT 0,
+    -- Notification email (general mail); NULL means use the account email; not unique (a shared mailbox is allowed)
+    notification_email TEXT,
+    notification_email_verified INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     last_login  INTEGER,
@@ -18819,8 +18822,8 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/users/data/requests/{request_id}/status` | GET | One-time deletion-status capability page: renders a form asking for the status capability token; no state change |
 | `/users/data/requests/{request_id}/status` | POST | Submit the capability token (CSRF-protected); shows the request state once and consumes the capability |
 | `/users/settings/email` | GET | Email settings page (account email and notification email) |
-| `/users/settings/email/account` | POST | Change the account email (fields `email`, `current_password`); sends a verification link and keeps the previous address active until it is used; the link opens `/server/auth/verify/{token}`, whose GET only shows the confirmation page and whose CSRF-protected POST applies the pending address |
-| `/users/settings/email/notification` | POST | Set or change the notification email (field `email`); sends a verification link that is confirmed the same way (`/server/auth/verify/{token}`: GET validates, CSRF POST applies) |
+| `/users/settings/email/account` | POST | Change the account email (fields `email`, `current_password` and, when 2FA is enabled, `totp_code`); sends a verification link and keeps the previous address active until it is used; the link opens `/server/auth/verify/{token}`, whose GET only shows the confirmation page and whose CSRF-protected POST (no field besides the CSRF token; the one-shot token is the proof of mailbox ownership, so no session, password or 2FA step is asked again) applies the pending address |
+| `/users/settings/email/notification` | POST | Set or change the notification email (fields `email`, `current_password`); sends a verification link that is confirmed the same way (`/server/auth/verify/{token}`: GET validates, CSRF POST applies) |
 | `/users/settings/email/notification/remove` | POST | Remove the notification email (no fields) |
 | `/users/settings/email/use-account` | POST | Use the account email for all notifications (field `use_account_email`, `on` or absent) |
 | `/users/security/recovery` | GET | Recovery keys page: remaining count and the regenerate form |
@@ -34874,7 +34877,7 @@ Admin Panel Header:
 | `POST /server/{admin_path}/admins/{username}/disable` | `reason` (10-500 characters) | `POST /api/{api_version}/server/{admin_path}/admins/{username}/disable` |
 | `POST /server/{admin_path}/admins/{username}/enable` | `reason` (10-500 characters) | `POST /api/{api_version}/server/{admin_path}/admins/{username}/enable` |
 | `POST /server/{admin_path}/admins/{username}/delete` | `confirm` (the username, typed) | `DELETE /api/{api_version}/server/{admin_path}/admins/{username}` |
-| `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `current_password` when an address changes | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
+| `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `current_password` when an address changes (plus `totp_code` when the account email changes and 2FA is enabled) | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
 | `POST /server/{admin_path}/{admin_username}/profile/password` | `current_password`, `new_password`, `new_password_confirm` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/password` |
 | `POST /server/{admin_path}/{admin_username}/profile/token` | none (an admin has at most one profile token, the `adm_` token named `profile`: the action creates it when absent and otherwise regenerates it in place with the same scopes and expiry; the value is shown once; the admin's other tokens are never touched) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
 | `POST /server/{admin_path}/{admin_username}/preferences` | the preference fields of the page | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
@@ -63697,7 +63700,7 @@ Admin clicks "Invite New User"
 - Notification email is optional (defaults to account email if not set)
 - Both emails must be verified before use, while email verification is in effect (`server.users.registration.require_email_verification` is `true` AND SMTP works); otherwise they are auto-verified (PART 18)
 - Account email changes require current password + 2FA (if enabled)
-- Notification email changes require the current password (no 2FA step). A changed address is held in `email_verifications` (`purpose` `account` or `notification`) and the previous address stays active until the link is used; then `admins.email` or `admins.notification_email` is replaced and its `*_verified` flag set. When verification is not in effect the change applies at once and the flag is set to 1. A NULL `notification_email` means the account email is used
+- Notification email changes require the current password (no 2FA step). A changed address is held in `email_verifications` (`user_type` `user`, `purpose` `account` or `notification`) and the previous address stays active until the link is used; then `users.email` or `users.notification_email` is replaced and its flag set (`verified` for the account email, `notification_email_verified` for the notification email). When verification is not in effect the change applies at once and the flag is set to 1. A NULL `notification_email` means the account email is used
 - **All email features require working SMTP** - if SMTP unavailable, no emails sent
 
 **User Settings Email UI (`/users/settings/email`):**
