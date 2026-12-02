@@ -174,8 +174,10 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
 | `POST` | `/api/v1/server/{admin_path}/compliance/report` | Create an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` and `report_id` |
 | `GET` | `/api/v1/server/{admin_path}/compliance/report/{report_id}` | Read the immutable snapshot with standards, scores, control statuses, and findings |
-| `POST` | `/api/v1/server/{admin_path}/compliance/breach` | Record a breach using UTC `occurred_at` and `discovered_at`, `categories`, nonnegative `affected_count`, `description`, and optional `containment` |
-| `PATCH` | `/api/v1/server/{admin_path}/compliance/breach/{breach_id}` | Update breach status (`detected`, `investigating`, `contained`, `notifying`, `remediated`, or `resolved`) and containment text |
+| `GET`, `POST` | `/api/v1/server/{admin_path}/compliance/breaches` | List breaches or report one with `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data`, `affected_count`, `detection_method`, and optional `containment` |
+| `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach or move its status forward; backward transitions return `422 INVALID_TRANSITION` |
+| `POST` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate`, `/contain`, `/notify`, `/resolve` | Apply a breach lifecycle action |
+| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline`, `/report` | Read estimated aggregate affected counts by data category and notification status, events, or a breach report; user identities are never returned |
 | `GET` | `/api/v1/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
 | `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
 | `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |

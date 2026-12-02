@@ -35,6 +35,8 @@ have_internal_org=$(grep -cE '^internal_org:[[:space:]]*.+$' IDEA.md 2>/dev/null
 | `{project_org}` | IDEA.md `## Project variables` | The git remote (`git remote get-url origin`), then `basename "$(dirname "$PWD")"` |
 | `{internal_name}` | IDEA.md `## Project variables` (always — set at first run; reset only on an explicit rename or fork) | First-time setup: copy from `{project_name}` |
 | `{internal_org}` | IDEA.md `## Project variables` (always — set at first run; reset only on an explicit rename or fork) | First-time setup: copy from `{project_org}` |
+| `{maintainer_name}` | IDEA.md `## Project variables` | `{project_org}` (the maintainer label used in Docker `maintainer` labels, package metadata and `authors`) |
+| `{maintainer_email}` | IDEA.md `## Project variables` | Unset: every use omits the email part, nothing is invented |
 | `{plist_name}` | **Derived (not stored)**: `io.github.{internal_org}.{internal_name}` | — |
 
 **Detection commands (use commands — never guess):**
@@ -3659,7 +3661,7 @@ registration:
 
 | Rule | Description |
 |------|-------------|
-| **No inline comments** | Comments ALWAYS go above code, NEVER on same line |
+| **No inline comments** | Comments ALWAYS go above code, NEVER on same line (sole exception: the SHA-pin version annotation on a workflow `uses:` line) |
 | **No magic numbers** | Use named constants |
 | **No hardcoded strings** | Use constants or config |
 | **Error handling** | Always handle errors, never ignore |
@@ -3697,6 +3699,8 @@ db.Exec(query, id)
 ```
 
 **Rule: ALL comments go on lines ABOVE the code, NEVER inline. This prevents confusion and improves readability.**
+
+**Exception:** GitHub Actions SHA-pin version annotations stay inline — `uses: owner/action@{40-char-sha}  # vX.Y.Z` — Renovate reads and rewrites the same-line comment when bumping pins; never move it above the `uses:` line.
 
 **Comment validity by language:**
 - **JSON has NO comment syntax** — never place comments in `.json` files or JSON examples; JSON must always parse valid
@@ -8546,7 +8550,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `SMTP_TLS` | TLS mode: `auto`, `starttls`, `tls`, `none` (default: `auto`) |
 
 **URL Variable Resolution (Reverse Proxy Preferred):**
-- `{fqdn}`: Reverse Proxy Headers → `DOMAIN` → `os.Hostname()` → `$HOSTNAME` → Global IP; when nothing resolves it stays EMPTY (one startup WARN), never `localhost`
+- `{fqdn}`: Reverse Proxy Headers (trusted proxy peer only) → request `Host` (valid hostname, and in the `DOMAIN` list when `DOMAIN` is set) → `DOMAIN` → `os.Hostname()` → `$HOSTNAME` → Global IP; when nothing resolves it stays EMPTY (one startup WARN), never `localhost`
 - `{proto}`: `X-Forwarded-Proto` → `X-Forwarded-Ssl` → `X-Url-Scheme` → TLS detection → `http`
 - `{port}`: `X-Forwarded-Port` → Host header → Server port → Proto default
 - `{baseurl}`: `X-Forwarded-Prefix` → `X-Forwarded-Path` → `X-Script-Name` → `server.baseurl` → `/`
@@ -25219,6 +25223,8 @@ at the appropriate level — a healthy server prints nothing.
 
 ### Certificate Lookup Order
 
+**When this runs.** The lookup and any issuance happen only when HTTPS is active for a listener: `server.ssl.enabled` is `true`, or the single port is `443` (HTTPS-only mode). With the defaults (`ssl.enabled: false`, any other port) the server serves plain HTTP, looks for no certificate and requests none. Startup never turns `server.ssl.enabled` or `server.ssl.letsencrypt.enabled` on by itself, not even from a configured port or hostname.
+
 **On startup, check for existing certificates in this order:**
 
 | Priority | Path | Description |
@@ -25284,8 +25290,9 @@ Startup (for configured FQDN)
    │   └─► Found? → Use it (no auto-renewal)
    │
    └─► Not found anywhere
-       └─► Request new cert via Let's Encrypt
-           └─► Save to {config_dir}/ssl/letsencrypt/{fqdn}/ (app auto-renews)
+       ├─► server.ssl.letsencrypt.enabled is true → request a new cert via Let's Encrypt
+       │   └─► Save to {config_dir}/ssl/letsencrypt/{fqdn}/ (app auto-renews)
+       └─► letsencrypt.enabled is false → HTTPS listener fails to start with one ERROR naming the paths checked (no self-signed fallback, no downgrade to HTTP)
 ```
 
 **Important:**
@@ -35800,7 +35807,7 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | GET | Get admin profile |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | PATCH | Update admin profile |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change the signed-in admin's password: body `{ "current_password", "new_password" }`; the current password is verified in constant time, the password policy and history apply, every OTHER session of the admin is revoked, `204` on success; audit `admin.password_changed` and the `password_changed` notification |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata (this API route is Bearer-only; the web profile form has no Bearer token and uses the admin's profile token instead) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata (this API route is Bearer-only; the web profile form authenticates with the admin's browser session, a CSRF token and the current password, never a Bearer token) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | POST | Regenerate THAT current token only: `200` with the new value shown once, the old value stops working at once; the admin's other named tokens are untouched |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | GET | Get admin MFA status (TOTP enabled, passkey list, recovery keys remaining) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | POST | Start TOTP setup (requires current password; returns secret and QR payload) |
@@ -45061,6 +45068,7 @@ ${TMPDIR:-$HOME/.local/tmp}/casapps/linktree/
 **Rules:**
 - Internal port defaults to `80` (override with `PORT` env var)
 - External port is random unused port in `64xxx` range
+- The automated test compose file follows the same rule: the test script picks a free port in `64xxx` at run time and exports it as `TEST_HOST_PORT` before `compose up`; the test compose file never fixes a host port
 - Production binds to Docker bridge IP (`172.17.0.1`) for security
 - Development binds to all interfaces for easier access
 - If changing internal port, update docker-compose port mapping to match
@@ -45262,7 +45270,8 @@ services:
       - ./volumes/config:/config
       - ./volumes/data:/data
     ports:
-      - "172.17.0.1:64581:80"
+      # host port is chosen at run time by the test script (a free port in 64xxx exported as TEST_HOST_PORT), never a fixed number
+      - "172.17.0.1:${TEST_HOST_PORT}:80"
     healthcheck:
       test: ["CMD", "/usr/local/bin/{project_name}", "--status"]
       interval: 10s
@@ -66403,7 +66412,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | GET | Get admin profile |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | PATCH | Update admin profile (`username`, `email`, `notification_email`); changing either address needs the current password and, when `server.users.registration.require_email_verification` is true and SMTP works, a verification link (`email_verifications` with `user_type` `admin` and `user_id` set to `admins.id`); the previous address stays active until the new one is verified |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | POST | Change the signed-in admin's password: body `{ "current_password", "new_password" }`; the current password is verified in constant time, the password policy and history apply, every OTHER session of the admin is revoked, `204` on success; audit `admin.password_changed` and the `password_changed` notification |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata (this API route is Bearer-only; the web profile form has no Bearer token and uses the admin's profile token instead) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | GET | The "current" token is the one this admin authenticated the request with: its masked metadata (this API route is Bearer-only; the web profile form authenticates with the admin's browser session, a CSRF token and the current password, never a Bearer token) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | POST | Regenerate the current token (see the GET row; returns the new value ONCE) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | GET | Get admin MFA status (TOTP enabled, passkey list, recovery keys remaining) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | POST | Start TOTP setup (requires current password; returns secret and QR payload) |

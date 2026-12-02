@@ -168,7 +168,7 @@ server:
     backup_success: false
     backup_failure: true
     ssl_expiring: true
-    ssl_expiring_days: 14
+    ssl_expiring_days: 7
     ssl_renewal_failure: true
     security_alerts: true
     update_available: false
