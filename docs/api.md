@@ -180,6 +180,10 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
 | `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |
 | `POST` | `/api/v1/server/{admin_path}/security/tokens/{id}/rotate` | Rotate an API token and return its new secret once |
+| `GET`, `PATCH` | `/api/v1/server/{admin_path}/updates` | Read update settings and persisted check/staging state; partially update release channel, automatic install, defer days, and minimum client versions |
+| `POST` | `/api/v1/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
+| `POST` | `/api/v1/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
+| `POST` | `/api/v1/server/{admin_path}/updates/dismiss` | Dismiss one available version for the authenticated administrator; JSON body: `{"version":"x.y.z"}` |
 | `DELETE` | `/api/v1/server/{admin_path}/logs/{type}` | Truncate an allowlisted non-audit log; audit logs are append-only |
 | `GET` | `/api/v1/server/auth/ldap` | List display names for enabled LDAP providers |
 | `GET` | `/api/v1/server/auth/saml` | List display names for enabled SAML providers |

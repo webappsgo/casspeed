@@ -965,7 +965,7 @@ The `release` job already has `contents: write` to push assets — this covers t
 --status                     # Show status and health (exit 0=healthy, 1=unhealthy)
 --service {start,restart,stop,reload,--install,--uninstall,--disable,--help}
 --daemon                     # Daemonize (detach from terminal)
---maintenance {backup,restore,update,mode,setup,pgp,security,secret,token,data,compliance,scheduler,email,tor,--help} [optional-file-or-setting-or-action]
+--maintenance {backup,restore,update,mode,setup,setup-token,pgp,security,secret,token,data,compliance,scheduler,email,tor,--help} [optional-file-or-setting-or-action]
 --update [check|yes|branch {stable|beta|devel}]  # branch selection is server-mode only; clients follow the connected server
 ```
 
@@ -7000,6 +7000,9 @@ require modernc.org/sqlite {version}
 |--------|---------|
 | `libsql://` scheme | `libsql://your-db.turso.io?authToken=xxx` |
 | `https://` with token | `https://your-db.turso.io` + separate `token` field |
+| `http://` with token | `http://127.0.0.1:8080` + separate `token` field (a self-hosted sqld on a loopback or private-network host only) |
+
+**Self-hosted sqld.** sqld answers queries over plain HTTP by default, so a self-hosted target uses one of two forms. (1) `https://`: sqld behind a TLS-terminating reverse proxy (or with its own TLS); the certificate is verified against the system trust store, and setting `tls_ca` ("Connection Strings") selects `verify-full` with that private CA. (2) `http://`: a deliberately restricted local mode, accepted only when the host is loopback (`127.0.0.0/8`, `::1`) or a private address, where a host name counts only when EVERY address it resolves to is in those ranges (RFC 1918 and IPv6 unique-local `fc00::/7`); any other `http://` host is rejected at configuration validation with a clear error, so a credential never crosses a public network unencrypted. `libsql://` always means TLS.
 
 **Configuration:**
 ```yaml
@@ -8749,7 +8752,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | Driver (`driver` aliases) | URL schemes | Example |
 |---------------------------|-------------|---------|
 | `sqlite` (`sqlite2`, `sqlite3`) | a file path, or `file:` | `{data_dir}/db/server.db` (no credentials, no TLS) |
-| `libsql` (`turso`) | `libsql://`, `https://` | `libsql://{database}-{org}.turso.io?authToken={token}` |
+| `libsql` (`turso`) | `libsql://`, `https://`, `http://` (a loopback or private-network host only) | `libsql://{database}-{org}.turso.io?authToken={token}` |
 | `postgres` (`pgsql`, `postgresql`) | `postgres://`, `postgresql://` | `postgresql://{user}:{password}@host:5432/{database}?sslmode=require` |
 | `mysql` (`mariadb`) | `mysql://`, `mariadb://` | `mariadb://{user}:{password}@host:3306/{database}` |
 | `mssql` | `sqlserver://`, `mssql://` | `sqlserver://{user}:{password}@host:1433?database={database}&encrypt=true` |
@@ -9694,6 +9697,10 @@ server:
       # failed authentication (invalid, revoked or expired token), per IP; at the limit the IP is locked out until the window passes
       requests: 5
       window: 900
+      # failed comparisons against ONE existing token prefix (the first 8 characters of a value in token format that matches a stored prefix), all IPs together: past it further FAILED attempts get 429; a valid token is never blocked by it
+      prefix_requests: 20
+      # failed attempts server-wide: past it further FAILED attempts get 429; a valid token is never blocked by it
+      global_requests: 1000
     file_upload:
       # per hour per IP (per authenticated principal and client IP)
       requests: 10
@@ -11250,7 +11257,7 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 | `74` | `EX_IOERR` | I/O error on a file or device | disk full, unreadable database file |
 | `75` | `EX_TEMPFAIL` | Temporary failure; a retry or a restart will help | a staged update waiting for the privileged restart |
 | `77` | `EX_NOPERM` | Permission denied or authentication failed | an invalid token, or a `--service` action on a system service by a caller who is not root (a non-root `--service --install` is not an error: it installs a user service, PART 23) |
-| `78` | `EX_CONFIG` | Configuration is invalid or missing | a bad `server.yml`, a failing `--config-test` |
+| `78` | `EX_CONFIG` | Configuration is invalid or missing | a bad `server.yml` (validation fails at startup and the process refuses to start; there is no separate config-test command) |
 
 | Rule | Requirement |
 |------|-------------|
@@ -11415,7 +11422,7 @@ NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 --color {auto|yes|no}
 # Language for output (default: auto, from LANG env)
 --lang {code}
---maintenance {backup,restore,update,mode,setup,pgp,security,secret,token,data,compliance,scheduler,email,tor,--help} [optional-file-or-setting-or-action]
+--maintenance {backup,restore,update,mode,setup,setup-token,pgp,security,secret,token,data,compliance,scheduler,email,tor,--help} [optional-file-or-setting-or-action]
 # Check/perform updates
 --update [check|yes|branch {stable|beta|devel}|--help]  # branch selection is server-mode only; clients follow the connected server
 # Shell integration
@@ -11777,7 +11784,8 @@ PHASE 3: Handle maintenance commands (NO startup)
    ├─ --maintenance restore → restore data, exit
    ├─ --maintenance update  → update binary, exit
    ├─ --maintenance mode    → set mode, exit
-   └─ --maintenance setup   → initialize missing first-run state or perform authorized admin recovery, exit
+   ├─ --maintenance setup   → initialize missing first-run state or perform authorized admin recovery, exit
+   └─ --maintenance setup-token → rotate the pending first-run token (root + interactive TTY), exit
 
 PHASE 4: Handle update commands (NO startup)
 ────────────────────────────────────────────
@@ -13332,7 +13340,12 @@ CREATE TABLE IF NOT EXISTS admins (
     username    TEXT NOT NULL UNIQUE,
     -- Argon2id hash
     password    TEXT NOT NULL,
+    -- Account email (security mail: reset, 2FA recovery, alerts); unique across admins, case-insensitive
     email       TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    -- Notification email (general mail); NULL means use the account email; not unique (a shared mailbox is allowed)
+    notification_email TEXT,
+    notification_email_verified INTEGER NOT NULL DEFAULT 0,
     -- superadmin, admin, readonly
     role        TEXT NOT NULL DEFAULT 'admin',
     enabled     INTEGER NOT NULL DEFAULT 1,
@@ -13354,6 +13367,7 @@ CREATE TABLE IF NOT EXISTS admins (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username ON admins(username);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_email ON admins(lower(email)) WHERE email IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- Admin Preferences (settings storage for Server Admins)
@@ -13662,6 +13676,8 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     user_id     INTEGER NOT NULL,
     -- Email being verified
     email       TEXT NOT NULL,
+    -- account or notification (an admin has both; a user has account only)
+    purpose     TEXT NOT NULL DEFAULT 'account',
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     expires_at  INTEGER NOT NULL,
     verified_at INTEGER
@@ -17195,7 +17211,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | Route | Method | Purpose |
 |-------|--------|---------|
 | `/server/auth/register` | GET/POST | User registration (only when multi-user, PART 34, is activated) |
-| `/server/auth/verify/{code}` | GET | Email verification (only when multi-user, PART 34, is activated) |
+| `/server/auth/verify/{token}` | GET/POST | Email verification (only when multi-user, PART 34, is activated): GET validates the emailed one-shot token and renders a confirmation page without consuming it, so a link scanner cannot verify an address or apply an address change; the CSRF-protected POST consumes the token atomically and marks the address verified (or applies the pending change) |
 | `/server/auth/invite/user/{code}` | GET/POST | User invite acceptance: show the fixed username, collect email and password, and atomically consume the single-use invite (only when multi-user, PART 34, is activated) |
 | `/server/auth/activate/{token}` | GET/POST | Direct-user activation; GET validates and renders without consuming the token, CSRF-protected POST sets the password and consumes it atomically |
 
@@ -18815,7 +18831,9 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 **DPO contact source:** `server.contact.dpo.email` (with optional `server.contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `server.contact.general.email`; when that is empty too it renders only a link to `/server/security` (the form is never linked from this page). It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present and is an absolute URL: the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, so on an onion or I2P request it carries that address; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` (never `/server/contact`) when no address resolves.
 | `/server/{admin_path}/compliance` | GET | Compliance dashboard |
 | `/server/{admin_path}/compliance/report` | POST | Generate compliance report |
-| `/server/{admin_path}/compliance/breach` | POST | Report data breach |
+| `/server/{admin_path}/compliance/breaches` | POST | Report a breach (the Report New Breach Form; `303` to the new breach's detail page) |
+| `/server/{admin_path}/compliance/breaches/{breach_id}` | POST | Update status and containment notes (the form on the detail page) |
+| `/server/{admin_path}/compliance/breaches/{breach_id}/{action}` | POST | Lifecycle button: `{action}` is `investigate`, `contain`, `notify` or `resolve` |
 
 ### Compliance API Endpoints
 
@@ -18836,8 +18854,6 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/api/{api_version}/server/{admin_path}/compliance/standards` | PATCH | Set one standard state with `{"standard":"gdpr","enabled":true}`; requires server-admin authorization |
 | `/api/{api_version}/server/{admin_path}/compliance/report` | POST | Generate report |
 | `/api/{api_version}/server/{admin_path}/compliance/report/{report_id}` | GET | Get report status or download the completed snapshot |
-| `/api/{api_version}/server/{admin_path}/compliance/breach` | POST | Report breach |
-| `/api/{api_version}/server/{admin_path}/compliance/breach/{breach_id}` | PATCH | Update breach status or containment |
 | `/api/{api_version}/server/{admin_path}/compliance/audit` | GET | Compliance audit log |
 
 ### Data Request Lifecycle and Subject Inventory
@@ -18852,7 +18868,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 **Consent history and account updates:** anonymous `cookie_consent` is percent-encoded compact JSON, not a signed credential or proof of identity. `PATCH /api/{api_version}/users/consents` accepts `{ "consents": { "preferences": true, "analytics": false } }`; the map may contain either or both optional categories, each value must be a JSON boolean, `essential` is always true and must not be supplied, and unknown categories or extra fields are rejected with `400`. The authenticated account's accepted values are appended as separate `user_consents` rows; the server supplies the current `server.privacy.consent.policy.version` and source `account_update`, and never accepts a caller-supplied user ID, policy version, or source. An authenticated user may explicitly import the current cookie value using `POST /api/{api_version}/users/consents/import` with `{ "cookie_consent": "<percent-encoded compact JSON>" }`; validate its encoding and exact consent schema (`essential`, `preferences`, `analytics`, and Unix-seconds `timestamp`), bind the imported snapshot to the authenticated account, mark its source `user_import`, and never accept a caller-supplied owner ID. The import records the user's assertion of their current browser choice; it does not prove when or how that choice was made. GET returns each category's latest value and append-only history; PATCH and import never overwrite history. Missing or malformed values are `400`; another account's history is inaccessible.
 
-**Compliance evaluation and writes:** the assessment inventory is the union of the eleven per-standard control tables in "Compliance-Specific Behaviors"; the compact matrix supplies cross-standard defaults, not the full inventory. The existing FedRAMP, LGPD, PIPEDA, APPI and PDPA tables define their controls and whether each is Server-enforced or operator-owned. Authoritative references are the [FedRAMP CSP Authorization Playbook](https://www.fedramp.gov/resources/documents/CSP_Authorization_Playbook.pdf), [ANPD data-subject rights](https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados-1/direito-dos-titulares) and [incident reporting](https://www.gov.br/anpd/pt-br/canais_atendimento/agente-de-tratamento/comunicado-de-incidente-de-seguranca-cis), [OPC PIPEDA principles](https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/p_principle/), [PPC APPI guidelines](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/), and [PDPC data-protection obligations](https://www.pdpc.gov.sg/-/media/files/pdpc/pdf-files/resource-for-organisation/data-protection-obligations-under-the-pdpa.ashx). Every Server control has a stable ID, named evidence source and remediation inherited from its detailed row. Evaluate `pass` only when its stated setting, route, data record or event exists and the corresponding health/configuration check succeeds; `partial` when implemented but evidence is incomplete or scope is partial; `fail` when absent, disabled, expired, or the check fails. Operator-only controls use `operator`, have no product finding, and are excluded from the score. Reports are immutable snapshots with `{id, generated_at, standards, scores, findings}` and downloadable only by an authorized admin; `POST /api/{api_version}/server/{admin_path}/compliance/report` accepts optional `{ "standard": "…" }`, returns `202` with `report_id`; `GET /api/{api_version}/server/{admin_path}/compliance/report/{report_id}` returns `202` while queued, `200` with the immutable snapshot when ready, or `404` when unknown. Breach POST accepts `{ "occurred_at": "<RFC3339 UTC>", "discovered_at": "<RFC3339 UTC>", "categories": ["…"], "affected_count": 0, "description": "…", "containment": "…" }`; validate nonnegative counts and bounded text, persist an audit record before notification, and return `201` with its opaque ID and initial status `detected`. `PATCH /api/{api_version}/server/{admin_path}/compliance/breach/{breach_id}` accepts only `{ "status": "detected|investigating|contained|notifying|remediated|resolved", "containment": "…" }`; the `BreachStatus` model enum is the canonical status set for creation and updates. Reject unknown status values with `422`, validate bounded text, append an audit event containing the old and new status, and return the updated opaque ID/status; unknown IDs return `404`. Audit GET supports cursor, limit (1–100), event type and time bounds; returns actor, event, timestamp, source IP and user-agent with secrets and submitted personal data removed. Failures use the shared error envelope; notification failure does not roll back a saved report or breach. **Control evaluation.** Every control row is evaluated by a deterministic check named by its row: the condition is the configuration or runtime fact the row states, the evidence is the config key or audit/health field that check read (recorded as key and value class, never a secret), `pass` means the condition holds everywhere it applies, `partial` means it holds for part of the scope (for example consent logging is on but retention is unset), `fail` means it does not hold, and the remediation is the settings page or key that fixes it. A control with no runtime check is reported as `not_assessed` and never counts toward the score.
+**Compliance evaluation and writes:** the assessment inventory is the union of the eleven per-standard control tables in "Compliance-Specific Behaviors"; the compact matrix supplies cross-standard defaults, not the full inventory. The existing FedRAMP, LGPD, PIPEDA, APPI and PDPA tables define their controls and whether each is Server-enforced or operator-owned. Authoritative references are the [FedRAMP CSP Authorization Playbook](https://www.fedramp.gov/resources/documents/CSP_Authorization_Playbook.pdf), [ANPD data-subject rights](https://www.gov.br/anpd/pt-br/assuntos/titular-de-dados-1/direito-dos-titulares) and [incident reporting](https://www.gov.br/anpd/pt-br/canais_atendimento/agente-de-tratamento/comunicado-de-incidente-de-seguranca-cis), [OPC PIPEDA principles](https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/p_principle/), [PPC APPI guidelines](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/), and [PDPC data-protection obligations](https://www.pdpc.gov.sg/-/media/files/pdpc/pdf-files/resource-for-organisation/data-protection-obligations-under-the-pdpa.ashx). Every Server control has a stable ID, named evidence source and remediation inherited from its detailed row. Evaluate `pass` only when its stated setting, route, data record or event exists and the corresponding health/configuration check succeeds; `partial` when implemented but evidence is incomplete or scope is partial; `fail` when absent, disabled, expired, or the check fails. Operator-only controls use `operator`, have no product finding, and are excluded from the score. Reports are immutable snapshots with `{id, generated_at, standards, scores, findings}` and downloadable only by an authorized admin; `POST /api/{api_version}/server/{admin_path}/compliance/report` accepts optional `{ "standard": "…" }`, returns `202` with `report_id`; `GET /api/{api_version}/server/{admin_path}/compliance/report/{report_id}` returns `202` while queued, `200` with the immutable snapshot when ready, or `404` when unknown. `POST /api/{api_version}/server/{admin_path}/compliance/breaches` accepts `{ "occurred_at": "<RFC3339 UTC>", "discovered_at": "<RFC3339 UTC>", "severity": "critical|high|medium|low", "type": "…", "summary": "…", "description": "…", "affected_data": ["…"], "affected_count": 0, "detection_method": "automated|manual|external", "containment": "…" }` (`containment` optional); validate nonnegative counts and bounded text, persist an audit record before notification, and return `201` with its opaque ID and initial status `detected`. `PATCH /api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` accepts only `{ "status": "detected|investigating|contained|notifying|remediated|resolved", "containment": "…" }`; the `BreachStatus` model enum is the canonical status set for creation and updates. Reject unknown status values with `422`, validate bounded text, append an audit event containing the old and new status, and return the updated opaque ID/status; unknown IDs return `404`. Audit GET supports cursor, limit (1–100), event type and time bounds; returns actor, event, timestamp, source IP and user-agent with secrets and submitted personal data removed. Failures use the shared error envelope; notification failure does not roll back a saved report or breach. **Control evaluation.** Every control row is evaluated by a deterministic check named by its row: the condition is the configuration or runtime fact the row states, the evidence is the config key or audit/health field that check read (recorded as key and value class, never a secret), `pass` means the condition holds everywhere it applies, `partial` means it holds for part of the scope (for example consent logging is on but retention is unset), `fail` means it does not hold, and the remediation is the settings page or key that fixes it. A control with no runtime check is reported as `not_assessed` and never counts toward the score.
 
 **No-JavaScript compliance controls:** each standard toggle is a CSRF-protected form `POST /server/{admin_path}/compliance/standards` with `standard` and `enabled=true|false`. Validate against the fixed standard list, save atomically, emit the same event as the API, and return `303` to the dashboard with a success or field-level error flash. The API `PATCH` remains available for clients; the form does not depend on JavaScript.
 
@@ -19203,7 +19219,7 @@ server:
 **Password lifecycle.** `max_age_days` above 0: a password expires that many days after it was set (`password_changed_at`); at the next login after expiry the account is in a forced-change state (a new password must be set before any other action, with no grace period). A password set by an admin reset or an invite is temporary: it is forced-change at first login. `history_count` above 0: the last N Argon2id hashes are kept in `password_history(account_kind, account_id, hash, created_at)` and pruned to N separately for each account kind (`admin` or `user`) and account id; a new password that verifies against any of them is rejected with `Password was used recently`.
 
 
-**Forced-change flow:** login verifies the password and creates a restricted session marked `must_change_password`; only logout, CSRF refresh, and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
+**Forced-change flow:** login verifies the password and creates a restricted session marked `must_change_password`; only logout, CSRF refresh, `GET /server/auth/password/change-required` (the form) and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
 
 When compliance standards are enabled, password policy automatically upgrades:
 
@@ -19466,17 +19482,17 @@ func IsAllowlisted(ctx context.Context) bool {
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/{api_version}/server/{admin_path}/breaches` | GET | List all breaches |
-| `/api/{api_version}/server/{admin_path}/breaches` | POST | Report new breach |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}` | GET | Get breach details |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}` | PATCH | Update breach status |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/investigate` | POST | Start investigation |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/contain` | POST | Mark as contained |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/notify` | POST | Send notifications |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/resolve` | POST | Mark as resolved |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/affected` | GET | List affected users |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/timeline` | GET | Breach timeline/events |
-| `/api/{api_version}/server/{admin_path}/breaches/{id}/report` | GET | Generate breach report |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches` | GET | List all breaches |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches` | POST | Report new breach |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | GET | Get breach details |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | PATCH | Update breach status |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | POST | Start investigation |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/contain` | POST | Mark as contained |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/notify` | POST | Send notifications |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/resolve` | POST | Mark as resolved |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/affected` | GET | List affected users |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/timeline` | GET | Breach timeline/events |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/report` | GET | Generate breach report |
 
 **Breach Data Model:**
 
@@ -19488,19 +19504,21 @@ type Breach struct {
     Type            string        `json:"type"`
     Summary         string        `json:"summary"`
     Description     string        `json:"description"`
-    DetectedAt      time.Time     `json:"detected_at"`
+    OccurredAt      time.Time     `json:"occurred_at"`
+    DiscoveredAt    time.Time     `json:"discovered_at"`
     // "system" or admin ID
     DetectedBy      string        `json:"detected_by"`
     // automated/manual/external
     DetectionMethod string        `json:"detection_method"`
     // data categories
     AffectedData    []string      `json:"affected_data"`
-    AffectedUsers   int           `json:"affected_users"`
+    AffectedCount   int           `json:"affected_count"`
     ContainedAt     *time.Time    `json:"contained_at,omitempty"`
     NotifiedAt      *time.Time    `json:"notified_at,omitempty"`
     ResolvedAt      *time.Time    `json:"resolved_at,omitempty"`
     RootCause       string        `json:"root_cause,omitempty"`
     Remediation     string        `json:"remediation,omitempty"`
+    Containment     string        `json:"containment,omitempty"`
     Timeline        []BreachEvent `json:"timeline"`
     // applicable standards
     Compliance      []string      `json:"compliance"`
@@ -19542,9 +19560,12 @@ const (
 | Description | Textarea | Yes | Full details for internal use |
 | Affected Data | Multi-select | Yes | Categories: credentials, email, profile, etc. |
 | Detection Method | Select | Yes | Automated/Manual/External report |
-| Estimated Affected Users | Number | No | Initial estimate |
+| Occurred at | Date/time | Yes | When the breach happened (`occurred_at`) |
+| Discovered at | Date/time | Yes | When it was found (`discovered_at`) |
+| Affected count | Number | No | Estimated number of affected users (`affected_count`; initial estimate) |
+| Containment | Textarea | No | Containment notes (`containment`) |
 
-**Breach resource and routes.** There is ONE breach resource, the model of the Report New Breach Form and of `POST /api/{api_version}/server/{admin_path}/compliance/breach` (`occurred_at`, `discovered_at`, `affected_count`, severity, type, summary, description, affected data, detection method). `PATCH .../compliance/breach/{breach_id}` updates its status (`reported`, `investigating`, `contained`, `resolved`) and containment notes. The plural pages under `/server/{admin_path}/compliance/breaches` are the admin views of that same resource: the list (`GET /compliance/breaches`), the detail page (`GET /compliance/breaches/{breach_id}`) and the investigate page (`GET /compliance/breaches/{breach_id}/investigate`), whose forms post to the singular routes above. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy). The page shows the estimated count, counts per affected-data category and per notification status (`queued`, `sent`, `failed`); the notification worker resolves the individual users internally and the form supplies only the estimate.
+**Breach resource and routes.** There is ONE breach resource and ONE route family: every breach API route lives under `/api/{api_version}/server/{admin_path}/compliance/breaches` (the Breach Management API table is the authoritative inventory), and every browser page and form under `/server/{admin_path}/compliance/breaches`. The create body, the Report New Breach Form and the model carry the same fields: `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data` (a list of categories), `affected_count`, `detection_method` and the optional `containment` notes. **One lifecycle** serves the model, the API, the pages and the audit events: `detected` (the initial state of every breach, manual or automated) → `investigating` → `contained` → `notifying` → `remediated` → `resolved`. Status only moves forward: `PATCH .../compliance/breaches/{breach_id}` may skip states but never go back (`422 INVALID_TRANSITION`), the action routes `investigate`, `contain`, `notify` and `resolve` set `investigating`, `contained`, `notifying` and `resolved`, and `remediated` is set by `PATCH`. The pages are the list (`GET /compliance/breaches`), the detail page (`GET /compliance/breaches/{breach_id}`) and the investigate page (`GET /compliance/breaches/{breach_id}/investigate`); their forms post to the `POST` rows of the compliance web-action table, which call the same service as the API routes. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy). The page shows the estimated count, counts per affected-data category and per notification status (`queued`, `sent`, `failed`); the notification worker resolves the individual users internally and the form supplies only the estimate.
 
 
 ---
@@ -19924,6 +19945,10 @@ server:
       # failed authentication (invalid, revoked or expired token), per IP; at the limit the IP is locked out until the window passes
       requests: 5
       window: 900
+      # failed comparisons against ONE existing token prefix (the first 8 characters of a value in token format that matches a stored prefix), all IPs together: past it further FAILED attempts get 429; a valid token is never blocked by it
+      prefix_requests: 20
+      # failed attempts server-wide: past it further FAILED attempts get 429; a valid token is never blocked by it
+      global_requests: 1000
     file_upload:
       # per hour per IP (per authenticated principal and client IP)
       requests: 10
@@ -19954,7 +19979,7 @@ server:
 | File upload | 10 req/hour | 3600s | Per authenticated principal and client IP; upload routes still require normal authentication |
 | Global burst | 240 req/min | 60s | Absolute ceiling across all endpoint types for ONE client identity: per IP (anonymous) or per token (authenticated), never server-wide |
 | Strict (token issue, reveal, rotate, primary revoke, restore) | 10 / 15 min | 900s | Per IP (anonymous restore) or per owner (authenticated issue, reveal, rotate and revoke). Every attempt, valid or not, consumes it |
-| Failed authentication | 5 failures / 15 min | 900s | Per IP, sliding window. At the limit every request from that IP, even one with a valid token, gets `429` until the sliding-window count falls below the limit; a success never resets the count |
+| Failed authentication | 5 failures / 15 min | 900s | Per IP, sliding window. At the limit every request from that IP, even one with a valid token, gets `429` until the sliding-window count falls below the limit; a success never resets the count. Two more budgets use the same window: `prefix_requests` (default 20) failed comparisons against one existing token prefix and `global_requests` (default 1000) failed attempts server-wide; once either is spent, further FAILED attempts get `429`, but a request that presents a valid token is never blocked by these two budgets, so a fabricated credential cannot lock its owner out. A token is never revoked by failed attempts |
 | Login | 5 req / 15 min | 900s | Per IP + per identifier |
 | Password reset | 3 req / 1 hr | 3600s | Per IP, no email hint on exceed |
 | Registration | 5 req / 1 hr | 3600s | Per IP |
@@ -23452,7 +23477,7 @@ func renderNoJSHTML(w http.ResponseWriter, data interface{}) {
 | **Optional routes** | The embedded build-time spec is the full SUPERSET of routes, and every route that depends on a flag or a setting (the root aliases, optional well-known files, optional features) carries `x-mounted-when` naming its condition (for example the setting that enables the feature); INTERNAL routes (metrics, `/debug/*`, Tor control) are never in the OpenAPI document, embedded or served. At startup the server derives the SERVED spec from the embedded one by removing every operation whose condition is false for this run, so the spec a client reads always matches the routes that are actually mounted. The drift test compares the superset with the route table |
 | **JSON only** | OpenAPI spec uses JSON format only (NO YAML) |
 | **Source of truth** | AI.md defines the TEMPLATE routes and the `### API routes` inventory in IDEA.md defines EVERY project-defined route, including any native or compatibility API of the project; together they are the API CONTRACT: routes, methods, auth and shapes. AI.md never enumerates project routes. The code and its annotations implement that contract, and the specs are GENERATED from the code, so they are artifacts, never edited by hand. Drift is detected by a test with three legs: the generated OpenAPI route and method list, the router's registered routes, and the union of the AI.md template routes and the IDEA.md `### API routes` inventory. A route present in one leg and missing from another fails the build, naming the route and the missing place; a project whose IDEA.md has no `### API routes` subsection fails with that message instead of passing vacuously. A deliberate change is made in AI.md or IDEA.md first, then the code, then the specs are regenerated **Pages and form actions** are inventoried the same way: the project's own server-rendered pages and actions (unversioned paths such as `/devices` or `/shares/{code}`, and the admin pages and actions of a project-defined feature under `/server/{admin_path}/`, such as billing plans or federation) are listed in the IDEA.md `### Page routes` subsection, a Markdown table with `Path`, `Method` and `Description` columns that follows the parse rules of the template route inventory (an explicit method on every row; a page row is `GET`, each form action is its own `POST` row with its paired API route). The PAGE leg of the drift test compares the router's registered page and action routes with the union of the AI.md template page and action tables and that subsection, and a project that has pages but no `### Page routes` subsection fails with that message. **User and project credential pages** (an API feature that manages credentials) follow the `/users/tokens` pattern: a list showing metadata only (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`), a create form that shows the secret ONCE, and a revoke form per row; the secret is never shown again and never listed. Every template and project inventory row carries an explicit method, and a route that a feature section describes is inventoried by that section's own table, which the drift test reads like any other. |
-| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path` or `Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more HTTP methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) separated by `/` or `,` (each method of the path is its own route), and the method is always explicit (a row without one is not a route). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with all three legs (an INTERNAL path, below, is compared with the router and the inventory only, never with the OpenAPI leg); every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the Swagger and GraphiQL pages, the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry), and expected in NONE of the OpenAPI document. INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes, the Tor control routes; the INTERNAL rows of the PART 1 endpoint-pattern table) counts as a template route when it has a row, and the drift test expects it in the route table and in NONE of the OpenAPI document, llms.txt, GraphQL and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is not a separate route (`/api/{api_version}/server/healthz.txt` is the `.txt` form of the inventoried `GET /api/{api_version}/server/healthz`), a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with PART 34, org with PART 35), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `x-mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; both are excluded from OpenAPI, and their mount condition is the `x-mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when server.healthz.root.enabled is true`) is optional in the same way and carries that condition as its `x-mounted-when`. A table without a method column (frontend page lists and static-file lists) is not an explicit-method inventory: each row implies `GET` and `HEAD`, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the well-known support matrix follows the fixed method rule above. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry and never in OpenAPI), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
+| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path` or `Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more HTTP methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) separated by `/` or `,` (each method of the path is its own route), and the method is always explicit (a row without one is not a route). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with all three legs (an INTERNAL path, below, is compared with the router and the inventory only, never with the OpenAPI leg); every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the Swagger and GraphiQL pages, the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry), and expected in NONE of the OpenAPI document. INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes, the Tor control routes; the INTERNAL rows of the PART 1 endpoint-pattern table) counts as a template route when it has a row, and the drift test expects it in the route table and in NONE of the OpenAPI document, llms.txt, GraphQL and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is not a separate route (`/api/{api_version}/server/healthz.txt` is the `.txt` form of the inventoried `GET /api/{api_version}/server/healthz`), a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with PART 34, org with PART 35), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `x-mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; both are excluded from OpenAPI, and their mount condition is the `x-mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when server.healthz.root.enabled is true`) is optional in the same way and carries that condition as its `x-mounted-when`. A table without a method column (frontend page lists and static-file lists) is not an explicit-method inventory: each row implies `GET` and `HEAD`, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the well-known support matrix follows the fixed method rule above. A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry and never in OpenAPI), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
 | **Match site theme** | Both UIs styled to match site theme (light/dark/auto) |
 | **Standardized locations** | ALWAYS `src/swagger/` and `src/graphql/` (NEVER in root `.`) |
 
@@ -29364,6 +29389,8 @@ A route opts into bare-value output only by declaring a primary value; there is 
 type Route struct {
     // GET, POST, PUT, PATCH, DELETE
     Method string
+    // api, page or internal: the class the route is compared under (api: OpenAPI, router and inventory; page: router, inventory and, for a rendered page, the PageRegistry; internal: router and inventory only). The registry checks it against the Path (a path under /api/ or the /mcp alias is api; the debug, metrics and local-CLI control routes are internal; every other route is page) and rejects a contradiction. Internal is true exactly when Kind is internal
+    Kind string
     // The versioned path, for example /api/{api_version}/jokes/{id}
     Path string
     // Unique, camelCase: listJokes
@@ -34470,7 +34497,7 @@ Admin clicks "Invite New Admin"
 - Notification email is optional (defaults to account email if not set)
 - Both emails must be verified before use, while email verification is in effect (`server.users.registration.require_email_verification` is `true` AND SMTP works); otherwise they are auto-verified (PART 18)
 - Account email changes require current password + 2FA (if enabled)
-- Notification email changes only require current session
+- Notification email changes require the current password (no 2FA step). A changed address is held in `email_verifications` (`purpose` `account` or `notification`) and the previous address stays active until the link is used; then `admins.email` or `admins.notification_email` is replaced and its `*_verified` flag set. When verification is not in effect the change applies at once and the flag is set to 1. A NULL `notification_email` means the account email is used
 - **All email features require working SMTP** - if SMTP unavailable, no emails sent
 
 **Admin Profile Email Settings:**
@@ -34811,6 +34838,13 @@ Admin Panel Header:
 | `POST /server/{admin_path}/notifications` | the `notifications.*` keys of the Notifications section | `PATCH /api/{api_version}/server/{admin_path}/notifications` |
 | `POST /server/{admin_path}/security/settings` | the security settings | `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
 | `POST /server/{admin_path}/security/auth` | the authentication policy fields | `PATCH /api/{api_version}/server/{admin_path}/security/auth` |
+| `POST /server/{admin_path}/security/auth/{kind}/new` | the provider fields of the kind (`{kind}` is `oidc`, `ldap` or `saml`; a secret field is write-only) | `POST /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers` |
+| `POST /server/{admin_path}/security/auth/{kind}/{provider}` | the provider fields (an empty secret field keeps the stored secret) | `PATCH /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers/{provider}` |
+| `POST /server/{admin_path}/security/auth/{kind}/{provider}/enabled` | `enabled` (`0` or `1`) | `PATCH /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers/{provider}` with `{ "enabled": true }` |
+| `POST /server/{admin_path}/security/auth/{kind}/{provider}/test` | none | `POST /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers/{provider}/test` |
+| `POST /server/{admin_path}/security/auth/{kind}/{provider}/remove` | `confirm` (the provider name, typed) | `DELETE /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers/{provider}` |
+| `POST /server/{admin_path}/security/auth/saml/{provider}/certificate` | `mode` (`generate` or `upload`) and, for `upload`, the certificate and key files (`multipart/form-data`) | `POST /api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/certificate` |
+| `GET /server/{admin_path}/security/auth/saml/{provider}/metadata` | none (downloads the SP metadata XML; a route, not a page) | `GET /api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` |
 | `POST /server/{admin_path}/security/ratelimit` | the rate-limit fields | `PATCH /api/{api_version}/server/{admin_path}/security/ratelimit` |
 | `POST /server/{admin_path}/web` | the web-section fields | `PATCH /api/{api_version}/server/{admin_path}/web` |
 | `POST /server/{admin_path}/web/robots` | the robots fields | `PATCH /api/{api_version}/server/{admin_path}/web/robots` |
@@ -35109,11 +35143,13 @@ Admin Panel Header:
 |---------|---------|---------|---------|-------------|
 | `notifications.backup_success` | Toggle | Off | No | Notify on backup success |
 | `notifications.backup_failure` | Toggle | On | No | Notify on backup failure |
-| `notifications.ssl_expiring` | Toggle | On | No | Notify SSL expiring |
-| `notifications.ssl_expiring_days` | Number | `14` | No | Days before expiry |
+| `notifications.ssl_expiring` | Toggle | On | No | Global switch for every certificate-expiry email (off sends none, whatever the per-admin preferences say) |
+| `notifications.ssl_expiring_days` | Number | `7` | No | The largest urgent rung that is emailed: one of `7`, `3`, `1`; the 30- and 14-day rungs are never emailed |
 | `notifications.ssl_renewal_failure` | Toggle | On | No | Notify on SSL renewal failure |
 | `notifications.security_alerts` | Toggle | On | No | Security event alerts |
 | `notifications.update_available` | Toggle | Off | No | New version available |
+
+**SSL expiry reminders.** The daily `ssl_renewal` task checks every managed or supplied certificate. The reminder ladder is fixed at 30, 14, 7, 3 and 1 days before expiry, one reminder per rung per certificate (never repeated). The 30- and 14-day rungs are early warnings: a WARN log line and the notification center, never an email. The 7, 3 and 1-day rungs are urgent: at or below `notifications.ssl_expiring_days` (default 7), and only while `notifications.ssl_expiring` is on, every Server Admin receives the email through the channels of their own `ssl_expiring` preference (PART 18), to their notification address, and the admin panel shows the urgent banner. A successful renewal ends the ladder and sends `ssl_renewed`. Renewal itself starts when 30 days remain (fixed) and is not an alert threshold; a failed renewal is its own event (`ssl_renewal_failure`).
 
 #### Scheduler Section (`/server/{admin_path}/scheduler`)
 
@@ -35878,7 +35914,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 `GET /email` returns `{ "smtp": { "host", "port", "username", "tls" }, "from": { "name", "email" }, "available": <boolean>, "password_configured": <boolean> }`; `available` is computed and read-only, and neither it nor `password_configured` is writable. The response never contains the SMTP password. `PATCH /email` accepts a partial JSON object with only `smtp.host` (string), `smtp.port` (integer 1–65535), `smtp.username` (string), `smtp.tls` (`auto|starttls|tls|none`), `smtp.password` (string or null), `from.name` (string), and `from.email` (valid email string). Unknown keys and invalid types/values return `422` without applying any field. Omitted fields remain unchanged; an empty or omitted password preserves the stored secret, a non-empty password replaces it, and explicit `null` clears it. SMTP credentials are written only to `secrets.yml` and never echoed. `POST /email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
 
-**Settings API contracts:** Email `GET` returns non-secret SMTP fields (`host`, `port`, `username`, `from_address`, `from_name`, `tls_mode`, `enabled`) and `password_configured`; it never returns credentials. Email `PATCH` accepts those fields plus an optional write-only `smtp_password`; omission preserves the current secret and an empty password is rejected rather than clearing it. SSL `GET` returns mode, managed domain, renewal state, certificate source, expiry, and public certificate paths only. SSL `PATCH` accepts the declared mode/domain/certificate-path fields; private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `server.security.rate_limit` values; `PATCH` accepts only declared numeric limits and windows, validates positive bounded values and maximum windows before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `400` validation, `401`, `403`, `404`, and `500` outcomes as applicable.
+**Settings API contracts:** Email `GET` and `PATCH` use the schema defined directly above for `/email` (nested `smtp` and `from` objects, the computed `available` and `password_configured`); `smtp.password` is write-only: omitted or empty preserves the stored secret, a non-empty value replaces it and `null` clears it, and no response ever contains credentials. SSL `GET` returns mode, managed domain, renewal state, certificate source, expiry, and public certificate paths only. SSL `PATCH` accepts the declared mode/domain/certificate-path fields; private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `server.security.rate_limit` values; `PATCH` accepts only declared numeric limits and windows, validates positive bounded values and maximum windows before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `422` validation (`400` for a body that is not valid JSON), `401`, `403`, `404`, and `500` outcomes as applicable.
 
 ### Admin - Scheduler (`/api/{api_version}/server/{admin_path}/scheduler/`)
 
@@ -36580,7 +36616,7 @@ server:
 | `token_regenerated` | `API Token Regenerated - {app_name}` | Confirmation of token regeneration |
 | `backup_complete` | `Backup Complete - {app_name}` | Includes filename and size |
 | `backup_failed` | `Backup Failed - {app_name}` | Includes error message |
-| `ssl_expiring` | `SSL Certificate Expiring - {app_name}` | Sent 30, 14, 7, 3, 1 days before expiry |
+| `ssl_expiring` | `SSL Certificate Expiring - {app_name}` | Sent at each urgent reminder rung (7, 3 and 1 days before expiry) at or below `notifications.ssl_expiring_days` (default 7); the 30- and 14-day rungs are early warnings, never emailed (see "SSL expiry reminders" under the Notifications settings) |
 | `ssl_renewed` | `SSL Certificate Renewed - {app_name}` | Confirmation of renewal |
 | `ssl_renewal_failed` | `SSL Renewal Failed - {app_name}` | Includes domain, error, days until expiry, next retry |
 | `scheduler_error` | `Scheduled Task Failed - {app_name}` | Includes task name and error |
@@ -37587,8 +37623,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | Backup started | ✓ | | | Backup in progress |
 | Backup complete | ✓ | | ✓ | Backup finished |
 | Backup failed | ✓ | | ✓ | Backup error |
-| SSL expiring (7+ days) | | | ✓ | Warning in center only |
-| SSL expiring (<3 days) | | ✓ | ✓ | Urgent banner |
+| SSL expiring (30/14 days) | | | ✓ | Warning in center only |
+| SSL expiring (7/3/1 days) | | ✓ | ✓ | Urgent banner |
 | SSL renewed | ✓ | | ✓ | Certificate renewed |
 | SSL renewal failed | ✓ | ✓ | ✓ | Critical - needs attention |
 | Update available | | ✓ | ✓ | New version available |
@@ -37635,8 +37671,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | Settings saved | ✓ | ✗ | Immediate feedback only |
 | Backup complete | ✓ | Optional | Quick confirmation |
 | Backup failed | ✓ | ✓ | Critical - needs attention |
-| SSL expiring (7+ days) | ✓ | ✗ | Warning, not urgent |
-| SSL expiring (<3 days) | ✓ | ✓ | Urgent - needs action |
+| SSL expiring (30/14 days) | ✓ | ✗ | Warning, not urgent |
+| SSL expiring (7/3/1 days) | ✓ | ✓ | Urgent - needs action |
 | SSL renewed | ✓ | ✗ | Informational |
 | Login from new IP | ✓ | ✓ | Security - permanent record |
 | Security alert | ✓ | ✓ | Critical - needs record |
@@ -60982,8 +61018,10 @@ On every CLI command:
 4. Execute command on first available node
 5. Background: GET /api/{api_version}/server/healthz (at most every 30 minutes)
 6. Read cluster.primary and cluster.nodes from the health response
-7. Update server.primary and server.cluster in cli.yml (async, non-blocking)
+7. Update server.cluster in cli.yml (async, non-blocking); server.primary is not rewritten here
 ```
+
+**Discovery never moves `server.primary`.** Background discovery only refreshes the `server.cluster` list. `server.primary` changes only by the promotion rule of the CLI failover procedure (the primary has stayed unreachable for more than 5 minutes by the session-local timer AND one cluster URL consistently works), or when the operator sets it; a single failed request only fails over for that command.
 
 **User Experience:**
 - User runs `mycli list` - just works
@@ -63659,7 +63697,7 @@ Admin clicks "Invite New User"
 - Notification email is optional (defaults to account email if not set)
 - Both emails must be verified before use, while email verification is in effect (`server.users.registration.require_email_verification` is `true` AND SMTP works); otherwise they are auto-verified (PART 18)
 - Account email changes require current password + 2FA (if enabled)
-- Notification email changes only require current session
+- Notification email changes require the current password (no 2FA step). A changed address is held in `email_verifications` (`purpose` `account` or `notification`) and the previous address stays active until the link is used; then `admins.email` or `admins.notification_email` is replaced and its `*_verified` flag set. When verification is not in effect the change applies at once and the flag is set to 1. A NULL `notification_email` means the account email is used
 - **All email features require working SMTP** - if SMTP unavailable, no emails sent
 
 **User Settings Email UI (`/users/settings/email`):**
@@ -65923,7 +65961,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/server/auth/password/reset/{token}` | Set new password (from email link) |
 | `/server/auth/username/forgot` | Request username reminder (sends email) |
 | `/server/auth/recovery/use` | Use recovery key (2FA bypass) |
-| `/server/auth/verify/{token}` | Email verification |
+| `/server/auth/verify/{token}` | Email verification (GET confirmation page; the CSRF-protected POST consumes the token) |
 | `/server/auth/activate/{token}` | Direct user activation; token validation on GET and password setup on POST |
 | `/server/auth/invite/user/{token}` | User invite acceptance (enter a unique account email and set a password; the username is fixed by the admin) |
 | `/server/auth/invite/server/{token}` | Server admin invite acceptance (set username, password) |
@@ -66040,8 +66078,6 @@ Organizations - only for projects with multi-user collaboration.
 |------|-------------|
 | `/server/{admin_path}/moderation/users` | User moderation |
 | `/server/{admin_path}/moderation/users/{id}` | User detail |
-| `/server/{admin_path}/moderation/users/{id}/disable` | Disable this user |
-| `/server/{admin_path}/moderation/users/{id}/enable` | Enable this user |
 | `/server/{admin_path}/moderation/orgs` | Org moderation |
 | `/server/{admin_path}/moderation/orgs/{slug}` | Org detail |
 
@@ -67079,6 +67115,8 @@ NEW NODE                                    EXISTING NODE
     │                                      - version equals this
     │                                        node's? (else 409 CONFLICT,
     │                                        token stays unused)
+    │                                      - hostname equals the one
+    │                                        the token is bound to?
     │                                      - hostname not already
     │                                        in nodes?
     │                                            │
@@ -67215,6 +67253,8 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
     return aesGcmDecrypt(encrypted, key)
 }
 ```
+
+**Wire format (version 1).** Every encrypted field of the bootstrap payload (`password_encrypted`, `key_encrypted`, `url_encrypted` and every `encrypted` value) is the standard base64 (RFC 4648, with padding) of `0x01 || nonce || ciphertext || tag`: one version byte, a 12-byte random nonce from the system CSPRNG (new for every field, never reused with a key), then the AES-256-GCM ciphertext followed by its 16-byte tag. The key is Argon2id over the join token exactly as above (salt: the first 16 bytes of SHA-256 of `cluster_join_` plus the token; time 3, memory 64 MiB, parallelism 4, 32 bytes). The associated data is the ASCII string `cluster_join_v1|{cluster_id}|{hostname}|{field}` where `{field}` is the JSON path of the field (for example `database.password_encrypted`), so a value cannot be moved to another field, cluster or node. A joining node rejects any other version byte, a shorter payload, or a failed tag check, aborts the join and does not retry with the same token (it is already consumed). Structured values (`tls_files`, the generated-secrets map) are JSON-encoded as UTF-8 before encryption.
 
 **What's encrypted:**
 - Database password
@@ -67421,12 +67461,12 @@ On confirm:
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
-| `POST /server/{admin_path}/nodes/add` | `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/token`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
+| `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/token`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
 | `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `join_token` (the joining node's own page: it sends the node's `POST .../nodes/join` request to the existing node) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
 | `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
 | `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
 
-**Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope, with ONE exception: `POST .../nodes/join` is authenticated by the one-time join token itself, because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST .../nodes/token` accepts `{ "label": "optional operator label" }` (trimmed, 1–80 Unicode characters; omitted label is empty) and returns `201` with `{ "token": "node_<secret>", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
+**Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope, with ONE exception: `POST .../nodes/join` is authenticated by the one-time join token itself, because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST .../nodes/token` accepts `{ "hostname": "node2.example.com", "label": "optional operator label" }`: `hostname` is required and names the node that will join (an RFC 1123 host name, lowercased, 1–253 characters, without port or scheme; a missing or invalid value is `422`), `label` is trimmed, 1–80 Unicode characters (omitted label is empty). It returns `201` with `{ "token": "node_<secret>", "hostname": "node2.example.com", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored, with the bound `hostname`, the label, `expires_at`, `used_at` and the creating admin, in the `cluster_join_tokens` table of the database. `POST .../nodes/join` compares its `hostname` with the bound one case-insensitively; a mismatch answers the same `401` as an unknown or used token, and the token stays unused. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
 
 `GET .../nodes` returns `{ "nodes": [...] }` with `id`, `display_name`, `public_url`, `hostname`, `version`, `commit_hash`, `status`, `last_heartbeat`, and `joined_at`; omit private IPs. `GET .../nodes/{node}` returns that node plus `system`, `database`, and `tor` objects sourced only from its latest heartbeat: system has `cpu_percent`, `memory_used_bytes`, `memory_total_bytes`, `disk_used_bytes`, `disk_total_bytes`; database has `status` (`healthy`, `degraded`, `unavailable`) and `latency_ms` or null; Tor has `status` (`enabled`, `disabled`, `unavailable`) and public onion address or null. Missing/stale heartbeat fields are null and mark the corresponding section degraded; do not probe remote nodes during the GET. `GET .../nodes/settings` returns `{ "id", "display_name", "public_url" }`. `PATCH` accepts `display_name` and `public_url`; `id` is accepted only before the node has joined a cluster and must match the node-ID syntax above without colliding. Display name is 1–80 characters, and URL follows the Public URL rules above. Identity is persisted in the node-local `server.yml` cluster identity section and atomically applied to the local node registry before the next heartbeat. A failed write leaves both old identity and registry state intact. Public URL validation uses a five-second GET to `/server/healthz`, requires a valid TLS certificate, forbids redirects, and requires HTTP 200 with the documented healthy response. Errors use `400` invalid input, `401` unauthenticated, `403` insufficient role, `404` unknown node, `409` duplicate identity or cluster-not-ready, and `500` persistence failure.
 
@@ -68802,37 +68842,49 @@ func CustomDomainMiddleware(resolver *DomainResolver) func(http.Handler) http.Ha
 
 ### User Domain Management (`/users/domains/`)
 
-| Path | Description |
-|------|-------------|
-| `/users/domains` | List user's custom domains |
-| `/users/domains/add` | Add new custom domain form |
-| `/users/domains/{domain}` | Domain details and management |
-| `/users/domains/{domain}/dns` | DNS configuration instructions |
-| `/users/domains/{domain}/ssl` | SSL configuration |
-| `/users/domains/{domain}/verify` | Trigger verification |
-| `/users/domains/{domain}/delete` | Delete confirmation |
+Every `POST` row is a CSRF-protected form that calls the same service as its paired API route and answers `303` back to the domain page; every row that is not `POST` is `GET` (and `HEAD`).
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/users/domains` | GET | List user's custom domains |
+| `/users/domains/add` | GET | Add new custom domain form |
+| `/users/domains/add` | POST | Add the domain (`POST /api/{api_version}/users/domains`) |
+| `/users/domains/{domain}` | GET | Domain details and management |
+| `/users/domains/{domain}/dns` | GET | DNS configuration instructions |
+| `/users/domains/{domain}/ssl` | GET | SSL configuration |
+| `/users/domains/{domain}/ssl` | POST | Configure SSL with the provider and credential fields (`POST /api/{api_version}/users/domains/{domain}/ssl`) |
+| `/users/domains/{domain}/ssl/renew` | POST | Force SSL renewal (`POST /api/{api_version}/users/domains/{domain}/ssl/renew`) |
+| `/users/domains/{domain}/verify` | POST | Trigger verification (`POST /api/{api_version}/users/domains/{domain}/verify`) |
+| `/users/domains/{domain}/delete` | GET | Delete confirmation page |
+| `/users/domains/{domain}/delete` | POST | Delete after the typed `confirm` field (the domain name) (`DELETE /api/{api_version}/users/domains/{domain}`) |
 
 ### Org Domain Management (`/orgs/{slug}/domains/`)
 
-| Path | Description |
-|------|-------------|
-| `/orgs/{slug}/domains` | List org's custom domains |
-| `/orgs/{slug}/domains/add` | Add new custom domain form |
-| `/orgs/{slug}/domains/{domain}` | Domain details and management |
-| `/orgs/{slug}/domains/{domain}/dns` | DNS configuration instructions |
-| `/orgs/{slug}/domains/{domain}/ssl` | SSL configuration |
-| `/orgs/{slug}/domains/{domain}/verify` | Trigger verification |
-| `/orgs/{slug}/domains/{domain}/delete` | Delete confirmation |
+The same rows and rules as the user domains, scoped by `{slug}` and restricted to organization owners and admins.
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/orgs/{slug}/domains` | GET | List org's custom domains |
+| `/orgs/{slug}/domains/add` | GET | Add new custom domain form |
+| `/orgs/{slug}/domains/add` | POST | Add the domain (`POST /api/{api_version}/orgs/{slug}/domains`) |
+| `/orgs/{slug}/domains/{domain}` | GET | Domain details and management |
+| `/orgs/{slug}/domains/{domain}/dns` | GET | DNS configuration instructions |
+| `/orgs/{slug}/domains/{domain}/ssl` | GET | SSL configuration |
+| `/orgs/{slug}/domains/{domain}/ssl` | POST | Configure SSL (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/ssl`) |
+| `/orgs/{slug}/domains/{domain}/ssl/renew` | POST | Force SSL renewal (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew`) |
+| `/orgs/{slug}/domains/{domain}/verify` | POST | Trigger verification (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/verify`) |
+| `/orgs/{slug}/domains/{domain}/delete` | GET | Delete confirmation page |
+| `/orgs/{slug}/domains/{domain}/delete` | POST | Delete after the typed `confirm` field (the domain name) (`DELETE /api/{api_version}/orgs/{slug}/domains/{domain}`) |
 
 ### Admin Domain Management (`/server/{admin_path}/domains/`)
 
-| Path | Description |
-|------|-------------|
-| `/server/{admin_path}/domains` | List all custom domains |
-| `/server/{admin_path}/domains/{domain}` | View/manage any domain |
-| `/server/{admin_path}/domains/{domain}/suspend` | Suspend domain |
-| `/server/{admin_path}/domains/{domain}/unsuspend` | Unsuspend domain |
-| `/server/{admin_path}/domains/{domain}/delete` | Force delete domain |
+| Path | Method | Description |
+|------|--------|-------------|
+| `/server/{admin_path}/domains` | GET | List all custom domains |
+| `/server/{admin_path}/domains/{domain}` | GET | View/manage any domain |
+| `/server/{admin_path}/domains/{domain}/suspend` | POST | Suspend domain (CSRF form) |
+| `/server/{admin_path}/domains/{domain}/unsuspend` | POST | Unsuspend domain (CSRF form) |
+| `/server/{admin_path}/domains/{domain}/delete` | POST | Force delete domain after the typed `confirm` field (the domain name) |
 
 ## API Routes
 
