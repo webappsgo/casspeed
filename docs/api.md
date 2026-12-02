@@ -6,16 +6,16 @@ CasSpeed's canonical REST base is `/api/{api_version}`, selected by `server.api_
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/api/v1/speed-tests` | Start an anonymous or authenticated test |
-| `GET` | `/api/v1/speed-tests/{id}/status` | Connect to the test's WebSocket progress/result channel |
-| `GET` | `/api/v1/speed-tests/{id}/download` | Download bounded measurement data |
-| `POST` | `/api/v1/speed-tests/{id}/uploads` | Submit bounded upload measurement data |
-| `GET` | `/api/v1/speed-tests/{id}` | Read an owned private result |
-| `GET` | `/api/v1/speed-tests` | List the authenticated user's history |
-| `POST` | `/api/v1/speed-tests/{id}/shares` | Explicitly create a public share link |
-| `GET` | `/api/v1/shares/{code}` | Read a shared result |
-| `GET` | `/api/v1/shares/{code}/images/png` | Export a shared result as PNG |
-| `GET` | `/api/v1/shares/{code}/images/svg` | Export a shared result as SVG |
+| `POST` | `/api/{api_version}/speed-tests` | Start an anonymous or authenticated test |
+| `GET` | `/api/{api_version}/speed-tests/{id}/status` | Connect to the test's WebSocket progress/result channel |
+| `GET` | `/api/{api_version}/speed-tests/{id}/download` | Download bounded measurement data |
+| `POST` | `/api/{api_version}/speed-tests/{id}/uploads` | Submit bounded upload measurement data |
+| `GET` | `/api/{api_version}/speed-tests/{id}` | Read an owned private result |
+| `GET` | `/api/{api_version}/speed-tests` | List the authenticated user's history |
+| `POST` | `/api/{api_version}/speed-tests/{id}/shares` | Explicitly create a public share link |
+| `GET` | `/api/{api_version}/shares/{code}` | Read a shared result |
+| `GET` | `/api/{api_version}/shares/{code}/images/png` | Export a shared result as PNG |
+| `GET` | `/api/{api_version}/shares/{code}/images/svg` | Export a shared result as SVG |
 
 An unshared result is visible only to its owning account or the anonymous browser session that started it. A share link makes the result public. Shared responses omit the plain client IP and user agent. Treat the share URL as public.
 
@@ -23,7 +23,7 @@ The browser client bounds each measurement phase to 100 download requests and 7 
 
 ## Initial setup
 
-Before setup is complete, the first-start setup token authorizes setup API requests only through `Authorization: Bearer <setup-token>`. The token is not accepted in a request body, cookie, or query parameter. `GET /api/v1/server/{admin_path}/setup` reports completion status. `POST /api/v1/server/{admin_path}/setup/verify` validates the Bearer token; account, token, config, security, TOTP, services, and completion steps use the same Bearer credential. TOTP verification returns one-time recovery keys and an acknowledgment ID; enrollment remains pending until the acknowledgment endpoint accepts that ID.
+Before setup is complete, the first-start setup token authorizes setup API requests only through `Authorization: Bearer <setup-token>`. The token is not accepted in a request body, cookie, or query parameter. `GET /api/{api_version}/server/{admin_path}/setup` reports completion status. `POST /api/{api_version}/server/{admin_path}/setup/verify` validates the Bearer token; account, token, config, security, TOTP, services, and completion steps use the same Bearer credential. TOTP verification returns one-time recovery keys and an acknowledgment ID; enrollment remains pending until the acknowledgment endpoint accepts that ID.
 
 The browser wizard starts with a no-JavaScript form that POSTs `setup_token` to `/server/{admin_path}/setup`. The first wizard page is rendered at that URL without a redirect. Every subsequent browser form includes the setup token and CSRF value, including the setup-scoped TOTP forms. Setup completion invalidates the setup token.
 
@@ -33,64 +33,64 @@ The browser registration route is `/server/auth/register`; public registration i
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/api/v1/server/auth/register` | Register when open registration is enabled |
-| `POST` | `/api/v1/server/auth/login` | Authenticate and return a 24-hour named Bearer token; returns a single-use partial token when 2FA is required |
-| `POST` | `/api/v1/server/auth/logout` | Revoke the authenticated Bearer token |
-| `POST` | `/api/v1/server/auth/refresh` | Rotate a web-session cookie and extend its idle expiry; Bearer tokens receive `400` because their lifetime is fixed |
-| `POST` | `/api/v1/server/auth/password/forgot` | Request a password reset without revealing whether an account exists |
-| `POST` | `/api/v1/server/auth/password/reset` | Use a valid one-time reset token |
-| `POST` | `/api/v1/server/auth/password/change-required` | Change a password in a restricted temporary or expired-password session |
-| `POST` | `/api/v1/server/auth/username/forgot` | Request a username reminder without revealing whether an account exists |
-| `POST` | `/api/v1/server/auth/verify` | Verify an email address with a one-time token |
-| `POST` | `/api/v1/server/auth/2fa` | Complete a pending TOTP login challenge |
-| `POST` | `/api/v1/server/auth/recovery/use` | Complete a pending login with a one-time recovery code |
-| `POST` | `/api/v1/server/auth/passkey/challenge` | Start passkey sign-in |
-| `POST` | `/api/v1/server/auth/passkey/verify` | Verify a passkey sign-in response |
-| `GET` / `POST` | `/api/v1/server/auth/invite/user/{token}` | Inspect or accept a user invitation |
-| `GET` | `/api/v1/users` | Read the current user's profile |
-| `PATCH` | `/api/v1/users` | Update the current user's profile |
-| `GET` | `/api/v1/users/settings` | Read the current user's settings |
-| `PATCH` | `/api/v1/users/settings` | Partially update account, privacy, per-event notification, or appearance preferences |
-| `GET` | `/api/v1/users/security` | Read the current user's security summary |
-| `PATCH` | `/api/v1/users/email` | Request an account email change |
-| `GET` | `/api/v1/server/{admin_path}/{admin_username}/profile` | Read the authenticated administrator's profile |
-| `PATCH` | `/api/v1/server/{admin_path}/{admin_username}/profile` | Update the authenticated administrator's username and email settings |
-| `GET` | `/api/v1/users/security/2fa` | Read authenticator-based two-factor status |
-| `POST` | `/api/v1/users/security/2fa/start` | Start TOTP enrollment; requires the current password |
-| `POST` | `/api/v1/users/security/2fa/verify` | Verify the pending code and return one-time recovery keys plus an acknowledgment ID |
-| `POST` | `/api/v1/users/security/recovery-keys/ack` | Activate the pending TOTP enrollment after explicit acknowledgment |
-| `POST` | `/api/v1/users/security/2fa/disable` | Disable two-factor authentication after reauthentication |
-| `GET` | `/api/v1/users/security/recovery` | Read recovery-code status |
-| `POST` | `/api/v1/users/security/recovery/regenerate` | Regenerate recovery codes |
-| `GET` / `POST` | `/api/v1/users/security/passkeys` | List passkeys or begin registration |
-| `DELETE` | `/api/v1/users/security/passkeys/{passkey_id}` | Revoke an owned passkey |
-| `GET` | `/api/v1/users/devices` | List the current user's devices |
-| `POST` | `/api/v1/users/devices` | Add a named device |
-| `DELETE` | `/api/v1/users/devices/{deviceId}` | Remove an owned device |
-| `GET` | `/api/v1/users/tokens` | List token metadata (never token values) |
-| `POST` | `/api/v1/users/tokens` | Create a user token; its value is returned once |
-| `POST` | `/api/v1/users/tokens/{tokenId}/rotate` | Replace an owned token value while preserving its settings; the new value is returned once |
-| `DELETE` | `/api/v1/users/tokens/{tokenId}` | Revoke an owned token |
-| `POST` | `/api/v1/users/data/export` | Request a personal data export |
-| `GET` | `/api/v1/users/data/export/{export_id}` | Download a ready export |
-| `POST` | `/api/v1/users/data/delete` | Queue account deletion after fresh identity verification |
-| `GET` | `/api/v1/users/data/requests/{request_id}` | Read the authenticated user's request status |
-| `POST` | `/api/v1/users/data/delete/{request_id}/cancel` | Cancel a queued deletion after fresh identity verification |
-| `POST` | `/api/v1/users/reauthenticate` | Verify the password and any required second factor for a session-bound proof |
-| `POST` | `/api/v1/users/reauthenticate/passkey/challenge` | Issue a five-minute, single-use passkey assertion challenge |
-| `GET` / `PATCH` | `/api/v1/users/consents` | Read consent history or append account consent choices |
-| `POST` | `/api/v1/users/consents/import` | Import the current cookie consent snapshot into the authenticated account |
-| `GET`, `POST`, `PATCH`, `DELETE` | `/api/v1/users/avatar` | Read, upload, select Gravatar, or reset the current user's avatar |
+| `POST` | `/api/{api_version}/server/auth/register` | Register when open registration is enabled |
+| `POST` | `/api/{api_version}/server/auth/login` | Authenticate and return a 24-hour named Bearer token; returns a single-use partial token when 2FA is required |
+| `POST` | `/api/{api_version}/server/auth/logout` | Revoke the authenticated Bearer token |
+| `POST` | `/api/{api_version}/server/auth/refresh` | Rotate a web-session cookie and extend its idle expiry; Bearer tokens receive `400` because their lifetime is fixed |
+| `POST` | `/api/{api_version}/server/auth/password/forgot` | Request a password reset without revealing whether an account exists |
+| `POST` | `/api/{api_version}/server/auth/password/reset` | Use a valid one-time reset token |
+| `POST` | `/api/{api_version}/server/auth/password/change-required` | Change a password in a restricted temporary or expired-password session |
+| `POST` | `/api/{api_version}/server/auth/username/forgot` | Request a username reminder without revealing whether an account exists |
+| `POST` | `/api/{api_version}/server/auth/verify` | Verify an email address with a one-time token |
+| `POST` | `/api/{api_version}/server/auth/2fa` | Complete a pending TOTP login challenge |
+| `POST` | `/api/{api_version}/server/auth/recovery/use` | Complete a pending login with a one-time recovery code |
+| `POST` | `/api/{api_version}/server/auth/passkey/challenge` | Start passkey sign-in |
+| `POST` | `/api/{api_version}/server/auth/passkey/verify` | Verify a passkey sign-in response |
+| `GET` / `POST` | `/api/{api_version}/server/auth/invite/user/{token}` | Inspect or accept a user invitation |
+| `GET` | `/api/{api_version}/users` | Read the current user's profile |
+| `PATCH` | `/api/{api_version}/users` | Update the current user's profile |
+| `GET` | `/api/{api_version}/users/settings` | Read the current user's settings |
+| `PATCH` | `/api/{api_version}/users/settings` | Partially update account, privacy, per-event notification, or appearance preferences |
+| `GET` | `/api/{api_version}/users/security` | Read the current user's security summary |
+| `PATCH` | `/api/{api_version}/users/email` | Request an account email change |
+| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Read the authenticated administrator's profile |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Update the authenticated administrator's username and email settings |
+| `GET` | `/api/{api_version}/users/security/2fa` | Read authenticator-based two-factor status |
+| `POST` | `/api/{api_version}/users/security/2fa/start` | Start TOTP enrollment; requires the current password |
+| `POST` | `/api/{api_version}/users/security/2fa/verify` | Verify the pending code and return one-time recovery keys plus an acknowledgment ID |
+| `POST` | `/api/{api_version}/users/security/recovery-keys/ack` | Activate the pending TOTP enrollment after explicit acknowledgment |
+| `POST` | `/api/{api_version}/users/security/2fa/disable` | Disable two-factor authentication after reauthentication |
+| `GET` | `/api/{api_version}/users/security/recovery` | Read recovery-code status |
+| `POST` | `/api/{api_version}/users/security/recovery/regenerate` | Regenerate recovery codes |
+| `GET` / `POST` | `/api/{api_version}/users/security/passkeys` | List passkeys or begin registration |
+| `DELETE` | `/api/{api_version}/users/security/passkeys/{passkey_id}` | Revoke an owned passkey |
+| `GET` | `/api/{api_version}/users/devices` | List the current user's devices |
+| `POST` | `/api/{api_version}/users/devices` | Add a named device |
+| `DELETE` | `/api/{api_version}/users/devices/{deviceId}` | Remove an owned device |
+| `GET` | `/api/{api_version}/users/tokens` | List token metadata (never token values) |
+| `POST` | `/api/{api_version}/users/tokens` | Create a user token; its value is returned once |
+| `POST` | `/api/{api_version}/users/tokens/{tokenId}/rotate` | Replace an owned token value while preserving its settings; the new value is returned once |
+| `DELETE` | `/api/{api_version}/users/tokens/{tokenId}` | Revoke an owned token |
+| `POST` | `/api/{api_version}/users/data/export` | Request a personal data export |
+| `GET` | `/api/{api_version}/users/data/export/{export_id}` | Download a ready export |
+| `POST` | `/api/{api_version}/users/data/delete` | Queue account deletion after fresh identity verification |
+| `GET` | `/api/{api_version}/users/data/requests/{request_id}` | Read the authenticated user's request status |
+| `POST` | `/api/{api_version}/users/data/delete/{request_id}/cancel` | Cancel a queued deletion after fresh identity verification |
+| `POST` | `/api/{api_version}/users/reauthenticate` | Verify the password and any required second factor for a session-bound proof |
+| `POST` | `/api/{api_version}/users/reauthenticate/passkey/challenge` | Issue a five-minute, single-use passkey assertion challenge |
+| `GET` / `PATCH` | `/api/{api_version}/users/consents` | Read consent history or append account consent choices |
+| `POST` | `/api/{api_version}/users/consents/import` | Import the current cookie consent snapshot into the authenticated account |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/{api_version}/users/avatar` | Read, upload, select Gravatar, or reset the current user's avatar |
 
 Signed-in users can also manage owner tokens in the no-JavaScript page at `/server/preferences/tokens` (also linked from the profile as `/users/tokens`). It lists metadata only; create and rotate actions reveal the resulting token once, while revoke requires an explicit confirmation. Browser actions use the account session, same-origin validation, and CSRF protection.
 
-Call `POST /api/v1/users/reauthenticate` with `{"password":"…","second_factor":{"type":"totp|recovery_key|passkey","proof":"…"}}` before exporting, deleting, or cancelling a deletion. A passkey factor uses an assertion response object with its `challenge_id` and `credential`; obtain the challenge from `/api/v1/users/reauthenticate/passkey/challenge`. When MFA is enrolled, a second factor is required. Successful verification is bound to the exact account session or Bearer token, expires after 15 minutes, and is consumed by one data-rights action. Invalid, missing, expired, or replayed proofs return `401 REAUTHENTICATION_REQUIRED`.
+Call `POST /api/{api_version}/users/reauthenticate` with `{"password":"…","second_factor":{"type":"totp|recovery_key|passkey","proof":"…"}}` before exporting, deleting, or cancelling a deletion. A passkey factor uses an assertion response object with its `challenge_id` and `credential`; obtain the challenge from `/api/{api_version}/users/reauthenticate/passkey/challenge`. When MFA is enrolled, a second factor is required. Successful verification is bound to the exact account session or Bearer token, expires after 15 minutes, and is consumed by one data-rights action. Invalid, missing, expired, or replayed proofs return `401 REAUTHENTICATION_REQUIRED`.
 
-Export requests return `202 Accepted` with a `request_id` and `status_url`; repeated requests reuse the active request. Poll the status endpoint until it is `ready`, then download the format 1 JSON bundle. The server stores the encrypted export with mode `0600`, expires it after seven days, and retains terminal request metadata for 30 days. Deletion requests require `{"confirm":true}`, remain queued for 24 hours, and keep the account usable during this cooling-off period. A successful deletion request returns `202 Accepted` with `request_id`, `status`, `status_url`, and `due_at`. Consent choices are append-only: `PATCH /api/v1/users/consents` accepts a `consents` map with `preferences` and/or `analytics` boolean values; `essential` is always true. `POST /api/v1/users/consents/import` accepts the percent-encoded cookie snapshot as `cookie_consent`. GET returns the latest values and full history. External avatar URLs are unsupported and are never fetched or proxied. Uploaded avatars are served through an owner-aware application route.
+Export requests return `202 Accepted` with a `request_id` and `status_url`; repeated requests reuse the active request. Poll the status endpoint until it is `ready`, then download the format 1 JSON bundle. The server stores the encrypted export with mode `0600`, expires it after seven days, and retains terminal request metadata for 30 days. Deletion requests require `{"confirm":true}`, remain queued for 24 hours, and keep the account usable during this cooling-off period. A successful deletion request returns `202 Accepted` with `request_id`, `status`, `status_url`, and `due_at`. Consent choices are append-only: `PATCH /api/{api_version}/users/consents` accepts a `consents` map with `preferences` and/or `analytics` boolean values; `essential` is always true. `POST /api/{api_version}/users/consents/import` accepts the percent-encoded cookie snapshot as `cookie_consent`. GET returns the latest values and full history. External avatar URLs are unsupported and are never fetched or proxied. Uploaded avatars are served through an owner-aware application route.
 
 The deletion response also returns `status_capability` exactly once. It is a 256-bit secret carried in the JSON body, not in the status URL; only its SHA-256 hash is stored. Save it securely. After the account is deleted, open the returned `/users/data/requests/{request_id}/status` URL, enter the capability into the CSRF-protected form, and submit it to view the terminal result once. The capability expires 30 days after the request reaches a terminal state and cannot be replayed. It must never be placed in a URL, log, referrer, or reusable browser storage.
 
-An administrator can list their own sessions with `GET /api/v1/server/{admin_path}/{admin_username}/profile/security/sessions` and revoke another own session with `DELETE .../sessions/{id}`. The current session cannot be revoked. The no-JavaScript security page uses the CSRF-protected form `POST /server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke`; revocations are audited.
+An administrator can list their own sessions with `GET /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions` and revoke another own session with `DELETE .../sessions/{id}`. The current session cannot be revoked. The no-JavaScript security page uses the CSRF-protected form `POST /server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke`; revocations are audited.
 
 The user email settings page is `/users/settings/email`. Its CSRF-protected form actions change the account email, change or remove the notification email, or use the verified account email for notifications. Account email changes require the current password and do not take effect until verified. Notification email changes likewise require verification before delivery uses the new address.
 
@@ -102,7 +102,7 @@ The account settings page includes a no-JavaScript avatar form at `/users/settin
 
 API login accepts `identifier` and `password`; a user identifier may be a numeric user ID, username, or email address. API login sets no cookie. A regular-user login returns `data.token` as a one-time-displayed `usr_` Bearer token; an administrator login returns a named `adm_` Bearer token. Both are stored by hash with a 24-hour expiry and can be revoked. When TOTP or a passkey requires another step, login returns `data.requires_2fa` and a five-minute `data.partial_token` instead. A regular-user API login from a previously unseen IP and device combination creates the required security login alert; the server stores only SHA-256 fingerprints for this comparison and expires them after 90 days.
 
-Web sessions can be refreshed through `POST /server/auth/refresh` or `POST /api/v1/server/auth/refresh` using the configured user or administrator session cookie (defaults: `user_session` and `admin_session`). Refresh rotates the session ID, invalidates the old ID immediately, and returns `data.expires_at`; Bearer tokens cannot be refreshed. Cookie names, maximum age, idle timeout, and security attributes are configured under `server.session`.
+Web sessions can be refreshed through `POST /server/auth/refresh` or `POST /api/{api_version}/server/auth/refresh` using the configured user or administrator session cookie (defaults: `user_session` and `admin_session`). Refresh rotates the session ID, invalidates the old ID immediately, and returns `data.expires_at`; Bearer tokens cannot be refreshed. Cookie names, maximum age, idle timeout, and security attributes are configured under `server.session`.
 
 User self-management routes require an authenticated user identity. API tokens are sent as `Authorization: Bearer <token>`; browser forms use the account session and CSRF protection. Routes identify the current user from the credential and do not accept a caller-selected user ID. There is no API to read another user's profile, devices, tokens, or test history. The live OpenAPI document is the authoritative request/response schema.
 
@@ -110,15 +110,15 @@ Notification preferences are event-keyed under `notifications.webui` and `notifi
 
 The no-JavaScript recovery page at `/users/security/recovery` shows only the number of remaining recovery keys. Regeneration requires the account password and current authenticator code in a same-origin, CSRF-protected form; newly generated keys are displayed once and replace the previous set.
 
-The browser notification center connects to the same-origin WebSocket at `/users/notifications/ws` with the configured user session cookie. It receives an initial `connected` event with `unread_count`, then owner-scoped `notification` events after the record is persisted. Titles and messages are localized to the connected user's language. The browser reconnects with exponential backoff and jitter, shows a localized reconnect status, and refreshes the unread badge and notification list through `GET /api/v1/users/notifications`. Failed HTTP refreshes honor `Retry-After` when present. Live events use the shared accessible toast queue; errors remain until dismissed, while configured success, info, and warning durations are served by `/static/css/runtime.css`.
+The browser notification center connects to the same-origin WebSocket at `/users/notifications/ws` with the configured user session cookie. It receives an initial `connected` event with `unread_count`, then owner-scoped `notification` events after the record is persisted. Titles and messages are localized to the connected user's language. The browser reconnects with exponential backoff and jitter, shows a localized reconnect status, and refreshes the unread badge and notification list through `GET /api/{api_version}/users/notifications`. Failed HTTP refreshes honor `Retry-After` when present. Live events use the shared accessible toast queue; errors remain until dismissed, while configured success, info, and warning durations are served by `/static/css/runtime.css`.
 
 ## Administration
 
 The administrator rate-limit settings are available at `/api/{api_version}/server/{admin_path}/security/ratelimit`. `GET` returns the current always-on limits under `settings`; `PATCH` accepts a partial JSON object with any of `read`, `write`, `health`, `strict`, `auth_failures`, `global_burst`, and `auth`. Each window is expressed in seconds. Values must be positive and within the supported bounds. These routes require an administrator Bearer token; the browser settings page uses a CSRF-protected HTML form at `/server/{admin_path}/security/ratelimit`.
 
-Additional account-security operations include `POST /api/v1/users/security/password` to change a password, `GET /api/v1/users/security/sessions` to list active sessions, `DELETE /api/v1/users/security/sessions/{session_id}` to revoke one, and `POST /api/v1/users/security/recovery-keys/ack` to acknowledge one-time recovery-code display. The acknowledgment body contains the one-time `acknowledgement_id` returned by enrollment verification and `acknowledged: true`; without both values, enrollment remains pending. User token metadata can be read at `GET /api/v1/users/tokens/{token_id}`; token creation and rotation return a raw secret once, and rotation immediately invalidates the previous value while preserving the token's name, scope, and expiry.
+Additional account-security operations include `POST /api/{api_version}/users/security/password` to change a password, `GET /api/{api_version}/users/security/sessions` to list active sessions, `DELETE /api/{api_version}/users/security/sessions/{session_id}` to revoke one, and `POST /api/{api_version}/users/security/recovery-keys/ack` to acknowledge one-time recovery-code display. The acknowledgment body contains the one-time `acknowledgement_id` returned by enrollment verification and `acknowledged: true`; without both values, enrollment remains pending. User token metadata can be read at `GET /api/{api_version}/users/tokens/{token_id}`; token creation and rotation return a raw secret once, and rotation immediately invalidates the previous value while preserving the token's name, scope, and expiry.
 
-Public registration is available only with `server.users.enabled: true` and `server.users.registration.mode: open`; private mode returns 404 for public registration. Server administrators can issue a single-use user setup link in either mode. Users choose their own password through that link. Admin moderation routes are under `/api/v1/server/{admin_path}/moderation/users`; user email addresses are masked in moderation responses.
+Public registration is available only with `server.users.enabled: true` and `server.users.registration.mode: open`; private mode returns 404 for public registration. Server administrators can issue a single-use user setup link in either mode. Users choose their own password through that link. Admin moderation routes are under `/api/{api_version}/server/{admin_path}/moderation/users`; user email addresses are masked in moderation responses.
 
 ## Preferences, consent, and contact
 
@@ -126,105 +126,107 @@ Guest preferences use a cookie and do not require an account. The browser form a
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` / `POST` | `/api/v1/server/preferences` | Read or update theme, language, and consent preferences |
-| `GET` | `/api/v1/server/preferences/sync` | Export preferences for use on another device |
-| `GET` | `/api/v1/server/preferences/sync/import` | Import preferences using a sync code |
-| `GET` / `POST` | `/api/v1/server/contact` | Read the contact form descriptor or submit a reviewed report |
+| `GET` / `POST` | `/api/{api_version}/server/preferences` | Read or update theme, language, and consent preferences |
+| `GET` | `/api/{api_version}/server/preferences/sync` | Export preferences for use on another device |
+| `GET` | `/api/{api_version}/server/preferences/sync/import` | Import preferences using a sync code |
+| `GET` / `POST` | `/api/{api_version}/server/contact` | Read the contact form descriptor or submit a reviewed report |
 
 Contact submission is a two-stage flow: first validate and review the submitted fields, then confirm delivery. CAPTCHA and security-report fields depend on the configured form type. The descriptor does not return secret provider credentials.
 
-Public server pages with JSON representations are available at `/api/v1/server/{page}` for the pages enabled in the running application. The public profile lookup is `GET /api/v1/users/{username}` and returns only fields allowed by that user's visibility settings.
+Public server pages with JSON representations are available at `/api/{api_version}/server/{page}` for the pages enabled in the running application. The public profile lookup is `GET /api/{api_version}/users/{username}` and returns only fields allowed by that user's visibility settings.
 
 ### User invite administration
 
-Administrator bearer tokens can manage reusable user-registration codes at `/api/v1/server/{admin_path}/users/invites`:
+Administrator bearer tokens can manage reusable user-registration codes at `/api/{api_version}/server/{admin_path}/users/invites`:
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/v1/server/{admin_path}/users/invites` | List invite metadata |
-| `POST` | `/api/v1/server/{admin_path}/users/invites` | Create a code with a role, expiry, and maximum uses |
-| `GET` | `/api/v1/server/{admin_path}/users/invites/{id}` | Read invite metadata |
-| `DELETE` | `/api/v1/server/{admin_path}/users/invites/{id}` | Revoke an invite |
+| `GET` | `/api/{api_version}/server/{admin_path}/users/invites` | List invite metadata |
+| `POST` | `/api/{api_version}/server/{admin_path}/users/invites` | Create a code with a role, expiry, and maximum uses |
+| `GET` | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | Read invite metadata |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | Revoke an invite |
 
-The raw invite code is returned only at creation; storage retains its SHA-256 hash. A maximum of `0` means unlimited uses. Public invite acceptance is available at `/api/v1/server/auth/invite/user/{token}` and the matching browser flow is `/server/auth/invite/user/{token}`. The live OpenAPI document specifies request and response fields.
+The raw invite code is returned only at creation; storage retains its SHA-256 hash. A maximum of `0` means unlimited uses. Public invite acceptance is available at `/api/{api_version}/server/auth/invite/user/{token}` and the matching browser flow is `/server/auth/invite/user/{token}`. The live OpenAPI document specifies request and response fields.
 
-Public server pages have JSON representations under `/api/v1/server/`, including health, help, privacy, DPO, security policy, security acknowledgments, and about information. On Tor requests, privacy responses keep third-party service names and disclosures but omit external policy URLs; consent links stay on the onion service. Contact form submissions use a two-step review and confirmation flow; the API descriptor exposes active form fields, stable option values, localized option labels, and captcha requirements without returning provider secrets.
+Public server pages have JSON representations under `/api/{api_version}/server/`, including health, help, privacy, DPO, security policy, security acknowledgments, and about information. On Tor requests, privacy responses keep third-party service names and disclosures but omit external policy URLs; consent links stay on the onion service. Contact form submissions use a two-step review and confirmation flow; the API descriptor exposes active form fields, stable option values, localized option labels, and captcha requirements without returning provider secrets.
 
-Administrators configure analytics at `/server/{admin_path}/tracking` and `GET`/`PATCH /api/v1/server/{admin_path}/tracking`. Provider scripts are emitted only after analytics consent. Privacy configuration is available through `GET`/`PATCH /api/v1/server/{admin_path}/pages/privacy`.
+Administrators configure analytics at `/server/{admin_path}/tracking` and `GET`/`PATCH /api/{api_version}/server/{admin_path}/tracking`. Provider scripts are emitted only after analytics consent. Privacy configuration is available through `GET`/`PATCH /api/{api_version}/server/{admin_path}/pages/privacy`.
 
 ## Administration API
 
-Administration APIs are below `/api/v1/server/{admin_path}/` and require an administrator bearer token. The mounted management families are:
+Administration APIs are below `/api/{api_version}/server/{admin_path}/` and require an administrator bearer token. The mounted management families are:
 
 | Methods | Route | Purpose |
 |---|---|---|
-| `GET`, `PUT` | `/api/v1/server/{admin_path}/settings` | Read or update server settings |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/pages` | Read or update public page content |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/pages/{section}` | Read or update one public page section |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/privacy` | Read or update privacy disclosures |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/pages/privacy` | Privacy settings compatibility path |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/tracking` | Read or update analytics settings |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/ratelimit` | Read or update always-on request limits |
-| `GET`, `POST` | `/api/v1/server/{admin_path}/security/blocked-ips` | List or create IP/CIDR blocks |
-| `GET`, `PATCH`, `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/{ip}` | Read, extend or make permanent, or release an exact IP/CIDR block; released records remain in history |
-| `POST` | `/api/v1/server/{admin_path}/security/blocked-ips/bulk` | Unblock up to 500 addresses or CIDRs; unknown entries are returned in `not_found` without failing other entries |
-| `GET` | `/api/v1/server/{admin_path}/security/blocked-ips/export` | Download current blocks as CSV (default) or JSON using `?format=csv|json` |
-| `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/expired` | Purge expired, unreleased, non-permanent blocks |
-| `GET`, `POST` | `/api/v1/server/{admin_path}/security/allowlist` | List or add trusted IP/CIDR entries |
-| `DELETE` | `/api/v1/server/{admin_path}/security/allowlist/{id}` | Remove an allowlist entry by its normalized CIDR identifier |
-| `GET` | `/api/v1/server/{admin_path}/security/allowlist/check/{ip}` | Check whether an address matches the allowlist |
-| `GET` | `/api/v1/server/{admin_path}/security/locked-accounts` | List currently locked user and administrator accounts |
-| `DELETE` | `/api/v1/server/{admin_path}/security/locked-accounts/{kind}/{id}` | Unlock one user or administrator account |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/auth` | Read or update password, two-factor, and external-provider enablement settings |
-| `GET` | `/api/v1/server/{admin_path}/compliance` | Read enabled standards, per-standard scores, control statuses, findings, and breach counts |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
-| `POST` | `/api/v1/server/{admin_path}/compliance/report` | Queue an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` with `report_id` and `status: queued` |
-| `GET` | `/api/v1/server/{admin_path}/compliance/report/{report_id}` | Returns `202` with `status: queued` while generating, then `200` with the immutable snapshot containing standards, scores, control statuses, and findings |
-| `GET`, `POST` | `/api/v1/server/{admin_path}/compliance/breaches` | List breaches or report one with `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data`, `affected_count`, `detection_method`, and optional `containment` |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach or move its status forward; backward transitions return `422 INVALID_TRANSITION` |
-| `POST` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate`, `/contain`, `/notify`, `/resolve` | Apply a breach lifecycle action |
-| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts or the event timeline. User identities are never returned. |
-| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/report?authority={standard}&format=json|md` | Download an authority report draft for an enabled standard; defaults to JSON. Reports are never submitted externally and contain no affected-user identities. |
-| `GET` | `/api/v1/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
-| `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
-| `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |
-| `POST` | `/api/v1/server/{admin_path}/security/tokens/{id}/rotate` | Rotate an API token and return its new secret once |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/updates` | Read update settings and persisted check/staging state; partially update release channel, automatic install, defer days, and minimum client versions |
-| `POST` | `/api/v1/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
-| `POST` | `/api/v1/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
-| `POST` | `/api/v1/server/{admin_path}/updates/dismiss` | Dismiss one available version for the authenticated administrator; JSON body: `{"version":"x.y.z"}` |
-| `DELETE` | `/api/v1/server/{admin_path}/logs/{type}` | Truncate an allowlisted non-audit log; audit logs are append-only |
-| `GET` | `/api/v1/server/auth/ldap` | List display names for enabled LDAP providers |
-| `GET` | `/api/v1/server/auth/saml` | List display names for enabled SAML providers |
-| `GET` | `/api/v1/server/auth/oidc/{provider}` | Begin browser-based OIDC login; returns `redirect_url` and `request_id` |
-| `POST` | `/api/v1/server/auth/oidc/{provider}/callback` | Poll or consume a completed OIDC login using `request_id` and optional one-time `code` |
-| `POST` | `/api/v1/server/auth/external/username` | Complete first-login external account creation from the browser's short-lived pre-auth session |
-| `GET` | `/api/v1/server/auth/saml/{provider}/metadata` | Download public SP metadata for an enabled SAML provider |
-| `GET`, `POST` | `/api/v1/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers` | List or create an external identity provider |
-| `GET`, `PATCH`, `DELETE` | `/api/v1/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers/{provider}` | Read, update, or remove an external identity provider |
-| `POST` | `/api/v1/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers/{provider}/test` | Run a bounded connection/configuration test for one provider |
-| `GET` | `/api/v1/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` | Download this provider's SP metadata |
-| `POST` | `/api/v1/server/{admin_path}/security/auth/saml/providers/{provider}/certificate` | Regenerate the SP keypair or upload a matching certificate and private key |
-| `GET`, `PATCH` | `/api/v1/server/{admin_path}/web/well-known` | Read or update security.txt and llms.txt configuration without changing entry availability |
-| `GET`, `POST`, `PATCH`, `DELETE` | `/api/v1/server/{admin_path}/roles[/{id}]` | List, create, update, or remove user roles |
-| `GET`, `POST`, `DELETE` | `/api/v1/server/{admin_path}/users/invites[/{id}]` | List, create, inspect, or revoke user invites |
-| `GET`, `DELETE` | `/api/v1/server/{admin_path}/moderation/users[/{id}]` | List, inspect, or delete regular user accounts |
-| `POST` | `/api/v1/server/{admin_path}/moderation/users/disable` | Suspend a regular user |
-| `POST` | `/api/v1/server/{admin_path}/moderation/users/enable` | Restore a suspended regular user |
+| `GET`, `PUT` | `/api/{api_version}/server/{admin_path}/settings` | Read or update server settings |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/pages` | Read or update public page content |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/pages/{section}` | Read or update one public page section |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/privacy` | Read or update privacy disclosures |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/pages/privacy` | Privacy settings compatibility path |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/tracking` | Read or update analytics settings |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/security/ratelimit` | Read or update always-on request limits |
+| `GET`, `POST` | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | List or create IP/CIDR blocks |
+| `GET`, `PATCH`, `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Read, extend or make permanent, or release an exact IP/CIDR block; released records remain in history |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | Unblock up to 500 addresses or CIDRs; unknown entries are returned in `not_found` without failing other entries |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/export` | Download current blocks as CSV (default) or JSON using `?format=csv|json` |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` | Purge expired, unreleased, non-permanent blocks |
+| `GET`, `POST` | `/api/{api_version}/server/{admin_path}/security/allowlist` | List or add trusted IP/CIDR entries |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | Remove an allowlist entry by its normalized CIDR identifier |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | Check whether an address matches the allowlist |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/locked-accounts` | List currently locked user and administrator accounts |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` | Unlock one user or administrator account |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/security/auth` | Read or update password, two-factor, and external-provider enablement settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/compliance` | Read enabled standards, per-standard scores, control statuses, findings, and breach counts |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
+| `POST` | `/api/{api_version}/server/{admin_path}/compliance/report` | Queue an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` with `report_id` and `status: queued` |
+| `GET` | `/api/{api_version}/server/{admin_path}/compliance/report/{report_id}` | Returns `202` with `status: queued` while generating, then `200` with the immutable snapshot containing standards, scores, control statuses, and findings |
+| `GET`, `POST` | `/api/{api_version}/server/{admin_path}/compliance/breaches` | List breaches or report one with `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data`, `affected_count`, `detection_method`, and optional `containment` |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach or move its status forward; backward transitions return `422 INVALID_TRANSITION` |
+| `POST` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/investigate`, `/contain`, `/notify`, `/resolve` | Apply a breach lifecycle action |
+| `GET` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts or the event timeline. User identities are never returned. |
+| `GET` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/report?authority={standard}&format=json|md` | Download an authority report draft for an enabled standard; defaults to JSON. Reports are never submitted externally and contain no affected-user identities. |
+| `GET` | `/api/{api_version}/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Revoke an API token |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Rotate an API token and return its new secret once |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Read update settings and persisted check/staging state; partially update release channel, automatic install, defer days, and minimum client versions |
+| `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
+| `POST` | `/api/{api_version}/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
+| `POST` | `/api/{api_version}/server/{admin_path}/updates/dismiss` | Dismiss one available version for the authenticated administrator; JSON body: `{"version":"x.y.z"}` |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/logs/{type}` | Truncate an allowlisted non-audit log; audit logs are append-only |
+| `GET` | `/api/{api_version}/server/auth/ldap` | List display names for enabled LDAP providers |
+| `GET` | `/api/{api_version}/server/auth/saml` | List display names for enabled SAML providers |
+| `GET` | `/api/{api_version}/server/auth/oidc/{provider}` | Begin browser-based OIDC login; returns `redirect_url` and `request_id` |
+| `POST` | `/api/{api_version}/server/auth/oidc/{provider}/callback` | Poll or consume a completed OIDC login using `request_id` and optional one-time `code` |
+| `POST` | `/api/{api_version}/server/auth/external/username` | Complete first-login external account creation from the browser's short-lived pre-auth session |
+| `GET` | `/api/{api_version}/server/auth/saml/{provider}/metadata` | Download public SP metadata for an enabled SAML provider |
+| `GET`, `POST` | `/api/{api_version}/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers` | List or create an external identity provider |
+| `GET`, `PATCH`, `DELETE` | `/api/{api_version}/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers/{provider}` | Read, update, or remove an external identity provider |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/{oidc|ldap|saml}/providers/{provider}/test` | Run a bounded connection/configuration test for one provider |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` | Download this provider's SP metadata |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/certificate` | Regenerate the SP keypair or upload a matching certificate and private key |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/web/well-known` | Read or update security.txt and llms.txt configuration without changing entry availability |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/security/settings` | Read or update the server security policy |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/network/geoip` | Read GeoIP policy and per-database file, type, build epoch, and size metadata; update policy fields |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/{api_version}/server/{admin_path}/roles[/{id}]` | List and manage regular-user roles by stable numeric ID. Custom-role deletion requires `replacement_role_id` and transactionally reassigns users. Built-in roles are immutable (`403`); invalid permissions or stale IDs return `422`, and duplicate names return `409`. |
+| `GET`, `POST`, `DELETE` | `/api/{api_version}/server/{admin_path}/users/invites[/{id}]` | List, create, inspect, or revoke user invites |
+| `GET`, `DELETE` | `/api/{api_version}/server/{admin_path}/moderation/users[/{id}]` | List, inspect, or delete regular user accounts |
+| `POST` | `/api/{api_version}/server/{admin_path}/moderation/users/disable` | Suspend a regular user |
+| `POST` | `/api/{api_version}/server/{admin_path}/moderation/users/enable` | Restore a suspended regular user |
 
-Admin profile API routes also support TOTP and passkey status, enrollment, and revocation under `/api/v1/server/{admin_path}/{username}/profile/security`. These routes act on the signed-in administrator's own profile. The OpenAPI document at `/api/v1/server/swagger` describes the operations currently published by the server.
+Admin profile API routes also support TOTP and passkey status, enrollment, and revocation under `/api/{api_version}/server/{admin_path}/{username}/profile/security`. These routes act on the signed-in administrator's own profile. The OpenAPI document at `/api/{api_version}/server/swagger` describes the operations currently published by the server.
 
-Password reset requests use `POST /api/v1/server/auth/password/forgot` or the server-rendered `GET`/`POST /server/auth/password/forgot` form. With SMTP configured, the service emails a one-hour, single-use link at `/server/auth/password/reset/{token}`. The browser `GET` validates the token without consuming it; the CSRF-protected `POST` to the same path consumes it atomically. The API keeps the token in the JSON body at `POST /api/v1/server/auth/password/reset`, never in its URL. Completing a reset changes the stored password and revokes the user's existing sessions. Responses do not disclose whether the submitted email belongs to an account.
+Password reset requests use `POST /api/{api_version}/server/auth/password/forgot` or the server-rendered `GET`/`POST /server/auth/password/forgot` form. With SMTP configured, the service emails a one-hour, single-use link at `/server/auth/password/reset/{token}`. The browser `GET` validates the token without consuming it; the CSRF-protected `POST` to the same path consumes it atomically. The API keeps the token in the JSON body at `POST /api/{api_version}/server/auth/password/reset`, never in its URL. Completing a reset changes the stored password and revokes the user's existing sessions. Responses do not disclose whether the submitted email belongs to an account.
 
-Expired passwords and temporary passwords set by an administrator reset, invitation, or initial setup receive a restricted `must_change_password` session. Only logout, CSRF refresh, and the forced-change endpoint are available until completion. Submit `{"new_password":"…"}` with the restricted session and `X-CSRF-Token` to `POST /api/v1/server/auth/password/change-required`; success returns `{"changed":true}` and rotates the session. The browser form is `GET`/`POST /server/auth/password/change-required` and redirects to the account dashboard after the same atomic password, history, and session update. The current password policy and configured history apply.
+Expired passwords and temporary passwords set by an administrator reset, invitation, or initial setup receive a restricted `must_change_password` session. Only logout, CSRF refresh, and the forced-change endpoint are available until completion. Submit `{"new_password":"…"}` with the restricted session and `X-CSRF-Token` to `POST /api/{api_version}/server/auth/password/change-required`; success returns `{"changed":true}` and rotates the session. The browser form is `GET`/`POST /server/auth/password/change-required` and redirects to the account dashboard after the same atomic password, history, and session update. The current password policy and configured history apply.
 
-Username reminders use `POST /api/v1/server/auth/username/forgot` or the server-rendered `GET`/`POST /server/auth/username/forgot` form. If the email belongs to an enabled admin or user and SMTP is configured, the username is sent to that mailbox. The response is the same whether the email matches an account or delivery succeeds.
+Username reminders use `POST /api/{api_version}/server/auth/username/forgot` or the server-rendered `GET`/`POST /server/auth/username/forgot` form. If the email belongs to an enabled admin or user and SMTP is configured, the username is sent to that mailbox. The response is the same whether the email matches an account or delivery succeeds.
 
 ## Authentication and scope
 
 Public API routes work without a token. Send `Authorization: Bearer <token>` for private account data, server administration, and MCP. API session cookies do not identify a user; the anonymous owner cookie is used only to authorize that browser's own speed-test result. Invalid bearer credentials return `401`; a valid token without the required scope or ownership returns `403`.
 
-Administrator and user API tokens use the `adm_` and `usr_` prefixes and a cryptographically random 32-character base62 suffix. Tokens are shown once and stored as SHA-256 hashes. Their scopes are `global`, `read-write`, `read`, or `agent`. Agent-scoped tokens can check their identity at `/api/v1/server/auth/check` and are limited to their owner's agent registration and their own agent routes; all other routes reject them. API password login creates a named `login` token that expires after 24 hours. The operator token is generated into the private `secrets.yml` file and printed once on first creation. Setup also returns one administrator API token once; it authenticates to admin API routes and is stored as a SHA-256 hash. Metrics use separate `mtr_` credentials from `secrets.yml`; each authorizes only its matching metrics service and is not an account API token. Organization tokens are not enabled in CasSpeed.
+Administrator and user API tokens use the `adm_` and `usr_` prefixes and a cryptographically random 32-character base62 suffix. Tokens are shown once and stored as SHA-256 hashes. Their scopes are `global`, `read-write`, `read`, or `agent`. Agent-scoped tokens can check their identity at `/api/{api_version}/server/auth/check` and are limited to their owner's agent registration and their own agent routes; all other routes reject them. API password login creates a named `login` token that expires after 24 hours. The operator token is generated into the private `secrets.yml` file and printed once on first creation. Setup also returns one administrator API token once; it authenticates to admin API routes and is stored as a SHA-256 hash. Metrics use separate `mtr_` credentials from `secrets.yml`; each authorizes only its matching metrics service and is not an account API token. Organization tokens are not enabled in CasSpeed.
 
 Every GET route also accepts HEAD implicitly. HEAD follows the GET route's authentication and representation metadata, returns no body, and does not mutate product state or set cookies. CORS and `Allow` responses include HEAD wherever GET is supported.
 
@@ -232,11 +234,11 @@ External identity provider CRUD, connection tests, and certificate management re
 
 ## GraphQL
 
-The read-only GraphQL endpoint is `/api/v1/server/graphql`, with `/api/graphql` as an alias. It exposes public health data and, for the authenticated account, profile, settings, security summary, device and API-token metadata, test history, and owned results; public fields from shared results are available by share code. Send a user bearer token for private account data; browser sessions identify a user only on web pages. The schema has no mutations and never returns credentials, token secrets, or private keys. GraphiQL is available at `/server/docs/graphql`.
+The read-only GraphQL endpoint is `/api/{api_version}/server/graphql`, with `/api/graphql` as an alias. It exposes public health data and, for the authenticated account, profile, settings, security summary, device and API-token metadata, test history, and owned results; public fields from shared results are available by share code. Send a user bearer token for private account data; browser sessions identify a user only on web pages. The schema has no mutations and never returns credentials, token secrets, or private keys. GraphiQL is available at `/server/docs/graphql`.
 
 ## MCP
 
-The Streamable HTTP MCP endpoint is `/api/v1/server/mcp`, with direct aliases `/api/mcp` and `/mcp`. It uses the same bearer token, ownership checks, and scopes as REST. MCP requests use JSON-RPC 2.0 over `POST` with protocol revision `2026-07-28`, matching `MCP-Protocol-Version`, `Mcp-Method`, and `_meta` values. Browser origins must match the request origin or an explicit configured CORS origin; wildcard CORS does not authorize cross-origin MCP requests.
+The Streamable HTTP MCP endpoint is `/api/{api_version}/server/mcp`, with direct aliases `/api/mcp` and `/mcp`. It uses the same bearer token, ownership checks, and scopes as REST. MCP requests use JSON-RPC 2.0 over `POST` with protocol revision `2026-07-28`, matching `MCP-Protocol-Version`, `Mcp-Method`, and `_meta` values. Browser origins must match the request origin or an explicit configured CORS origin; wildcard CORS does not authorize cross-origin MCP requests.
 
 ## Overlay network administration
 
@@ -254,7 +256,7 @@ Administrative requests use an `adm_` bearer token and are scoped under `/api/{a
 
 ## Health and public server information
 
-Health is available at `/server/healthz`, `/api/v1/server/healthz`, and `/api/healthz`. The root `/healthz` alias is available only when `server.healthz.root.enabled` is enabled. Append `.json` or `.txt` to the server health paths for an explicit representation, or request `text/plain` through content negotiation. The health payload reports component state, including optional cache and overlay-network health, without disclosing secrets or filesystem paths. Probe results are refreshed by the scheduler every 30 seconds; requests read the latest cached snapshot and do not run probes. Its check order is database, cache, disk, scheduler, enabled Tor and I2P checks, then dataset checks in registration order. Successful health requests are omitted from request logs; failures remain logged. Public server information includes `/api/v1/server/about`, `/api/v1/server/privacy`, `/api/v1/server/help`, `/api/v1/server/terms`, `/api/v1/server/dpo`, `/api/v1/server/security/policy`, and `/api/v1/server/security/thanks`.
+Health is available at `/server/healthz`, `/api/{api_version}/server/healthz`, and `/api/healthz`. The root `/healthz` alias is available only when `server.healthz.root.enabled` is enabled. Append `.json` or `.txt` to the server health paths for an explicit representation, or request `text/plain` through content negotiation. The health payload reports component state, including optional cache and overlay-network health, without disclosing secrets or filesystem paths. Probe results are refreshed by the scheduler every 30 seconds; requests read the latest cached snapshot and do not run probes. Its check order is database, cache, disk, scheduler, enabled Tor and I2P checks, then dataset checks in registration order. Successful health requests are omitted from request logs; failures remain logged. Public server information includes `/api/{api_version}/server/about`, `/api/{api_version}/server/privacy`, `/api/{api_version}/server/help`, `/api/{api_version}/server/terms`, `/api/{api_version}/server/dpo`, `/api/{api_version}/server/security/policy`, and `/api/{api_version}/server/security/thanks`.
 
 Metrics are available when `server.metrics.enabled` is true at `/api/{api_version}/server/metrics[/{service}]`, `/server/metrics[/{service}]`, and `/api/metrics[/{service}]`. The root `/metrics[/{service}]` alias is mounted only when `server.metrics.root.enabled` is true. Services are `prometheus`, `grafana`, and `loki`. Unless unauthenticated access is explicitly enabled, each service requires its own `mtr_` bearer token from `server.metrics.auth.tokens.{service}` in `secrets.yml`; a token for one service does not authorize another. The admin interface provides a separate metrics overview page.
 

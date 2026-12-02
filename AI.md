@@ -140,11 +140,11 @@ IDEA.md is the project PLAN. AI.md (this file) is the authoritative template bas
 | File | Role | Update When |
 |------|------|-------------|
 | **AI.md** | SOURCE OF TRUTH for the template baseline - implementation rules (readonly template copy) | No — use SPEC.md for project-specific rule overrides |
-| **SPEC.md** | Project-specific rule overrides — created only when a rule must contradict the template or global. May be empty. SPEC.md wins over AI.md. | When a project rule must differ from the template or global |
+| **SPEC.md** | Project-specific rule overrides and the technical contracts of IDEA.md features that AI.md has no contract for ("A feature IDEA.md defines that AI.md has no contract for") — created only when a rule must contradict the template or global, or such a feature needs its contract. May be empty. SPEC.md wins over AI.md. | When a project rule must differ from the template or global, or an IDEA.md feature needs a technical contract |
 | **IDEA.md** | PROJECT PLAN - must follow AI.md | Features change, project variables change |
 
 **Rule hierarchy:** SPEC.md > AI.md > global CLAUDE.md. If SPEC.md and AI.md conflict, SPEC.md wins — that is its purpose.
-**No SPEC.md (or an empty one):** AI.md alone is the authority — nothing overrides it. SPEC.md exists only to record a project rule that must differ from the template; it never edits AI.md, and it is never created just to log an AI.md defect. A SPEC.md rule may override any template rule, mandatory ones included, but only a rule that the project plan or the user explicitly put there: an AI never creates or edits SPEC.md to work around a template rule.
+**No SPEC.md (or an empty one):** AI.md alone is the authority — nothing overrides it. SPEC.md exists only to record a project rule that must differ from the template, or the technical contract of an IDEA.md feature that the template does not define (it then adds to the baseline and never loosens it); it never edits AI.md, and it is never created just to log an AI.md defect. A SPEC.md rule may override any template rule, mandatory ones included, but only a rule that the project plan or the user explicitly put there: an AI never creates or edits SPEC.md to work around a template rule.
 **Rule:** If AI.md and IDEA.md conflict, AI.md wins. Fix IDEA.md (procedure: PART 0 → "IDEA.md Alignment (WHAT vs HOW)").
 
 ## IDEA.md Is the WHAT, AI.md Is the HOW
@@ -153,7 +153,7 @@ IDEA.md is the project PLAN. AI.md (this file) is the authoritative template bas
 
 **A feature IDEA.md defines that AI.md has no contract for** (for example operator-level billing or federation) is built from IDEA.md under the full AI.md baseline: security, authentication, database, API conventions, configuration, audit, i18n and every PART the feature touches. AI.md defines no protocol for it and forbids nothing about it. The project's SPEC.md states the feature's technical contract (data, endpoints, signatures, retries, conflict handling) and is the only place that does; the feature never loosens a baseline rule, and a baseline rule it cannot meet is a SPEC.md exception (PART 0).
 
-A feature that builds or runs user-supplied source (a PaaS build path) also defines `server.builds.*` like any other configuration: a builder image pinned by digest, memory, CPU, disk and process limits (defaults `2g`, `1`, `4g` of scratch disk and `512` processes; the disk limit covers all writable space the build can use: its container layer, its `/tmp` and its per-build workspace volume, which is a size-limited volume, never an unbounded bind mount of a host directory; reaching it makes writes fail with `ENOSPC`, ends the build as `failed` with reason `disk_limit` and removes the container and the workspace), a timeout (default `15m`) and an egress proxy: `server.builds.egress_proxy` is an UPSTREAM proxy URL that the build container is pointed at as its only route out, and `server.builds.egress_proxy_token` is the bearer token that proxy requires, sent in `Proxy-Authorization` (operator-provided, kept in `secrets.yml`); each build runs in its own container network that reaches nothing but that proxy, and an empty address means the build has no network at all. Each key follows the area-file rules.
+A feature that builds or runs user-supplied source (a PaaS build path) also defines `server.builds.*` like any other configuration: a builder image pinned by digest, memory, CPU, disk and process limits (defaults `2g`, `1`, `4g` of scratch disk and `512` processes; the disk limit covers all writable space the build can use: the build container's root filesystem is read-only and its only writable space is ONE per-build workspace volume that also backs `/tmp`, so that single quota is the limit; the volume sits on a quota-enforcing filesystem (a project quota or a volume driver with a size option), never on an unbounded bind mount of a host directory and never on `tmpfs`, which is RAM-backed and would count against the memory limit, while `/dev/shm` stays small and is charged to the memory limit; at start the server probes that the host enforces the quota (a test volume must fail with `ENOSPC` at the limit) and, when it does not, reports the build feature unavailable with reason `disk_quota_unsupported` and refuses builds, because a build never runs without an enforced limit; reaching the limit makes writes fail with `ENOSPC`, ends the build as `failed` with reason `disk_limit` and removes the container and the workspace), a timeout (default `15m`) and an egress proxy: `server.builds.egress_proxy` is an UPSTREAM proxy URL that the build container is pointed at as its only route out, and `server.builds.egress_proxy_token` is the bearer token that proxy requires, sent in `Proxy-Authorization` (operator-provided, kept in `secrets.yml`); each build runs in its own container network that reaches nothing but that proxy, and an empty address means the build has no network at all. Each key follows the area-file rules.
 
 **Billing** (plans, subscriptions, payment providers, invoices, dunning, usage metering, tax) is such a feature. The "Free & open source" and "No artificial limits" rules (PART 0) bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features; a billing feature that IDEA.md defines is the owner's product feature, never gates a template feature and never turns a rate limit into a usage limit. When IDEA.md defines it, the reference for the SPEC.md billing contract is `~/.claude/TEMPLATES/BILLING.md`, and the `billing-builder` agent implements it. CAVEAT: that file is an optional, machine-level reference outside this specification: it may be absent, it is never copied into a project, it only informs the SPEC.md contract and never overrides AI.md (AI.md wins every conflict), and when it is absent the project's SPEC.md states the billing contract itself. The project's SPEC.md (with the user's approval) is where the provider list is chosen: it may drop or add providers relative to that file, and a provider the user removes there is never reintroduced from the reference. A project that defines no billing ignores it.
 
@@ -850,7 +850,7 @@ CI workflows reference the image directly: `container: image: casjaysdev/go:late
 | Provider | Workflow location | Syntax |
 |----------|------------------|--------|
 | GitHub  | `.github/workflows/ci.yml` / `release.yml` | GitHub Actions |
-| GitLab | `.gitlab-ci.yml` | GitLab CI (stages: lint, security, build, test, package, release, docker) |
+| GitLab | `.gitlab-ci.yml` | GitLab CI (stages: lint, security, build, test, release, docker) |
 | Gitea   | `.gitea/workflows/ci.yml` / `release.yml` | GitHub Actions (act runner) |
 | Forgejo | `.forgejo/workflows/ci.yml` / `release.yml` | GitHub Actions (act runner) |
 | Jenkins | `Jenkinsfile` | Declarative Pipeline |
@@ -9162,12 +9162,12 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 | Command/Flag | Escalation? | How Binary Determines | Fallback |
 |--------------|:-----------:|----------------------|----------|
 | `--service --install` | ⚠️ Check | Can write to `/etc/systemd/system/`? | User service |
-| `--service --uninstall` | ⚠️ Check | Which service type is installed? | User service |
-| `--service --disable` | ⚠️ Check | Which service type is installed? | User service |
-| `--service start` | ⚠️ Check | Which service type is installed? | User service |
-| `--service stop` | ⚠️ Check | Which service type is installed? | User service |
-| `--service restart` | ⚠️ Check | Which service type is installed? | User service |
-| `--service reload` | ⚠️ Check | Which service type is installed? | User service |
+| `--service --uninstall` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--service --disable` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--service start` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--service stop` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--service restart` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
+| `--service reload` | ⚠️ Check | Which service type is installed? | None for a system service (fails with the error of item 6); a user service needs no escalation |
 | `--status`, `--service --help` | ❌ No | N/A - read-only | N/A |
 | `--port <1024` | ⚠️ Check | `isElevated()`? | Random >= 1024 |
 | `--maintenance backup` | ❌ No | Can write to backup dir? (already owned) | N/A |
@@ -9825,7 +9825,7 @@ Before proceeding, confirm you understand:
 |---------|----------|
 | Logging | `debug` level, maximum verbosity |
 | Sanitization | Minimal — internals, dumps, and stack traces may be exposed |
-| Credentials | Keys, tokens, passwords, secrets ALWAYS redacted in logs, responses, dumps and errors; the only exception is the single first-start console print of `server.token` ("First-start disclosure") |
+| Credentials | Keys, tokens, passwords, secrets ALWAYS redacted in logs, responses, dumps and errors; the only exceptions are the single first-start console print of `server.token` ("First-start disclosure") and, in the setup wizard, the one-time disclosure of the generated admin API token in the response of `POST .../setup/token` ("Setup state and token acknowledgement": shown once, replaced rather than repeated when its acknowledgement is lost) |
 | Security checks | Never disabled — authentication and authorization fully enforced |
 | Everything else | As Development Mode |
 
@@ -18553,7 +18553,7 @@ server:
 | No truncate | Application cannot truncate the log file |
 | Rotation only | Only log rotation can remove old entries |
 | Hash chain | REQUIRED. Every entry has a `prev` field: the lowercase hex SHA-256 of the previous entry's exact line (without the newline). The first entry ever uses 64 zeros; the first entry of a rotated file carries the hash of the last line of the file it follows. One writer appends entries in order under a lock, so the chain never forks |
-| Anchor | `{log_dir}/audit.anchor` (mode `0600`) holds the hash of the last line of the file that was just closed. It is written at every rotation BEFORE the old file is deleted and is kept whatever `keep` says, so `keep: none` never breaks the chain. At start the first `prev` of the current file must equal the anchor; no anchor and a first `prev` of 64 zeros is a new log. A mismatch, or a missing anchor with a non-zero first `prev`, is reported once as `security.audit_chain_broken` with `reason: anchor_mismatch` or `anchor_missing`. Deleting the anchor together with every audit file leaves no marker, so it is indistinguishable from a first install: the chain restarts at 64 zeros silently, with no separate reset message |
+| Anchor | `{log_dir}/{stem}.anchor` (mode `0600`), where `{stem}` is the configured `server.logs.audit.filename` without its extension (`audit.anchor` for the default `audit.log`), holds the hash of the last line of the file that was just closed. It is written at every rotation BEFORE the old file is deleted and is kept whatever `keep` says, so `keep: none` never breaks the chain. At start the first `prev` of the current file must equal the anchor; no anchor and a first `prev` of 64 zeros is a new log. A mismatch, or a missing anchor with a non-zero first `prev`, is reported once as `security.audit_chain_broken` with `reason: anchor_mismatch` or `anchor_missing`. Deleting the anchor together with every audit file leaves no marker, so it is indistinguishable from a first install: the chain restarts at 64 zeros silently, with no separate reset message. Changing `filename` starts a new chain with its own anchor (the files of the previous name are left in place and are no longer verified) |
 | Verification | The server re-computes the chain of the current file at start and of the closed file at every rotation. A mismatch (an edited, removed or reordered entry) is reported once as `security.audit_chain_broken` (severity `critical`; file name and line number, never entry content); the server keeps running and keeps appending. The guarantee covers every entry that has a successor: an edit to the LAST entry of the active file leaves every stored `prev` valid and is detected only when the next entry is appended (its `prev` no longer matches) or at rotation, so no active-tail checkpoint is kept |
 | Limit | Tamper-evident, not tamper-proof: someone who can rewrite the whole file can recompute every hash. Forward the log to another host if that case matters |
 
@@ -18578,7 +18578,7 @@ Group read works only when the group can traverse the log directory. In system m
 
 **Rotation Schedule:**
 - Triggers are evaluated in UTC: `daily` at 00:00, `weekly` at 00:00 on Monday, `monthly` at 00:00 on the 1st, `yearly` at 00:00 on January 1, and a size trigger (`NMB`, `NGB`) as soon as the file reaches that size; with a combination the first trigger reached rotates
-- If `keep: none`: Old log deleted immediately after rotation (its last hash lives on in `audit.anchor`, so the chain stays verifiable)
+- If `keep: none`: Old log deleted immediately after rotation (its last hash lives on in the anchor file, so the chain stays verifiable)
 - If `keep: Nd`: Rotated files are named `audit.log.2025-01-15` (the UTC date of the rotation; a file that rotates more than once on the same UTC date gets a numeric suffix, `audit.log.2025-01-15.1`, `.2`, and so on, so an archive is never overwritten; `.gz` is appended when `compress: true`), deleted after N days
 - Current day's log always available until next rotation
 
@@ -33598,7 +33598,7 @@ server:
 | Preview | Button | Preview privacy page |
 | **Contact Page** | | |
 | Enable contact form | Toggle | Enable/disable contact form |
-| Recipient email | Text input | Email to receive messages |
+| Recipient email | Text input | `server.contact.general.email`, the `general` role of the Contact Configuration (an empty value falls back to `server.contact.admin.email`); the form never edits another role's address |
 | Captcha type | Dropdown | recaptcha, hcaptcha, simple |
 | Success message | Textarea | Message shown after submission |
 | Test form | Button | Send test message |
@@ -34316,6 +34316,7 @@ During setup, the no-JavaScript TOTP enrollment forms post to `/server/{admin_pa
 | Field | Default | Notes |
 |-------|---------|-------|
 | Username | `steward` | Changeable. The additional username blocklist does not apply to admins, but the reserved-names list does: `administrator` is reserved, so it is never the default and never an accepted value |
+| Email | (none, required) | The admin's email address: valid format, the recipient of admin notices and recovery messages |
 | Password | Random (generated) | User MUST copy, OR can enter custom + confirm |
 
 **Step 2: API Token**
@@ -34929,6 +34930,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/email/templates/{name}` | `subject`, `body` (saves the custom template) | `PUT /api/{api_version}/server/{admin_path}/email/templates/{name}` |
 | `POST /server/{admin_path}/email/templates/{name}/reset` | `confirm` (the template name, typed) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/reset` |
 | `POST /server/{admin_path}/email/templates/{name}/preview` | `subject`, `body` (answers `200` with the editor and the rendered preview, nothing is saved) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/preview` |
+| `POST /server/{admin_path}/email/templates/{name}/test` | `to` (a valid address, default the admin's email), optional `subject` and `body` (the unsaved editor content; omitted means the saved or default template) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/test` |
 | `POST /server/{admin_path}/pages/{page}/preview` | the page content fields (answers `200` with the editor and the sanitized preview, nothing is saved) | `POST /api/{api_version}/server/{admin_path}/pages/{page}/preview` |
 | `POST /server/{admin_path}/{admin_username}/profile/security/totp/setup` | `current_password` (answers `200` at the same URL with the secret, the QR code and the code field) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` |
 | `POST /server/{admin_path}/{admin_username}/profile/security/totp/verify` | `code` (answers `200` with the recovery keys shown once and the acknowledgement form) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` |
@@ -35948,7 +35950,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/ssl` | PATCH | Update SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source. The renewal is synchronous (bounded by 60 seconds): `200` with `{ "renewed": true, "expires_at": "RFC 3339" }`, or `502 RENEWAL_FAILED` with the ACME error class (never provider secrets); a failure also fires the `ssl_renewal_failed` event |
 
-`GET /ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.dns_provider` (the canonical key; the lego provider name, meaningful only for the `dns01` challenge; its `dns_credentials` are never readable or writable here and live in `secrets.yml`), and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. The read-only fields are derived, not configured: `certificate_source` is `app` (certificate under `{config_dir}/ssl/letsencrypt/{fqdn}/`), `system` (`/etc/letsencrypt`), `user` (local certificate files) or `none`, read from the active certificate path; `expires_at` is the active certificate's `NotAfter` in RFC 3339 (`null` when none); `last_attempt_at` (UTC) and `last_error_code` (the ACME error class, `null` after a success) are server-written values kept like `validated_at` in PART 15, never in YAML, set by every issuance or renewal attempt. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. A change of `enabled` (the TLS listener) returns `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
+`GET /ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.dns_provider` (the canonical key; the lego provider name, meaningful only for the `dns-01` challenge; its `dns_credentials` are never readable or writable here and live in `secrets.yml`), and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. The read-only fields are derived, not configured: `certificate_source` is `app` (certificate under `{config_dir}/ssl/letsencrypt/{fqdn}/`), `system` (`/etc/letsencrypt`), `user` (local certificate files) or `none`, read from the active certificate path; `expires_at` is the active certificate's `NotAfter` in RFC 3339 (`null` when none); `last_attempt_at` (UTC) and `last_error_code` (the ACME error class, `null` after a success) are server-written values kept like `validated_at` in PART 15, never in YAML, set by every issuance or renewal attempt. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. A change of `enabled` (the TLS listener) returns `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
 
 ### Admin - Tor (`/api/{api_version}/server/{admin_path}/network/tor/`)
 
@@ -36010,8 +36012,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/pages/about` | PATCH | Update about page |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | GET | Get privacy policy |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | PATCH | Update privacy policy |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | GET | Get contact page settings |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | PATCH | Update contact page |
+| `/api/{api_version}/server/{admin_path}/pages/contact` | GET | Get the contact page settings: `enabled`, `recipient_email` (the `server.contact.general.email` value), `captcha` and `success_message` |
+| `/api/{api_version}/server/{admin_path}/pages/contact` | PATCH | Update the contact page settings: the same four fields, an omitted field is unchanged, an invalid `recipient_email` answers `422`; `recipient_email` sets `server.contact.general.email` |
 | `/api/{api_version}/server/{admin_path}/pages/help` | GET | Get help page content |
 | `/api/{api_version}/server/{admin_path}/pages/help` | PATCH | Update help page |
 | `/api/{api_version}/server/{admin_path}/pages/terms` | GET | Get terms of service |
@@ -36031,6 +36033,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome` and `admin_welcome` are separate resources) |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | POST | Reset to default |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | POST | Preview template |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}/test` | POST | Send the template rendered with sample data to one address: body `to` (required, valid email), optional `subject` and `body` (unsaved content); the subject is prefixed `[TEST]`; `200` with `sent_to`, `template` and `subject`; `503` when SMTP is not available, `422` for an invalid value; audit `email.template_test` |
 
 `GET /email` returns `{ "smtp": { "host", "port", "username", "tls" }, "from": { "name", "email" }, "available": <boolean>, "password_configured": <boolean> }`; `available` is computed and read-only, and neither it nor `password_configured` is writable. The response never contains the SMTP password. `PATCH /email` accepts a partial JSON object with only `smtp.host` (string), `smtp.port` (integer 1–65535), `smtp.username` (string), `smtp.tls` (`auto|starttls|tls|none`), `smtp.password` (string or null), `from.name` (string), and `from.email` (valid email string). Unknown keys and invalid types/values return `422` without applying any field. Omitted fields remain unchanged; an empty or omitted password preserves the stored secret, a non-empty password replaces it, and explicit `null` clears it. SMTP credentials are written only to `secrets.yml` and never echoed. `POST /email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
 
@@ -41224,7 +41227,7 @@ server:
 | `devel` | Rolling `devel` release (rebuilt nightly) + beta + stable | Newest candidate by GitHub `published_at` after comparison with the running build |
 
 
-**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running stable or beta tag is current (those tags are immutable); the rolling `devel` tag is not, because it is recreated nightly: a `devel` candidate is compared by `published_at` with the running release's `published_at`, or with the embedded `BUILD_EPOCH` when no matching release metadata exists, and is newer only when later by more than 1 hour (a release is published after the build that produced it, so a build never offers itself). When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer; missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
+**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running stable or beta tag is current (those tags are immutable); the rolling `devel` tag is not, because it is recreated nightly: a `devel` candidate is compared by `published_at` with the running release's `published_at`, or with the embedded `BUILD_EPOCH` when no matching release metadata exists, and is newer only when later by more than 1 hour (a release is published after the build that produced it, so a build never offers itself). When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer (a `devel` candidate must be later by more than 1 hour, whatever format the running build has); missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
 
 ### Defer Semantics (`defer_days`)
 
@@ -48311,7 +48314,6 @@ stages:
   - security
   - build
   - test
-  - package
   - release
   - docker
 
@@ -65801,7 +65803,7 @@ PATCH /api/{api_version}/users/settings
 | `POST /server/{admin_path}/moderation/users/{id}/role` | `role` (an existing role name) | `PUT /api/{api_version}/server/{admin_path}/moderation/users/{id}/role` with `{ "role": "name" }` | `user.role_changed` (old role, new role, changed by) |
 
 
-### /server/{admin_path}/roles (Role Management)
+### /server/{admin_path}/users/roles (Role Management)
 
 | Element | Type | Description |
 |---------|------|-------------|
@@ -66158,7 +66160,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/server/{admin_path}/scheduler` | Scheduled tasks |
 | `/server/{admin_path}/backup` | Backup & restore |
 | `/server/{admin_path}/logs` | Log viewer |
-| `/server/{admin_path}/roles` | Role definitions |
+| `/server/{admin_path}/users/roles` | Role definitions |
 | `/server/{admin_path}/security/auth` | Auth settings and external provider overview |
 | `/server/{admin_path}/users/invites` | User registration invite codes (multi-user apps) |
 
@@ -66594,8 +66596,8 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/pages/about` | PATCH | Update about page content |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | GET | Get privacy policy content |
 | `/api/{api_version}/server/{admin_path}/pages/privacy` | PATCH | Update privacy policy content |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | GET | Get contact page settings |
-| `/api/{api_version}/server/{admin_path}/pages/contact` | PATCH | Update contact page settings |
+| `/api/{api_version}/server/{admin_path}/pages/contact` | GET | Get the contact page settings: `enabled`, `recipient_email` (the `server.contact.general.email` value), `captcha` and `success_message` |
+| `/api/{api_version}/server/{admin_path}/pages/contact` | PATCH | Update the contact page settings: the same four fields, an omitted field is unchanged, an invalid `recipient_email` answers `422`; `recipient_email` sets `server.contact.general.email` |
 | `/api/{api_version}/server/{admin_path}/pages/help` | GET | Get help page content |
 | `/api/{api_version}/server/{admin_path}/pages/help` | PATCH | Update help page content |
 | `/api/{api_version}/server/{admin_path}/pages/terms` | GET | Get terms of service content |
@@ -66615,6 +66617,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome` and `admin_welcome` are separate resources) |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | POST | Reset to default |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | POST | Preview template |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}/test` | POST | Send the template rendered with sample data to one address: body `to` (required, valid email), optional `subject` and `body` (unsaved content); the subject is prefixed `[TEST]`; `200` with `sent_to`, `template` and `subject`; `503` when SMTP is not available, `422` for an invalid value; audit `email.template_test` |
 
 ### Admin - Scheduler (`/api/{api_version}/server/{admin_path}/scheduler/`)
 
