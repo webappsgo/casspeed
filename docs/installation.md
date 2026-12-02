@@ -4,7 +4,7 @@ CasSpeed is available as a Docker image and as server and CLI binaries. Pick one
 
 ## Docker Compose
 
-The production Compose file runs the server with a Valkey cache. It publishes HTTP on the Docker bridge address `172.17.0.1:64580`, intended for a reverse proxy on the host. Configure HTTPS at that proxy and restrict direct access to the bridge listener.
+The production Compose file runs the server with a Valkey cache. It publishes HTTP on the Docker bridge address `172.17.0.1:64580`, intended for a reverse proxy on the same machine. Configure HTTPS at that proxy and restrict direct access to the bridge listener.
 
 ```sh
 docker compose -f docker/docker-compose.yml pull

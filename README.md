@@ -129,14 +129,14 @@ See the [translation guide](https://casapps-casspeed.readthedocs.io/en/latest/tr
 - Docker with Buildx
 - Make and Git
 
-Go commands run in the `casjaysdev/go:latest` toolchain container. Do not build Go binaries directly on the host.
+Go commands run in the `casjaysdev/go:latest` toolchain container. Do not build Go binaries directly on the local machine.
 
 ### Build and test
 
 ```sh
 make build     # Server and CLI for all eight OS/architecture combinations
 make test      # CI quality gates, unit tests, coverage, and isolated container smoke checks
-make docker    # Build and load the local host-platform image; does not push
+make docker    # Build and load the local-platform image; does not push
 make release   # Build release artifacts
 ```
 

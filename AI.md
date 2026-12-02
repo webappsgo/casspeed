@@ -8610,12 +8610,12 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 |------|----------|
 | **Files** | `*.yml` and `*.yaml`, regular files only (a symlink is followed only when its target stays inside `yaml.d/`). Hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored |
 | **Order** | Built-in defaults, then `server.yml`, then every drop-in in byte-wise filename order (`10-tls.yml`, `20-mail.yml`), and finally `secrets.yml`; a later file overrides an earlier one. CLI flags and environment variables keep their higher priority |
-| **Merge** | Maps merge key by key and recursively. A scalar or a list in a later file REPLACES the earlier value whole; lists are never appended, except `server.auth.ldap.providers` and `server.auth.oidc.providers`, whose entries are matched by `name` (a later file's fields overwrite the matching entry's fields, so `secrets.yml` adds `bind_password` or `client_secret` without repeating the provider, and an entry with a new `name` is appended); an explicit `null` is invalid (the key resets to its default), not a reset to nothing |
+| **Merge** | Maps merge key by key and recursively. A scalar or a list in a later file REPLACES the earlier value whole; lists are never appended, except `server.auth.ldap.providers`, `server.auth.oidc.providers` and `server.auth.saml.providers`, whose entries are matched by `name` (a later file's fields overwrite the matching entry's fields, so `secrets.yml` adds `bind_password`, `client_secret` or `sp_private_key_pem` without repeating the provider, and an entry with a new `name` is appended); an explicit `null` is invalid (the key resets to its default), not a reset to nothing |
 | **Keys** | Same dotted paths as `server.yml`. The area table in "Area Files and Automatic Migration" says where each section belongs; the merge still accepts any section in any file |
 | **Validation** | Every value goes through the normal config validation, and an invalid value is replaced by its default with ONE warning that names the file, line and key (PART 12 → "Invalid → default"). A duplicate scalar key inside one file and an explicit `null` make that key invalid. A file that cannot be parsed at all is ignored (the last good copy of that file stays active, else the built-in defaults) and the error is logged. The server never fails to start because of configuration |
 | **Reload** | The file watcher watches `server.yml`, `yaml.d/`, `secrets.yml` and `assets/`. A change, add or remove re-merges everything; an invalid value resets that key to its default and an unparseable file keeps its last good copy ("Validation") |
 | **Generated values** | The server writes generated values (the saved random port) to `server.yml` and the secrets to `secrets.yml`. It writes area files only for the automatic migration, the admin panel, the setup flow, the CLI and the database sync. If two files set the same key, the later one wins and the startup log says which file did |
-| **Permissions** | `server.yml`, `secrets.yml` and every drop-in are ALWAYS `0600`, and `yaml.d/` is `0700` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start, and a drop-in that is group or world writable and cannot be fixed is refused: it is ignored and the error is logged |
+| **Permissions** | `server.yml`, `secrets.yml` and every drop-in are ALWAYS `0600`, and `yaml.d/` is `0700` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start, and a drop-in that is group or world writable and cannot be fixed is refused: it is ignored and the error is logged. When the mode cannot be changed at all (a read-only mount such as a ConfigMap, or a file the process does not own), a file that is not group or world writable is used as it is with ONE warning per start naming the path; a group or world writable file that cannot be fixed is refused (a drop-in is ignored as above, an unusable `server.yml` or `secrets.yml` stops startup with a clear error) |
 | **Early read** | The pre-bind port peek reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile` plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`; `ssl.enabled` is read only during the full config load. `server.logs.audit.group` is the sole separate pre-drop read, in system mode only and solely for audit-log permissions (PART 8 startup step 8d2); it never affects binding or authorizes reading any other setting. User mode loads it with the rest of configuration, but ignores a nonempty value and logs one warning; it does not change user-mode permissions. The peek uses the merged `server.yml`/drop-in view, and changing a bind setting still requires restart (PART 12) |
 | **Backup** | `{config_dir}/yaml.d/` and `{config_dir}/secrets.yml` are included in backups whenever they exist (PART 22 → "Backup Contents") |
 - **Admin panel:** the panel writes each setting to its canonical owning file ("Area Files and Automatic Migration"), `secrets.yml` for secret keys ("Secrets File") and `assets/` for uploaded images ("Image Files"). A setting supplied by a non-owning file remains editable; saving it writes the value atomically to its canonical owner. Secret inputs are write-only. Only derived values and immutable build/runtime facts are read-only.
@@ -8717,7 +8717,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | **Operator-set values** | An operator MAY write a secret key in `server.yml` or a drop-in (for example from configuration management). The automatic migration moves it to `secrets.yml` at the next start ("Area Files and Automatic Migration"), where it wins over any other file. A value may also be an environment reference such as `${DB_PASSWORD}`, which is moved like any other value. A plaintext DNS credential is encrypted as `enc:v1:` in `secrets.yml` by that same migration write, so it is never left as plaintext in `server.yml` or a drop-in. So `secrets.yml` is where a secret lives at rest, and a secret in `server.yml` or a drop-in is a hand-off that ends at the next start |
 | **Migration** | At start, if `server.token` or `server.security.encryption_key` is found in `server.yml` and `secrets.yml` does not hold it, the server writes `secrets.yml` first (atomic, `0600`, fsynced) and only then rewrites `server.yml` without those keys, so a secret is never in both files and never lost |
 | **Early read** | The bind-selection peek (PART 8 startup, step 8e) never opens `secrets.yml`: it reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`, plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`. The sole separate system-mode pre-drop read is `server.logs.audit.group` from `yaml.d/logs.yml` for audit-log permissions (PART 8 step 8d2); user mode loads it with the rest of configuration but ignores a nonempty value, logs one warning, and keeps user-mode permissions |
-| **Permissions** | Always `0600` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start |
+| **Permissions** | Always `0600` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start, and a file whose mode cannot be changed follows the read-only rule of the `server.yml` Permissions row |
 | **Reload** | The file watcher watches it with `server.yml`, `yaml.d/` and `assets/`; a change re-merges everything and an invalid result keeps the last good config |
 | **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `server.backup.encryption_password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (generated before serving and printed exactly once in the successful restore command output when it has none; subsequent output follows normal first-start redaction rules). Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
 | **Never exposed** | Secret values are never logged, never printed by `--config` (shown as `********`), and never returned by any API response (PART 11) |
@@ -10087,8 +10087,9 @@ func (s *Server) debugLogDB(query string, args []any, duration time.Duration, er
         "duration_ms", duration.Milliseconds(),
     }
 
+    // Bound values may be secrets: log only how many were bound, never the values
     if len(args) > 0 {
-        attrs = append(attrs, "args", args)
+        attrs = append(attrs, "arg_count", len(args))
     }
 
     if err != nil {
@@ -13148,6 +13149,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     id          TEXT PRIMARY KEY,
     -- Logical FK to admins.id in users.db
     admin_id    INTEGER NOT NULL,
+    -- How the session was authenticated: local (password or server token) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
+    source      TEXT NOT NULL DEFAULT 'local',
     -- password or server_token; distinguishes operator-token sessions for targeted revocation
     auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token')),
     ip_address  TEXT NOT NULL,
@@ -13159,6 +13162,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 
 -- Cleanup expired sessions (run via scheduler)
@@ -13590,6 +13594,16 @@ CREATE TABLE IF NOT EXISTS org_preferences (
     notify_new_member   INTEGER NOT NULL DEFAULT 1,
     -- Notify admins when members leave
     notify_member_leave INTEGER NOT NULL DEFAULT 1,
+    -- Notify admins when a member's role changes
+    notify_role_change  INTEGER NOT NULL DEFAULT 1,
+    -- Notify admins when an organization API token is created or revoked
+    notify_token_activity INTEGER NOT NULL DEFAULT 1,
+    -- Weekly activity summary (off by default)
+    notify_activity_summary INTEGER NOT NULL DEFAULT 0,
+    -- Payment and subscription notices (used only when the project defines organization billing)
+    notify_billing      INTEGER NOT NULL DEFAULT 1,
+    -- Send org notifications to the owner's account email instead of the organization email
+    use_owner_email     INTEGER NOT NULL DEFAULT 0,
 
     -- Timestamps
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -13699,6 +13713,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     id          TEXT PRIMARY KEY,
     -- FK to users.id
     user_id     INTEGER NOT NULL,
+    -- How the session was authenticated: local (password) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
+    source      TEXT NOT NULL DEFAULT 'local',
     ip_address  TEXT NOT NULL,
     user_agent  TEXT,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -13708,6 +13724,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
 
 -- Cleanup expired sessions (run via scheduler)
@@ -17157,6 +17174,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/logout` | POST | End session (CSRF-protected form; there is no GET: a GET answers `405`) |
 | `/server/auth/password/change-required` | GET | Forced password change form (only inside a restricted `must_change_password` session) |
 | `/server/auth/password/change-required` | POST | Submit `new_password` (CSRF-protected form); the API mirror is `POST /api/{api_version}/server/auth/password/change-required` |
+| `/api/{api_version}/server/auth/password/change-required` | POST | API mirror of the row above: `Authorization: Bearer` with the restricted token that login returned for a `must_change_password` account (it is valid only for this route and logout, `403 PASSWORD_CHANGE_REQUIRED` elsewhere), body `{ "new_password": "…" }`, answers `200 { "changed": true }`, `422` for a policy or history failure, `401` for a missing or unrestricted token |
 | `/server/auth/password/forgot` | GET/POST | Request password reset — sends email (if SMTP) |
 | `/server/auth/password/reset/{token}` | GET/POST | Set a new password with the emailed one-time token; GET validates and renders without consuming it, CSRF-protected POST changes the password and consumes it atomically |
 | `/server/auth/invite/server/{code}` | GET | Admin invite acceptance |
@@ -18043,7 +18061,7 @@ server:
 | `⚠️ Warning: ...` | `[WARN] Warning: ...` |
 | `ℹ️ Info: ...` | `[INFO] Info: ...` |
 
-**Rule:** Log files = raw/plain text. Console output may use ANSI/emojis only when stdout is a TTY, following PART 8; explicit settings never enable them for pipe/file output.
+**Rule:** Log files = undecorated text lines (JSON lines when the kind's `format` is `json`). Console output may use ANSI/emojis only when stdout is a TTY, following PART 8; explicit settings never enable them for pipe/file output.
 
 ### Log Rotation
 
@@ -18134,6 +18152,8 @@ server:
 | `org.token_created` | Org API token created | Org ID, token ID (partial), permissions, created by |
 | `org.token_revoked` | Org API token revoked | Org ID, token ID (partial), revoked by |
 | `org.ownership_transferred` | Org ownership transferred | Org ID, old owner, new owner |
+| `org.email_changed` | Organization email set, verified or removed | Org ID, changed by, action (`set`, `verified`, `removed`; never the address) |
+| `org.email_preferences_changed` | Organization notification preferences saved | Org ID, changed by, names of the preferences that changed |
 | `org.billing_updated` | Billing settings changed (only when the project defines organization billing) | Org ID, changed by (NOT payment details) |
 
 ### Organization Audit Compliance
@@ -19181,7 +19201,7 @@ server:
 **Password lifecycle.** `max_age_days` above 0: a password expires that many days after it was set (`password_changed_at`); at the next login after expiry the account is in a forced-change state (a new password must be set before any other action, with no grace period). A password set by an admin reset or an invite is temporary: it is forced-change at first login. `history_count` above 0: the last N Argon2id hashes are kept in `password_history(account_kind, account_id, hash, created_at)` and pruned to N separately for each account kind (`admin` or `user`) and account id; a new password that verifies against any of them is rejected with `Password was used recently`.
 
 
-**Forced-change flow:** login verifies the password and creates a restricted session marked `must_change_password`; only logout, CSRF refresh, and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
+**Forced-change flow:** login verifies the password and creates a restricted session marked `must_change_password`; only logout, CSRF refresh, and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
 
 When compliance standards are enabled, password policy automatically upgrades:
 
@@ -20677,6 +20697,8 @@ server:
 | `data.sold` | Behavior AND page: picks the banner message variant (`message` or `message_if_sold`), the CCPA opt-out and the Data Usage text |
 | `data.stored_on_server`, `data.sharing`, `retention.*`, `cookies.*.description`, `third_party.services` | Page content only: they fill the Data Storage, Data Retention, Cookie Policy and Third Parties sections of `/server/privacy` |
 
+**Privacy settings schema contract.** The YAML tree above is the one complete `server.privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others, plus the single scalar `server.privacy.hash_report_ips` (boolean, default `false`; see its row in the security-report rules). Persistence: the tree lives in `{config_dir}/yaml.d/privacy.yml` (file mode `0600`), written atomically (temporary file in the same directory, then rename), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy.text` at most 80; `consent.policy.version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy.url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case (warn once, use the default); a bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
+
 ### Built-in privacy text (not configurable)
 
 **The BUILT-IN sections below (`data_collection`, `data_usage`, `data_security`) are project data, never read from `server.yml`; the page's other sections show deployment facts that only the operator knows and come from `server.privacy` (table above).** `data_usage` is shown when `server.privacy.data.sold` is false and `data_usage_if_sold` when it is true. An operator adds to the page with `server.branding.content.privacy` ("Page Content"); a project replaces these defaults in its own source.
@@ -22025,6 +22047,7 @@ features.geoip: active
 # PROJECT-SPECIFIC: If using optional PARTS, show actual status
 # features.multi_user: true       (or false if admin disabled)
 # features.organizations: false   (disabled by admin)
+# Mapping: features.multi_user is the effective server.users.enabled (PART 34); features.organizations is true only when Multi-User is true AND server.orgs.enabled (PART 35) is true, and is false (never absent) otherwise
 
 # 7. Checks
 checks.database: ok
@@ -25132,7 +25155,9 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 
 **Note:** Startup banner adapts to terminal width. ASCII art only shown at ≥80 columns. Icons reduced at <60 columns. See "Responsive Startup Banner" section.
 
-**Log format is ALWAYS plain text:**
+**Log content is ALWAYS plain text: no icons, no colors, no ANSI, no box drawing.** The line layout is the kind's configured `format` (`server.logs.{kind}.format`): the default `text` layout below, or one JSON object per line when a kind is configured `json` (the audit log is always JSON Lines); both carry the same undecorated message text. The plain-text rule is about content, not layout, and the stdout/console rules above are separate.
+
+Default `text` layout:
 ```
 2025-01-15 09:00:00 INFO  Server started on :8080
 2025-01-15 09:00:01 INFO  Database connected
@@ -25624,10 +25649,10 @@ func detectClientType(r *http.Request) string {
    curl -q -LSsf -X POST /api/{api_version}/server/auth/register -d '{"username":"test","email":"test@example.com","password":"{password}"}'
    # Current user
    curl -q -LSsf -X PATCH /api/{api_version}/users -d '{"email":"new@test.com"}'
-   # Admin
-   curl -q -LSsf -X PATCH /api/{api_version}/server/{admin_path}/users/123 -d '{"email":"new@test.com"}'
-   # Admin
-   curl -q -LSsf -X DELETE /api/{api_version}/server/{admin_path}/users/123
+   # Admin: list accounts (an admin never edits another user's profile)
+   curl -q -LSsf -X GET /api/{api_version}/server/{admin_path}/users
+   # Admin: delete an account (moderation route)
+   curl -q -LSsf -X DELETE /api/{api_version}/server/{admin_path}/moderation/users/123
    ```
 
 3. **Frontend Direct** (CLI/scripting):
@@ -28625,7 +28650,7 @@ Preferences aren't tied to identity — any two guests who set the same `theme`/
 | 14 | **Import field** | An always-visible field named `code` (textarea or text input, accepts a pasted full URL, query string or short code) in the sync page's own form, `<form method="POST" action="/server/preferences/sync">`, whose only submit button is **Import**. A non-empty `code` is resolved per rule 5 and applied per rule 8, then `303` per rules 9–10; an empty `code` is a no-op. `GET /server/preferences/sync/import` stays for shared links and API parity (rule 5 unchanged). JS may enhance (clipboard paste) but never changes the request |
 | 15 | **Page layout and buttons** | `/server/preferences` is ONE `<form method="POST" action="/server/preferences">` carrying the CSRF token and every section: appearance (`theme`), language (`lang`), cookie-consent and CCPA controls, every `{project_name}_pref_{key}` control — all sections always visible, none collapsed or revealed by a button. A **More preferences** card, outside the form, links every registered preferences page (see "Preferences and Help Hubs"). The form has exactly three action buttons (the header theme toggle is a separate mini-form on other pages and is OMITTED from the header on this page, whose own form carries the theme control; the header markup is otherwise identical on every page): **Save** (submit; applies every changed field, then `303` per rules 9–10), **Cancel** (a link to the rule 10 redirect target; discards unsaved edits, sends no write) and **Reset** (a `type="button"` with `popovertarget` that opens a native HTML `popover` — no JS; the popover holds the warning, an **Erase everything** submit with `action=reset`, and a dismiss control using `popovertargetaction="hide"`; those two belong to Reset, not to the page's button set; forgets the visitor completely: every noncredential cookie this app set — `theme`, `lang`, `{project_name}_pref_*`, `cookie_consent`, `ccpa_opt_out`, `{project_name}_build`, plus any other noncredential cookie the project defines (announcement dismissals, flash messages, age-verification or content-acknowledgment cookies, forwarding preferences) — is deleted (`Max-Age=0`, same `Path`/attributes as rule 8), and the `303` carries `Clear-Site-Data: "storage"` to wipe localStorage/sessionStorage/IndexedDB without JS. Defaults apply and the consent banner returns on the next page. Never deletes session, CSRF or other credential cookies — signing out is a separate action. The popover warning states exactly what is erased. Only Reset confirms — Save and Cancel never ask for confirmation. The popover is styled with CSS, and a direct `POST action=reset` behaves identically on the server). No per-section save buttons and no "Sync", "Export", "Import" or "Show" buttons: sync has its own page. Every other preferences page (`/server/preferences/sync`, `/server/preferences/tokens` where the project has owner tokens, and project pages) is NOT part of this form: each lives on its own page, reached from the More preferences card, and those pages' own forms are exempt from this button limit. Reset never deletes credential cookies: session, CSRF and, when the project defines owner tokens, the owner-token cookie **Button styling and spacing:** Save is the page's only `.btn-primary`; Cancel is `.btn-secondary`; Reset is an outlined `.btn-danger` and sits apart from the other two (its own group at the end of the row with `margin-inline-start: auto`, at least `--space-4` from Cancel, never beside Save as an equal); the tab order is Save, Cancel, Reset. The action row is followed by `--space-6` of space, so it never touches the More preferences card, and no button uses a success color for Save. |
 | 16 | **Web save never `400`** | `400 VALIDATION_FAILED` (rule 11) is API-only. Invalid boolean values on these two web forms are dropped (and reported in `ignored` where applicable); their API counterparts return `400`. A web `POST /server/preferences` or `POST /server/preferences/sync` always answers `303` (rule 9) — including empty submits, unchecked checkboxes (absent fields), invalid values (dropped) and a bad `code`. The only `4xx` is a missing/invalid CSRF token (`403`), so every preferences form MUST always render the token and post only to the canonical route, never to the `/api/{api_version}/…` mirror |
-| 17 | **Consent and CCPA controls** | The page form's cookie-consent toggles (`consent_preferences`, `consent_analytics`; `essential` is always on and not a field) and the CCPA opt-out toggle (`ccpa_opt_out`, rendered only when `server.privacy.data.sold` is `true`; otherwise absent and never written) are web-form-only controls handled by `POST /server/preferences`, with a hidden `consent_form=1` marker rendered inside the form. They are applied only when `consent_form=1` is present — an unchecked checkbox then means off, while a POST without the marker (the header theme toggle) never touches consent or CCPA. Applying writes `cookie_consent` (JSON per PART 16 consent state, with a fresh timestamp in Unix seconds) and `ccpa_opt_out` with the rule 8 attributes. Import and the API mirror never write them, Reset deletes them (rule 15), and they are never exported (rule 1). The privacy page's own CCPA form is the one other writer of `ccpa_opt_out` (`POST /server/ccpa`), as the cookie banner is the other writer of `cookie_consent` (`POST /server/consent`) |
+| 17 | **Consent and CCPA controls** | The page form's cookie-consent toggles (`consent_preferences`, `consent_analytics`; `essential` is always on and not a field) and the CCPA opt-out toggle (`ccpa_opt_out`, rendered only when `server.privacy.data.sold` is `true`; otherwise absent and never written) are web-form-only controls handled by `POST /server/preferences`, with a hidden `consent_form=1` marker rendered inside the form. They are applied only when `consent_form=1` is present — an unchecked checkbox then means off, while a POST without the marker (the header theme toggle) never touches consent or CCPA. Applying writes `cookie_consent` (JSON per PART 16 consent state, with a fresh timestamp in Unix seconds) and `ccpa_opt_out` with the rule 8 attributes. Import and the API mirror never write them, Reset deletes them (rule 15), and they are never exported (rule 1). The privacy page's own CCPA form is the one other writer of `ccpa_opt_out` (`POST /server/ccpa`), as the cookie banner is the other writer of `cookie_consent` (`POST /server/consent`). Both writers read the same two granular field names, `consent_preferences` and `consent_analytics` (`on` when checked, absent means off): `POST /server/consent` takes `choice` (`accept`, `decline` or `save`) and, for `save`, those two fields; the no-JS fallback of the Manage Preferences dialog is the `/server/privacy` page, which renders the same form inline (`#cookie-preferences`) and posts it to `/server/consent` with `choice=save` |
 | 18 | **Consent gate** | An explicit preference action (Save, Import, an API write) is not itself consent to the Preferences cookie category, and a visitor who has taken no consent action has the category off. `theme`, `lang` and every `{project_name}_pref_{key}` cookie belong to the **Preferences** cookie category, not to the essential one, so import, save and sync set them only on a device whose `cookie_consent` has `preferences: true` (the same per-device consent that is never exported, rule 1). The gate sits in the one shared implementation, after validation and before any cookie is written, for the web routes and the API mirror alike. The gate governs preference WRITES only: a `?lang=` link without consent still sets the language for that one response and writes no cookie, because it is a request parameter, not a preference write. When the category is not accepted (no `cookie_consent` cookie, or `preferences: false`): nothing is written, `applied` is empty, every valid value is reported in `ignored`, and the API `data` carries `"consent_required": true`. The web route still answers `303` (rules 9 and 16), never a `4xx`, and the redirect carries `consent_required=1` as a query parameter that the landing page reads, never stores, and turns into a notice pointing at the cookie-consent toggle of rule 17. An import link opened on a new device therefore applies nothing until that device's visitor accepts Preferences and opens the link again; the server keeps no pending state. While the cookies are absent the page renders with the defaults (the language detected from `Accept-Language`). **The header toggles are gated too.** The no-JavaScript header theme POST and the language switcher are preference writes like any other: with no consent they write nothing, answer `303` with `consent_required=1` (the notice of rule 17 appears) and the theme or language does not change. Only the JS instant preview (the theme block of `static/js/app.js`) may change the `<html>` class for the CURRENT page view, and it stores nothing. **Cookie visibility is one rule for every preference cookie** (`theme`, `lang`, `{project_name}_pref_{key}`): not HttpOnly, because the preview script reads them, and set only after consent; `owner_token` is the one HttpOnly cookie in this family |
 
 **Page layout (`/server/preferences`) — one form, one Save, always visible, then the More preferences card:**
@@ -29772,7 +29797,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│  [Logo]        [Search...]              [🔔] [Admin ▼] [Logout] │  ← Header
+│  [Logo]                                  [🔔] [Admin ▼] [Logout] │  ← Header
 ├──────────────┬──────────────────────────────────────────────────┤
 │              │                                                  │
 │  Dashboard   │                                                  │
@@ -29791,7 +29816,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 
 **Admin Layout Characteristics:**
 - Collapsible sidebar navigation (left)
-- Header with search, notifications bell, admin menu
+- Header with notifications bell and admin menu; there is no global header search (per-page filters such as the log filter are separate controls)
 - Data-dense, dashboard-style design
 - Compact footer with version and links
 - Breadcrumbs for navigation context
@@ -32244,8 +32269,8 @@ func handleConsent(w http.ResponseWriter, r *http.Request) {
         // Essential only
     case "save":
         // Granular preferences from the Manage Preferences form
-        consent.Preferences = r.FormValue("preferences") == "on"
-        consent.Analytics = r.FormValue("analytics") == "on"
+        consent.Preferences = r.FormValue("consent_preferences") == "on"
+        consent.Analytics = r.FormValue("consent_analytics") == "on"
     }
     b, _ := json.Marshal(consent)
     http.SetCookie(w, &http.Cookie{
@@ -32798,8 +32823,8 @@ Language is detected automatically and changed in Preferences. It is never a hea
         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
         <input type="hidden" name="choice" value="save">
         <label><input type="checkbox" checked disabled> Essential cookies (always on)</label>
-        <label><input type="checkbox" name="preferences" {{ if .Consent.Preferences }}checked{{ end }}> Preference cookies</label>
-        <label><input type="checkbox" name="analytics" {{ if .Consent.Analytics }}checked{{ end }}> Analytics cookies</label>
+        <label><input type="checkbox" name="consent_preferences" {{ if .Consent.Preferences }}checked{{ end }}> Preference cookies</label>
+        <label><input type="checkbox" name="consent_analytics" {{ if .Consent.Analytics }}checked{{ end }}> Analytics cookies</label>
         <button type="submit">Save Cookie Preferences</button>
       </form>
     </div>
@@ -34006,7 +34031,7 @@ func RegisterAdminRoutes(r *mux.Router) {
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ HEADER                                                                   │
 │ ┌─────────────────────────────────────────────────────────────────────┐ │
-│ │ Logo/Title          Search...              [Status] [User] [Logout] │ │
+│ │ Logo/Title                                     [Status] [User] [Logout] │ │
 │ └─────────────────────────────────────────────────────────────────────┘ │
 ├──────────────┬──────────────────────────────────────────────────────────┤
 │   SIDEBAR    │                    MAIN CONTENT                          │
@@ -34345,7 +34370,7 @@ Admin clicks "Invite New Admin"
 - The invite acceptance form collects username, email and password; username validation ignores the additional-user blocklist for admins but enforces the reserved-name list, and email must be valid and unique
 - The new admin sets their own password and may enroll optional 2FA after activation
 - The invitation creation form does not collect recipient identity; each use of a multi-use invite creates a separate admin with its own submitted username and email
-- Invite completion does not generate or return an API token. After login, the new admin may explicitly create one at `/server/preferences/tokens`; the token is shown once at creation and follows the Server Admin token lifecycle in PART 8.
+- Invite completion does not generate or return an API token. After login, the new admin issues an `adm_` token from their own profile (`POST /server/{admin_path}/{admin_username}/profile/token` issues the first token when the admin has none and otherwise regenerates the current one); the token is shown once and follows the Server Admin token lifecycle in PART 8. `/server/preferences/tokens` is the owner (`own_`) token page and never issues or lists `adm_` tokens; `/server/{admin_path}/security/tokens` lists, revokes and rotates the admin's tokens but creates none.
 - Invite creation logged to audit log
 
 ### OIDC/LDAP/SAML Admin Sync
@@ -34755,9 +34780,74 @@ Admin Panel Header:
 | `/server/{admin_path}/admins` | GET | Administrators | Server Admin accounts and invitations (`/admins/invite`) |
 | `/server/{admin_path}/security/auth/oidc` | GET | OIDC Providers | Identity providers (also `ldap` and `saml`; each has `/new` and `/{provider}`) |
 | `/server/{admin_path}/nodes/settings` | GET | Node Settings | Cluster settings (also `/nodes/remove` and `/nodes/{node}`) |
+| `/server/{admin_path}/{admin_username}/profile` | GET | Admin Profile | The signed-in admin's own profile, API token regeneration and password change (`/profile/security` is its security page, PART 17 "Admin - Profile") |
+| `/server/{admin_path}/{admin_username}/preferences` | GET | Admin Preferences | The signed-in admin's own preferences (theme, language, notification delivery) |
+| `/server/{admin_path}/{admin_username}/notifications` | GET | Admin Notifications | The signed-in admin's own notification center |
 | `/server/{admin_path}/agents` | GET | Agents | Agent management (only when the project has an agent component; `/agents/add`, `/agents/remove`, `/agents/{name}`) |
 
 **Page registry and HTML action registry are distinct.** This table is the exhaustive registry of mounted HTML admin pages; every listed page route is `GET`. The union of explicit-method HTML action rows in the owning feature contracts is the canonical action registry: each non-`GET`/`HEAD` server-rendered action is a separate row with its exact path and method, owning page/action, form fields, CSRF requirement, content type/encoding, and paired API route (or `N/A`). A form may `POST` to the same path as its `GET` page; list both methods as separate rows. Every mutating HTML form is `POST` and CSRF-protected. No action may be prose-only or inferred from an API route, and no unlisted action route may be mounted. Route tests compare all mounted page and action registrations with their respective inventories. **Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every page and action is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above); mutations use plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
+#### Admin web actions (HTML, no JavaScript)
+
+**Every row is a form `POST` from an admin session** (cookie `admin_session`, CSRF token, `application/x-www-form-urlencoded` unless the row says `multipart/form-data`), answers `303` back to the page, and calls the same service as the paired API route. A settings form is a `POST` to the same path as its `GET` page and submits the setting keys of that page's Settings table verbatim as field names; a toggle is a checkbox preceded by a hidden `0` field of the same name. A destructive row carries a typed `confirm` field. Sections whose feature contract has its own web-action table (Setup, Tor and I2P, Updates, Nodes, Moderation, Invites, Organizations, compliance standards and breaches, profile security) keep those rows there; together they are the action registry, and a form with no row in any of them must not be mounted.
+
+| Web action | Form fields | Paired API route |
+|------------|-------------|------------------|
+| `POST /server/{admin_path}/settings` | the keys of the Settings table (`[Save All]`) | `PATCH /api/{api_version}/server/{admin_path}/settings` |
+| `POST /server/{admin_path}/branding` | the branding fields; the logo and favicon files make it `multipart/form-data` | `PATCH /api/{api_version}/server/{admin_path}/branding` |
+| `POST /server/{admin_path}/network` | `server.address`, `server.port`, `server.trusted_proxies` | `PATCH /api/{api_version}/server/{admin_path}/network` |
+| `POST /server/{admin_path}/privacy` | the `server.privacy.*` fields | `PATCH /api/{api_version}/server/{admin_path}/privacy` |
+| `POST /server/{admin_path}/network/geoip` | the country policy fields | `PATCH /api/{api_version}/server/{admin_path}/network/geoip` |
+| `POST /server/{admin_path}/network/geoip/update` | none | `POST /api/{api_version}/server/{admin_path}/network/geoip/update` |
+| `POST /server/{admin_path}/network/blocklists` | the blocklist settings | `PATCH /api/{api_version}/server/{admin_path}/network/blocklists` |
+| `POST /server/{admin_path}/network/blocklists/update` | none (all sources) | `POST /api/{api_version}/server/{admin_path}/network/blocklists/update` |
+| `POST /server/{admin_path}/ssl` | the SSL settings (`enabled`, `letsencrypt.*`, domains) | `PATCH /api/{api_version}/server/{admin_path}/ssl` |
+| `POST /server/{admin_path}/ssl/renew` | none | `POST /api/{api_version}/server/{admin_path}/ssl/renew` |
+| `POST /server/{admin_path}/email` | the SMTP settings | `PATCH /api/{api_version}/server/{admin_path}/email` |
+| `POST /server/{admin_path}/email/test` | `to` (recipient) | `POST /api/{api_version}/server/{admin_path}/email/test` |
+| `POST /server/{admin_path}/notifications` | the `notifications.*` keys of the Notifications section | `PATCH /api/{api_version}/server/{admin_path}/notifications` |
+| `POST /server/{admin_path}/security/settings` | the security settings | `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
+| `POST /server/{admin_path}/security/auth` | the authentication policy fields | `PATCH /api/{api_version}/server/{admin_path}/security/auth` |
+| `POST /server/{admin_path}/security/ratelimit` | the rate-limit fields | `PATCH /api/{api_version}/server/{admin_path}/security/ratelimit` |
+| `POST /server/{admin_path}/web` | the web-section fields | `PATCH /api/{api_version}/server/{admin_path}/web` |
+| `POST /server/{admin_path}/web/robots` | the robots fields | `PATCH /api/{api_version}/server/{admin_path}/web/robots` |
+| `POST /server/{admin_path}/web/security` | the `security.txt` fields | `PATCH /api/{api_version}/server/{admin_path}/web/security` |
+| `POST /server/{admin_path}/web/well-known` | the well-known fields | `PATCH /api/{api_version}/server/{admin_path}/web/well-known` |
+| `POST /server/{admin_path}/pages/{page}` | the page content fields; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` | `PATCH /api/{api_version}/server/{admin_path}/pages/{page}` |
+| `POST /server/{admin_path}/pages/{page}/delete` | `confirm` (the page name, typed) | `DELETE /api/{api_version}/server/{admin_path}/pages/{page}` |
+| `POST /server/{admin_path}/scheduler/{id}` | `schedule` (a preset or a cron expression) | `PATCH /api/{api_version}/server/{admin_path}/scheduler/{id}` |
+| `POST /server/{admin_path}/scheduler/{id}/run` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/run` |
+| `POST /server/{admin_path}/scheduler/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/enable` |
+| `POST /server/{admin_path}/scheduler/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/disable` |
+| `POST /server/{admin_path}/backup` | `password` (optional, encrypts the archive) | `POST /api/{api_version}/server/{admin_path}/backup` |
+| `POST /server/{admin_path}/backup/settings` | the retention limits and `backup.hourly_enabled` | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
+| `POST /server/{admin_path}/backup/test` | `backup_file`, `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
+| `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
+| `POST /server/{admin_path}/backup/{id}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
+| `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
+| `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
+| `POST /server/{admin_path}/security/blocked-ips` | `ip`, `reason`, optional expiry | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips` |
+| `POST /server/{admin_path}/security/blocked-ips/{ip}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` |
+| `POST /server/{admin_path}/security/allowlist` | `cidr`, `note` | `POST /api/{api_version}/server/{admin_path}/security/allowlist` |
+| `POST /server/{admin_path}/security/allowlist/{id}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/allowlist/{id}` |
+| `POST /server/{admin_path}/security/locked-accounts/{kind}/{id}/unlock` | none | `DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` |
+| `POST /server/{admin_path}/security/tokens/{id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/security/tokens/{id}` |
+| `POST /server/{admin_path}/security/tokens/{id}/rotate` | none (the new value is shown once) | `POST /api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` |
+| `POST /server/{admin_path}/admins/invite` | `email` | `POST /api/{api_version}/server/{admin_path}/admins/invite` |
+| `POST /server/{admin_path}/admins/{username}/disable` | `reason` (10-500 characters) | `POST /api/{api_version}/server/{admin_path}/admins/{username}/disable` |
+| `POST /server/{admin_path}/admins/{username}/enable` | `reason` (10-500 characters) | `POST /api/{api_version}/server/{admin_path}/admins/{username}/enable` |
+| `POST /server/{admin_path}/admins/{username}/delete` | `confirm` (the username, typed) | `DELETE /api/{api_version}/server/{admin_path}/admins/{username}` |
+| `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `current_password` when an address changes | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
+| `POST /server/{admin_path}/{admin_username}/profile/password` | `current_password`, `new_password`, `new_password_confirm` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/password` |
+| `POST /server/{admin_path}/{admin_username}/profile/token` | none (issues the first token when the admin has none, otherwise regenerates the current one; the value is shown once) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
+| `POST /server/{admin_path}/{admin_username}/preferences` | the preference fields of the page | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
+| `POST /server/{admin_path}/security/keypair/rotate` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/keypair/export` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/keypair/import` | `password`, `confirm`, `reason` (the Sensitive-action controls); multipart/form-data | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/keypair/delete` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/thanks` | `visible`, `credit`, `handle` per researcher | N/A (admin panel only) |
+| `POST /server/{admin_path}/tracking` | `type`, `site_id`, `url` | N/A (admin panel only) |
+| `POST /server/{admin_path}/tracking/test` | none | N/A (admin panel only) |
+
 ### Settings Page Layout
 
 **Standard layout for all settings pages.**
@@ -35611,7 +35701,7 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
 
-**Setup web actions (HTML, no JavaScript).** Every row is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL).
+**Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token.
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
@@ -35635,6 +35725,8 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 | `/api/{api_version}/server/{admin_path}/network` | PATCH | Update the editable network settings (`server.address`, `server.port`, `server.trusted_proxies`); a restart-required change answers `200` with `restart_required: true`; the page form is `POST /server/{admin_path}/network` with the same fields |
 | `/api/{api_version}/server/{admin_path}/privacy` | GET | The `server.privacy.*` settings the page edits (consent text, `data.sold`, retention, cookie categories) |
 | `/api/{api_version}/server/{admin_path}/privacy` | PATCH | Update those settings (validated; an invalid value is rejected with `400 VALIDATION_FAILED`); the page form is `POST /server/{admin_path}/privacy` with the same fields |
+| `/api/{api_version}/server/{admin_path}/notifications` | GET | The server-wide `notifications.*` policy the page edits |
+| `/api/{api_version}/server/{admin_path}/notifications` | PATCH | Update that policy (validated; the page form is `POST /server/{admin_path}/notifications`) |
 | `/api/{api_version}/server/{admin_path}/network/geoip` | GET | GeoIP settings (country deny/allow lists, `action`) and the state of each database (`file`, `database_type`, `build_epoch`, `size`) |
 | `/api/{api_version}/server/{admin_path}/network/geoip` | PATCH | Update the GeoIP country policy; the page form is `POST /server/{admin_path}/network/geoip` |
 | `/api/{api_version}/server/{admin_path}/network/geoip/update` | POST | Refresh the databases now (`202`, runs the `geoip_update` task once); the page form is `POST /server/{admin_path}/network/geoip/update` |
@@ -35795,6 +35887,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/run` | POST | Run task now |
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/enable` | POST | Enable task |
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/disable` | POST | Disable task |
+| `/api/{api_version}/server/{admin_path}/scheduler/{id}/history` | GET | Get execution history (newest first, paginated) |
 
 ### Admin - Backup (`/api/{api_version}/server/{admin_path}/backup/`)
 
@@ -35821,7 +35914,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 ## Agent Management (OPTIONAL - When Agent is Enabled)
 
-**Agent management routes are only available when the project includes an agent component.** The enablement signal is the declaration in IDEA.md of an agent component, which is also what makes the project ship `src/agent/`; without it the agent pages and API routes are not mounted, are omitted from the page registry, the route inventory and the OpenAPI document, and the route-drift and page-conformance tests skip them.
+**Agent management routes are only available when the project includes an agent component.** The enablement signal is the line `Component: agent` in IDEA.md under `### Product scope & non-goals` (one declaration per line, lower case, matched exactly by the build, the router, the route inventory, OpenAPI generation and the tests; the only component the template defines is `agent`), which is also what makes the project ship `src/agent/`; without it the agent pages and API routes are not mounted, are omitted from the page registry, the route inventory and the OpenAPI document, and the route-drift and page-conformance tests skip them.
 
 **See PART 33 for full agent binary and setup details.**
 
@@ -36080,7 +36173,7 @@ func getDefaultAgentName() string {
 
 ### Scoped Agents API
 
-**OPTIONAL — This route set is included only when PART 33's Agent feature is declared in IDEA.md for external-node monitoring or remote management. Record `x-mounted-when: PART 33 Agent enabled`; when disabled, omit these routes and do not register them. The admin scope is always available when Agent is enabled; user scope additionally requires PART 34, and org scope requires PART 35.**
+**OPTIONAL — This route set is included only when PART 33's Agent feature is declared in IDEA.md (`Component: agent`, see "Agent management") for external-node monitoring or remote management. Record `x-mounted-when: PART 33 Agent enabled`; when disabled, omit these routes and do not register them. The admin scope is always available when Agent is enabled; user scope additionally requires PART 34, and org scope requires PART 35.**
 
 Agents can belong to admin, user, or org scope. Same API pattern, different routes.
 
@@ -36438,7 +36531,7 @@ server:
 | `2fa_enabled` | 2FA activated on account | ✓ |
 | `2fa_disabled` | 2FA removed from account | ✓ |
 | `recovery_key_used` | A recovery key was used; includes remaining-key count, never the key | ✓ |
-| `recovery_keys_low` | Recovery keys are nearly exhausted; prompts regeneration | ✓ |
+| `recovery_keys_low` | Three or fewer unused recovery keys remain after one is used ("`recovery_keys_low` trigger"); prompts regeneration | ✓ |
 | `password_changed` | Password was changed | ✓ |
 | `token_regenerated` | API token regenerated | ✓ |
 | `backup_complete` | Backup finished successfully | ✗ |
@@ -37436,7 +37529,7 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 
 **Admin notification center routes.** `/server/{admin_path}/notifications` is the server-wide notification policy (a section name in `validAdminRootPaths`); the routes below under `{admin_username}` are each admin's personal center and delivery preferences. History: `GET /server/{admin_path}/{admin_username}/notifications` (HTML) and `GET /api/{api_version}/server/{admin_path}/{admin_username}/notifications` (JSON, newest first, `?unread=true`); mark read: `POST` to `.../notifications/{notification_id}/read` and `.../notifications/read-all`; the preferences live at `.../notifications/preferences`. "Clear all" deletes the center's records of that account (web form `POST .../notifications/clear`, API `DELETE .../notifications`; security events stay in the audit log) after a native confirmation `<dialog>`; users have the same actions under `/users/notifications`.
 
-**Admin notification WebSocket.** The live channel is `GET /server/{admin_path}/{admin_username}/notifications/ws` (WebSocket upgrade; the paired API form is `GET /api/{api_version}/server/{admin_path}/{admin_username}/notifications/ws`, authenticated with the admin Bearer token instead of the cookie).
+**Admin notification WebSocket.** The live channel is `GET /server/{admin_path}/{admin_username}/notifications/ws` (WebSocket upgrade; the paired API form is `GET /api/{api_version}/server/{admin_path}/{admin_username}/notifications/ws`, authenticated with the admin Bearer token instead of the cookie). The user channel (Multi-User only) is `GET /users/notifications/ws` (cookie `user_session`) and `GET /api/{api_version}/users/notifications/ws` (`Authorization: Bearer usr_*`); it follows the same table below, scoped to the signed-in user, with `/users/notifications` as its polling fallback.
 
 | Rule | Contract |
 |------|----------|
@@ -37464,6 +37557,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/preferences` | PATCH | Admin token | Update notification preferences | |
 | `/server/{admin_path}/{admin_username}/notifications/clear` | POST | Admin session + CSRF | Clear this admin's notification center; audit events remain | |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications` | DELETE | Admin token | Clear this admin's notification center; audit events remain | |
+| `/server/{admin_path}/{admin_username}/notifications/ws` | GET | Admin session (WebSocket upgrade, same-origin `Origin`) | Live admin notification channel ("Admin notification WebSocket") | |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/ws` | GET | Admin token (WebSocket upgrade) | Live admin notification channel, Bearer instead of the cookie | |
 | `/users/notifications` | GET | User session | User notification center page | PART 34 Multi-User enabled |
 | `/api/{api_version}/users/notifications` | GET | User token | User notification history; newest first, optional `unread=true` | PART 34 Multi-User enabled |
 | `/users/notifications/{notification_id}/read` | POST | User session + CSRF | Mark one notification read | PART 34 Multi-User enabled |
@@ -37476,6 +37571,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | `/api/{api_version}/users/notifications/preferences` | PATCH | User token | Update user notification preferences | PART 34 Multi-User enabled |
 | `/users/notifications/clear` | POST | User session + CSRF | Clear this user's notification center; audit events remain | PART 34 Multi-User enabled |
 | `/api/{api_version}/users/notifications` | DELETE | User token | Clear this user's notification center; audit events remain | PART 34 Multi-User enabled |
+| `/users/notifications/ws` | GET | User session (WebSocket upgrade, same-origin `Origin`) | Live user notification channel (same protocol as the admin channel, scoped to the signed-in user) | PART 34 Multi-User enabled |
+| `/api/{api_version}/users/notifications/ws` | GET | User token (WebSocket upgrade) | Live user notification channel, Bearer instead of the cookie | PART 34 Multi-User enabled |
 
 **Notifications shown to Server Admins in `/server/{admin_path}/*` routes.**
 
@@ -37517,6 +37614,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | Account suspended | | ✓ | | Admin action notice |
 | Password reset required | | ✓ | | Admin-initiated reset |
 | Recovery keys running low | | | ✓ | Only 1-2 keys left |
+
+**`recovery_keys_low` trigger (Server Admins and regular users alike).** A set holds 10 keys. The event fires each time a recovery key is used and the unused count is then 3 or fewer, so one account gets at most four alerts per set (at 3, 2, 1 and 0 remaining), each naming the remaining count and the regeneration link; it never fires on a schedule or on login without a key. Generating a new set resets the count to 10 and re-arms the alert; disabling the account's 2FA ends it. It is a Required Security event, delivered in-app and, when SMTP works, by email.
 
 **Event keys and preferences (one rule).** Every row above that sends a notification is an event of the PART 17 Preference Schema. Required Security events are omitted from persisted per-user preference maps and synthesized as `true` at read time, so their controls remain locked On: `password_changed`, `two_factor_changed` (2FA enabled or disabled), `login_alert` (a login from a new IP or a new device is ONE event), `recovery_key_used` and `recovery_keys_low` (two separate events). Optional events default to WebUI On and Web Push Off: `api_token_created`, `api_token_revoked` and `profile_updated` are WebUI-only (no email template exists for them, so they have no Email toggle). "Email verified" is an authentication email (template `email_verify`), not a notification event: it has no preference and is sent whenever verification is requested. The `welcome` email (first admin setup, registration, admin-created user, invite) is transactional mail: `server.notifications.email.events.welcome` defaults to `true`, and it has no per-user preference key. Session expiry, suspension and a forced reset are state notices with no preference. The Settings page lists every preference event once, grouped under presentation-only category headings, with WebUI, Email (when a template exists), and Web Push toggles when IDEA.md enables closed-app notifications. The Web Push preference map exists only for regular users when that feature is enabled; server-admin preferences use WebUI and Email. Categories never create preference keys. `two_factor_changed` is the single required event for both enabling and disabling 2FA; the delivery template is `2fa_enabled` or `2fa_disabled` according to the state transition. `recovery_key_used` uses its own confirmation template and `recovery_keys_low` uses its own low-key warning template; both are required email events when email delivery is available.
 
@@ -45568,7 +45667,7 @@ jobs:
 | **Excluded paths** | `.github/trufflehog-exclude.txt` (the same path on every provider), passed as `--exclude-paths=.github/trufflehog-exclude.txt`. One regex per line, no comments (it is a data file). It lists ONLY files that are not production code: `^go\.sum$` (dependency hashes), `(^|/)testdata/` (test fixtures) and `^AI\.md$` (the read-only copy of this specification, which carries example values; the template repository scans the original itself). Source, test code, docs, configuration and the exclude file itself are never listed. Adding a path needs a reason in the commit message. Everything else is handled by the placeholder rule or the allowlist below |
 | **Test fixtures** | Fixtures live ONLY in `testdata/` (the one directory the exclude file lists). Their values are obviously fake (`EXAMPLE`, `xxxx`, `{placeholder}`) and never a real credential, because that directory is not scanned. A test that needs a credential-shaped string builds it at run time in the test code, which IS scanned |
 | **Allowlist** | Only a reviewed true false positive in project code or a test fixture, with truffleHog's inline `trufflehog:ignore` comment on that line. There is no root config file for it |
-| **Other providers** | GitLab and Jenkins run the same contract in Docker: `trufflehog git file://. --since-commit HEAD~1 --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail` for a range, `trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail` for the full history |
+| **Other providers** | GitLab and Jenkins run the same contract in Docker: `trufflehog git file://. --since-commit HEAD~1 --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail` for a range, `trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail` for the full history. A GitLab merge-request pipeline is a range scan from `$CI_MERGE_REQUEST_DIFF_BASE_SHA` (`--since-commit`, `verified,unknown`), because GitLab sets `CI_COMMIT_BEFORE_SHA` to all zeros in every merge-request pipeline; only scheduled and new-branch pipelines fall back to the full-history scan |
 
 ## Release Workflow — Stable (GitHub Actions)
 
@@ -48103,7 +48202,9 @@ secret-scan:
     GIT_DEPTH: "0"
   script:
     - |
-      if [ "$CI_PIPELINE_SOURCE" = "schedule" ] || [ -z "$CI_COMMIT_BEFORE_SHA" ] || [ "$CI_COMMIT_BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then
+        trufflehog git file://. --since-commit "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+      elif [ "$CI_PIPELINE_SOURCE" = "schedule" ] || [ -z "$CI_COMMIT_BEFORE_SHA" ] || [ "$CI_COMMIT_BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
         trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
       else
         trufflehog git file://. --since-commit "$CI_COMMIT_BEFORE_SHA" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
@@ -64699,7 +64800,7 @@ server:
 - When a refresh token is issued, long-lived sessions SHOULD refresh on `token_refresh_interval` (default `15m`); a failed refresh ends the local session
 - **Local logout vs IdP logout:** with `rp_initiated_logout: true` (default) and a provider that advertises `end_session_endpoint`, local logout MUST also redirect to the IdP end-session endpoint so the IdP session is terminated; if the endpoint is absent or `rp_initiated_logout: false`, only the local session is ended and this MUST be documented to the operator
 - Back-channel logout (OIDC Back-Channel Logout 1.0) is OPTIONAL and OFF by default; when enabled the SP MUST expose a logout receiver and terminate the matching local session on a valid logout token
-- When an OIDC provider is deleted, `revoke_sessions_on_delete: true` (default) MUST invalidate all active sessions whose `source` is `oidc:{provider}`; external-only accounts can no longer authenticate, while local-fallback accounts fall back to password (the same rule applies to SAML provider deletion)
+- When an OIDC provider is deleted, `revoke_sessions_on_delete: true` (default) MUST invalidate all active sessions whose `source` column (`admin_sessions.source` / `user_sessions.source`, recorded at login as `local` or `oidc:{provider}` / `saml:{provider}` / `ldap:{provider}`) is `oidc:{provider}`; sessions with source `local` are never touched, so a local-fallback account keeps any password session; external-only accounts can no longer authenticate, while local-fallback accounts fall back to password (the same rule applies to SAML provider deletion)
 
 ### SAML Provider Expectations & Common Providers
 
@@ -66135,15 +66236,17 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | GET | Get token details | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | DELETE | Revoke token | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members` | GET | List members | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `users.id`, `role` is optional and defaults to `member` (allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `users.id`, `role` is optional and defaults to the organization's `default_member_role` (see "Organization preference rules"; allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | PATCH | Update member role | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/me` | DELETE | Leave the organization (`409 LAST_OWNER` for the last owner) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | DELETE | End one member session (owner or admin; an admin cannot end an owner's session) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/invite/accept/{token}` | POST | Accept an organization invitation (signed-in invited account) | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}/email` | GET | Read the organization email and its verification state | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}/email` | PUT | Set the organization email (`202 pending_verification`) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/email` | GET | Read the organization email and its verification state (no request body; `200 { "email", "verified", "pending_email" }`) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/email` | PUT | Set the organization email (body `{ "email": "…" }`, or `{ "email": null }` to remove it; `202 pending_verification` for an address, `200 { "email": null }` for a removal) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/email/preferences` | GET | Read the organization notification preferences (no request body; `200` with the preference object) | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/email/preferences` | PUT | Replace the organization notification preferences (body is the full preference object; `200` with the saved object) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/transfer` | POST | Transfer ownership to an existing member (owner only) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/invites` | GET | List pending invites | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/invites` | POST | Create invite | PART 35 Organizations enabled |
@@ -66157,7 +66260,7 @@ Organizations - only for projects with multi-user collaboration.
 
 **Organization token creation:** accept `{ "name": "…", "scope": "global|read-write|read|agent", "expires_in": "never|7d|1m|6m|1y|custom", "expires_at": "<RFC3339 UTC or null>" }`. `expires_at` is required only for `custom`, must be future, and obeys the configured maximum; preset durations are converted to UTC at creation. Return `201` with `{ "id", "name", "prefix", "scope", "created_at", "expires_at", "status": "active", "token": "<plaintext once>" }`; persist only the SHA-256 hash. Lists/details never return token material. Invalid duration/date is `422`, insufficient role `403`, and expired/revoked tokens return `401` on use.
 
-**Organization route conditions and invite contract:** This entire organization API family is mounted only when PART 35 is declared enabled in `SPEC.md`; every row carries `x-mounted-when: PART 35 Organizations enabled`, and disabled organizations have no router or OpenAPI routes. `POST /api/{api_version}/orgs/{slug}/invites` accepts `{ "email": "…", "role": "member|admin", "expires_at": "<RFC3339 UTC or null>" }`; role defaults to `member`, expiry defaults to configured `invite_expiration`, and expiry must be future and no later than 30 days from creation; `server.orgs.invites.expiration_days` is the default, and the permitted explicit durations are 1, 7, 14, or 30 days. The normalized email must be valid. An owner may invite `member` or `admin`; an org admin may invite only `member`. Success is `201` with `{ "id", "email", "role", "expires_at", "status": "pending", "delivery": "sent" }`; the raw token is never returned by API or page responses and only its hash is stored. If email cannot be sent, do not persist the invite and return `503 INVITE_DELIVERY_UNAVAILABLE`; there is no queued or retry state. Acceptance uses `GET /orgs/invite/accept/{token}` only to validate and render a confirmation page; a CSRF-protected `POST` performs the atomic token consumption and membership creation. The authenticated user's verified email must match the invitation or the POST returns generic `403 INVITE_EMAIL_MISMATCH`. Invalid, expired, revoked, or consumed tokens return the same generic `404`. Invalid input is `400`, duplicate pending invite `409`, unauthenticated `401`, insufficient role `403`, and mail delivery failure creates no invite.
+**Organization route conditions and invite contract:** This entire organization API family is mounted only when PART 35 is declared enabled in `SPEC.md`; every row carries `x-mounted-when: PART 35 Organizations enabled`, and disabled organizations have no router or OpenAPI routes. `POST /api/{api_version}/orgs/{slug}/invites` accepts `{ "email": "…", "role": "member|admin", "expires_at": "<RFC3339 UTC or null>" }`; role defaults to the organization's `default_member_role` (`member` unless the owner changed it; see "Organization preference rules"), and an organization with `allow_invites` off refuses an org admin's invite with `403 INVITES_DISABLED` (owners may always invite); expiry defaults to configured `invite_expiration`, and expiry must be future and no later than 30 days from creation; `server.orgs.invites.expiration_days` is the default, and the permitted explicit durations are 1, 7, 14, or 30 days. The normalized email must be valid. An owner may invite `member` or `admin`; an org admin may invite only `member`. Success is `201` with `{ "id", "email", "role", "expires_at", "status": "pending", "delivery": "sent" }`; the raw token is never returned by API or page responses and only its hash is stored. If email cannot be sent, do not persist the invite and return `503 INVITE_DELIVERY_UNAVAILABLE`; there is no queued or retry state. Acceptance uses `GET /orgs/invite/accept/{token}` only to validate and render a confirmation page; a CSRF-protected `POST` performs the atomic token consumption and membership creation. The authenticated user's verified email must match the invitation or the POST returns generic `403 INVITE_EMAIL_MISMATCH`. Invalid, expired, revoked, or consumed tokens return the same generic `404`. Invalid input is `400`, duplicate pending invite `409`, unauthenticated `401`, insufficient role `403`, and mail delivery failure creates no invite.
 ### Admin - Server (`/api/{api_version}/server/{admin_path}`)
 
 | Endpoint | Method | Description |
@@ -66360,6 +66463,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/run` | POST | Run task now |
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/enable` | POST | Enable task |
 | `/api/{api_version}/server/{admin_path}/scheduler/{id}/disable` | POST | Disable task |
+| `/api/{api_version}/server/{admin_path}/scheduler/{id}/history` | GET | Get execution history (newest first, paginated) |
 
 ### Admin - Backup (`/api/{api_version}/server/{admin_path}/backup/`)
 
@@ -67303,18 +67407,19 @@ On confirm:
 | `/api/{api_version}/server/{admin_path}/nodes` | GET | List all nodes |
 | `/api/{api_version}/server/{admin_path}/nodes/token` | POST | Generate join token |
 | `/api/{api_version}/server/{admin_path}/nodes/join` | POST | Join cluster with token |
+| `/api/{api_version}/server/{admin_path}/nodes/leave` | POST | Remove this node from cluster |
+| `/api/{api_version}/server/{admin_path}/nodes/{node}` | GET | Get node details |
+| `/api/{api_version}/server/{admin_path}/nodes/settings` | GET | Get node identity settings |
+| `/api/{api_version}/server/{admin_path}/nodes/settings` | PATCH | Update node identity |
 
-**Node page web actions (HTML, no JavaScript).** Both are CSRF-protected admin-session form `POST`s that answer `303` back to the page.
+**Node page web actions (HTML, no JavaScript).** Each is a CSRF-protected admin-session form `POST` that answers `303` back to the page.
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
 | `POST /server/{admin_path}/nodes/add` | `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/token`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
 | `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `join_token` (the joining node's own page: it sends the node's `POST .../nodes/join` request to the existing node) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
-
-| `/api/{api_version}/server/{admin_path}/nodes/leave` | POST | Remove this node from cluster |
-| `/api/{api_version}/server/{admin_path}/nodes/{node}` | GET | Get node details |
-| `/api/{api_version}/server/{admin_path}/nodes/settings` | GET | Get node identity settings |
-| `/api/{api_version}/server/{admin_path}/nodes/settings` | PATCH | Update node identity |
+| `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
+| `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
 
 **Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope, with ONE exception: `POST .../nodes/join` is authenticated by the one-time join token itself, because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST .../nodes/token` accepts `{ "label": "optional operator label" }` (trimmed, 1–80 Unicode characters; omitted label is empty) and returns `201` with `{ "token": "node_<secret>", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
 
@@ -67812,8 +67917,14 @@ GET /api/{api_version}/orgs/acme-corp
 | `website` | URL | null | Organization website |
 | `location` | String | null | Location |
 | `visibility` | Select | `public` | Public or private org/team profile (not creation mode) |
-| `default_member_role` | Select | `member` | Role for new members |
+| `default_member_role` | Select (`member`, `admin`) | `member` | Role applied when a direct-add or invite request omits `role` |
 | `require_2fa` | Toggle | Off | Require 2FA for all members |
+| `allow_invites` | Toggle | On | Let organization admins create invitations (owners can always invite) |
+
+**Organization preference rules:**
+- **`allow_invites` off:** an org admin's `POST /orgs/{slug}/invites` (and the API twin) answers `403 INVITES_DISABLED`; the owner can still invite; pending invitations stay valid until they expire or are revoked; direct-add of an existing active user is a separate control and is not affected.
+- **`default_member_role`:** it replaces the built-in `member` default for direct-add, invitations and any join flow that omits a role. An explicit `role` in the request always wins. When the acting user may not grant the stored role (an org admin may grant only `member`), an omitted role falls back to `member`.
+- **`require_2fa` on:** a member satisfies it with a verified TOTP secret or a registered passkey (either one; an enrollment that is not yet verified, and recovery keys alone, do not count). A member without a qualifying factor keeps the account but organization resources answer `403 ORG_2FA_REQUIRED` with a link to the security page until one is enrolled; enabling it never removes anyone. The owner must have a qualifying factor before turning it on (`409 OWNER_2FA_REQUIRED`).
 
 **General Settings Form Example:**
 ```
@@ -67868,7 +67979,7 @@ Organization Settings (/orgs/acme-corp/settings)
 
 #### Members Management (`/orgs/{slug}/members`)
 
-**Add existing member:** The page offers a direct-add control for an already active regular user, separate from **Invite Member**. It selects the existing numeric `users.id` and submits `{ "user_id": 123, "role": "member" }` to `POST /api/{api_version}/orgs/{slug}/members`; the role defaults to `member`, and only an owner may select `admin`. It uses the same authorization, validation, status codes, and result as the API row below. Email invitations use the separate `/orgs/{slug}/invites` flow and never create membership until accepted.
+**Add existing member:** The page offers a direct-add control for an already active regular user, separate from **Invite Member**. It selects the existing numeric `users.id` and submits `{ "user_id": 123, "role": "member" }` to `POST /api/{api_version}/orgs/{slug}/members`; the role defaults to the organization's `default_member_role`, and only an owner may select `admin`. It uses the same authorization, validation, status codes, and result as the API row below. Email invitations use the separate `/orgs/{slug}/invites` flow and never create membership until accepted.
 
 **Members List Example:**
 ```
@@ -67897,7 +68008,7 @@ Organization Members (/orgs/acme-corp/members)
 | Action | Confirmation | Description |
 |--------|--------------|-------------|
 | Transfer ownership | Password + confirmation | Transfer to another active organization member; the current owner becomes admin |
-| Delete organization | Password + type org name | Permanently delete |
+| Delete organization | Password + type the organization slug | Permanently delete |
 
 **Danger Zone Form Example:**
 ```
@@ -68002,7 +68113,7 @@ Organization Email Settings (/orgs/acme-corp/email)
 | **General** (name, slug, description, website, location, visibility) | `orgs` table |
 | **Members** (default_role, require_2fa, allow_invites) | `org_preferences` table |
 | **Visibility** (show_members, show_activity) | `org_preferences` table |
-| **Notifications** (notify_new_member, notify_member_leave) | `org_preferences` table |
+| **Notifications** (`notify_*`, `use_owner_email`; see "Organization notification preferences") | `org_preferences` table |
 
 **Preferences are created on first access (lazy initialization):**
 ```go
@@ -68055,7 +68166,7 @@ GET /api/{api_version}/orgs/acme-corp/settings
 |-------|----------|
 | **Member detail** `GET /api/{api_version}/orgs/{slug}/members/{member_id}` | Readable by any member of the organization. A non-member may read it only when the org is public AND that member's org visibility is public (otherwise `404`). Fields: `id` (the membership row), `username`, `display_name`, `role`, `joined_at`; `email` only for the org `owner` and `admin`. A hidden member answers `404` to everyone except owners and admins |
 | **Org-wide sessions** `GET /api/{api_version}/orgs/{slug}/security/sessions` | Org `owner` and `admin` only; read-only (it never revokes). Lists the active sessions of the org's members: `session_id` (short opaque id), `user_id`, `username`, `created_at`, `last_seen_at`, `ip`, `user_agent`. Paginated with `page` (default 1) and `per_page` (default 25, maximum 100). Ending a session is `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}` (owner or admin; an admin cannot end an owner's session) |
-| **Delete organization** `DELETE /api/{api_version}/orgs/{slug}` | Owner only, authenticated with the owner's own session or user token. Body `{ "password": "…", "confirm": "{slug}" }` (the same two checks as the Danger Zone form); `204` on success, `403` for a non-owner, `400 VALIDATION_FAILED` for a wrong confirmation, `401` for a wrong password. Audit `org.deleted` |
+| **Delete organization** `DELETE /api/{api_version}/orgs/{slug}` | Owner only, authenticated with the owner's own session or user token. Body `{ "password": "…", "confirm": "{slug}" }` (the same password check as the Danger Zone form, and the same typed value: the organization slug); `204` on success, `403` for a non-owner, `400 VALIDATION_FAILED` for a wrong confirmation, `401` for a wrong password. Audit `org.deleted` |
 | **Token lifetime** | `server.orgs.tokens.max_expiry_days` (integer, default `365`, allowed `1` to `3650`) bounds every organization token; an explicit `expiration_days` above it answers `400 VALIDATION_FAILED`. The default for a token created without a value is `server.orgs.tokens.expiration_days` (default `90`, never above the maximum) |
 | **Audit export** `POST /api/{api_version}/orgs/{slug}/security/audit/export` | Owner and `admin`. Body `{ "format": "json"\|"csv"\|"pdf", "from": "RFC 3339", "to": "RFC 3339" }` (`from`/`to` optional, default the retained window). Asynchronous: `202` with `{ "id", "status": "queued" }`; one active export per organization (`409 EXPORT_IN_PROGRESS`). The finished file is stored under `{data_dir}/exports/orgs/{id}` and `GET /api/{api_version}/orgs/{slug}/security/audit/export/{id}` returns it only to the requester or an org owner (`404` before it is ready or after the 7-day retention, which the `token_cleanup` task enforces). Audit `org.audit_exported` (format, range, requested by) |
 | **Leave** | A member leaves with `POST /orgs/{slug}/members/leave` (form, CSRF, no fields) or `DELETE /api/{api_version}/orgs/{slug}/members/me`. The last owner cannot leave: `409 LAST_OWNER` (transfer ownership first). Audit `org.member_left` |
@@ -68064,7 +68175,8 @@ GET /api/{api_version}/orgs/acme-corp/settings
 | **Invitation lifetime** | `server.orgs.invites.expiration_days` (allowed `1`, `7`, `14`, `30`; default `7`). It is separate from the user registration invite lifetime `server.users.registration.invite_expiration` (`1h`, `6h`, `24h`, `48h`, `7d`) |
 | **Billing** | The template defines no organization billing model. The owner-only `/orgs/{slug}/billing` page and the `org.billing_updated` event exist only when IDEA.md defines organization billing, and then IDEA.md defines the account, actions and relation to user billing |
 | **Public profile identity** | The public organization API identifies an organization by `slug`; the numeric `id` is internal and is never returned by a public route |
-| **Email** | `GET /orgs/{slug}/email` renders the page; `POST /orgs/{slug}/email` (owner or admin, CSRF, field `email`) sends a verification link and keeps the previous address until it is used; API `GET` and `PUT /api/{api_version}/orgs/{slug}/email` with `{ "email": "…" }` answer `202 { "status": "pending_verification" }`; the link `GET /orgs/{slug}/email/verify/{token}` shows a confirmation and its `POST` confirms (one-shot, generic `404` when invalid). Audit `org.email_changed` |
+| **Email** | `GET /orgs/{slug}/email` renders the page; `POST /orgs/{slug}/email` (owner or admin, CSRF, field `email`) sends a verification link and keeps the previous address until it is used, and the `[Remove]` button posts the same route with `remove=1` (organization email cleared, notices go to the owner's email); API `GET /api/{api_version}/orgs/{slug}/email` takes no body and answers `200 { "email", "verified", "pending_email" }`, and only `PUT` mutates: `{ "email": "…" }` answers `202 { "status": "pending_verification" }`, `{ "email": null }` answers `200 { "email": null }`; the link `GET /orgs/{slug}/email/verify/{token}` shows a confirmation and its `POST` confirms (one-shot, generic `404` when invalid). Audit `org.email_changed` |
+| **Notification preferences** | `[Save Preferences]` on the email page posts `POST /orgs/{slug}/email/preferences` (owner or admin, CSRF, boolean fields `use_owner_email`, `notify_new_member`, `notify_member_leave`, `notify_role_change`, `notify_token_activity`, `notify_activity_summary`, `notify_billing`; an unchecked box is absent and means false; `303` back to the email page). API twin: `GET` and `PUT /api/{api_version}/orgs/{slug}/email/preferences` with the same seven booleans (`PUT` requires all seven, an unknown field is `400`, success `200` with the saved object). Security alerts are locked on, stored nowhere and rejected as a field. Audit `org.email_preferences_changed` |
 | **Transfer ownership** | `POST /orgs/{slug}/transfer` (owner only, CSRF, fields `member_id`, `password`, `confirm` = the slug) and `POST /api/{api_version}/orgs/{slug}/transfer` with `{ "member_id", "password", "confirm" }`; the new owner must be an existing member, the previous owner becomes `admin`, answer `200 { "owner": { "member_id", "username" } }`. Audit `org.ownership_transferred` |
 | **Response bodies** | Invitation accept answers `200 { "org": { "slug", "name" }, "role", "joined_at" }` (`409 ALREADY_MEMBER` when the account is a member). A list route (members, sessions, audit) uses the standard list envelope: `data` is the array and `pagination` is `{ "page", "per_page", "total", "total_pages" }` |
 | **Sessions page** | `/orgs/{slug}/security/sessions` lists the sessions and offers a per-row revoke form `POST /orgs/{slug}/security/sessions/{session_id}/revoke` (owner or admin, CSRF, no fields, `303` back); the API twin is the `DELETE` row above |

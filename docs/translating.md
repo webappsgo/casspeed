@@ -30,4 +30,4 @@ The current supported languages are English (`en`), Spanish (`es`), French (`fr`
 
 ## Validation
 
-The test suite checks that each catalog has the same keys as English, values are non-empty, interpolation placeholders match, and each locale includes its required plural categories. Run it inside the project's Go toolchain container through `make test`; do not run Go tools directly on the host.
+The test suite checks that each catalog has the same keys as English, values are non-empty, interpolation placeholders match, and each locale includes its required plural categories. Run it inside the project's Go toolchain container through `make test`; do not run Go tools directly on the local machine.

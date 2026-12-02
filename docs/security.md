@@ -32,7 +32,7 @@ Use `/.well-known/security.txt` for the configured reporting channels and `/serv
 
 The administrator keypair page publishes the public key to the configured `web.security.keyservers` when a key is generated or rotated. Use **Republish public key** to retry configured keyservers manually. Delivery state is stored in `{config_dir}/keyservers.state`; transient network errors, HTTP 5xx responses, and HTTP 429 responses use durable exponential retries, while other client errors are final. The `keyserver_retry` task checks for due submissions every 15 minutes. A keyserver already recorded as published for the active fingerprint is skipped.
 
-When no custom policy is saved, the localized built-in policy includes the resolved public host, other configured `DOMAIN` hosts, and Tor or I2P addresses only when their exposure settings publish them. The admin policy editor stores custom Markdown in `server.pages.security_policy` in `yaml.d/pages.yml`.
+When no custom policy is saved, the localized built-in policy includes the resolved public server address, other configured `DOMAIN` names, and Tor or I2P addresses only when their exposure settings publish them. The admin policy editor stores custom Markdown in `server.pages.security_policy` in `yaml.d/pages.yml`.
 
 Please include the affected component, endpoint, severity, impact, and steps to reproduce. Do not access, modify, or retain other users' data. The service sends an acknowledgment only when configured and does not include report text in that message.
 
