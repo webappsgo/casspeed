@@ -5,7 +5,7 @@
 ## CRITICAL - NEVER DO
 - Never change the required MIT license or omit third-party license and dataset attribution.
 - Never hardcode project name or organization; resolve values from IDEA.md, then the Git remote, then the project path.
-- Never put build outputs, release binaries, runtime data, config, logs, test data, or caches in the checkout.
+- Never put local build outputs, release binaries, runtime data, config, logs, test data, or caches in the checkout. CI may stage final artifacts in its ephemeral workspace only when its uploader requires workspace-relative paths, as specified in AI.md.
 - Never use unvalidated user-controlled paths or trust the working directory as the project root.
 
 ## CRITICAL - ALWAYS DO
@@ -16,7 +16,7 @@
 
 ## KEY RULES
 - AI.md defines implementation rules; IDEA.md defines the product and project variables.
-- Root files and directories are exhaustive allowlists. binaries/, releases/, and other generated outputs belong outside the checkout.
+- Root files and directories follow the AI.md allowlist. Local binaries/, releases/, and other generated outputs belong outside the checkout; only AI.md's ephemeral CI upload exception permits workspace staging.
 - Keep .gitignore, .dockerignore, README, and LICENSE aligned with their current PART requirements.
 
 ## QUICK REFERENCE

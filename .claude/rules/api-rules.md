@@ -16,6 +16,7 @@
 
 ## KEY RULES
 - API version and path forms come from the configured contract; do not guess route shapes.
+- Treat mounted JSON/API, server-rendered HTML page, HTML action, and WebSocket routes as separate inventories with their specified auth and content types.
 - Health output, API error bodies, and response negotiation have dedicated PART requirements.
 
 ## QUICK REFERENCE

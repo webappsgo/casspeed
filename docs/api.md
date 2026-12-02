@@ -166,7 +166,9 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/tracking` | Read or update analytics settings |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/ratelimit` | Read or update always-on request limits |
 | `GET`, `POST` | `/api/v1/server/{admin_path}/security/blocked-ips` | List or create IP/CIDR blocks |
-| `GET`, `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/{ip}` | Read or release an exact IP/CIDR block; released records remain in history |
+| `GET`, `PATCH`, `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/{ip}` | Read, extend or make permanent, or release an exact IP/CIDR block; released records remain in history |
+| `POST` | `/api/v1/server/{admin_path}/security/blocked-ips/bulk` | Unblock up to 500 addresses or CIDRs; unknown entries are returned in `not_found` without failing other entries |
+| `GET` | `/api/v1/server/{admin_path}/security/blocked-ips/export` | Download current blocks as CSV (default) or JSON using `?format=csv|json` |
 | `DELETE` | `/api/v1/server/{admin_path}/security/blocked-ips/expired` | Purge expired, unreleased, non-permanent blocks |
 | `GET`, `POST` | `/api/v1/server/{admin_path}/security/allowlist` | List or add trusted IP/CIDR entries |
 | `DELETE` | `/api/v1/server/{admin_path}/security/allowlist/{id}` | Remove an allowlist entry by its normalized CIDR identifier |
@@ -181,7 +183,8 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `POST` | `/api/v1/server/{admin_path}/compliance/breaches` | List breaches or report one with `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data`, `affected_count`, `detection_method`, and optional `containment` |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach or move its status forward; backward transitions return `422 INVALID_TRANSITION` |
 | `POST` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate`, `/contain`, `/notify`, `/resolve` | Apply a breach lifecycle action |
-| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline`, `/report` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts; read events or a breach report. User identities are never returned. |
+| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts or the event timeline. User identities are never returned. |
+| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/report?authority={standard}&format=json|md` | Download an authority report draft for an enabled standard; defaults to JSON. Reports are never submitted externally and contain no affected-user identities. |
 | `GET` | `/api/v1/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
 | `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
 | `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |

@@ -61,4 +61,4 @@ cd casspeed
 make build
 ```
 
-Debug builds go to `$PROJECT_TMP_DIR/go/bin/`, and release artifacts go to `$PROJECT_TMP_DIR/go/release/`, where `$PROJECT_TMP_DIR` is `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}`. Build output stays outside the checkout. See [Development](development.md) for the project toolchain and verification commands.
+Debug builds go to `go/bin/` and release artifacts go to `go/release/` under the project-scoped temporary root `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`. Build output stays outside the checkout. See [Development](development.md) for the project toolchain and verification commands.

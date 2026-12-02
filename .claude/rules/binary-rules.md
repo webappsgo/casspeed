@@ -16,6 +16,7 @@
 
 ## KEY RULES
 - Server, CLI, and agent binaries have distinct names and release/platform matrices defined in AI.md.
+- The server CLI, client CLI, and any agent have separate command and flag contracts; flags from one binary must not leak into another.
 - Token revocation/expiry errors must clear cached credentials and prompt for fresh authentication.
 
 ## QUICK REFERENCE

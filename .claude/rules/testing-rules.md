@@ -17,6 +17,7 @@
 
 ## KEY RULES
 - Coverage thresholds and the distinction between automatic and manual test tiers are defined in PART 29.
+- CI builds only the container platform in its compile gate; release, beta, and devel workflows build the complete declared platform matrix.
 - Docs are user/operator/integrator documentation and must describe shipped behavior, not intentions.
 
 ## QUICK REFERENCE

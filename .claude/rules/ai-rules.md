@@ -9,9 +9,11 @@
 - Never weaken authentication, validation, rate limits, privacy, or another security control for convenience.
 
 ## CRITICAL - ALWAYS DO
+- Walk every current AI.md PART line by line when auditing; record checked requirements and follow cross-references without skipping ahead.
 - Read the complete relevant PART and its cross-references before implementing; return to the original requirement after each cross-reference.
 - Treat IDEA.md as product scope and SPEC.md as explicit project overrides; implement every mandatory and activated optional requirement.
-- Read project task lists, preserve existing work, and track unfinished implementation in TODO.AI.md; AI.md defects belong in the designated template issue list.
+- Read project task lists, preserve existing work, and track unfinished implementation in TODO.AI.md; AI.md template defects belong only in the user-designated template issue list.
+- Re-read the relevant AI.md section whenever the user updates the spec during work.
 - Add tests and update matching docs for behavior changes; verify the full flow, not only compilation or a green unit-test run.
 
 ## KEY RULES

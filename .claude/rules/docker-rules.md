@@ -16,6 +16,7 @@
 
 ## KEY RULES
 - docker/Dockerfile builds from source; runtime assets and build-time overlays are distinct.
+- Compose files stay under `docker/`; development, test, and deployment compose behavior must follow their separate PART 27 contracts.
 - OCI labels and multi-arch annotations are supplied by the required workflow build metadata.
 
 ## QUICK REFERENCE

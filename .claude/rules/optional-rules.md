@@ -16,6 +16,7 @@
 
 ## KEY RULES
 - PART 34 is active for CasSpeed because IDEA.md defines registered users and SPEC.md enables it. PARTS 35 and 36 are disabled.
+- Activation is an explicit SPEC.md declaration; product features in IDEA.md alone do not activate optional PARTs.
 - Built-in roles, invitations, account recovery, external identity, and data-rights flows have exact lifecycle/security contracts.
 
 ## QUICK REFERENCE

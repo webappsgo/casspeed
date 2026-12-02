@@ -17,6 +17,7 @@
 
 ## KEY RULES
 - Configuration source of truth and area-file ownership differ between single-instance and cluster operation.
+- A reload applies only a fully validated candidate; rejected reloads preserve last-known-good runtime state and report restart-required settings.
 - YAML comments go above settings; do not put inline comments after values.
 - Debug changes diagnostics only. Credentials remain redacted and security checks remain active.
 

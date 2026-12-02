@@ -12,7 +12,7 @@
 - AI agent discovery: `/.well-known/llms.txt` and `/llms.txt`
 - MCP Streamable HTTP: `/api/v1/server/mcp` (aliases: `/api/mcp`, `/mcp`)
 
-The speed test runs against the CasSpeed server itself. No external test network or identity provider is required. OIDC, LDAP, SAML, webhooks, federation, Android App Links, and Apple Universal Links are not enabled by this project configuration.
+The speed test runs against the CasSpeed server itself; no external test network or identity provider is required. Optional OIDC, LDAP, and SAML identity providers are supported and remain unavailable to sign-in until both the provider family and a provider are enabled and configured. CasSpeed does not provide webhook delivery, federation, Android App Links, or Apple Universal Links.
 
 ### MCP clients
 

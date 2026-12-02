@@ -25,7 +25,7 @@ Use the repository's test/lint wrapper for direct test and lint commands. Run fo
 
 ## Run the application locally in a container
 
-Build the local local-platform image, then start it with private persistent Docker volumes:
+Build the local-platform image, then start it with private persistent Docker volumes:
 
 ```sh
 make docker

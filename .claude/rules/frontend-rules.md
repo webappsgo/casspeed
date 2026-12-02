@@ -17,6 +17,7 @@
 
 ## KEY RULES
 - The admin tree has separate chrome but retains shell landmarks, accessibility, theme, and no-JS requirements.
+- Keep the exhaustive HTML page registry separate from the explicit-method HTML action registry; every mutating form is a CSRF-protected POST and each page/action must appear in its owning route contract.
 - Interactive API docs use first-party vendored assets and static startup scripts; do not load tool assets from a CDN.
 
 ## QUICK REFERENCE

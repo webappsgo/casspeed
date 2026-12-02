@@ -19,6 +19,7 @@
 ## KEY RULES
 - GeoIP failures fail open for GeoIP only; every other security layer remains active.
 - Metrics services, backup sets, compliance workflows, and update channels each have explicit API/admin contracts.
+- SSL expiry reminders use the fixed 30/14/7/3/1-day ladder; only urgent 7/3/1-day rungs may be emailed, and the configurable threshold accepts only 7, 3, or 1.
 
 ## QUICK REFERENCE
 Verify schedule, permission, health, retry, freshness, retention, notification, and recovery paths.

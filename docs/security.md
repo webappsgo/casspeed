@@ -45,4 +45,4 @@ Please include the affected component, endpoint, severity, impact, and steps to 
 - `/server/security`, `/server/security/policy`, and `/server/security/thanks` provide the public security pages.
 - `/server/security/report/{tracking_id}` requires the report's private status token.
 
-Unknown `/.well-known/` entries return 404. Debug endpoints are available only when debug mode is enabled and still require the operator token.
+Unknown `/.well-known/` entries return 404. Debug endpoints are available only when debug diagnostics are enabled by `--debug`, a non-empty `DEBUG` override, or the default for `debug` application mode. Every debug endpoint still requires the operator token; enabling diagnostics never bypasses authentication.

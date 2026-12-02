@@ -17,6 +17,7 @@
 ## KEY RULES
 - Configuration, listener, database initialization, privilege drop, and overlay startup order is specified and security-sensitive.
 - Service support lists differ by operating system; do not infer support from a similar manager.
+- The service process remains unprivileged after startup; preserve documented ownership and graceful shutdown for listeners, scheduler jobs, and child processes.
 
 ## QUICK REFERENCE
 Trace privilege and ownership from process start through service operation and shutdown on each supported OS.

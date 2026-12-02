@@ -16,6 +16,7 @@
 
 ## KEY RULES
 - Makefile behavior is for local development; CI must not depend on it.
+- Persistent Go outputs use `$PROJECT_TMP_DIR/go/bin` and `$PROJECT_TMP_DIR/go/release`; run-specific output belongs under `$PROJECT_TMP_DIR/runs/{run-id}`.
 - Run one Make invocation at a time per project.
 
 ## QUICK REFERENCE

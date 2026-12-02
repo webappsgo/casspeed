@@ -2,10 +2,6 @@
 
 ## Findings
 
-- [ ] `.claude/rules/*.md` are dated 2026-11-30 while AI.md was updated 2026-12-02; PART 0 requires regenerating every rule file after an AI.md update. Review and regenerate all 14 rule files from the current PART assignments.
-- [ ] Root `binaries/` contains ignored compiled release executables (about 380 MB), contrary to AI.md PART 29, which requires local binaries under `$PROJECT_TMP_DIR/go/`. Audit instructions say to flag forbidden generated directories and not delete them without user confirmation.
-- [ ] `.claude/settings.json` is absent although the AI.md project structure and settings section specify committed team settings for this Claude-configured project. Confirm whether the settings section requires the shared file when `.claude/` is present, then add the project-specific Go/Docker restrictions and required safeguards if so.
-
 The registered-page browser conformance suite failed in the first 1/16 shard on 2026-12-01. The shard covered `/debug/components`, selected public/admin/user pages, and error pages across 14 viewport sizes and dark/light themes. A rerun after the first shared-shell accessibility edits still failed: 3,895 undersized links, 2,495 unnamed links, 1,884 contrast violations, and 1,823 text/interactive overlaps were reported in the collected output.
 
 - [ ] Shared and gallery touch targets are below the AI.md minimum. The run reported 24,873 undersized targets in the test output.

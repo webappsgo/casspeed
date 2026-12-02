@@ -14,6 +14,7 @@
 - Enforce owner-scoped access and layered auth, authorization, CSRF, rate limits, validation, and output sanitization.
 - Hash tokens and protect secrets with the specified cryptography, rotation, expiry, masking, and audit rules.
 - Keep public logs safe while meeting the operational client-IP logging contract; protect audit-chain integrity and retention.
+- Preserve the resolved full client IP only for the operational log/audit consumers AI.md names; speed-test result data stores only the required one-way IP hash.
 - Run GeoIP as deny-only risk input with fail-open lookup behavior; keep all other security checks active.
 - Preserve overlay privacy and persistent identity rules; start only dedicated, app-owned Tor/I2P processes as specified.
 

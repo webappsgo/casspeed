@@ -153,7 +153,7 @@ IDEA.md is the project PLAN. AI.md (this file) is the authoritative template bas
 
 **A feature IDEA.md defines that AI.md has no contract for** (for example operator-level billing or federation) is built from IDEA.md under the full AI.md baseline: security, authentication, database, API conventions, configuration, audit, i18n and every PART the feature touches. AI.md defines no protocol for it and forbids nothing about it. The project's SPEC.md states the feature's technical contract (data, endpoints, signatures, retries, conflict handling) and is the only place that does; the feature never loosens a baseline rule, and a baseline rule it cannot meet is a SPEC.md exception (PART 0).
 
-A feature that builds or runs user-supplied source (a PaaS build path) also defines `server.builds.*` like any other configuration: a builder image pinned by digest, memory, CPU, disk and process limits (defaults `2g`, `1`, `4g` of scratch disk and `512` processes), a timeout (default `15m`) and an egress proxy: `server.builds.egress_proxy` is an UPSTREAM proxy URL that the build container is pointed at as its only route out, and `server.builds.egress_proxy_token` is the bearer token that proxy requires, sent in `Proxy-Authorization` (operator-provided, kept in `secrets.yml`); each build runs in its own container network that reaches nothing but that proxy, and an empty address means the build has no network at all. Each key follows the area-file rules.
+A feature that builds or runs user-supplied source (a PaaS build path) also defines `server.builds.*` like any other configuration: a builder image pinned by digest, memory, CPU, disk and process limits (defaults `2g`, `1`, `4g` of scratch disk and `512` processes; the disk limit covers all writable space the build can use: its container layer, its `/tmp` and its per-build workspace volume, which is a size-limited volume, never an unbounded bind mount of a host directory; reaching it makes writes fail with `ENOSPC`, ends the build as `failed` with reason `disk_limit` and removes the container and the workspace), a timeout (default `15m`) and an egress proxy: `server.builds.egress_proxy` is an UPSTREAM proxy URL that the build container is pointed at as its only route out, and `server.builds.egress_proxy_token` is the bearer token that proxy requires, sent in `Proxy-Authorization` (operator-provided, kept in `secrets.yml`); each build runs in its own container network that reaches nothing but that proxy, and an empty address means the build has no network at all. Each key follows the area-file rules.
 
 **Billing** (plans, subscriptions, payment providers, invoices, dunning, usage metering, tax) is such a feature. The "Free & open source" and "No artificial limits" rules (PART 0) bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features; a billing feature that IDEA.md defines is the owner's product feature, never gates a template feature and never turns a rate limit into a usage limit. When IDEA.md defines it, the reference for the SPEC.md billing contract is `~/.claude/TEMPLATES/BILLING.md`, and the `billing-builder` agent implements it. CAVEAT: that file is an optional, machine-level reference outside this specification: it may be absent, it is never copied into a project, it only informs the SPEC.md contract and never overrides AI.md (AI.md wins every conflict), and when it is absent the project's SPEC.md states the billing contract itself. The project's SPEC.md (with the user's approval) is where the provider list is chosen: it may drop or add providers relative to that file, and a provider the user removes there is never reintroduced from the reference. A project that defines no billing ignores it.
 
@@ -7764,12 +7764,11 @@ func PathSecurityMiddleware(next http.Handler) http.Handler {
 | `GET /server/admin//settings` | `/server/{admin_path}/settings` | 200 |
 | `GET //api///v1//users` | `/api/{api_version}/users` | 200 |
 | `GET ///` | `/` | 200 |
-
-Repeated slashes are collapsed BEFORE any trailing-slash redirect, so `///` normalizes straight to `/` (no `//` intermediate redirect).
-
 | `GET /static/../server/admin` | Blocked | 400 |
 | `GET /api/{api_version}/files/..%2F..%2Fetc/passwd` | Blocked | 400 |
 | `GET /server/admin/....//secret` | Blocked | 400 |
+
+Repeated slashes are collapsed BEFORE any trailing-slash redirect, so `///` normalizes straight to `/` (no `//` intermediate redirect).
 
 ### File Path Security
 
@@ -17809,7 +17808,7 @@ All three coexist under the admin tree. The admin-panel UI groups them under a s
 | Page | Purpose |
 |------|---------|
 | `/server/{admin_path}/security/reports` | List of all security reports with `tracking_id`, summary, severity, state. Sortable/filterable. Click → full report (decrypted on the server, viewed in-browser via authenticated session — never sent to log files). |
-| `/server/{admin_path}/security/reports/{tracking_id}` | Full report view: vulnerability details, researcher info, attached PGP-encrypted artifacts, triage notes, state machine controls, "send researcher update" composer (encrypts to researcher pubkey). |
+| `/server/{admin_path}/security/reports/{tracking_id}` | Full report view: vulnerability details, researcher info, attached PGP-encrypted artifacts, triage notes, state machine controls, the update form (`status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id`). There is no separate reply action: the researcher sees the `researcher_comment` on the status page and gets only the status-change notice by email, never an encrypted reply. |
 | `/server/{admin_path}/security/policy` | Edit `/server/security/policy` content (Markdown). Default safe-harbor text provided. |
 | `/server/{admin_path}/security/thanks` | Manage acknowledgment listings (toggle `visible` per researcher, edit `credit` and `handle`, sort by `disclosed_on` or `severity`). Adding/removing entries follows researcher's stored credit preference. |
 | `/server/{admin_path}/security/keypair` | GPG keypair management — see "GPG Keypair Management" below. |
@@ -18028,7 +18027,7 @@ server:
 
 ### Remote Log Delivery
 
-Remote delivery is optional and disabled by default. Local log files remain the canonical record; remote delivery is asynchronous and must never delay or fail an application request. Each enabled sink has a bounded queue. When full, drop the newest queued event, increment a dropped-events metric, and emit a rate-limited local warning without recursively forwarding that warning. Retry transient network failures with bounded exponential backoff. Redact credentials and configured secrets before either sink receives an event. By default, forward `access`, `server`, `error`, `audit` and `security` events; `debug` requires explicit opt-in.
+Remote delivery is optional and disabled by default. Local log files remain the canonical record; remote delivery is asynchronous and must never delay or fail an application request. Each enabled sink has a bounded queue. When full, drop the newest queued event, increment a dropped-events metric, and emit a rate-limited local warning without recursively forwarding that warning. Retry transient network failures with bounded exponential backoff. Redact credentials and configured secrets before either sink receives an event. By default, forward `access`, `server`, `error`, `audit` and `security` events. The `debug` stream is forwarded only when that sink's `forward_debug` is `true` (default `false`; set per sink, so Loki and syslog are independent; never implied by `server.mode` or the debug flag). Even with it on, a sink receives debug events only while debug mode is producing them.
 
 **Loki sink.** Send batches with `POST` to the configured full push URL, which MUST end in `/loki/api/v1/push`. The standard JSON request uses `Content-Type: application/json` and the Loki `{"streams":[{"stream":{...},"values":[["<unix-epoch-nanoseconds>","<log-line>"]] }]}` shape; timestamps are decimal nanosecond strings. An implementation may use Loki's Snappy-compressed Protocol Buffer request format instead. Use low-cardinality labels only (for example `service`, `environment`, and `level`); never use request IDs, user IDs, IP addresses, or paths as labels. Send tenant identity in `X-Scope-OrgID` when configured. Loki authorization is deployment-specific: support bearer and HTTP Basic credentials, store credentials only in `secrets.yml`, and never place them in the URL. HTTPS is recommended; HTTP is allowed only for a trusted network.
 
@@ -18040,6 +18039,7 @@ server:
     remote:
       loki:
         enabled: false # requires a valid push_url when enabled
+        forward_debug: false # true also forwards the debug stream to this sink only
         push_url: ""
         tenant_id: ""
         auth:
@@ -18055,6 +18055,7 @@ server:
         queue_capacity: 10000
       syslog:
         enabled: false # requires a valid address when enabled
+        forward_debug: false # true also forwards the debug stream to this sink only
         address: ""
         transport: udp # udp, tcp, tls
         app_name: "{project_name}"
@@ -18143,6 +18144,7 @@ server:
 | `admin.session_expired` | Admin session timed out (logged once per session: when a request first presents the timed-out session, or when the purge removes it, whichever comes first) | Admin username, session ID |
 | `admin.session_revoked` | Admin session manually ended | Admin username, revoked by |
 | `admin.passkey_renamed` | Admin renamed one of their own passkeys | Admin username, passkey id, old name, new name |
+| `admin.profile_token_adopted` | Admin adopted an existing token as their profile token | Admin username, token ID (masked), replaced token ID (masked) or none |
 
 ### User Events (Multi-User Mode)
 
@@ -18841,11 +18843,13 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/server/privacy` | GET | Privacy policy |
 | `/server/dpo` | GET | Data Protection Officer contact (GDPR) |
 
-**DPO contact source:** `server.contact.dpo.email` (with optional `server.contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `server.contact.general.email`; when that is empty too it renders only a link to `/server/security` (the form is never linked from this page). It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present and is an absolute URL: the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, so on an onion or I2P request it carries that address; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` (never `/server/contact`) when no address resolves.
+**DPO contact source:** `server.contact.dpo.email` (with optional `server.contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `server.contact.general.email`; when that is empty too it renders only a link to `/server/security` (the form is never linked from this page). It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present: an absolute URL, the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, so on an onion or I2P request it carries that address, or `null` only when no origin resolves at all (the `{fqdn}` order including its machine-hostname fallbacks yields nothing), because an origin is never invented; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` (never `/server/contact`) when no address resolves.
+| Endpoint | Method | Description |
+|----------|--------|-------------|
 | `/server/{admin_path}/compliance` | GET | Compliance dashboard |
 | `/server/{admin_path}/compliance/report` | POST | Generate compliance report |
 | `/server/{admin_path}/compliance/breaches` | POST | Report a breach (the Report New Breach Form; `303` to the new breach's detail page) |
-| `/server/{admin_path}/compliance/breaches/{breach_id}` | POST | Update status and containment notes (the form on the detail page) |
+| `/server/{admin_path}/compliance/breaches/{breach_id}` | POST | Update status and the notes `containment`, `root_cause` and `remediation` (the form on the detail page) |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/{action}` | POST | Lifecycle button: `{action}` is `investigate`, `contain`, `notify` or `resolve` |
 
 ### Compliance API Endpoints
@@ -19161,12 +19165,9 @@ type IPBlock struct {
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | GET | List blocked IPs |
-| `/api/{api_version}/server/{admin_path}/security/blocked-ips` | POST | Manually block IP/CIDR |
+| `/api/{api_version}/server/{admin_path}/security/blocked-ips` | POST | Manually block an address or CIDR. Body: `ip` (required, a valid address or CIDR, normalized), `reason` (optional, at most 500 characters, default `manual`) and `duration` (optional, 1 minute to 365 days written with `m`, `h` or `d`, as for extend). With `duration` the block is `temporary` and `expires_at` is now plus the duration; without it the block is `permanent` (`expires_at` null). A manual block has `auto_blocked` false and `blocked_by` the admin. `201` with the block; an active block for the same address answers `409`, an invalid value `422`; audit `security.ip_blocked` |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | GET | Get block details (`{ip}` is an address, or a CIDR written with `_` in place of `/`, for example `192.0.2.0_24`; the POST body carries the plain CIDR) |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | DELETE | Unblock IP |
-| `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | PATCH | Extend or make permanent, exactly one key (otherwise `422`): `{ "extend": "24h" }` (a duration of 1 minute to 365 days written with `m`, `h` or `d`) sets `expires_at` to the later of now and the current `expires_at`, plus the duration, and the type to `extended`; `{ "permanent": true }` clears `expires_at` and sets the type to `permanent`. Returns the updated block and logs `security.ip_block_extended` (`new_expiry` is `never` for permanent) |
-| `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | POST | `{ "action": "unblock", "ips": ["…"] }` (1–500 plain addresses or CIDRs) unblocks each one; returns `{ "unblocked": 0, "not_found": [] }`, an unknown entry never fails the batch, and every unblock is logged as `security.ip_unblocked` |
-| `/api/{api_version}/server/{admin_path}/security/blocked-ips/export` | GET | Download the current blocks as `?format=csv` (default) or `json` with the fields `ip`, `cidr`, `type`, `reason`, `blocked_at`, `expires_at`, `offense_count`, `auto_blocked`, `blocked_by` (`Content-Disposition: attachment; filename=blocked-ips.csv` or `.json`). `expired`, `bulk` and `export` are literal path segments, never an `{ip}` |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | PATCH | Extend or make permanent, exactly one key (otherwise `422`): `{ "extend": "24h" }` (a duration of 1 minute to 365 days written with `m`, `h` or `d`) sets `expires_at` to the later of now and the current `expires_at`, plus the duration, and the type to `extended`; `{ "permanent": true }` clears `expires_at` and sets the type to `permanent`. Returns the updated block and logs `security.ip_block_extended` (`new_expiry` is `never` for permanent) |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | POST | `{ "action": "unblock", "ips": ["…"] }` (1–500 plain addresses or CIDRs) unblocks each one; returns `{ "unblocked": 0, "not_found": [] }`, an unknown entry never fails the batch, and every unblock is logged as `security.ip_unblocked` |
 | `/api/{api_version}/server/{admin_path}/security/blocked-ips/export` | GET | Download the current blocks as `?format=csv` (default) or `json` with the fields `ip`, `cidr`, `type`, `reason`, `blocked_at`, `expires_at`, `offense_count`, `auto_blocked`, `blocked_by` (`Content-Disposition: attachment; filename=blocked-ips.csv` or `.json`). `expired`, `bulk` and `export` are literal path segments, never an `{ip}` |
@@ -19504,7 +19505,7 @@ func IsAllowlisted(ctx context.Context) bool {
 | `/api/{api_version}/server/{admin_path}/compliance/breaches` | GET | List all breaches |
 | `/api/{api_version}/server/{admin_path}/compliance/breaches` | POST | Report new breach |
 | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | GET | Get breach details |
-| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | PATCH | Update breach status |
+| `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` | PATCH | Update `status` and the notes `containment`, `root_cause` and `remediation` (each optional, at most 4000 characters) |
 | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | POST | Start investigation |
 | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/contain` | POST | Mark as contained |
 | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/notify` | POST | Send notifications |
@@ -19584,7 +19585,7 @@ const (
 | Affected count | Number | No | Estimated number of affected users (`affected_count`; initial estimate) |
 | Containment | Textarea | No | Containment notes (`containment`) |
 
-**Breach resource and routes.** There is ONE breach resource and ONE route family: every breach API route lives under `/api/{api_version}/server/{admin_path}/compliance/breaches` (the Breach Management API table is the authoritative inventory), and every browser page and form under `/server/{admin_path}/compliance/breaches`. The create body, the Report New Breach Form and the model carry the same fields: `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data` (a list of categories), `affected_count`, `detection_method` and the optional `containment` notes. **One lifecycle** serves the model, the API, the pages and the audit events: `detected` (the initial state of every breach, manual or automated) → `investigating` → `contained` → `notifying` → `remediated` → `resolved`. Status only moves forward: `PATCH .../compliance/breaches/{breach_id}` may skip states but never go back (`422 INVALID_TRANSITION`), the action routes `investigate`, `contain`, `notify` and `resolve` set `investigating`, `contained`, `notifying` and `resolved`, and `remediated` is set by `PATCH`. The pages are the list (`GET /compliance/breaches`), the detail page (`GET /compliance/breaches/{breach_id}`), the investigate page (`GET /compliance/breaches/{breach_id}/investigate`) and the report download (`GET /compliance/breaches/{breach_id}/report`); their forms post to the `POST` rows of the compliance web-action table, which call the same service as the API routes. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy), so the page and the `/affected` route return aggregates only: the estimated `affected_count`, the `affected_data` category names (the server does not know which account belongs to which category, so there are no per-category counts) and the notification counts per status (`queued`, `sent`, `failed`). **Recipient selection:** when the `notify` action runs, the notification worker snapshots every active (not deleted or disabled) user with a deliverable email address into the `breach_notifications` table (`breach_id`, `user_id`, `status`, `queued_at`, `sent_at`, `error`), once per breach, so the set is deterministic and re-running `notify` never queues a user twice; the form supplies only the estimate, and the worker is the only reader of `user_id`. The audit log records the snapshot size and the status counts, never the user list.
+**Breach resource and routes.** There is ONE breach resource and ONE route family: every breach API route lives under `/api/{api_version}/server/{admin_path}/compliance/breaches` (the Breach Management API table is the authoritative inventory), and every browser page and form under `/server/{admin_path}/compliance/breaches`. The create body, the Report New Breach Form and the model carry the same fields: `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data` (a list of categories), `affected_count`, `detection_method` and the optional `containment` notes. `root_cause` and `remediation` are optional plain text (at most 4000 characters each) that the create body does not take: they are set later through the update (the `PATCH` route and the detail-page form, together with `status` and `containment`) or in the body of the `resolve` action, and stay editable until the breach is `resolved`; an unset value is an empty string in the authority report. **One lifecycle** serves the model, the API, the pages and the audit events: `detected` (the initial state of every breach, manual or automated) → `investigating` → `contained` → `notifying` → `remediated` → `resolved`. Status only moves forward: `PATCH .../compliance/breaches/{breach_id}` may skip states but never go back (`422 INVALID_TRANSITION`), the action routes `investigate`, `contain`, `notify` and `resolve` set `investigating`, `contained`, `notifying` and `resolved`, and `remediated` is set by `PATCH`. The pages are the list (`GET /compliance/breaches`), the detail page (`GET /compliance/breaches/{breach_id}`), the investigate page (`GET /compliance/breaches/{breach_id}/investigate`) and the report download (`GET /compliance/breaches/{breach_id}/report`); their forms post to the `POST` rows of the compliance web-action table, which call the same service as the API routes. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy), so the page and the `/affected` route return aggregates only: the estimated `affected_count`, the `affected_data` category names (the server does not know which account belongs to which category, so there are no per-category counts) and the notification counts per status (`queued`, `sent`, `failed`). **Recipient selection:** when the `notify` action runs, the notification worker snapshots every active (not deleted or disabled) user with a deliverable email address into the `breach_notifications` table (`breach_id`, `user_id`, `status`, `queued_at`, `sent_at`, `error`), once per breach, so the set is deterministic and re-running `notify` never queues a user twice; the form supplies only the estimate, and the worker is the only reader of `user_id`. The audit log records the snapshot size and the status counts, never the user list.
 
 **Breach deadlines.** `notify_deadline` is `discovered_at` plus the SHORTEST of the severity window (Critical immediate, High 24 hours, Medium 72 hours, Low 7 days) and the period of every enabled standard that sets one: GDPR 72 hours, PDPA 3 days, HIPAA 60 days. A standard that only says "without undue delay", "as soon as feasible" or "reasonable time" (LGPD, PIPEDA, APPI and the rest) adds no period of its own; the severity window already bounds it. A notice sent after `notify_deadline` is still sent and is audit-logged as late.
 
@@ -20749,7 +20750,7 @@ server:
 | `data.sold` | Behavior AND page: picks the banner message variant (`message` or `message_if_sold`), the CCPA opt-out and the Data Usage text |
 | `data.stored_on_server`, `data.sharing`, `retention.*`, `cookies.*.description`, `third_party.services` | Page content only: they fill the Data Storage, Data Retention, Cookie Policy and Third Parties sections of `/server/privacy` |
 
-**Privacy settings schema contract.** The YAML tree above is the one complete `server.privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others, plus the single scalar `server.privacy.hash_report_ips` (boolean, default `false`; see its row in the security-report rules). Persistence: the tree lives in `{config_dir}/yaml.d/privacy.yml` (file mode `0600`), written atomically (temporary file in the same directory, then rename), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy.text` at most 80; `consent.policy.version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy.url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case (warn once, use the default); a bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
+**Privacy settings schema contract.** The YAML tree above is the one complete `server.privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others, plus the single scalar `server.privacy.hash_report_ips` (boolean, default `true`; see its row in the security-report rules). Persistence: the tree lives in `{config_dir}/yaml.d/privacy.yml` (file mode `0600`), written atomically (temporary file in the same directory, then rename), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy.text` at most 80; `consent.policy.version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy.url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case (warn once, use the default); a bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
 
 ### Built-in privacy text (not configurable)
 
@@ -22608,7 +22609,7 @@ Before adding ANY route, verify:
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/users` | GET | Current user's profile |
-| `/api/{api_version}/users` | PATCH | Update current user's profile |
+| `/api/{api_version}/users` | PATCH | Update current user's profile. It never changes the account email: an `email` field answers `422`, because that change needs the proof flow (`POST /users/settings/email/account`: current password, the 2FA code when enabled, and a verification link) |
 | `/api/{api_version}/users/tokens` | GET | Current user's API tokens |
 | `/api/{api_version}/users/security` | GET | Current user's security settings |
 | `/api/{api_version}/users/settings` | GET | Current user's preferences |
@@ -25705,7 +25706,7 @@ func detectClientType(r *http.Request) string {
    ```bash
    curl -q -LSsf -X POST /api/{api_version}/server/auth/register -d '{"username":"test","email":"test@example.com","password":"{password}"}'
    # Current user
-   curl -q -LSsf -X PATCH /api/{api_version}/users -d '{"email":"new@test.com"}'
+   curl -q -LSsf -X PATCH /api/{api_version}/users -d '{"display_name":"New Name"}'
    # Admin: list accounts (an admin never edits another user's profile)
    curl -q -LSsf -X GET /api/{api_version}/server/{admin_path}/users
    # Admin: delete an account (moderation route)
@@ -34431,7 +34432,7 @@ Admin clicks "Invite New Admin"
 - The invite acceptance form collects username, email and password; username validation ignores the additional-user blocklist for admins but enforces the reserved-name list, and email must be valid and unique
 - The new admin sets their own password and may enroll optional 2FA after activation
 - The invitation creation form does not collect recipient identity; each use of a multi-use invite creates a separate admin with its own submitted username and email; the invite is an anonymous-use link the admin shares out of band, and the server sends no email for it
-- Invite completion does not generate or return an API token. After login, the new admin issues an `adm_` token from their own profile (`POST /server/{admin_path}/{admin_username}/profile/token` creates the admin's profile token when it does not exist and otherwise regenerates it); the token is shown once and follows the Server Admin token lifecycle in PART 8. `/server/preferences/tokens` is the owner (`own_`) token page and never issues or lists `adm_` tokens; `/server/{admin_path}/security/tokens` lists, revokes and rotates the admin's tokens but creates none.
+- Invite completion does not generate or return an API token. After login, the new admin issues an `adm_` token from their own profile (`POST /server/{admin_path}/{admin_username}/profile/token` creates the admin's profile token when it does not exist and otherwise regenerates it); the token is shown once and follows the Server Admin token lifecycle in PART 8. An admin who already holds a valid `adm_` token can instead paste it into "Use an existing token" on the profile (`POST /server/{admin_path}/{admin_username}/profile/token/existing`), which adopts it as the `profile` token without changing its value. `/server/preferences/tokens` is the owner (`own_`) token page and never issues or lists `adm_` tokens; `/server/{admin_path}/security/tokens` lists, revokes and rotates the admin's tokens but creates none.
 - Invite creation logged to audit log
 
 ### OIDC/LDAP/SAML Admin Sync
@@ -34806,6 +34807,7 @@ Admin Panel Header:
 | `/server/{admin_path}/network` | GET | Network | Network settings and listener status |
 | `/server/{admin_path}/privacy` | GET | Privacy | Consent, data requests, and privacy controls |
 | `/server/{admin_path}/security` | GET | Security | Security overview and policy controls |
+| `/server/{admin_path}/security/settings` | GET | Security Settings | The security settings form; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
 | `/server/{admin_path}/users` | GET | Users | User account management (when multi-user is enabled) |
 | `/server/{admin_path}/ssl` | GET | SSL/TLS | Certificates, Let's Encrypt |
 | `/server/{admin_path}/scheduler` | GET | Scheduler | View/edit scheduled tasks |
@@ -34826,58 +34828,74 @@ Admin Panel Header:
 | `/server/{admin_path}/maintenance` | GET | Maintenance | Read-only status and fix guidance of the maintenance state (PART 5): maintenance is entered automatically after a critical failure and left by self-healing or the CLI, never by a toggle on this page; the self-healing pacing is edited under the Maintenance settings |
 | `/server/{admin_path}/updates` | GET | Updates | Check/apply updates |
 | `/server/{admin_path}/info` | GET | Server Info | Version, environment, deps |
+| `/server/{admin_path}/metrics` | GET | Metrics | Metrics dashboard and the state of the metrics endpoints |
 | `/server/{admin_path}/nodes` | GET | Nodes | Cluster node management (add, remove, settings and `/nodes/{node}` live under it, PART 34) |
 | `/server/{admin_path}/nodes/add` | GET | Add Node | Generate join token |
-| `/server/{admin_path}/pages/help` | GET | Help | Edit help page content (matches the `{admin_path}/pages/help` API route below and the `/server/{admin_path}/pages` grouping used by About/Privacy/Contact/Terms) |
+| `/server/{admin_path}/pages/{page}` | GET | Content Pages | Edit one public page's content; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` (five rows). It is the GET page of the `POST /server/{admin_path}/pages/{page}` action and shows the same content as the `pages/{page}` API routes |
 | `/server/{admin_path}/security/reports` | GET | Security Reports | Researcher report triage list (detail: `/security/reports/{tracking_id}`) |
 | `/server/{admin_path}/security/keypair` | GET | Security Keypair | Project PGP keypair: status, rotate, export, import, delete |
 | `/server/{admin_path}/security/thanks` | GET | Acknowledgments | Manage the public hall-of-fame listings |
-| `/server/{admin_path}/security/blocked-ips` | GET | Blocked IPs | Runtime IP blocks (also `security/allowlist` and `security/locked-accounts`) |
+| `/server/{admin_path}/security/blocked-ips` | GET | Blocked IPs | Runtime IP blocks, with the manual Add Block form (`security/allowlist` and `security/locked-accounts` are separate rows) |
+| `/server/{admin_path}/security/locked-accounts` | GET | Locked Accounts | Locked user and admin accounts with the Unlock action |
 | `/server/{admin_path}/logs/audit` | GET | Audit Log | Searchable audit entries |
 | `/server/{admin_path}/compliance` | GET | Compliance | Compliance score and controls (breach pages: `/compliance/breaches`) |
 | `/server/{admin_path}/tracking` | GET | Tracking | Analytics and tracking provider settings |
 | `/server/{admin_path}/web` | GET | Web Settings | Web section index (`/web/security`, `/web/robots`, `/web/well-known`) |
 | `/server/{admin_path}/notifications` | GET | Notifications | Server-wide notification policy |
 | `/server/{admin_path}/admins` | GET | Administrators | Server Admin accounts and invitations (`/admins/invite`) |
-| `/server/{admin_path}/security/auth/oidc` | GET | OIDC Providers | Identity providers (also `ldap` and `saml`; each has `/new` and `/{provider}`) |
+| `/server/{admin_path}/security/auth/{kind}` | GET | Identity Providers | The provider list of one kind (`{kind}` is `oidc`, `ldap` or `saml`: three rows; each kind has `/new` and `/{provider}` pages in the nested table) |
 | `/server/{admin_path}/nodes/settings` | GET | Node Settings | Cluster settings (also `/nodes/remove` and `/nodes/{node}`) |
 | `/server/{admin_path}/{admin_username}/profile` | GET | Admin Profile | The signed-in admin's own profile, API token regeneration and password change (`/profile/security` is its security page, PART 17 "Admin - Profile") |
 | `/server/{admin_path}/{admin_username}/preferences` | GET | Admin Preferences | The signed-in admin's own preferences (theme, language, notification delivery) |
 | `/server/{admin_path}/{admin_username}/notifications` | GET | Admin Notifications | The signed-in admin's own notification center |
 | `/server/{admin_path}/agents` | GET | Agents | Agent management (only when the project has an agent component; `/agents/add`, `/agents/remove`, `/agents/{name}`) |
 
-**Page registry and HTML action registry are distinct.** This table and the "Nested admin pages" table below it are together the exhaustive registry of mounted HTML admin pages; every listed page route is `GET`. The IP Check control of the Blocklists page is a `GET` form to the same page with the query `ip={address}`: it renders the result of `GET /api/{api_version}/server/{admin_path}/network/blocklists/check/{ip}` and changes nothing. The union of explicit-method HTML action rows in the owning feature contracts is the canonical action registry: each non-`GET`/`HEAD` server-rendered action is a separate row with its exact path and method, owning page/action, form fields, CSRF requirement, content type/encoding, and paired API route (or `N/A`). A form may `POST` to the same path as its `GET` page; list both methods as separate rows. Every mutating HTML form is `POST` and CSRF-protected. No action may be prose-only or inferred from an API route, and no unlisted action route may be mounted. The admin pages and actions of a feature the project defines in IDEA.md (billing plans and providers, federation, and so on) are not template routes: they are listed in the IDEA.md `### Page routes` and `### API routes` subsections, and the route test compares the router with the union of the template inventories and those subsections; the Billing row of the page registry is only that feature's index page, present when billing is enabled. Route tests compare all mounted page and action registrations with their respective inventories. **Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every page and action is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above); mutations use plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
+**Page registry and HTML action registry are distinct.** This table and the "Nested admin pages" table below it are together the exhaustive registry of mounted HTML admin pages; every listed page route is `GET`. The "Admin downloads" table lists the attachment routes, which are not pages. User pages (`/users/*`) and organization pages (`/orgs/*`, for example `/orgs/new` and `/orgs/{slug}/security/audit`) are not admin pages: their inventories are in the multi-user and organization parts. A `{kind}` or `{page}` placeholder in a route stands for each value its row names, one registered route per value, and the route test expands it before comparing. The IP Check control of the Blocklists page is a `GET` form to the same page with the query `ip={address}`: it renders the result of `GET /api/{api_version}/server/{admin_path}/network/blocklists/check/{ip}` and changes nothing. The union of explicit-method HTML action rows in the owning feature contracts is the canonical action registry: each non-`GET`/`HEAD` server-rendered action is a separate row with its exact path and method, owning page/action, form fields, CSRF requirement, content type/encoding, and paired API route (or `N/A`). A form may `POST` to the same path as its `GET` page; list both methods as separate rows. Every mutating HTML form is `POST` and CSRF-protected. No action may be prose-only or inferred from an API route, and no unlisted action route may be mounted. The admin pages and actions of a feature the project defines in IDEA.md (billing plans and providers, federation, and so on) are not template routes: they are listed in the IDEA.md `### Page routes` and `### API routes` subsections, and the route test compares the router with the union of the template inventories and those subsections; the Billing row of the page registry is only that feature's index page, present when billing is enabled. Route tests compare all mounted page and action registrations with their respective inventories. **Auth and body format — these WEB routes are NOT the same handler as the API mirror below.** Every page and action is session-cookie authenticated (admin login session, see "Authentication Methods by Route Family" above); mutations use plain HTML `<form method="post" enctype="application/x-www-form-urlencoded">` submissions (a form that carries a file, such as the Branding image upload, uses `enctype="multipart/form-data"` and is still a plain form) — never JSON-only (no `ShouldBindJSON`-only handler), per PART 16 "No-JS-first": the admin panel MUST be fully usable with JavaScript disabled. The separate `/api/{api_version}/server/{admin_path}/{section}/*` routes are the machine-readable mirror: JSON body, `Authorization: Bearer adm_*` token, no session cookie. Do not point a WEB form at the Bearer-only API route or reuse one handler for both — a browser form POST has no `Authorization` header and will 401 against a Bearer-only endpoint.
 #### Nested admin pages
 
-Pages that live under a page of the table above. Every row is `GET`, mounted under the same admin session, and counts in the route inventory like any row of that table.
+Pages that live under a page of the table above. Every row is an HTML `GET` page (`text/html`), mounted under the same admin session, and counts in the route inventory like any row of that table.
 
 | Route | Method | Page | Description |
 |-------|--------|------|-------------|
 | `/server/{admin_path}/logs/{type}` | GET | Log View | Newest-first entries of one log type, with the filters of the API route |
-| `/server/{admin_path}/logs/{type}/download` | GET | Log Download | The log file as an attachment (`Content-Disposition: attachment`) |
 | `/server/{admin_path}/security/reports/{tracking_id}` | GET | Report Detail | One security report (triage controls) |
 | `/server/{admin_path}/{admin_username}/profile/security` | GET | Admin Profile Security | Two-factor, passkeys, recovery keys and the admin's own sessions |
 | `/server/{admin_path}/nodes/{node}` | GET | Node Detail | One cluster node (PART 34) |
 | `/server/{admin_path}/security/auth/{kind}/new` | GET | New Provider | Add form for one provider kind (`{kind}` is `oidc`, `ldap` or `saml`: three rows) |
 | `/server/{admin_path}/security/auth/{kind}/{provider}` | GET | Edit Provider | Edit form for one provider (`{kind}` as above: three rows) |
 | `/server/{admin_path}/security/blocked-ips/{ip}` | GET | Block Details | One runtime IP block with its audit events and the Unblock, Extend and Make Permanent actions |
-| `/server/{admin_path}/security/blocked-ips/export` | GET | Blocked IPs Export | The current blocks as a `csv` or `json` attachment (`?format=`) |
 | `/server/{admin_path}/compliance/breaches` | GET | Breaches | The breach list |
 | `/server/{admin_path}/compliance/breaches/{breach_id}` | GET | Breach Detail | One breach: fields, status, timeline and the aggregate affected summary |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | GET | Breach Investigation | The investigation page of one breach |
+| `/server/{admin_path}/email/templates` | GET | Email Templates | The template list with the default or custom state of each |
+| `/server/{admin_path}/email/templates/{name}` | GET | Edit Email Template | The editor of one template: subject, body, variable reference, preview and Send Test |
+| `/server/{admin_path}/{admin_username}/profile/security/totp/setup` | GET | TOTP Setup | The authenticator-app enrollment flow (password, then QR code and manual key, then the 6-digit code) |
+| `/server/{admin_path}/{admin_username}/profile/security/passkey/setup` | GET | Passkey Setup | The passkey enrollment flow |
+| `/server/{admin_path}/users/roles` | GET | Roles | The regular-user roles with the create form (when multi-user is enabled) |
+| `/server/{admin_path}/users/roles/{id}` | GET | Edit Role | One role: name and permissions, and the Delete form for a custom role |
+
+#### Admin downloads
+
+GET routes under the admin session that answer with a file, not an HTML page. They are mounted and counted in the route inventory like page rows, but a page conformance check never applies to them. Each answers `200` with `Content-Disposition: attachment; filename="..."`, the `Content-Type` of the file (`text/plain`, `text/csv`, `application/json` or `text/markdown`), `Cache-Control: no-store` and no HTML layout; an unauthenticated request is handled as for a page (redirect to the login page). The route test asserts these headers on every row and `text/html` on every page row.
+
+| Route | Method | Download | Description |
+|-------|--------|----------|-------------|
+| `/server/{admin_path}/logs/{type}/download` | GET | Log File | The log file as an attachment (`Content-Disposition: attachment`) |
+| `/server/{admin_path}/security/blocked-ips/export` | GET | Blocked IPs Export | The current blocks as a `csv` or `json` attachment (`?format=`) |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/report` | GET | Authority Report | The authority report draft download (`?authority=&format=`) |
+| `/server/{admin_path}/compliance/report/{report_id}` | GET | Compliance Report | The completed compliance snapshot as an attachment; while the report is still being generated the route answers `202` with `Retry-After` and no body |
 
 #### Admin web actions (HTML, no JavaScript)
 
-**Every row is a form `POST` from an admin session** (cookie `admin_session`, CSRF token, `application/x-www-form-urlencoded` unless the row says `multipart/form-data`), answers `303` back to the page, and calls the same service as the paired API route. A settings form is a `POST` to the same path as its `GET` page and submits the setting keys of that page's Settings table verbatim as field names; a toggle is a checkbox preceded by a hidden `0` field of the same name. A destructive row carries a typed `confirm` field. Sections whose feature contract has its own web-action table (Setup, Tor and I2P, Updates, Nodes, Moderation, Invites, Organizations, compliance standards and breaches, profile security) keep those rows there; together they are the action registry, and a form with no row in any of them must not be mounted. A `{kind}` in a web row stands for three rows, one each for `oidc`, `ldap` and `saml`, and in its paired API path for the three concrete API routes of the inventory (`/api/{api_version}/server/{admin_path}/security/auth/oidc/providers`, `.../ldap/providers`, `.../saml/providers` and their `/{provider}`, `/test` forms); the route drift test expands `{kind}` over those three values and compares each result with the API inventory.
+**Every row is a form `POST` from an admin session** (cookie `admin_session`, CSRF token, `application/x-www-form-urlencoded` unless the row says `multipart/form-data`), answers `303` back to the page (a preview row, the first step of the TOTP and passkey flows and the TOTP code step answer `200` with the page instead, so no secret travels in a URL), and calls the same service as the paired API route. A settings form is a `POST` to the same path as its `GET` page and submits the setting keys of that page's Settings table verbatim as field names; a toggle is a checkbox preceded by a hidden `0` field of the same name. A destructive row carries a typed `confirm` field. A password confirmation field is named `confirm_password` in every form and API body; when present it must equal the password it confirms (`422` otherwise), and an API body does not require it. Sections whose feature contract has its own web-action table (Setup, Tor and I2P, Updates, Nodes, Moderation, Invites, Organizations, compliance standards and breaches, profile security) keep those rows there; together they are the action registry, and a form with no row in any of them must not be mounted. A `{kind}` in a web row stands for three rows, one each for `oidc`, `ldap` and `saml`, and in its paired API path for the three concrete API routes of the inventory (`/api/{api_version}/server/{admin_path}/security/auth/oidc/providers`, `.../ldap/providers`, `.../saml/providers` and their `/{provider}`, `/test` forms); the route drift test expands `{kind}` over those three values and compares each result with the API inventory.
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
 | `POST /server/{admin_path}/settings` | the keys of the Settings table (`[Save All]`) | `PATCH /api/{api_version}/server/{admin_path}/settings` |
 | `POST /server/{admin_path}/branding` | the branding fields; the logo and favicon files make it `multipart/form-data` | `PATCH /api/{api_version}/server/{admin_path}/branding` |
-| `POST /server/{admin_path}/network` | `server.address`, `server.port`, `server.trusted_proxies` | `PATCH /api/{api_version}/server/{admin_path}/network` |
+| `POST /server/{admin_path}/network` | `address`, `port`, `trusted_proxies.additional` (a textarea, one address or CIDR per line, blank lines ignored) and `trusted_proxies.client_ip_header` | `PATCH /api/{api_version}/server/{admin_path}/network` with `{ "trusted_proxies": { "additional": [...], "client_ip_header": "..." } }` |
 | `POST /server/{admin_path}/privacy` | the `server.privacy.*` fields | `PATCH /api/{api_version}/server/{admin_path}/privacy` |
-| `POST /server/{admin_path}/network/geoip` | the country policy fields | `PATCH /api/{api_version}/server/{admin_path}/network/geoip` |
+| `POST /server/{admin_path}/network/geoip` | `deny_countries`, `allow_countries` (country codes separated by spaces, commas or new lines), `unknown_behavior`, `tor_behavior`, `content_restrictions`, `presets` (one `name: CODE,CODE` line per preset) and the optional `preset_name` with `preset_source` | `PATCH /api/{api_version}/server/{admin_path}/network/geoip` |
 | `POST /server/{admin_path}/network/geoip/update` | none | `POST /api/{api_version}/server/{admin_path}/network/geoip/update` |
 | `POST /server/{admin_path}/network/blocklists` | the blocklist settings | `PATCH /api/{api_version}/server/{admin_path}/network/blocklists` |
 | `POST /server/{admin_path}/network/blocklists/update` | none (all sources) | `POST /api/{api_version}/server/{admin_path}/network/blocklists/update` |
@@ -34906,22 +34924,38 @@ Pages that live under a page of the table above. Every row is `GET`, mounted und
 | `POST /server/{admin_path}/web/well-known` | the well-known fields | `PATCH /api/{api_version}/server/{admin_path}/web/well-known` |
 | `POST /server/{admin_path}/pages/{page}` | the page content fields; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` | `PATCH /api/{api_version}/server/{admin_path}/pages/{page}` |
 | `POST /server/{admin_path}/pages/{page}/delete` | `confirm` (the page name, typed) | `DELETE /api/{api_version}/server/{admin_path}/pages/{page}` |
+| `POST /server/{admin_path}/compliance/standards` | `standard` (a fixed standard id), `enabled` (`true` or `false`) | `PATCH /api/{api_version}/server/{admin_path}/compliance/standards` with `{ "standard": "...", "enabled": true }` |
+| `POST /server/{admin_path}/compliance/report` | none (`303` to the Compliance page, which links the finished report) | `POST /api/{api_version}/server/{admin_path}/compliance/report` |
+| `POST /server/{admin_path}/email/templates/{name}` | `subject`, `body` (saves the custom template) | `PUT /api/{api_version}/server/{admin_path}/email/templates/{name}` |
+| `POST /server/{admin_path}/email/templates/{name}/reset` | `confirm` (the template name, typed) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/reset` |
+| `POST /server/{admin_path}/email/templates/{name}/preview` | `subject`, `body` (answers `200` with the editor and the rendered preview, nothing is saved) | `POST /api/{api_version}/server/{admin_path}/email/templates/{name}/preview` |
+| `POST /server/{admin_path}/pages/{page}/preview` | the page content fields (answers `200` with the editor and the sanitized preview, nothing is saved) | `POST /api/{api_version}/server/{admin_path}/pages/{page}/preview` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/totp/setup` | `current_password` (answers `200` at the same URL with the secret, the QR code and the code field) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/totp/verify` | `code` (answers `200` with the recovery keys shown once and the acknowledgement form) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/totp/disable` | `current_password`, `totp_code` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | `current_password`, `totp_code` (the new keys are shown once) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/passkey/{id}/rename` | `name` | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/passkey/{id}/delete` | `current_password` | `DELETE /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` |
+| `POST /server/{admin_path}/{admin_username}/profile/security/passkey/setup` | `current_password` (the browser WebAuthn ceremony that follows needs JavaScript by the nature of WebAuthn, so an admin without JavaScript enrolls TOTP instead) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/setup` |
+| `POST /server/{admin_path}/security/blocked-ips/expired/delete` | none (purges only the expired blocks) | `DELETE /api/{api_version}/server/{admin_path}/security/blocked-ips/expired` |
+| `POST /server/{admin_path}/users` | `username`, `email`, `role` (default `user`) | `POST /api/{api_version}/server/{admin_path}/users` |
+| `POST /server/{admin_path}/users/roles` | `name`, `permissions` (one checkbox value per permission) | `POST /api/{api_version}/server/{admin_path}/roles` |
+| `POST /server/{admin_path}/users/roles/{id}` | `name`, `permissions` | `PATCH /api/{api_version}/server/{admin_path}/roles/{id}` |
+| `POST /server/{admin_path}/users/roles/{id}/delete` | `confirm` (the role name, typed) and `replacement_role_id` | `DELETE /api/{api_version}/server/{admin_path}/roles/{id}` with `{ "replacement_role_id": "..." }` |
 | `POST /server/{admin_path}/scheduler/{id}` | `schedule` (a preset or a cron expression) | `PATCH /api/{api_version}/server/{admin_path}/scheduler/{id}` |
 | `POST /server/{admin_path}/scheduler/{id}/run` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/run` |
 | `POST /server/{admin_path}/scheduler/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/enable` |
 | `POST /server/{admin_path}/scheduler/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/disable` |
 | `POST /server/{admin_path}/backup` | `password` (optional, encrypts the archive) | `POST /api/{api_version}/server/{admin_path}/backup` |
 | `POST /server/{admin_path}/backup/settings` | the retention limits and `backup.hourly_enabled` | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
+| `POST /server/{admin_path}/backup/password` | `current_password`, `password`, `confirm_password` (sets `server.backup.encryption_password` in `secrets.yml`, stored as `enc:v1:`; never echoed) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
 | `POST /server/{admin_path}/backup/test` | `backup_file`, `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
 | `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
-| `POST /server/{admin_path}/backup/{id}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
+| `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
-| `POST /server/{admin_path}/security/blocked-ips` | `ip`, `reason`, optional expiry | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips` |
+| `POST /server/{admin_path}/security/blocked-ips` | `ip`, `reason`, `duration` (the same fields, format and bounds as the API body; an empty `duration` is a permanent block) | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` |
-| `POST /server/{admin_path}/security/blocked-ips/{ip}/extend` | `duration` (for example `1h`, `24h`, `7d`) | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "extend": "{duration}" }` |
-| `POST /server/{admin_path}/security/blocked-ips/{ip}/permanent` | none | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "permanent": true }` |
-| `POST /server/{admin_path}/security/blocked-ips/bulk` | `action` (`unblock`), `ip` (one checkbox value per selected block, 1–500) | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/extend` | `duration` (for example `1h`, `24h`, `7d`) | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "extend": "{duration}" }` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/permanent` | none | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "permanent": true }` |
 | `POST /server/{admin_path}/security/blocked-ips/bulk` | `action` (`unblock`), `ip` (one checkbox value per selected block, 1–500) | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` |
@@ -34935,9 +34969,12 @@ Pages that live under a page of the table above. Every row is `GET`, mounted und
 | `POST /server/{admin_path}/admins/{username}/enable` | `reason` (10-500 characters) | `POST /api/{api_version}/server/{admin_path}/admins/{username}/enable` |
 | `POST /server/{admin_path}/admins/{username}/delete` | `confirm` (the username, typed) | `DELETE /api/{api_version}/server/{admin_path}/admins/{username}` |
 | `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `current_password` when an address changes (plus `totp_code` when the account email changes and 2FA is enabled) | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
-| `POST /server/{admin_path}/{admin_username}/profile/password` | `current_password`, `new_password`, `new_password_confirm` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/password` |
+| `POST /server/{admin_path}/{admin_username}/profile/password` | `current_password`, `new_password`, `confirm_password` | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/password` |
 | `POST /server/{admin_path}/{admin_username}/profile/token` | `current_password` and, when two-factor is on, `totp_code` (an admin has at most one profile token, the `adm_` token named `profile`: the action creates it when absent and otherwise regenerates it in place with the same scopes and expiry; the value is shown once; the admin's other tokens are never touched) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
+| `POST /server/{admin_path}/{admin_username}/profile/token/existing` | `existing_token`, `current_password` and, when two-factor is on, `totp_code` (use an existing token as the profile token: the pasted value is trimmed and must be an active `adm_` token of this same admin, found by a constant-time hash lookup, not expired, not revoked and not scope `agent`; the operator token `server.token` is never accepted. It becomes the admin's `profile` token: the row is renamed `profile` with its value, scope and expiry unchanged and nothing is shown. A different existing `profile` token is revoked first, and pasting the current profile token changes nothing. Any other value gives one generic error, is not echoed, never reveals whether the token exists, and counts as a failed authentication attempt) | N/A (web only: an API request authenticates with a token it already holds, and a credential never travels in a request body) |
 | `POST /server/{admin_path}/{admin_username}/preferences` | the preference fields of the page | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
+| `POST /server/{admin_path}/security/keypair/generate` | none (only while no keypair exists, otherwise `409`: use rotate) | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/keypair/publish` | none (sends the public key to each configured keyserver) | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/rotate` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/export` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/import` | `password`, `confirm`, `reason` (the Sensitive-action controls); multipart/form-data | N/A (admin panel only) |
@@ -35168,25 +35205,27 @@ Pages that live under a page of the table above. Every row is `GET`, mounted und
 | `update.branch` | Dropdown | `stable` | No | Release channel: `stable` / `beta` / `devel`. Channels are cumulative; also set by `--update branch {name}` (config is the single source of truth) |
 | `update.auto_install` | Toggle | Off | No | Run the full `--update yes` flow from the `update_check` task for eligible releases. Off = notify only; never touches the binary |
 | `update.defer_days` | Number | `0` | No | 0-365. A release is eligible for the scheduled task only once it is this many days old; manual `--update check` / `--update yes` ignore it. See Defer Semantics for per-channel behavior |
-| `server.update.cli_min_version` | Text | (empty) | No | Minimum CLI version the server accepts, using the active channel's version format; returned verbatim as `cli_min_version` by `/api/autodiscover`. Empty means no minimum is enforced. Never derived from the server version |
-| `server.update.agent_min_version` | Text | (empty) | No | Minimum agent version the server accepts. Returned verbatim as `agent_min_version` by `/api/autodiscover`; empty means no minimum is enforced. Never derived from the server version |
+| `update.cli_min_version` | Text | (empty) | No | Minimum CLI version the server accepts, using the active channel's version format (a value in another format answers `422`); returned verbatim as `cli_min_version` by `/api/autodiscover`. Empty means no minimum is enforced. Never derived from the server version |
+| `update.agent_min_version` | Text | (empty) | No | Minimum agent version the server accepts, using the active channel's version format (the format `update.branch` selects: stable SemVer `MAJOR.MINOR.PATCH`, beta and devel `YYYYMMDDHHMMSS-beta`), compared with that format's ordering; a value in another format answers `422`, and changing the branch never rewrites the stored value. Returned verbatim as `agent_min_version` by `/api/autodiscover`; empty means no minimum is enforced. Never derived from the server version |
 
 **Update page routes.** The page is `GET`; its settings and actions are paired web forms (CSRF, admin session, `303` back to the page, no JavaScript needed) and API routes (admin token):
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
-| `POST /server/{admin_path}/updates` | the settings above (`update.branch`, `update.auto_install`, `update.defer_days`, the two minimum versions) | `PATCH /api/{api_version}/server/{admin_path}/updates` |
+| `POST /server/{admin_path}/updates` | the settings above (`update.branch`, `update.auto_install`, `update.defer_days`, `update.cli_min_version`, `update.agent_min_version`) | `PATCH /api/{api_version}/server/{admin_path}/updates` |
 | `POST /server/{admin_path}/updates/check` | none | `POST /api/{api_version}/server/{admin_path}/updates/check`: runs the update check and returns `{ "current", "latest", "channel", "update_available" }` |
 | `POST /server/{admin_path}/updates/apply` | `confirm` (the typed word `UPDATE`) | `POST /api/{api_version}/server/{admin_path}/updates/apply`: stages the release as in "Update Flow" and restarts; `409 NOT_ELEVATED` (with the manual command) when the server was not started elevated |
 | `POST /server/{admin_path}/updates/dismiss` | `version` | `POST /api/{api_version}/server/{admin_path}/updates/dismiss` with `{ "version": "x.y.z" }`: hides the update banner for THIS admin and that version only (stored as `update_dismissed_version` in the admin's own preferences); a newer version shows the banner again |
 | `POST /server/{admin_path}/restart` | `confirm` (the typed word `RESTART`) | `POST /api/{api_version}/server/{admin_path}/restart` |
 
+**Updates API contract.** The keys of the Update table are relative to `server.` (the two minimum versions are `server.update.cli_min_version` and `server.update.agent_min_version` in the configuration), and the web form posts them verbatim (`update.branch`, `update.auto_install`, `update.defer_days`, `update.cli_min_version`, `update.agent_min_version`). In JSON they nest as in the YAML tree: `PATCH` takes a partial `{ "update": { "branch": "beta", "defer_days": 3 } }` and every response uses the standard envelope `{ "ok": true, "data": { ... } }`. `GET` returns `data` with `current` (the running version), `channel` (the effective channel), `staged` (the staged version, or `null`), `update_pending` (a boolean) and `settings` (`{ "update": { "branch", "auto_install", "defer_days", "cli_min_version", "agent_min_version" } }`); `PATCH` returns the same `settings` object. A changed `update.branch` takes effect for the next check and needs no restart.
+
 The paired API routes are inventoried in this table:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/{api_version}/server/{admin_path}/updates` | GET | The current version, the channel, the staged version and the pending-update state |
-| `/api/{api_version}/server/{admin_path}/updates` | PATCH | Update the settings of the Update table (a partial body of those keys; unknown keys `400`, invalid values `422`; returns the updated settings) |
+| `/api/{api_version}/server/{admin_path}/updates` | GET | The updates object of "Updates API contract" below |
+| `/api/{api_version}/server/{admin_path}/updates` | PATCH | Update the settings of the Update table with a partial `{ "update": { ... } }` body (see "Updates API contract" below; unknown keys `400`, invalid values `422`); returns the updated `settings` object |
 | `/api/{api_version}/server/{admin_path}/updates/check` | POST | Run the update check: `200 { "current", "latest", "channel", "update_available" }` |
 | `/api/{api_version}/server/{admin_path}/updates/apply` | POST | Stage the release as in "Update Flow" and restart; `409 NOT_ELEVATED` when the server was not started elevated |
 | `/api/{api_version}/server/{admin_path}/updates/dismiss` | POST | Body `{ "version": "x.y.z" }`: hide the banner for this admin and that version |
@@ -35756,10 +35795,10 @@ Check for valid admin session
 | Stored in | `server.db` (admin_sessions) | `users.db` (user_sessions) |
 | Credentials | `admins` table or `server.token` for the primary Server Admin | `users` table |
 | Authentication method | `password` or `server_token`; operator-token sessions are revoked when that token rotates | Account login method |
-
-**Existing databases:** startup migration checks the `admin_sessions` columns and adds `auth_method TEXT NOT NULL DEFAULT 'password'` when absent, preserving existing password sessions. This migration is idempotent.
 | Default duration | 30 days | 7 days |
 | MFA | Optional (TOTP) | Optional (TOTP) |
+
+**Existing databases:** startup migration checks the `admin_sessions` columns and adds `auth_method TEXT NOT NULL DEFAULT 'password'` when absent, preserving existing password sessions. This migration is idempotent.
 
 ### Scheduler Management (Admin Panel)
 
@@ -35809,15 +35848,17 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
 
+**Setup state and token acknowledgement.** Setup keeps no session. The setup Bearer token authenticates every call and each step writes its result durably as soon as it succeeds (the admin row, the hash of the generated token, the configuration values, the pending security choices), so the progress is derived from stored data: `GET .../setup` returns each step as `done` or `pending`, a step whose earlier steps are not done answers `409 SETUP_STEP_ORDER`, a completed `account` or `token` step is not repeated, and `config`, `security` and `services` may be saved again until `complete`. The generated token is disclosed once, in the response of `POST .../setup/token`; a lost response or a missing acknowledgement never shows the same value again: repeating `POST .../setup/token` revokes the unacknowledged token and returns a replacement (again once), so at most one unacknowledged setup token exists and acknowledgement is always possible.
+
 **Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token.
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
 | `POST /server/{admin_path}/setup` | `setup_token` | `POST /api/{api_version}/server/{admin_path}/setup/verify` |
-| `POST /server/{admin_path}/setup/account` | `username`, `email`, `password`, `password_confirm` | `POST /api/{api_version}/server/{admin_path}/setup/account` |
+| `POST /server/{admin_path}/setup/account` | `username`, `email`, `password`, `confirm_password` | `POST /api/{api_version}/server/{admin_path}/setup/account` |
 | `POST /server/{admin_path}/setup/token` | none | `POST /api/{api_version}/server/{admin_path}/setup/token`; the generated API token is rendered ONCE in this response with a copy control and an acknowledgement checkbox |
-| `POST /server/{admin_path}/setup/config` | the server-config fields; `token_ack=1` (the checkbox of the previous step is required, otherwise the token step is shown again) | `POST /api/{api_version}/server/{admin_path}/setup/config` (the API has no acknowledgement field: its response is the one disclosure) |
-| `POST /server/{admin_path}/setup/security` | backup password and its confirmation, `two_factor` choice | `POST /api/{api_version}/server/{admin_path}/setup/security` |
+| `POST /server/{admin_path}/setup/config` | the server-config fields; `token_ack=1` (the checkbox of the previous step is required, otherwise the token step is shown again with a replacement token, never the earlier value) | `POST /api/{api_version}/server/{admin_path}/setup/config` (the API has no acknowledgement field: its response is the one disclosure) |
+| `POST /server/{admin_path}/setup/security` | `backup_password`, `confirm_password`, `two_factor` choice | `POST /api/{api_version}/server/{admin_path}/setup/security` |
 | `POST /server/{admin_path}/setup/totp/setup` | none | `POST /api/{api_version}/server/{admin_path}/setup/totp/setup` |
 | `POST /server/{admin_path}/setup/totp/verify` | the TOTP code | `POST /api/{api_version}/server/{admin_path}/setup/totp/verify` |
 | `POST /server/{admin_path}/setup/totp/recovery-keys/ack` | the acknowledgement ID | `POST /api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` |
@@ -35826,21 +35867,23 @@ The admin panel MUST include a scheduler section with:
 
 Setup writes the server-node settings (Step 3) to `server.yml` and its branding choices to `{config_dir}/yaml.d/branding.yml` (never the other way round).
 
+| Endpoint | Method | Description |
+|----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/settings` | GET | Get server settings |
 | `/api/{api_version}/server/{admin_path}/settings` | PATCH | Update server settings |
 | `/api/{api_version}/server/{admin_path}/status` | GET | Server status (detailed) |
 | `/api/{api_version}/server/{admin_path}/stats` | GET | Statistics |
 | `/api/{api_version}/server/{admin_path}/restart` | POST | Restart server |
 | `/api/{api_version}/server/{admin_path}/network` | GET | Network overview: listeners (address, port, protocol), TLS state, trusted proxies, Tor and I2P status (the page's data) |
-| `/api/{api_version}/server/{admin_path}/network` | PATCH | Update the editable network settings (`server.address`, `server.port`, `server.trusted_proxies`); a restart-required change answers `200` with `restart_required: true`; the page form is `POST /server/{admin_path}/network` with the same fields |
+| `/api/{api_version}/server/{admin_path}/network` | PATCH | Update the editable network settings: `address`, `port` and `trusted_proxies`. `trusted_proxies` is a JSON object with the two editable keys `additional` (an array of IP or CIDR strings; it replaces the whole list; at most 256 entries, each normalized; the always-trusted ranges are never listed) and `client_ip_header` (`auto` or one HTTP header name, 1–64 token characters); either key may be omitted and an omitted key is unchanged, an invalid entry answers `422` naming its index. A trusted-proxy change applies at once; a changed `address` or `port` answers `200` with `restart_required: true`. The page form is `POST /server/{admin_path}/network` |
 | `/api/{api_version}/server/{admin_path}/privacy` | GET | The `server.privacy.*` settings the page edits (consent text, `data.sold`, retention, cookie categories) |
 | `/api/{api_version}/server/{admin_path}/privacy` | PATCH | Update those settings (validated; an invalid value is rejected with `400 VALIDATION_FAILED`); the page form is `POST /server/{admin_path}/privacy` with the same fields |
 | `/api/{api_version}/server/{admin_path}/notifications` | GET | The server-wide `notifications.*` policy the page edits |
 | `/api/{api_version}/server/{admin_path}/notifications` | PATCH | Update that policy (validated; the page form is `POST /server/{admin_path}/notifications`) |
-| `/api/{api_version}/server/{admin_path}/network/geoip` | GET | GeoIP settings (country deny/allow lists, `action`) and the state of each database (`file`, `database_type`, `build_epoch`, `size`) |
-| `/api/{api_version}/server/{admin_path}/network/geoip` | PATCH | Update the GeoIP country policy; the page form is `POST /server/{admin_path}/network/geoip` |
+| `/api/{api_version}/server/{admin_path}/network/geoip` | GET | The GeoIP policy, with exactly the keys of the `geoip.*` Settings table and no others (`deny_countries`, `allow_countries`, `unknown_behavior`, `tor_behavior`, `content_restrictions`, `presets`), and the state of each database (`file`, `database_type`, `build_epoch`, `size`). There is no `action` field: `unknown_behavior` and `tor_behavior` carry that choice |
+| `/api/{api_version}/server/{admin_path}/network/geoip` | PATCH | Update the GeoIP policy; the writable fields are exactly the six above and an omitted field is unchanged (an unknown field answers `400`, an invalid value `422`). `deny_countries` and `allow_countries` are arrays of uppercase ISO 3166-1 alpha-2 codes; `unknown_behavior` and `tor_behavior` are `allow` or `block`; `presets` replaces the whole map (`name` matches `[a-z0-9_-]{1,64}`, at most 250 codes each). Selecting a preset only pre-fills a form and is not an API call; the page form is `POST /server/{admin_path}/network/geoip`, which also takes `preset_name` and `preset_source` (`deny` or `allow`) to save the submitted selection as one preset in the same request |
 | `/api/{api_version}/server/{admin_path}/network/geoip/update` | POST | Refresh the databases now (`202`, runs the `geoip_update` task once); the page form is `POST /server/{admin_path}/network/geoip/update` |
-| `/api/{api_version}/server/{admin_path}/security/reports` | GET | List security reports (filter `status`, paginated; never the encrypted body) |
+| `/api/{api_version}/server/{admin_path}/security/reports` | GET | List security reports: the standard pagination envelope (`page` default 1, `limit` default 250, 1–250, out of range `422`; the response carries `data` and `pagination`), newest first, filter `status`; each item holds the metadata only, never the encrypted body |
 | `/api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` | GET | One report: metadata, status, researcher comment, disclosure date and the decrypted body (the decrypting action is audited) |
 | `/api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` | PATCH | Update `status`, `severity`, `researcher_comment`, `disclosure_date` and `cve_id`; the page form is `POST /server/{admin_path}/security/reports/{tracking_id}` |
 
@@ -35883,6 +35926,8 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 | `/server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke` | POST | Web form of the row above (CSRF-protected, no fields); `303` back to the security page |
 
 Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode characters and rejects control characters. `{id}` is the decimal `passkeys.id` database row ID, never the WebAuthn credential ID. Success returns `200` with `{ "id", "name", "created_at", "last_used_at" }`; unknown IDs return `404`, invalid names `422`. Names are metadata only and do not alter the credential or challenge data. A rename writes the audit event `admin.passkey_renamed` (the passkey `id`, the old and the new name, the actor).
+| Endpoint | Method | Description |
+|----------|--------|-------------|
 | `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Body `{ "acknowledgement_id": "…", "acknowledged": true }`; Web form of the recovery-key acknowledgement (CSRF-protected; `303` back to the profile security page) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Acknowledge with `{ "acknowledgement_id": "…", "acknowledged": true }`; activates only the credential bound to that one-time ID |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | GET | Get admin preferences (theme, notifications) |
@@ -35903,7 +35948,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/ssl` | PATCH | Update SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source. The renewal is synchronous (bounded by 60 seconds): `200` with `{ "renewed": true, "expires_at": "RFC 3339" }`, or `502 RENEWAL_FAILED` with the ACME error class (never provider secrets); a failure also fires the `ssl_renewal_failed` event |
 
-`GET /ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.provider`, and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. A change of `enabled` (the TLS listener) returns `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
+`GET /ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.dns_provider` (the canonical key; the lego provider name, meaningful only for the `dns01` challenge; its `dns_credentials` are never readable or writable here and live in `secrets.yml`), and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. The read-only fields are derived, not configured: `certificate_source` is `app` (certificate under `{config_dir}/ssl/letsencrypt/{fqdn}/`), `system` (`/etc/letsencrypt`), `user` (local certificate files) or `none`, read from the active certificate path; `expires_at` is the active certificate's `NotAfter` in RFC 3339 (`null` when none); `last_attempt_at` (UTC) and `last_error_code` (the ACME error class, `null` after a success) are server-written values kept like `validated_at` in PART 15, never in YAML, set by every issuance or renewal attempt. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. A change of `enabled` (the TLS listener) returns `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
 
 ### Admin - Tor (`/api/{api_version}/server/{admin_path}/network/tor/`)
 
@@ -35912,6 +35957,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/network/tor` | GET | Get Tor status |
 | `/api/{api_version}/server/{admin_path}/network/tor` | PATCH | Update Tor settings |
 | `/api/{api_version}/server/{admin_path}/network/tor/regenerate` | POST | Regenerate .onion address |
+| `/api/{api_version}/server/{admin_path}/network/tor/validate` | POST | Validate the settings without saving them |
+| `/api/{api_version}/server/{admin_path}/network/tor/restart` | POST | Restart the Tor process |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | GET | Get vanity generation status |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | POST | Start vanity generation |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | DELETE | Cancel vanity generation |
@@ -35928,9 +35975,12 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `POST /server/{admin_path}/network/tor/vanity/cancel` | none | `DELETE /api/{api_version}/server/{admin_path}/network/tor/vanity` |
 | `POST /server/{admin_path}/network/tor/vanity/apply` | none | `POST /api/{api_version}/server/{admin_path}/network/tor/vanity/apply` |
 | `POST /server/{admin_path}/network/tor/import` | the key files (`multipart/form-data`) | `POST /api/{api_version}/server/{admin_path}/network/tor/import` |
+| `POST /server/{admin_path}/network/tor/validate` | the Tor settings fields (checked, nothing saved) | `POST /api/{api_version}/server/{admin_path}/network/tor/validate` |
+| `POST /server/{admin_path}/network/tor/restart` | none | `POST /api/{api_version}/server/{admin_path}/network/tor/restart` |
 | `POST /server/{admin_path}/network/i2p` | the I2P settings fields including the `enabled` toggle | `PATCH /api/{api_version}/server/{admin_path}/network/i2p` |
 | `POST /server/{admin_path}/network/i2p/regenerate` | `confirm` (the typed word `REGENERATE`) | `POST /api/{api_version}/server/{admin_path}/network/i2p/regenerate` |
 | `POST /server/{admin_path}/network/i2p/restart` | none | `POST /api/{api_version}/server/{admin_path}/network/i2p/restart` |
+| `POST /server/{admin_path}/network/i2p/validate` | the I2P settings fields (checked, nothing saved) | `POST /api/{api_version}/server/{admin_path}/network/i2p/validate` |
 
 
 ### Admin - Web (`/api/{api_version}/server/{admin_path}/web/`)
@@ -40975,7 +41025,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 
 ### Setup Authorization
 
-**Setup is a sensitive operation - requires authorization (see PART 5: Sensitive Operations).** First run initializes only missing setup state; it never overwrites `server.yml`, `yaml.d/`, or `secrets.yml`. On an installed server, root must provide typed confirmation and select the primary-admin recovery scope. The command changes only the selected primary-admin credential; resetting MFA is a separate explicit recovery action with its own typed confirmation and audit event. Database, resources, accounts, unrelated tokens, and configuration remain intact.
+**Setup is a sensitive operation - requires authorization (see PART 5: Sensitive Operations).** First run initializes only missing setup state; it never overwrites `server.yml`, `yaml.d/`, or `secrets.yml`. On an installed server, root must provide typed confirmation and select the recovery scope: `credentials` (the primary admin's password and `profile` token, recovered together as one indivisible scope) or, separately, `mfa`. The command changes only the selected primary-admin credential; resetting MFA is a separate explicit recovery action with its own typed confirmation and audit event. Database, resources, accounts, unrelated tokens, and configuration remain intact.
 
 | Condition | Authorization |
 |-----------|--------------|
@@ -40988,7 +41038,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 
 | Action | Description |
 |--------|-------------|
-| **Resets selected primary-admin credential** | The explicitly selected password/API credential is invalidated or replaced through the one-time recovery flow |
+| **Resets selected primary-admin credential** | The `credentials` scope replaces the password and the `profile` token together through the one-time recovery flow; neither is recovered alone |
 | **Does not reset MFA by default** | Existing MFA settings remain unless root separately selects and confirms the primary-admin MFA recovery action |
 | **Generates new setup token** | Root-only `--maintenance setup-token` rotates the pending token and prints the replacement only to an interactive TTY; it refuses non-TTY output and never writes the plaintext token to logs or files |
 | **Keeps the primary admin row** | Its `id`, username, and MFA state stay unless root explicitly selects the MFA-reset recovery action, which requires its own typed confirmation and audit event. The web setup wizard runs only while NO admin exists; the recovery token page asks for a new password for that same account and then issues a new API token |
@@ -41038,7 +41088,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 
 | Consideration | Requirement |
 |---------------|-------------|
-| **Requires authorization** | Root with typed confirmation to select recovery scope; a valid one-time setup token completes the password/API recovery flow |
+| **Requires authorization** | Root with typed confirmation to select the recovery scope (`credentials` or `mfa`); a valid one-time setup token completes the `credentials` flow |
 | **Console access required** | Setup token only displayed in terminal |
 | **One-time token** | Token expires after use or after 24 hours |
 | **Logged** | Action logged to audit log (if available) |
@@ -41174,7 +41224,7 @@ server:
 | `devel` | Rolling `devel` release (rebuilt nightly) + beta + stable | Newest candidate by GitHub `published_at` after comparison with the running build |
 
 
-**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running tag is current. When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer; missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
+**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running stable or beta tag is current (those tags are immutable); the rolling `devel` tag is not, because it is recreated nightly: a `devel` candidate is compared by `published_at` with the running release's `published_at`, or with the embedded `BUILD_EPOCH` when no matching release metadata exists, and is newer only when later by more than 1 hour (a release is published after the build that produced it, so a build never offers itself). When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer; missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
 
 ### Defer Semantics (`defer_days`)
 
@@ -59509,7 +59559,7 @@ func SaveIfEmptyOrInvalid(current, flagValue string, validate func(string) bool)
 | `--tui` | Auto-detected |
 | `--cli` | Auto-detected |
 | `--gui` | Auto-detected |
-| `--mode tui/cli/gui` | `--mode` is ONLY for `production`/`development` (app mode), NOT UI |
+| `--mode tui/cli/gui` | `--mode` is ONLY for `production`/`development`/`debug` (app mode, PART 6), NOT UI |
 | `tui` subcommand | Auto-detected |
 
 **Display mode is auto-detected from environment. Override via config only (not flags).**
@@ -60694,6 +60744,8 @@ The client uses the same user directory structure as the server in user mode. Th
 - `C:\ProgramData\` (Windows system data)
 - Any other system-owned directory for CLI config/data/cache/logs
 
+**User-selected paths are the exception.** The ban covers the CLI's own default state locations. A path the user names with `--config` or `logging.file` may be anywhere the invoking user can read (config) or write (log), including `/etc/...`, and does not move the CLI's state into a system directory. For such a path the CLI never escalates privileges, never changes its owner or mode, and never creates directories outside `{config_dir}` or `{log_dir}`. `--config` is read-only: a missing file outside `{config_dir}` is an error (a new file is created only inside `{config_dir}`); on Unix the CLI refuses a config file that is writable by group or others, and warns once when a file holding a token or password is readable by group or others. `logging.file` takes an absolute path whose parent directory already exists and is writable (else the CLI warns once and logs to `{log_dir}/cli.log`); the CLI creates the file with mode `0600` and rotates it by the `logging` settings.
+
 #### CLI Startup Sequence
 
 **The CLI binary handles ALL initialization. No external scripts, no installers, no manual setup.**
@@ -60884,7 +60936,7 @@ func LogFile() string {
 2. If path is relative → resolve relative to `{config_dir}`
 3. If extension is `.yml` or `.yaml` → use as-is
 4. If no extension → auto-detect: check `.yml` first, then `.yaml`, default to `.yml`
-5. File must exist or error (except for new configs which default to `.yml`)
+5. File must exist or error (a new config is created only inside `{config_dir}`, defaulting to `.yml`; a path outside it must already exist). An absolute path may name a system location such as `/etc/myapp/prod.yml`: it is read-only for the CLI (see "User-selected paths are the exception")
 
 ```go
 // resolveConfigPath resolves --config flag to absolute path
@@ -61018,7 +61070,7 @@ tui:
 logging:
   # debug, info, warn, error (match server default)
   level: warn
-  # Log file path (empty = {log_dir}/cli.log)
+  # Log file path (empty = {log_dir}/cli.log); an absolute path may be outside {log_dir} when its parent exists and is writable
   file: ""
   # Rotation (the server's default for every non-access log, PART 17)
   rotate: weekly,50MB
@@ -66301,7 +66353,7 @@ Organizations - only for projects with multi-user collaboration.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/users` | GET | Current user's profile |
-| `/api/{api_version}/users` | PATCH | Update current user's profile |
+| `/api/{api_version}/users` | PATCH | Update current user's profile. It never changes the account email: an `email` field answers `422`, because that change needs the proof flow (`POST /users/settings/email/account`: current password, the 2FA code when enabled, and a verification link) |
 | `/api/{api_version}/users/tokens` | GET | List user's API tokens |
 | `/api/{api_version}/users/tokens` | POST | Create API token |
 | `/api/{api_version}/users/tokens/{token_id}` | GET | Get token details |
@@ -66507,6 +66559,8 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/network/tor` | GET | Get Tor status |
 | `/api/{api_version}/server/{admin_path}/network/tor` | PATCH | Update Tor settings |
 | `/api/{api_version}/server/{admin_path}/network/tor/regenerate` | POST | Regenerate .onion address |
+| `/api/{api_version}/server/{admin_path}/network/tor/validate` | POST | Validate the settings without saving them |
+| `/api/{api_version}/server/{admin_path}/network/tor/restart` | POST | Restart the Tor process |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | GET | Get vanity generation status |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | POST | Start vanity generation |
 | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | DELETE | Cancel vanity generation |

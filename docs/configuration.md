@@ -21,7 +21,7 @@ If only the legacy `server.yaml` exists, startup migrates it to `server.yml`. Co
 | `yaml.d/app.yml` | Other project-defined settings |
 | `secrets.yml` | Credentials listed in AI.md PART 5 |
 
-At startup, area settings in a legacy all-in-one `server.yml` are split into their assigned files under `yaml.d/`; the original is retained as `server.yml.bak`, existing drop-in overrides remain in place, and the effective values stay unchanged. The remaining legacy-key renames and credential extraction are separate migration work. Admin edits are written to the file assigned to each setting. If another file overrides a setting, the admin page shows it as read-only with the winning filename. Back up configuration before manually reorganizing settings.
+At startup, recognized legacy keys are renamed and settings in a legacy all-in-one `server.yml` are moved into their assigned area files under `yaml.d/`. Credentials are extracted into `secrets.yml`; the original `server.yml` is retained as `server.yml.bak`, existing drop-in overrides remain in place, and migration preserves the effective values. Admin edits are written to the file assigned to each setting. If another file overrides a setting, the admin page shows it as read-only with the winning filename. Back up configuration before manually reorganizing settings.
 
 The coordinated-disclosure policy is `server.pages.security_policy` in `yaml.d/pages.yml`. The security policy editor writes the complete `server.pages` section there so existing help and contact-page settings are retained; CAPTCHA secrets remain in `secrets.yml`.
 
@@ -46,9 +46,26 @@ Command-line path flags take precedence over their matching environment variable
 | `--i2p` | `I2P_ENABLED` |
 | `--color` | `CASSPEED_OUTPUT_COLOR` (configuration fallback) |
 
-`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` is `production` or `development`; debug mode does not bypass authentication.
+`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` accepts `production`, `development`, or `debug`; debug mode never bypasses authentication or authorization.
 
-In SQLite mode, the server opens `{db_dir}/users.db` for its primary application store and `{db_dir}/server.db` for scheduler state. The legacy `{db_dir}/speedtest.db`, when present, is copied to `users.db` and retained. Project-wide and user-owned application tables are still co-located in `users.db`; the AI.md ownership split and shared remote database/cluster storage are not implemented yet.
+## Application modes and debug diagnostics
+
+The effective application mode is selected in this order: `--mode`, `MODE`, `server.mode` in `server.yml`, then `production`. The `--mode` and `MODE` values accept `production`/`prod`, `development`/`dev`/`devel`, or `debug`. The YAML setting accepts the canonical values `production`, `development`, and `debug`.
+
+The debug flag is resolved separately. An explicit `--debug` enables diagnostics; otherwise a non-empty `DEBUG` value overrides the mode default and accepts the application's boolean values, including `false`. If `DEBUG` is unset or empty, `debug` mode enables diagnostics by default, while `production` and `development` leave them off. Thus `MODE=debug DEBUG=false` selects debug mode with diagnostics disabled, and `MODE=production DEBUG=true` enables diagnostics in production. `server.debug.*` contains diagnostic settings; it cannot enable the debug flag. Debug diagnostics never disable authentication, authorization, or other security checks.
+
+These are the six supported combinations of application mode and debug flag:
+
+| State | Mode | Debug flag |
+|---|---|---|
+| Production | `production` | Off |
+| Production with diagnostics | `production` | On |
+| Development | `development` | Off |
+| Development with diagnostics | `development` | On |
+| Debug mode with diagnostics off | `debug` | Off |
+| Debug mode with diagnostics | `debug` | On |
+
+In SQLite mode, both `{db_dir}/users.db` and `{db_dir}/server.db` are used. `users.db` stores accounts, tokens, speed-test results, and other user-owned application data. `server.db` stores server-owned state such as admin sessions, rate limits, notifications, security reports, generated application secrets, cluster records, scheduler tasks and history, update-check state, backup metadata, and the database audit mirror. On startup, legacy server-owned tables found in `users.db` are copied transactionally to `server.db`, verified, and removed from `users.db`; the legacy `{db_dir}/speedtest.db` is copied to `users.db` and retained. Remote database drivers, replicas, shared remote cluster storage, and automatic node join are not operational yet.
 
 `server.baseurl` sets the URL path prefix for pages, APIs, and static files. It defaults to `/`; for example, `/myproject` serves the app below `/myproject/`. `--baseurl /myproject` overrides the configuration. For requests from a trusted reverse proxy, `X-Forwarded-Prefix`, then `X-Forwarded-Path`, then `X-Script-Name` take precedence over the configured value. The server strips the prefix from matching incoming paths and includes it in generated links and redirects. Invalid values fall back to `/` with a warning. When starting without an HTTP request, the banner uses the configured prefix only.
 
@@ -61,7 +78,7 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 | `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR`, `PID_FILE` | Every startup | Override the matching directory or PID file path; the matching CLI flag takes precedence |
 | `DATABASE_DIR` | Every startup | SQLite database directory |
 | `PORT`, `LISTEN`, `MODE` | Every startup | Listener port, listener address, and runtime mode; CLI flags take precedence |
-| `DEBUG` | Every startup | Explicitly enables debug diagnostics when set to a truthy value; `--debug` takes precedence |
+| `DEBUG` | Every startup | Non-empty boolean override for debug diagnostics; takes precedence over the `debug` mode default, while `--debug` takes precedence over `DEBUG`; an empty value is treated as unset |
 | `DOMAIN` | Every startup | Comma-separated public hostnames for URL and origin resolution |
 | `I2P_ENABLED` | Every startup | Enable or disable the I2P eepsite; default is enabled in containers and disabled elsewhere |
 | `NO_COLOR`, `TERM` | Every startup | Control terminal color output; `TERM=dumb` disables ANSI output |
@@ -76,8 +93,16 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 | `CASSPEED_BACKUP_PASSWORD_NEW` | Encrypted restore command | Required non-interactive value for the new scheduled-backup password; it is stored encrypted in `secrets.yml` after restoring |
 | `CASSPEED_RESTORE_CONFIRM` | Non-interactive restore command | Must equal `RESTORE` to authorize replacement of the restored config, data, and database roots |
 | `CASSPEED_TOKEN` | CLI | Fallback API token after `--token` and `--token-file`, before the saved user token |
+| `CASSPEED_SERVER_PRIMARY`, `CASSPEED_SERVER_API_VERSION` | CLI | Server URL and versioned API prefix; command-line server selection overrides the environment URL, and environment API version overrides `server.api_version` |
+| `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_QUIET`, `CASSPEED_OUTPUT_VERBOSE`, `CASSPEED_OUTPUT_EMOJI` | CLI | Output format and display preferences; explicit output/color flags take precedence |
+| `CASSPEED_DEBUG` | CLI | Boolean diagnostics override; `--debug` takes precedence, and an unset or empty value uses `debug` in `cli.yml` |
+| `CASSPEED_LANG` | CLI | Output language override before `defaults.lang`, `LC_ALL`, and `LANG`; `--lang` takes precedence |
+| `CASSPEED_TUI_ENABLED`, `CASSPEED_TUI_THEME`, `CASSPEED_TUI_MOUSE`, `CASSPEED_TUI_UNICODE` | CLI | TUI enablement, theme, mouse, and Unicode preferences; each overrides its `tui.*` setting |
+| `CASSPEED_SERVER_TIMEOUT`, `CASSPEED_SERVER_RETRY`, `CASSPEED_SERVER_RETRY_DELAY`, `CASSPEED_CACHE_ENABLED`, `CASSPEED_CACHE_TTL`, `CASSPEED_CACHE_MAX_SIZE` | CLI | Request timeout/retries and response-cache settings; environment overrides the selected `cli.yml` values |
 
 `HOSTNAME` is a fallback input when resolving the server's public hostname. The service also reads platform-provided values such as `ProgramData`, `AppData`, and `LocalAppData` to select Windows paths. `container` and `KUBERNETES_SERVICE_HOST` identify application containers; `RC_SVCNAME` and `INVOCATION_ID` identify supervised service contexts. These values affect runtime detection only and are not application configuration keys.
+
+CLI boolean preferences use the same case-insensitive truthy and falsy words as server configuration. Invalid boolean environment values emit a warning and use the selected `cli.yml` default; `none` is not a boolean value.
 
 ## Overlay networks
 
@@ -321,7 +346,7 @@ While the server is running, it watches `server.yml`, `secrets.yml`, YAML files 
 
 ## Maintenance mode
 
-`server.maintenance.self_healing.retry_interval` controls the interval between database and required filesystem health retries (default `30s`). Health checks the configured config, data, and log directories with private temporary write probes. `max_attempts: 0` retries without a limit; a positive value stops retries after that many failures. Invalid retry values use the defaults. A database startup failure still starts a restricted listener with health and maintenance guidance. Database failures and inaccessible or full required storage change health to `maintenance`; HTTP write requests receive `503 Service Unavailable` with `Retry-After`, `X-Maintenance-Mode`, and `X-Maintenance-Reason` headers. When disk usage reaches the configured `disk_threshold` (default 90%), cleanup runs at most once per hour: it removes rotated logs older than `log_retention_days`, regular files older than 24 hours under the service-owned `data/tmp` directory, and backups beyond the configured backup retention policy. Active logs and symlinks are preserved. The maintenance dashboard remains available without an admin session only while the session database is unavailable and displays the maintenance health diagnostics and recovery guidance. With storage available, the page requires the normal admin session.
+`server.maintenance.self_healing.retry_interval` controls the interval between database and required filesystem health retries (default `30s`). Health checks the configured config, data, and log directories with private temporary write probes. `max_attempts: 0` retries without a limit; a positive value stops retries after that many failures. Invalid retry values use the defaults. A database startup failure still starts a restricted listener with health and maintenance guidance. When the application database cannot be reached or the data directory is full, health changes to `maintenance`; non-read HTTP requests receive `503 Service Unavailable` with `Retry-After`, `X-Maintenance-Mode`, and `X-Maintenance-Reason` headers. `GET`, `HEAD`, and `OPTIONS` requests remain available. Once the database and data directory are usable, write requests are allowed again and the server exits maintenance automatically. When disk usage reaches the configured `disk_threshold` (default 90%), cleanup runs at most once per hour: it removes rotated logs older than `log_retention_days`, regular files older than 24 hours under the service-owned `data/tmp` directory, and backups beyond the configured backup retention policy. Active logs and symlinks are preserved. The maintenance page at `/server/{admin_path}/maintenance` shows only health diagnostics and recovery guidance without authentication while the application database is unreachable or the data directory is full; when both are usable, it requires the normal administrator session. The page is read-only: recovery proceeds through self-healing or the CLI, not a dashboard toggle.
 
 `server.restore` limits are stored in `yaml.d/maintenance.yml`. `max_archive_size` defaults to `20GB`, `max_expanded_size` to `50GB`, `max_files` to `1000000`, and `max_path_length` to `4096` bytes. Size values accept a positive byte count or a `KB`, `MB`, `GB`, or `TB` suffix. Zero, negative, malformed, or overflowing values are replaced with defaults and logged. CLI and server backup verification and restore use these limits.
 
@@ -329,7 +354,7 @@ While the server is running, it watches `server.yml`, `secrets.yml`, YAML files 
 
 The built-in scheduler starts with the server and stores task state and run history in `server.db`. `server.scheduler.timezone` selects an IANA timezone (default `America/New_York`), and `server.scheduler.catch_up_window` sets how late a persisted run may be and still run after startup (default `1h`). Each entry under `server.scheduler.tasks` can set `schedule`, `enabled`, `retry_on_fail`, `retry_delay`, and `timeout`. Schedules accept five-field cron expressions and aliases such as `@hourly`, `@daily`, `@weekly`, and `@monthly`, plus `@every` intervals of at least ten seconds. The admin Scheduler page shows registered jobs and run history.
 
-The current built-in task IDs include `session_cleanup`, `token_cleanup`, `privacy_request_worker`, `privacy_request_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `update_check`, `backup_daily`, `backup_hourly`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `health_probe_refresh`, `healthcheck_self`, and `saml_certificate_rotation`. Daily full backups run at 02:00. Hourly incremental backups are disabled by default and run at the top of each hour when enabled. Health probe results refresh every 30 seconds; `healthcheck_self` reports the cached health state every five minutes. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. The privacy worker runs every minute; cleanup runs daily at 03:45. Task activity is written to the server log. Cluster heartbeat and cluster task execution remain unavailable until shared database and cluster lifecycle support is implemented.
+The current built-in task IDs include `session_cleanup`, `token_cleanup`, `privacy_request_worker`, `privacy_request_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `update_check`, `backup_daily`, `backup_hourly`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `health_probe`, `healthcheck_self`, and `saml_certificate_rotation`. Daily full backups run at 02:00. Hourly incremental backups are disabled by default and run at the top of each hour when enabled. Health probe results refresh every 30 seconds; `healthcheck_self` reports the cached health state every five minutes. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. The privacy worker runs every minute; cleanup runs daily at 03:45. Task activity is written to the server log. Cluster heartbeat and cluster task execution remain unavailable until shared database and cluster lifecycle support is implemented.
 
 ## Blocklist sources
 
@@ -351,9 +376,21 @@ defaults apply to every log kind unless a kind overrides them. Rotation accepts
 time-and-size pair such as `weekly,50MB`. Retention accepts `none`, an archive
 count, a duration such as `14d` or `4w`, or `forever`. The server applies each
 kind's configured rotation and retention policy when opening its local log
-file. `audit` remains JSON Lines and has its own rotation defaults. Optional
-Loki and remote syslog settings are validated at startup; remote delivery and
-configured formats and remote delivery remain implementation work; the global level is applied to server and security loggers.
+file. `server.logs.audit.compress` writes rotated audit archives as `.gz`;
+`keep` is applied to compressed archives without breaking the audit hash
+anchor. In system mode, an existing `server.logs.audit.group` grants that
+group read access through mode `0640` on audit files and `2750` on the log
+directory. The group is ignored in user mode. Access logs support Apache
+combined, Nginx common, JSON, and custom formats; server and error logs support
+text and JSON. The global level applies
+to server and security loggers. `audit` remains JSON Lines and has its own
+rotation defaults. Enabled Loki and remote syslog sinks deliver asynchronously
+through bounded queues; credentials and configured secret values are redacted
+before delivery. Remote delivery is disabled by default, local log files remain
+canonical, and a full queue drops the newest event while counting the drop.
+Remote debug forwarding is disabled because the current schema has no debug
+opt-in. TLS syslog certificate files resolve under `{config_dir}/ssl/` and
+client private keys must be mode `0600`.
 
 ## Configuration sections
 
@@ -390,7 +427,7 @@ The following URL forms describe the intended configuration syntax. Only SQLite 
 
 | Database driver | URL form | Example |
 |---|---|---|
-| SQLite | Path or `file:` | `{data_dir}/db/server.db` |
+| SQLite | Path or `file:` | `{data_dir}/db/users.db` for application data; `{data_dir}/db/server.db` for server state |
 | libSQL | `libsql://`, `https://` | `libsql://{database}.turso.io?authToken={token}` |
 | PostgreSQL | `postgres://`, `postgresql://` | `postgresql://{user}:{password}@{host}:5432/{database}?sslmode=verify-full` |
 | MySQL | `mysql://`, `mariadb://` | `mariadb://{user}:{password}@{host}:3306/{database}` |
