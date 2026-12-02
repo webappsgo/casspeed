@@ -48,6 +48,8 @@ Command-line path flags take precedence over their matching environment variable
 
 `DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` is `production` or `development`; debug mode does not bypass authentication.
 
+In SQLite mode, the server opens `{db_dir}/users.db` for its primary application store and `{db_dir}/server.db` for scheduler state. The legacy `{db_dir}/speedtest.db`, when present, is copied to `users.db` and retained. Project-wide and user-owned application tables are still co-located in `users.db`; the AI.md ownership split and shared remote database/cluster storage are not implemented yet.
+
 `server.baseurl` sets the URL path prefix for pages, APIs, and static files. It defaults to `/`; for example, `/myproject` serves the app below `/myproject/`. `--baseurl /myproject` overrides the configuration. For requests from a trusted reverse proxy, `X-Forwarded-Prefix`, then `X-Forwarded-Path`, then `X-Script-Name` take precedence over the configured value. The server strips the prefix from matching incoming paths and includes it in generated links and redirects. Invalid values fall back to `/` with a warning. When starting without an HTTP request, the banner uses the configured prefix only.
 
 In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` to `/data/casspeed`. The entrypoint defaults `LISTEN` to `[::]` and `PORT` to `80`, enables `--debug` when `DEBUG` is `true`, `yes`, `1`, `on`, or `enable` (case-insensitive), and forwards additional arguments to the server process.
@@ -163,6 +165,13 @@ server:
   cache:
     type: memory
   notifications:
+    backup_success: false
+    backup_failure: true
+    ssl_expiring: true
+    ssl_expiring_days: 14
+    ssl_renewal_failure: true
+    security_alerts: true
+    update_available: false
     webui:
       position: top-right
       duration: 3
@@ -283,6 +292,8 @@ web:
 
 The `branding.yml` file also accepts the full `server.seo` settings. Logo, favicon, and OpenGraph image values can be HTTPS URLs, `data:` URIs, or filenames in `{config_dir}/assets/`; empty values use the embedded defaults. Keep the file private (`0600`). The setup flow and administration interface write branding changes to this file.
 
+`web.ui.accent` accepts a six-digit `#RRGGBB` color. The server derives separate dark- and light-theme primary colors when needed to maintain at least 4.5:1 contrast, then serves them through `/static/css/runtime.css`. An empty or invalid value uses the built-in palette.
+
 ## TLS and Let's Encrypt
 
 `server.ssl.enabled` enables HTTPS. `server.port` accepts one port or an HTTP/HTTPS pair such as `80,443`; a single port of `443` is HTTPS-only. The TLS listener is bound during startup and certificate-path settings require a restart. Certificates can be supplied with `cert` and `key`, or managed by the built-in Let's Encrypt client.
@@ -318,7 +329,7 @@ While the server is running, it watches `server.yml`, `secrets.yml`, YAML files 
 
 The built-in scheduler starts with the server and stores task state and run history in `server.db`. `server.scheduler.timezone` selects an IANA timezone (default `America/New_York`), and `server.scheduler.catch_up_window` sets how late a persisted run may be and still run after startup (default `1h`). Each entry under `server.scheduler.tasks` can set `schedule`, `enabled`, `retry_on_fail`, `retry_delay`, and `timeout`. Schedules accept five-field cron expressions and aliases such as `@hourly`, `@daily`, `@weekly`, and `@monthly`, plus `@every` intervals of at least ten seconds. The admin Scheduler page shows registered jobs and run history.
 
-The current built-in task IDs include `session_cleanup`, `token_cleanup`, `privacy_request_worker`, `privacy_request_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `update_check`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `health_probe_refresh`, `healthcheck_self`, and `saml_certificate_rotation`. Health probe results refresh every 30 seconds; `healthcheck_self` reports the cached health state every five minutes. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. The privacy worker runs every minute; cleanup runs daily at 03:45. Task activity is written to the server log. Backup, cluster heartbeat, and cluster task execution behavior are still being implemented.
+The current built-in task IDs include `session_cleanup`, `token_cleanup`, `privacy_request_worker`, `privacy_request_cleanup`, `public_ip_refresh`, `log_rotation`, `ip_block_cleanup`, `security_cleanup`, `keyserver_retry`, `update_check`, `backup_daily`, `backup_hourly`, `blocklist_update`, `geoip_update`, `cve_update`, `ssl_renewal`, `health_probe_refresh`, `healthcheck_self`, and `saml_certificate_rotation`. Daily full backups run at 02:00. Hourly incremental backups are disabled by default and run at the top of each hour when enabled. Health probe results refresh every 30 seconds; `healthcheck_self` reports the cached health state every five minutes. `tor_health` is registered when Tor is available, and `i2p_health` only when I2P is enabled. The privacy worker runs every minute; cleanup runs daily at 03:45. Task activity is written to the server log. Cluster heartbeat and cluster task execution remain unavailable until shared database and cluster lifecycle support is implemented.
 
 ## Blocklist sources
 

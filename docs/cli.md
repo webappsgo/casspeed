@@ -60,7 +60,7 @@ Commands are `test`, `health`, `history`, `share TEST_ID`, and `login [TOKEN]`. 
 | `--token TOKEN` | None | API bearer token |
 | `--token-file FILE` | None | Read the bearer token from a permission-restricted file |
 | `--output FORMAT` | `table` | Select `table`, `json`, or `plain` output |
-| `--update ACTION` | Automatic check | `check` reports the available release; `yes` requests an update |
+| `--update [ACTION]` | Automatic check; bare option means `yes` | `check` reports the available release; `yes` requests an update |
 | `-h`, `--help` | — | Show usage and exit |
 | `-v`, `--version` | — | Show build version and exit |
 
@@ -72,7 +72,7 @@ Unshared speed-test results remain private to the originating anonymous session 
 
 ## Updating the CLI
 
-The CLI checks `/api/autodiscover` on each invocation. `--update check` reports the release for the current operating system and architecture without installing it. When an update is available during a normal interactive invocation, the CLI asks before installing it. `--update yes` explicitly approves installation without a prompt. In a non-interactive shell, `update.auto: true` enables silent installation; otherwise the command continues without changing the binary.
+The CLI checks `/api/autodiscover` on each invocation. `--update check` reports the release for the current operating system and architecture without installing it. When an update is available during a normal interactive invocation, the CLI asks before installing it. `--update yes` explicitly approves installation without a prompt; bare `--update` has the same effect. In a non-interactive shell, `update.auto: true` enables silent installation; otherwise the command continues without changing the binary.
 
 Updates are downloaded from the configured server over HTTPS (HTTP is accepted only for loopback development servers), optionally with the saved bearer token. The CLI verifies the downloaded file against the server's published SHA-256 checksum and stages it at `${TMPDIR:-$HOME/.local/tmp}/casapps/casspeed/runs/{run-id}/cli.update.tmp`. It atomically replaces the installed binary on Unix systems and uses a Windows sidecar swap on Windows, then starts the new version with the original arguments. If the install location is not writable, move the binary to a writable location or ask an administrator to update it. On Windows, the running binary is renamed to a `.old` sidecar and scheduled for removal at reboot before the new version is started. Stable releases use numeric SemVer, beta releases use `YYYYMMDDHHMMSS-beta` timestamps, and devel releases compare seven-character commit IDs for exact inequality.
 
@@ -86,4 +86,4 @@ update:
 
 When a request returns `401 TOKEN_REVOKED` or `401 TOKEN_EXPIRED`, the CLI prints a re-login instruction and exits with code `77`. It clears the token from the selected config, its standalone token file, the default token file, and any explicitly selected `--token-file` so later invocations do not reuse the rejected credential.
 
-The default configuration file is `~/.config/casapps/casspeed/cli.yml`; the CLI follows the release channel published by the server and has no channel setting. CLI update audit events are appended to `~/.local/log/casapps/casspeed/cli.log` and printed to stderr. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.
+The default configuration file is `~/.config/casapps/casspeed/cli.yml`; the CLI follows the release channel published by the server and has no channel setting. If the installed CLI and published release use different channels, the published release is treated as an update; a cross-channel `cli_min_version` also requires an update. CLI update audit events are appended to `~/.local/log/casapps/casspeed/cli.log` and printed to stderr. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.
