@@ -24,6 +24,10 @@ The server enters read-only maintenance automatically when a critical database w
 
 The page at `/server/{admin_path}/maintenance` is read-only and has no maintenance toggle. It requires the normal administrator session while the application database is usable. If the database is unavailable, it shows only health diagnostics and recovery guidance without requiring a session, because the application cannot reliably validate that session. Use self-healing or the CLI to recover; see [configuration](configuration.md#maintenance-mode) for retry and cleanup settings.
 
+## Certificate expiry notices
+
+The daily `ssl_renewal` task checks configured, app-managed, and system-managed certificates. It records at most one reminder for each certificate fingerprint and each 30-, 14-, 7-, 3-, or 1-day rung. The 30- and 14-day reminders appear in the administrator notification center and are not emailed. The 7-, 3-, and 1-day reminders can be emailed when the global SSL notification policy and that administrator's email preference are enabled. The dashboard shows an urgent banner only when the global policy and the current administrator's WebUI preference allow it. A successful renewal produces a separate `ssl_renewed` notification.
+
 ## Metrics and GeoIP
 
 The Metrics page at `/server/{admin_path}/metrics` controls metrics collection, root aliases, system and runtime collectors, and whether service endpoints may omit bearer authentication. The Prometheus, Grafana, and Loki tokens are stored in `secrets.yml` and shown only as `xxxxx`. Leave a token field set to `xxxxx` to retain its value or clear it to generate and activate a replacement. Endpoints are `/server/metrics/prometheus`, `/server/metrics/grafana`, and `/server/metrics/loki`; use the matching service token in an `Authorization: Bearer` header. Changes to collection, authentication, and root aliases take effect immediately.

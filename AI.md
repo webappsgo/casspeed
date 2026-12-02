@@ -9825,7 +9825,7 @@ Before proceeding, confirm you understand:
 |---------|----------|
 | Logging | `debug` level, maximum verbosity |
 | Sanitization | Minimal — internals, dumps, and stack traces may be exposed |
-| Credentials | Keys, tokens, passwords, secrets ALWAYS redacted in logs, responses, dumps and errors; the only exceptions are the single first-start console print of `server.token` ("First-start disclosure") and, in the setup wizard, the one-time disclosure of the generated admin API token in the response of `POST .../setup/token` ("Setup state and token acknowledgement": shown once, replaced rather than repeated when its acknowledgement is lost) |
+| Credentials | Keys, tokens, passwords, secrets ALWAYS redacted in logs, responses, dumps and errors; the only exceptions are the single first-start console print of `server.token` ("First-start disclosure") and, in the setup wizard, the one-time disclosure of the generated admin API token in the response of `POST .../setup/tokens` ("Setup state and token acknowledgement": shown once, replaced rather than repeated when its acknowledgement is lost) |
 | Security checks | Never disabled — authentication and authorization fully enforced |
 | Everything else | As Development Mode |
 
@@ -35841,7 +35841,7 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup` | GET | Get setup status |
 | `/api/{api_version}/server/{admin_path}/setup/verify` | POST | Verify setup token |
 | `/api/{api_version}/server/{admin_path}/setup/account` | POST | Create admin account (Step 1) |
-| `/api/{api_version}/server/{admin_path}/setup/token` | POST | Generate API token (Step 2) |
+| `/api/{api_version}/server/{admin_path}/setup/tokens` | POST | Generate API token (Step 2) |
 | `/api/{api_version}/server/{admin_path}/setup/config` | POST | Save server config (Step 3) |
 | `/api/{api_version}/server/{admin_path}/setup/security` | POST | Security settings (Step 4: the backup password and the 2FA choice) |
 | `/api/{api_version}/server/{admin_path}/setup/totp/setup` | POST | Start setup-scoped TOTP enrollment; requires the valid setup Bearer token, not the not-yet-established admin password |
@@ -35850,7 +35850,7 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
 
-**Setup state and token acknowledgement.** Setup keeps no session. The setup Bearer token authenticates every call and each step writes its result durably as soon as it succeeds (the admin row, the hash of the generated token, the configuration values, the pending security choices), so the progress is derived from stored data: `GET .../setup` returns each step as `done` or `pending`, a step whose earlier steps are not done answers `409 SETUP_STEP_ORDER`, a completed `account` or `token` step is not repeated, and `config`, `security` and `services` may be saved again until `complete`. The generated token is disclosed once, in the response of `POST .../setup/token`; a lost response or a missing acknowledgement never shows the same value again: repeating `POST .../setup/token` revokes the unacknowledged token and returns a replacement (again once), so at most one unacknowledged setup token exists and acknowledgement is always possible.
+**Setup state and token acknowledgement.** Setup keeps no session. The setup Bearer token authenticates every call and each step writes its result durably as soon as it succeeds (the admin row, the hash of the generated token, the configuration values, the pending security choices), so the progress is derived from stored data: `GET .../setup` returns each step as `done` or `pending`, a step whose earlier steps are not done answers `409 SETUP_STEP_ORDER`, a completed `account` or `token` step is not repeated, and `config`, `security` and `services` may be saved again until `complete`. The generated token is disclosed once, in the response of `POST .../setup/tokens`; a lost response or a missing acknowledgement never shows the same value again: repeating `POST .../setup/tokens` revokes the unacknowledged token and returns a replacement (again once), so at most one unacknowledged setup token exists and acknowledgement is always possible.
 
 **Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token.
 
@@ -35858,7 +35858,7 @@ The admin panel MUST include a scheduler section with:
 |------------|-------------|------------------|
 | `POST /server/{admin_path}/setup` | `setup_token` | `POST /api/{api_version}/server/{admin_path}/setup/verify` |
 | `POST /server/{admin_path}/setup/account` | `username`, `email`, `password`, `confirm_password` | `POST /api/{api_version}/server/{admin_path}/setup/account` |
-| `POST /server/{admin_path}/setup/token` | none | `POST /api/{api_version}/server/{admin_path}/setup/token`; the generated API token is rendered ONCE in this response with a copy control and an acknowledgement checkbox |
+| `POST /server/{admin_path}/setup/tokens` | none | `POST /api/{api_version}/server/{admin_path}/setup/tokens`; the generated API token is rendered ONCE in this response with a copy control and an acknowledgement checkbox |
 | `POST /server/{admin_path}/setup/config` | the server-config fields; `token_ack=1` (the checkbox of the previous step is required, otherwise the token step is shown again with a replacement token, never the earlier value) | `POST /api/{api_version}/server/{admin_path}/setup/config` (the API has no acknowledgement field: its response is the one disclosure) |
 | `POST /server/{admin_path}/setup/security` | `backup_password`, `confirm_password`, `two_factor` choice | `POST /api/{api_version}/server/{admin_path}/setup/security` |
 | `POST /server/{admin_path}/setup/totp/setup` | none | `POST /api/{api_version}/server/{admin_path}/setup/totp/setup` |
@@ -66432,7 +66432,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/{admin_path}/setup` | GET | Get setup status (is_complete, current_step) |
 | `/api/{api_version}/server/{admin_path}/setup/verify` | POST | Verify setup token |
 | `/api/{api_version}/server/{admin_path}/setup/account` | POST | Create admin account (Step 1) |
-| `/api/{api_version}/server/{admin_path}/setup/token` | POST | Generate API token (Step 2) |
+| `/api/{api_version}/server/{admin_path}/setup/tokens` | POST | Generate API token (Step 2) |
 | `/api/{api_version}/server/{admin_path}/setup/config` | POST | Save server config (Step 3) |
 | `/api/{api_version}/server/{admin_path}/setup/security` | POST | Security settings - backup password, 2FA (Step 4) |
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
