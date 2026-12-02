@@ -3,32 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not run Go build/test/binary commands on the host or skip a failing gate.
-- Do not claim a build proves product completeness or omit regression coverage for new behavior.
-- Do not leave untranslated UI text, invalid locale catalogs, broken docs links, or undocumented feature changes.
+- Never run builds, tests, or binaries directly on the host; never place test data, logs, coverage, or runtime volumes in the checkout.
+- Never skip or hide a failing test/lint/security gate, treat compilation as completion, or run the manual binary tier without its documented trigger.
+- Never use Make in CI or claim validation that was not actually performed.
+- Never ship untranslated strings, missing locale keys, inaccessible UI, broken documentation links, or unvalidated MkDocs changes.
 
 ## CRITICAL - ALWAYS DO
-- Run Phase 1 `make test` through the specified Docker toolchain; use manual Phase 2 scripts only for their documented trigger and tier.
-- Meet the required coverage gate and test errors, security bypasses, ownership boundaries, and no-JavaScript behavior.
-- Build ReadTheDocs with strict validation and keep every supported locale synchronized using human-readable translations.
+- Keep runtime/test artifacts under the project-scoped runs directory and Go caches under the canonical project temp directories.
+- Run Phase 1 make test through the Docker Go toolchain and gate wrapper; add regression coverage for new behavior.
+- Run Phase 2 integration scripts only when the documented manual trigger applies; use required container/Incus/VM isolation.
+- Build ReadTheDocs with strict validation and keep locale registry, catalogs, README language list, and translation guide synchronized.
+- Verify all human-readable strings, RTL behavior, keyboard/screen-reader behavior, and WCAG requirements.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| What is the automatic test phase? | Phase 1: make test | PART 29 |
-| When is Phase 2 run? | Manual binary validation when requested by its trigger phrases | PART 29 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Phase 1 | Docker toolchain lint, vulnerability, unit-test, and coverage gate |
-| Phase 2 | Explicit binary/runtime validation tier |
+## KEY RULES
+- Coverage thresholds and the distinction between automatic and manual test tiers are defined in PART 29.
+- Docs are user/operator/integrator documentation and must describe shipped behavior, not intentions.
 
 ## QUICK REFERENCE
-
-Use the wrapper for direct test/lint commands; only the primary agent runs validation and reports actual output.
+Use isolated, bounded checks; report exact commands and results, then verify docs and locales.
 
 ---
 For complete details, see AI.md PART 29, 30, 31.

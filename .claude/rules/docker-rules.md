@@ -3,32 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not place the Dockerfile at repository root or ship runtime data inside the image.
-- Do not run the app as root or use floating third-party service versions where pinning is required.
-- Do not use a build-toolchain image for Go unless AI.md explicitly requires a project-specific image.
+- Never place a Dockerfile or compose file at repository root; keep Docker assets under docker/.
+- Never use prebuilt binaries in the production image or modify the required entrypoint/CMD contract.
+- Never run production containers as root, include runtime volumes/secrets/build artifacts, or use unsafe floating service dependencies.
+- Never set debug/development mode in production compose or ship compose files that violate the required logging/network/health posture.
 
 ## CRITICAL - ALWAYS DO
-- Keep runtime Docker assets under docker/, use the specified two-stage image layout, non-root user, tini, labels, and health check.
-- Keep test and deployment compose files separate, use project-scoped networks, and store volumes outside source.
-- Keep toolchain and runtime image choices separate and follow the language-specific CI exception for Go.
+- Use the specified multi-stage, multi-architecture image, non-root service user, tini, labels, health check, and committed docker/rootfs overlay.
+- Keep production, development, and test compose behavior separate; persist runtime data in external volumes.
+- Use the Go toolchain image for builds and the specified runtime base for deployable images.
+- Implement the distinct All-in-One image, overlay, services, compose, and workflow when required by PART 27.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| Where is the application Dockerfile? | docker/Dockerfile | PART 27 |
-| What Go toolchain image is standard? | casjaysdev/go:latest | PARTS 27, 28 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Runtime image | Deployable application image |
-| Toolchain image | Isolated build/test environment |
+## KEY RULES
+- docker/Dockerfile builds from source; runtime assets and build-time overlays are distinct.
+- OCI labels and multi-arch annotations are supplied by the required workflow build metadata.
 
 ## QUICK REFERENCE
-
-Build and run the image, check its health endpoint, privileges, labels, and persisted data paths.
+Review Dockerfile, entrypoint, compose, image labels, health, privileges, volumes, and all deployment variants.
 
 ---
 For complete details, see AI.md PART 27.

@@ -3,32 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not replace server-rendered pages with client-side application rendering or add an unapproved framework/bundler.
-- Do not ship inaccessible, nonresponsive, untranslated controls or placeholder About/Help content.
-- Do not create state-changing GET routes or forms without CSRF protection.
+- Never replace server-rendered pages with client-side application rendering, client routing, or an unapproved framework/bundler.
+- Never require JavaScript for core flows, use inline style/script/event handlers, or create state-changing GET actions.
+- Never ship untranslated, inaccessible, nonresponsive controls or generic placeholder About/Help content.
+- Never render unsanitized user/config/Markdown content as trusted HTML or omit CSRF on state-changing forms.
 
 ## CRITICAL - ALWAYS DO
-- Use Go templates, shared shells, mobile-first layouts, semantic HTML, WCAG 2.1 AA behavior, and no-JavaScript fallbacks.
-- Render labels, help, errors, status, and actions through translation keys in every supported locale.
-- Keep public, user, and admin navigation and page visibility within the exact AI.md shell and route rules.
+- Use Go templates, shared page shells, semantic HTML, mobile-first CSS, project theme tokens, and WCAG 2.1 AA behavior.
+- Keep every public /server/* page uniform; use the page registry for preferences/help hubs and page metadata.
+- Provide no-JavaScript forms, localized labels/errors/status, visible focus, accessible names, and touch-sized controls.
+- Implement toast, notification, PWA, theme, navigation, admin, and user experiences to their exact documented behavior.
+- Run page conformance across registered pages and error pages, including forms, links, headings, tables, and accessibility.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| How is the web UI rendered? | Server-side Go templates | PART 16 |
-| What is the accessibility target? | WCAG 2.1 AA | PART 16 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Public page | Unauthenticated page in the documented public shell |
-| Admin page | Authenticated page under /server/{admin_path} |
+## KEY RULES
+- The admin tree has separate chrome but retains shell landmarks, accessibility, theme, and no-JS requirements.
+- Interactive API docs use first-party vendored assets and static startup scripts; do not load tool assets from a CDN.
 
 ## QUICK REFERENCE
-
-Check every rendered page at desktop and mobile widths, with keyboard and no-JavaScript flows.
+Check shared shell consistency, security, keyboard/mobile behavior, localization, and no-JS operation.
 
 ---
 For complete details, see AI.md PART 16, 17.

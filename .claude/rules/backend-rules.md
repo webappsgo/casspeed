@@ -3,32 +3,27 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not use SELECT *, destructive schema changes, raw credential storage, or unparameterized SQL.
-- Do not use GeoIP as authentication or as the sole access-control signal; lookup failures fail open for GeoIP.
-- Do not trust forwarded client addresses unless the proxy is configured as trusted.
+- Never use SELECT *, string-built SQL, destructive schema migrations, or store raw passwords/tokens.
+- Never treat an optional upstream/download failure as fatal startup failure; never return secrets, stack traces, or private diagnostics publicly.
+- Never trust forwarded IP headers from an untrusted peer or use GeoIP as the sole access-control decision.
+- Never shell out with user-controlled content, paths, or arguments; never serve active user content as executable browser content.
+- Never use the system Tor process or run Tor/I2P with broader privileges than the server process.
 
 ## CRITICAL - ALWAYS DO
-- Use SQLite for single-node operation and documented remote database backends for cluster mode; make additive schema initialization idempotent.
-- Protect sessions, tokens, logs, and stored secrets using the exact hashing, encryption, retention, masking, and audit requirements.
-- Preserve Tor/I2P privacy boundaries and run optional overlay services only under their documented runtime defaults.
+- Use idempotent additive schema changes, bounded connection pools, parameterized queries, transactions, and query deadlines.
+- Enforce owner-scoped access and layered auth, authorization, CSRF, rate limits, validation, and output sanitization.
+- Hash tokens and protect secrets with the specified cryptography, rotation, expiry, masking, and audit rules.
+- Keep public logs safe while meeting the operational client-IP logging contract; protect audit-chain integrity and retention.
+- Run GeoIP as deny-only risk input with fail-open lookup behavior; keep all other security checks active.
+- Preserve overlay privacy and persistent identity rules; start only dedicated, app-owned Tor/I2P processes as specified.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| What is the default database? | SQLite | PART 10 |
-| Can GeoIP grant access? | No; it can only deny and remains one signal | PART 20 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Single-node | One server using local SQLite |
-| Cluster node | Server participating in shared remote storage |
+## KEY RULES
+- SQLite is the single-instance default. Cluster mode requires the specified shared remote database/config/secrets behavior.
+- Server-owned and user-owned data use their prescribed stores and schema ownership.
+- A failed optional dataset degrades only its own health check.
 
 ## QUICK REFERENCE
-
-Use transactions and owner-scoped access; validate failure paths and keep audit records free of secrets.
+Trace untrusted input through validation, authorization, storage/network use, logging, and response encoding.
 
 ---
 For complete details, see AI.md PART 9, 10, 11, 32.

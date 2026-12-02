@@ -3,32 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not implement organizations or custom domains unless enabled by an explicit SPEC.md declaration.
-- Do not add partial optional features or leave unused optional code in the project.
-- Do not relax a non-negotiable requirement when an optional feature is activated.
+- Never implement an optional PART unless the project activates it in SPEC.md; never treat activation as permission for partial compliance.
+- Never implement PART 35 organizations or PART 36 custom domains for this project: SPEC.md activates PART 34 only.
+- Never expose another user's account data, devices, tokens, history, sessions, consents, or private profile fields.
+- Never store raw tokens/passwords, reveal credential existence through errors, or allow an external avatar URL to be fetched.
 
 ## CRITICAL - ALWAYS DO
-- Treat PARTS 34, 35, and 36 as optional only until the project explicitly activates them; when activated, implement each completely.
-- When regular-user multi-user behavior is active, enforce owner-scoped data, auth, sessions, roles, rights, notifications, and account lifecycle.
-- When organizations or custom domains are active, meet every tenancy, billing/security boundary, verification, and deletion rule in AI.md.
+- For activated PART 34, implement registration, account lifecycle, MFA/passkeys/recovery, owner-scoped data, privacy, tokens, notifications, and required user/admin pages and APIs completely.
+- Apply the canonical reserved-name and username rules consistently at every account/resource entry point.
+- Keep profile visibility and sharing preferences authoritative for public profiles and shared test data.
+- If a future SPEC activates organizations or custom domains, implement every tenancy, role, verification, routing, SSL, security, and deletion requirement in full.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| Are optional PARTS active by default? | No; activation must be explicit in SPEC.md | PART 0 |
-| Are they optional after activation? | No; all requirements become mandatory | PARTS 34-36 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Activated optional PART | Feature explicitly enabled in SPEC.md |
-| Regular user | Authenticated non-admin account |
+## KEY RULES
+- PART 34 is active for CasSpeed because IDEA.md defines registered users and SPEC.md enables it. PARTS 35 and 36 are disabled.
+- Built-in roles, invitations, account recovery, external identity, and data-rights flows have exact lifecycle/security contracts.
 
 ## QUICK REFERENCE
-
-Check SPEC.md activation first; if active, read and implement the entire relevant PART and its dependencies.
+Check SPEC activation first; then enforce owner scope and all activated PART requirements end to end.
 
 ---
 For complete details, see AI.md PART 34-36.

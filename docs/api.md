@@ -53,6 +53,8 @@ The browser registration route is `/server/auth/register`; public registration i
 | `PATCH` | `/api/v1/users/settings` | Partially update account, privacy, per-event notification, or appearance preferences |
 | `GET` | `/api/v1/users/security` | Read the current user's security summary |
 | `PATCH` | `/api/v1/users/email` | Request an account email change |
+| `GET` | `/api/v1/server/{admin_path}/{admin_username}/profile` | Read the authenticated administrator's profile |
+| `PATCH` | `/api/v1/server/{admin_path}/{admin_username}/profile` | Update the authenticated administrator's username and email settings |
 | `GET` | `/api/v1/users/security/2fa` | Read authenticator-based two-factor status |
 | `POST` | `/api/v1/users/security/2fa/start` | Start TOTP enrollment; requires the current password |
 | `POST` | `/api/v1/users/security/2fa/verify` | Verify the pending code and return one-time recovery keys plus an acknowledgment ID |
@@ -91,6 +93,8 @@ The deletion response also returns `status_capability` exactly once. It is a 256
 An administrator can list their own sessions with `GET /api/v1/server/{admin_path}/{admin_username}/profile/security/sessions` and revoke another own session with `DELETE .../sessions/{id}`. The current session cannot be revoked. The no-JavaScript security page uses the CSRF-protected form `POST /server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke`; revocations are audited.
 
 The user email settings page is `/users/settings/email`. Its CSRF-protected form actions change the account email, change or remove the notification email, or use the verified account email for notifications. Account email changes require the current password and do not take effect until verified. Notification email changes likewise require verification before delivery uses the new address.
+
+Administrators manage their own account and notification addresses at `/server/{admin_path}/{admin_username}/profile`. The page uses CSRF-protected POST forms and works without JavaScript. `GET` and `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` expose only the authenticated administrator's profile; changing either address requires the current password. Changing the account address also requires a current TOTP code when 2FA is enabled. When email verification is enabled and SMTP is available, a pending address remains inactive until its one-time verification link is used. Security mail uses the verified account address; general notification mail uses the verified notification address, falling back to the verified account address.
 
 Avatar type is persisted as `gravatar` or `upload`. Gravatar responses include size-specific URLs for `original`, `256`, `128`, `64`, and `32` pixels. Uploads accept PNG, JPG/JPEG, GIF, BMP, WebP, and ICO files up to 2 MB; the application crops and stores PNG variants. SVG uploads are rejected. Public uploaded images use a five-minute cache; private profile images require the owner session and are not cached. Tor requests receive the built-in default avatar.
 
@@ -172,12 +176,12 @@ Administration APIs are below `/api/v1/server/{admin_path}/` and require an admi
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/security/auth` | Read or update password, two-factor, and external-provider enablement settings |
 | `GET` | `/api/v1/server/{admin_path}/compliance` | Read enabled standards, per-standard scores, control statuses, findings, and breach counts |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/standards` | List or enable/disable a known compliance standard |
-| `POST` | `/api/v1/server/{admin_path}/compliance/report` | Create an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` and `report_id` |
-| `GET` | `/api/v1/server/{admin_path}/compliance/report/{report_id}` | Read the immutable snapshot with standards, scores, control statuses, and findings |
+| `POST` | `/api/v1/server/{admin_path}/compliance/report` | Queue an immutable compliance report; optional body: `{"standard":"gdpr"}`; returns `202` with `report_id` and `status: queued` |
+| `GET` | `/api/v1/server/{admin_path}/compliance/report/{report_id}` | Returns `202` with `status: queued` while generating, then `200` with the immutable snapshot containing standards, scores, control statuses, and findings |
 | `GET`, `POST` | `/api/v1/server/{admin_path}/compliance/breaches` | List breaches or report one with `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data`, `affected_count`, `detection_method`, and optional `containment` |
 | `GET`, `PATCH` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach or move its status forward; backward transitions return `422 INVALID_TRANSITION` |
 | `POST` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate`, `/contain`, `/notify`, `/resolve` | Apply a breach lifecycle action |
-| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline`, `/report` | Read estimated aggregate affected counts by data category and notification status, events, or a breach report; user identities are never returned |
+| `GET` | `/api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline`, `/report` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts; read events or a breach report. User identities are never returned. |
 | `GET` | `/api/v1/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
 | `GET` | `/api/v1/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
 | `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{id}` | Revoke an API token |

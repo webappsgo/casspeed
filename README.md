@@ -87,7 +87,7 @@ sudo install -m 0755 casspeed-cli /usr/local/bin/casspeed-cli
 casspeed-cli --help
 ```
 
-In an interactive terminal, run `casspeed-cli` to open the TUI. To run a test directly, specify a server:
+In an interactive terminal, run `casspeed-cli` to open the TUI menu for speed tests, server health, history, sharing, and login. Use Tab/Shift+Tab or the arrow keys to move, Enter/Space to select, and Escape to return from a prompt or result. The login prompt masks the token. To run a test directly, specify a server:
 
 ```sh
 casspeed-cli --server https://YOUR_SERVER test

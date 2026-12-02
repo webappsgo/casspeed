@@ -343,6 +343,18 @@ GeoIP is always active; there is no enable switch. It fails open if a database i
 
 `content_restrictions` maps a country code, `UNKNOWN`, or `TOR` to stable public content IDs. CasSpeed shared test results use `speedtest:{id}`; these rules cover the HTML share page, its JSON API, and PNG/SVG images. `presets` maps operator-defined names to country-code lists for reuse; presets are not bundled and are never applied automatically. The GeoIP admin page edits these settings and reports each database's health. Database refresh timing is controlled by the `geoip_update` scheduler task.
 
+## Logging
+
+Logging settings live in `server.logs`, normally in `yaml.d/logs.yml`. The
+defaults apply to every log kind unless a kind overrides them. Rotation accepts
+`never`, `daily`, `weekly`, `monthly`, `yearly`, a size such as `50MB`, or a
+time-and-size pair such as `weekly,50MB`. Retention accepts `none`, an archive
+count, a duration such as `14d` or `4w`, or `forever`. The server applies each
+kind's configured rotation and retention policy when opening its local log
+file. `audit` remains JSON Lines and has its own rotation defaults. Optional
+Loki and remote syslog settings are validated at startup; remote delivery and
+configured formats and remote delivery remain implementation work; the global level is applied to server and security loggers.
+
 ## Configuration sections
 
 Configuration is merged from built-in defaults, `server.yml`, `yaml.d/*.yml` in filename order, and then `secrets.yml`. Area-specific settings belong in their matching drop-in file; credentials belong in `secrets.yml`. The main key groups are:

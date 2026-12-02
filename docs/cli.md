@@ -45,6 +45,8 @@ casspeed-cli --server https://YOUR_SERVER --update check
 casspeed-cli --server https://YOUR_SERVER --update yes
 ```
 
+`test` reports its latency, download, upload, and save phases to stderr for table and plain output, leaving stdout parseable. JSON output omits those progress lines. The TUI displays the same phase updates in its action status.
+
 Commands are `test`, `health`, `history`, `share TEST_ID`, and `login [TOKEN]`. The `login` command saves a supplied token to the per-user configuration directory. Unix config and token files require mode `0600`; Windows config and token files require an ACL granting access only to the current user. The CLI refuses unsafe files. Token lookup order is `--token`, `--token-file`, `CASSPEED_TOKEN`, `auth.token` in the selected config, then its standalone `token` file (or the default per-user token file). Supported interface languages are `en`, `es`, `fr`, `it`, `de`, and `ar`; select one with `--lang CODE`.
 
 ## Options
@@ -66,7 +68,7 @@ Commands are `test`, `health`, `history`, `share TEST_ID`, and `login [TOKEN]`. 
 
 There is no compiled-in server address. Resolution order is `--server`, `CASSPEED_SERVER_PRIMARY`, then `server.primary` in the selected `cli.yml`; an interactive first run prompts for a URL and saves it only when the configured value is empty or invalid. Non-interactive use without a resolved URL exits with setup instructions. Config and token files must be private: mode `0600` on Unix and a current-user-only ACL on Windows.
 
-Starting without a command opens the TUI when run from an interactive terminal. A non-interactive invocation must provide a command. The global options go before the command. `login TOKEN` is equivalent to `login --token TOKEN`; it saves the token for later commands. `history` and `share TEST_ID` need an authenticated user token. Shell completions are built in: use `casspeed-cli --shell completions SHELL` or `casspeed-cli --shell init SHELL`; bash, zsh, fish, PowerShell, and pwsh have completions, while sh, dash, and ksh receive a safe no-op init line.
+Starting without a command opens the TUI when run from an interactive terminal. Its menu runs the same speed test, health, history, share, and login commands; Tab/Shift+Tab or the arrow keys move focus, Enter/Space selects, and Escape returns from prompts or results. The login prompt masks the token. Resize terminals narrower than 40 columns or shorter than 8 rows before using the menu. A non-interactive invocation must provide a command. The global options go before the command. `login TOKEN` is equivalent to `login --token TOKEN`; it saves the token for later commands. `history` and `share TEST_ID` need an authenticated user token. Shell completions are built in: use `casspeed-cli --shell completions SHELL` or `casspeed-cli --shell init SHELL`; bash, zsh, fish, PowerShell, and pwsh have completions, while sh, dash, and ksh receive a safe no-op init line.
 
 Unshared speed-test results remain private to the originating anonymous session or owning account. `share TEST_ID` explicitly creates a public share for an authenticated result. See the [API guide](api.md) for ownership and sharing behavior.
 

@@ -3,32 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not build or test Go code on the host or use Make from CI workflows.
-- Do not create secondary Go caches or put outputs in the checkout.
-- Do not overlap make invocations for this project.
+- Never call make in CI workflows; CI uses explicit provider-native commands and inline environment values.
+- Never invoke overlapping Make targets for one project when either can run Make.
+- Never build or test Go on the host, use a private alternate cache, or put generated output in the checkout.
+- Never use stale/hardcoded project variables when IDEA.md or the Git remote defines them.
 
 ## CRITICAL - ALWAYS DO
-- Provide the documented build, release, beta, Docker, test, dev, clean, and help targets as applicable.
-- Run Go targets in casjaysdev/go:latest with CGO disabled and canonical shared project cache/output paths.
-- Keep CI command steps independent of Makefile targets and use provider-native workflow commands.
+- Provide every applicable documented target (build, release variants, Docker, test, dev, clean, help) with correct behavior.
+- Run Go targets in casjaysdev/go:latest with CGO_ENABLED=0 and the canonical project cache/output mounts.
+- Declare cache paths consistently and create them before mounting; keep container names, memory limits, and temp paths project-scoped.
+- Keep release/version/build metadata consistent with release.txt, Git metadata, and required linker variables.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| Where are Go caches? | ${PROJECT_TMP_DIR}/go/mod and go/build | PART 26 |
-| Does CI call make? | No | PART 26 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| GO_CACHE | Canonical module download cache |
-| GO_BUILD | Canonical Go build cache |
+## KEY RULES
+- Makefile behavior is for local development; CI must not depend on it.
+- Run one Make invocation at a time per project.
 
 ## QUICK REFERENCE
-
-Check Make syntax, target behavior, container names, resource limits, and exact temp cleanup.
+Check target completeness, shell paths, variable hygiene, cache mounts, resource names, and cleanup.
 
 ---
 For complete details, see AI.md PART 26.

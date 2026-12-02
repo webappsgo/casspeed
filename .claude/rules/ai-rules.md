@@ -3,32 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not guess, skip specification steps, or modify AI.md; resolve behavior from the relevant AI.md section or ask when it is genuinely unclear.
-- Do not leave stubs, partial features, generic placeholder pages, or TODO comments in implementation code.
-- Read TODO.AI.md and TODO.md before work, identify related PARTs and cross-references, and return from every cross-reference to finish the original section.
+- Never modify AI.md; it is the read-only implementation authority. Do not guess, skip a requirement, or treat existing code as evidence that behavior is correct.
+- Never leave stubs, placeholder pages, production TODOs, commented-out code, or incomplete features.
+- Never run Go builds, tests, or project binaries on the host; use the prescribed isolated toolchain.
+- Never weaken authentication, validation, rate limits, privacy, or another security control for convenience.
 
 ## CRITICAL - ALWAYS DO
-- Treat AI.md as the read-only implementation authority and IDEA.md as product scope; update IDEA.md when product features change.
-- Implement every mandatory section and every activated optional section completely, then verify behavior and documentation against the source sections.
-- Track unfinished work in TODO.AI.md, AI.md defects in the designated server template issue list, and never claim completion on a green build alone.
+- Read the complete relevant PART and its cross-references before implementing; return to the original requirement after each cross-reference.
+- Treat IDEA.md as product scope and SPEC.md as explicit project overrides; implement every mandatory and activated optional requirement.
+- Read project task lists, preserve existing work, and track unfinished implementation in TODO.AI.md; AI.md defects belong in the designated template issue list.
+- Add tests and update matching docs for behavior changes; verify the full flow, not only compilation or a green unit-test run.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| Which file defines implementation rules? | AI.md, read-only | PART 0 |
-| Where does progress belong? | TODO.AI.md or PLAN.AI.md, never AI.md | PART 0 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Mandatory PART | Must be implemented for this project type |
-| Activated optional PART | Optional feature explicitly enabled by SPEC.md |
+## KEY RULES
+- Fix findings directly. Use AUDIT.AI.md only for an explicit audit with more than five findings, and remove it when all findings are resolved.
+- Keep source and docs within the project; keep runtime, test, cache, and build artifacts in the project-scoped OS temp root.
+- Report checks only when they were actually run and passed; never claim completion while required work or CI remains.
 
 ## QUICK REFERENCE
-
-Validate one feature at a time against its full PART, tests, docs, and cross-references.
+Follow the current AI.md PART, then its dependencies, tests, docs, and completion checklist.
 
 ---
 For complete details, see AI.md PART 0, 1.

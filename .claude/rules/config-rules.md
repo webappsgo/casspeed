@@ -3,32 +3,25 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not rename configuration keys, add aliases for removed keys, or store credentials in server.yml.
-- Do not let malformed configuration, secrets, or optional providers silently weaken security controls.
-- Do not perform file writes or extend sessions on GET requests.
+- Never rename or remove configuration keys or retain removed keys as aliases unless AI.md specifies the migration.
+- Never store credentials in ordinary config files; secrets belong in the defined secret store with restrictive permissions.
+- Never let malformed config, environment values, optional datasets, or provider failures abort startup or silently weaken security.
+- Never perform state-changing work or extend sessions on GET.
+- Never enable debug mode implicitly or bypass authentication/security in any mode.
 
 ## CRITICAL - ALWAYS DO
-- Use the exact server.*, data.*, cli.*, and output.* keys and documented defaults from AI.md.
-- Keep secrets in secrets.yml with restrictive permissions; merge area files in documented priority order and preserve last-known-good settings on reload failures.
-- Validate configuration before applying it and report restart-required settings explicitly.
+- Normalize and validate paths and config values at input boundaries; apply documented precedence, defaults, and invalid-value behavior.
+- Merge server.yml, ordered yaml.d areas, and secrets.yml according to the single-instance/cluster rules; preserve last-known-good state on reload failures.
+- Validate a complete candidate config before applying it; report settings that require restart and keep hot-reload behavior explicit.
+- Preserve the original TCP peer for trusted-proxy decisions; use the resolved client IP only for the consumers specified by AI.md.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| Where are server settings? | server.yml and ordered yaml.d files | PARTS 5, 12 |
-| Where are credentials? | secrets.yml | PART 5 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Area file | One documented configuration ownership area |
-| Secrets file | Private runtime credential storage |
+## KEY RULES
+- Configuration source of truth and area-file ownership differ between single-instance and cluster operation.
+- YAML comments go above settings; do not put inline comments after values.
+- Debug changes diagnostics only. Credentials remain redacted and security checks remain active.
 
 ## QUICK REFERENCE
-
-Use the admin UI and APIs for settings; verify defaults, invalid values, reloads, and secret separation.
+Check defaults, precedence, invalid values, path safety, secrets, reload recovery, and proxy trust.
 
 ---
 For complete details, see AI.md PART 5, 6, 12.

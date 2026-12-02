@@ -3,32 +3,25 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Do not create external cron dependencies, hardcoded regulatory GeoIP lists, unauthenticated metrics defaults, or credential leaks.
-- Do not stop server startup because an optional downloaded dataset or service is unavailable.
-- Do not leave feature flags or configuration controls disconnected from runtime behavior.
+- Never hardcode or auto-apply regulatory GeoIP country lists; never treat GeoIP as an allow signal.
+- Never expose metrics without the documented authentication/default posture or publish tokens in dashboards/config output.
+- Never let a failed optional email, notification, scheduler, external dataset, or update source stop normal server startup.
+- Never create unverified backup/restore flows, unsafe cleanup, or update installation without integrity and rollback safeguards.
+- Never leave feature controls disconnected from runtime behavior or expose private compliance identities in reports/notifications.
 
 ## CRITICAL - ALWAYS DO
-- Run scheduled maintenance, data refresh, notification, backup, and renewal work through the built-in scheduler and its health contract.
-- Treat GeoIP as deny-only risk input, metrics as authenticated internal endpoints, and backups as validated recoverable artifacts.
-- Implement all enabled email, notification, update, and observability flows with admin controls and operator documentation.
+- Route scheduled work through the built-in scheduler with persistence, cancellation, deadlines, health, and failure handling.
+- Apply notification preferences, verified recipient rules, templates, delivery status, retention, and privacy constraints.
+- Treat downloaded GeoIP/CVE/blocklist datasets independently; validate and atomically replace them while preserving last-good data.
+- Verify and stage updates before install; preserve rollback and readiness behavior.
+- Validate backup manifests and limits, protect credentials, and keep restore operations recoverable.
 
-## KEY DECISIONS (pre-answered)
-
-| Question | Answer | Spec Reference |
-|----------|--------|----------------|
-| How are scheduled jobs run? | Built-in scheduler | PART 19 |
-| What happens when GeoIP fails? | Fail open for GeoIP, keep other security checks active | PART 20 |
-
-## TERMINOLOGY
-
-| Term | Meaning |
-|------|---------|
-| Metrics service | Prometheus, Grafana, or Loki endpoint with its own token |
-| GeoIP preset | Operator-authored list that is never auto-applied |
+## KEY RULES
+- GeoIP failures fail open for GeoIP only; every other security layer remains active.
+- Metrics services, backup sets, compliance workflows, and update channels each have explicit API/admin contracts.
 
 ## QUICK REFERENCE
-
-Verify scheduler failures, metrics authentication, data freshness, and admin controls end-to-end.
+Verify schedule, permission, health, retry, freshness, retention, notification, and recovery paths.
 
 ---
 For complete details, see AI.md PART 18-23.
