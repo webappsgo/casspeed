@@ -18819,8 +18819,8 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/users/data/requests/{request_id}/status` | GET | One-time deletion-status capability page: renders a form asking for the status capability token; no state change |
 | `/users/data/requests/{request_id}/status` | POST | Submit the capability token (CSRF-protected); shows the request state once and consumes the capability |
 | `/users/settings/email` | GET | Email settings page (account email and notification email) |
-| `/users/settings/email/account` | POST | Change the account email (fields `email`, `current_password`); sends a verification link and keeps the previous address active until it is used |
-| `/users/settings/email/notification` | POST | Set or change the notification email (field `email`); sends a verification link |
+| `/users/settings/email/account` | POST | Change the account email (fields `email`, `current_password`); sends a verification link and keeps the previous address active until it is used; the link opens `/server/auth/verify/{token}`, whose GET only shows the confirmation page and whose CSRF-protected POST applies the pending address |
+| `/users/settings/email/notification` | POST | Set or change the notification email (field `email`); sends a verification link that is confirmed the same way (`/server/auth/verify/{token}`: GET validates, CSRF POST applies) |
 | `/users/settings/email/notification/remove` | POST | Remove the notification email (no fields) |
 | `/users/settings/email/use-account` | POST | Use the account email for all notifications (field `use_account_email`, `on` or absent) |
 | `/users/security/recovery` | GET | Recovery keys page: remaining count and the regenerate form |
