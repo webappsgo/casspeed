@@ -38118,8 +38118,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | Category | Events | Default | Can Disable? |
 |----------|--------|---------|--------------|
 | **Security** | Login alerts, 2FA changes, password changes | All ON | No (required) |
-| **Server** | SSL expiring, updates available, disk space | SSL expiring and disk space ON, updates available OFF (the server-wide event default) | Yes |
-| **Backup** | Backup complete, backup failed | Failed ON, Complete OFF | Yes |
+| **Server** | SSL expiring, updates available, disk space | SSL expiring and disk space ON for WebUI and Email; updates available: WebUI ON, Email OFF (the server-wide event default is the Email default; an optional event is WebUI On, Web Push Off) | Yes |
+| **Backup** | Backup complete, backup failed | Failed: WebUI ON, Email ON. Complete: WebUI ON, Email OFF (the Email default is the server-wide event default `✗`), Web Push OFF for both | Yes |
 | **Scheduler** | Task failed, task manual run | Failed ON | Yes |
 | **Other Admins** | Admin login/logout | ON | Yes |
 
