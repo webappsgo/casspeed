@@ -16484,7 +16484,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 | Key | Length | Storage | Purpose | Rotation |
 |-----|--------|---------|---------|----------|
-| `server.security.encryption_key` | 32 bytes (AES-256-GCM) | `secrets.yml` (auto-generated on first run), alongside a companion `server.security.encryption_key_version` integer (starts at 1) | At-rest encryption for ALL sensitive server data: 2FA secrets, security report bodies (used as the AES fallback when no PGP keypair exists or when an admin has no personal pubkey, see PART 11 → "Security Reports"), and any future at-rest encrypted data. | Manual via admin panel (`/server/{admin_path}/security/encryption` → "Rotate Encryption Key"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): re-prompt the admin password, require typed confirmation and a reason, log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. `encryption_key_version` is incremented on every rotation and distributed to cluster nodes via the same propagation mechanism as the key itself. |
+| `server.security.encryption_key` | 32 bytes (AES-256-GCM) | `secrets.yml` (auto-generated on first run), alongside a companion `server.security.encryption_key_version` integer (starts at 1) | At-rest encryption for ALL sensitive server data: 2FA secrets, security report bodies (used as the AES fallback when no PGP keypair exists, see PART 11 → "Security Reports"), and any future at-rest encrypted data. | Manual via admin panel (`/server/{admin_path}/security/encryption` → "Rotate Encryption Key"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): re-prompt the admin password, require typed confirmation and a reason, log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. `encryption_key_version` is incremented on every rotation and distributed to cluster nodes via the same propagation mechanism as the key itself. |
 
 **Rotation contract (`installation_secret`, `encryption_key` and `cookie_signing_key`):**
 
@@ -17728,7 +17728,7 @@ The steps below run on the `confirm` call; the first call only returns the revie
 1. Server re-validates the `security_id` server-side (form value can be tampered with).
 2. Allocates a `tracking_id` — `sec_` prefix + 16 random hex chars. Stored in the `security_reports` table (see "Security Report Storage & Operator Workflow").
 3. **Encryption at rest:** the report body is encrypted with the project's PGP key if one exists; otherwise AES-256-GCM with `server.security.encryption_key` (the spec's canonical at-rest AES key — see PART 11 → "Cryptographic Keys"). Plaintext is NEVER persisted to disk.
-4. **Maintainer notification:** PGP-encrypted email to every Server Admin who has registered a personal pubkey (admin profile setting); falls back to AES-encrypted attachment + warning if no admin has a pubkey. Without working SMTP the email is skipped: the report is still stored, the form still succeeds and the admin tracker shows it. A webhook summary (PART 12) that was handed to the webhook transport also fulfills this step: it never carries the report body or a contact, a failed webhook never fails the form, and `notified` in `security.report_received` is `true` when the email or the webhook summary was handed to its transport and `false` when neither was.
+4. **Maintainer notification:** PGP-encrypted email to the configured operator contact (the `security` role — `server.contact.security.email`, see PART 12 → "Contact Configuration"); falls back to AES-encrypted attachment + warning if no PGP key is configured. Without working SMTP the notification is skipped: the report is still stored and the form still succeeds, and the maintainer takes the same encrypted message with `--maintenance security export TRACKING_ID --output FILE`. A webhook summary (PART 12) that was handed to the webhook transport also fulfills this step: it never carries the report body or a contact, so it does not replace the encrypted message, which the maintainer still takes with `export`; a failed webhook never fails the form, and `notified` in `security.report_received` is `true` when the email or the webhook summary was handed to its transport and `false` when neither was.
 5. **Researcher acknowledgment:** email to the researcher's submitted address, containing only the `tracking_id` and the URL `/server/security/report/{tracking_id}` (with a status token only the researcher can use, valid once per day) — never any report content. If the researcher submitted a pubkey, the email is PGP-encrypted to it. If not, it is sent unencrypted: it carries no vulnerability details, and the status page it links to shows the triage state, maintainer comments marked visible to the researcher, and the expected disclosure date; it never exposes report content. A pubkey is never required, and the project key is never used for this email (the researcher cannot decrypt it). Without working SMTP the acknowledgment is skipped and the `tracking_id` appears only in the form response.
 6. **Response to the form POST:** canonical success body — `{"ok": true, "data": {"tracking_id": "sec_..."}}` — with a clear message rendered server-side: "We received your report. Your tracking ID is {tracking_id}." The sentence "A confirmation email is on its way" is added only when step 5 handed the acknowledgment to the mail transport; when step 5 was skipped or failed the message says nothing about email, so the response never promises a message that was not sent. The `tracking_id` in the response is the submitter's one guaranteed record.
 7. **Logging:** one entry to `security.log` as `security.report_received` — `tracking_id`, `notified` (`true` or `false`), severity, sanitized affected-component, NO researcher PII, NO vulnerability content. Maintainers see full content only via the encrypted email or the admin tracker (after auth).
@@ -19018,9 +19018,11 @@ server:
 | **Privilege Escalation** | Unauthorized admin action attempt | Critical | Block session, alert admin |
 | **API Abuse** | API rate exceeded 10x normal | Medium | Throttle, alert admin |
 | **Session Anomaly** | Same session from multiple IPs/locations | High | Invalidate session, alert user |
-| **Database Anomaly** | Unusual query patterns (injection attempts) | Critical | Block request, alert admin |
+| **Database Anomaly** | The active database driver's scheduled integrity/foreign-key check fails, or a required database invariant fails during a transaction | Critical | Reject the affected write and enter maintenance for the affected database; do not classify SQL-looking parameter values as query anomalies; alert the admin |
 | **File Access Anomaly** | Access to backup/export files without request | Critical | Block, alert admin |
 | **Invalid Config Change** | A watched config edit cannot be parsed, or a key has the wrong container type, during hot reload (a bad scalar value is not this event: it takes its default with one warning); a file edit carries no authenticated editor identity, so valid edits are not classified as tampering | High | Keep the active last-known-good in-memory configuration, reject the reload, leave the operator's file untouched and log `config.reload_rejected` (log-only: a rejected edit is an operator mistake, not an attack, so it sends no email and no `security_alert`, as the operator notification rules say) |
+
+**Database anomaly signals (the complete list; nothing else is an anomaly).** A database anomaly is raised only by one of these structured signals: (1) a scheduled check fails: `PRAGMA integrity_check` returns anything but `ok`, or `PRAGMA foreign_key_check` returns a row (the equivalents: MySQL and MariaDB `CHECK TABLE` of the schema tables, MSSQL `DBCC CHECKDB`; PostgreSQL has no scheduled integrity check and relies on signals 2 and 3); (2) an engine error whose NUMERIC code is in this list, matched by the driver's typed error and never by message text: SQLite and libSQL: primary result codes `SQLITE_CORRUPT` (11), `SQLITE_NOTADB` (26) and `SQLITE_IOERR` (10); PostgreSQL: SQLSTATE class `XX` (internal error, data corrupted) and class `58` (system error); MySQL and MariaDB: error numbers 1030 (storage engine error), 1194 and 1195 (crashed table); MSSQL: error numbers 823, 824 and 825 (I/O and consistency errors); (3) the post-migration schema check fails: a table or column of the schema is missing, or the stored schema version is not the version the running binary expects. Everything else is an ordinary failure and is answered by its normal status: a `UNIQUE`, `CHECK`, `NOT NULL` or foreign-key violation caused by a request value (`409` or `422`), a busy or locked database, a timeout or a serialization failure (`503` with `Retry-After`). The classifier never inspects parameter values or error message text, so a value that looks like SQL (`' OR 1=1 --`) is plain input and never an anomaly; injection is prevented by parameterized queries, not detected. On an anomaly the affected write is rejected and the affected database enters maintenance mode and the admin is alerted.
 
 **Detection Configuration:**
 
@@ -26027,23 +26029,23 @@ body {
   min-height: 100dvh;
 }
 
-main {
+#main-content {
   flex: 1;
 }
 
-footer {
+.site-footer {
   text-align: center;
   padding: 1rem;
   font-size: 0.875rem;
 }
 
 /* Tight row spacing - rows are consecutive <p> elements, never <br /> spacers */
-footer p {
+.site-footer p {
   margin: 0.25rem 0;
 }
 
 @media (min-width: 768px) {
-  footer {
+  .site-footer {
     padding: 1.5rem;
   }
 }
@@ -28388,59 +28390,30 @@ self.addEventListener('message', event => {
 });
 ```
 
-### App Install Prompt
+### Install Action (the Help page only)
 
-**Capture and control the install prompt:**
+**Browsers already offer installation (the address-bar icon, the browser menu, Share → Add to Home Screen), so the site never advertises it.** No page, header, navigation, footer, banner, toast or dialog carries install wording or an install control (no "Install app" link or button, no install dialog, no iOS instructions modal, no install prompt shown on load). The ONE exception is a dedicated section of `/server/help`:
 
-```javascript
-let deferredPrompt;
-
-// Capture the install prompt
-window.addEventListener('beforeinstallprompt', event => {
-  // Don't show automatically
-  event.preventDefault();
-  deferredPrompt = event;
-  // Show custom install UI
-  showInstallButton();
-});
-
-// Custom install button handler
-function installApp() {
-  if (!deferredPrompt) return;
-
-  deferredPrompt.prompt();
-  deferredPrompt.userChoice.then(result => {
-    if (result.outcome === 'accepted') {
-      console.log('App installed');
-    }
-    deferredPrompt = null;
-    hideInstallButton();
-  });
-}
-
-// Detect if already installed
-window.addEventListener('appinstalled', () => {
-  console.log('App was installed');
-  hideInstallButton();
-  deferredPrompt = null;
-});
-
-// Check if running as installed PWA
-function isInstalledPWA() {
-  return window.matchMedia('(display-mode: standalone)').matches
-    // iOS
-    || window.navigator.standalone === true;
-}
+```html
+<section class="section-card" id="install" aria-labelledby="install-heading">
+  <h2 id="install-heading">Install the app</h2>
+  <p>Why you might want to: …</p>
+  <ul><li>…</li></ul>
+  <h3>How to install</h3>
+  <ul class="install-steps"><li>…</li></ul>
+  <button type="button" class="btn btn-primary" data-install-action hidden>Install</button>
+</section>
 ```
 
-**Install button visibility rules:**
-
-| Condition | Show Install Button |
-|-----------|---------------------|
-| `beforeinstallprompt` fired | ✅ Yes |
-| Already installed (standalone mode) | ❌ No |
-| iOS Safari (no prompt event) | ✅ Yes (manual instructions) |
-| Desktop browser | ✅ Yes (if supported) |
+| Part | Rule |
+|------|------|
+| **Why** | A short list of real reasons for THIS application (it opens in its own window without browser chrome, has a launcher or home-screen icon, starts faster, keeps working offline for cached pages), and what installing does NOT do: no store, no account, no extra permission, and removing it is the browser's or the system's normal uninstall. Never generic marketing copy |
+| **How (no JavaScript)** | Static, server-rendered steps per browser family: Chrome and Edge (the install icon in the address bar, or the menu → Install), Safari on iOS (Share → Add to Home Screen), Safari on macOS (File → Add to Dock), Firefox on Android (menu → Install) and Firefox on desktop (no install support). The text is always present; nothing detects the browser, and no modal or dialog is used |
+| **Action** | ONE `<button type="button" class="btn btn-primary" data-install-action hidden>`: it exists only in this section, carries the `hidden` attribute in the markup and is revealed only after the browser fired `beforeinstallprompt`; where the event never fires (iOS, Firefox desktop, an installed app) the static steps are the whole answer |
+| **`hidden` must win** | `common.css` ends with `[hidden] { display: none; }` after every component rule, so a `.btn` (or any `display` rule) never overrides the attribute. A control that stays visible with `hidden` set is a defect |
+| **Installed app** | `@media (display-mode: standalone) { #install { display: none; } }` in `public.css`: an installed app does not offer itself again, with no JavaScript |
+| **Script** | The one handler lives in `app.js` and runs only when `[data-install-action]` exists: it calls `event.preventDefault()` on `beforeinstallprompt`, keeps the event, removes `hidden` from the button, calls `prompt()` on click and sets `hidden` again on `appinstalled`. No `console.log`, no alert, no stored flag and no cookie |
+| **Registry** | The section is part of the `/server/help` page itself (an `#install` card between Features and More help), not a separate help page |
 
 ### Push Notifications (PWA)
 
@@ -29166,26 +29139,7 @@ if (new URLSearchParams(window.location.search).get('source') === 'pwa') {
 </head>
 ```
 
-**iOS install instructions (no beforeinstallprompt):**
-```javascript
-function showIOSInstallInstructions() {
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-  const isInStandalone = window.navigator.standalone === true;
-
-  if (isIOS && !isInStandalone) {
-    showModal({
-      title: 'Install {app_name}',
-      content: `
-        <ol>
-          <li>Tap the Share button <img src="/static/icons/ios-share.svg" alt="Share"></li>
-          <li>Scroll down and tap "Add to Home Screen"</li>
-          <li>Tap "Add" in the top right</li>
-        </ol>
-      `
-    });
-  }
-}
-```
+**iOS and every browser without `beforeinstallprompt`:** the static steps of the Help install section ("Install Action") are the whole answer. They are server-rendered text; nothing detects the browser, and no modal, dialog or install instruction appears anywhere else.
 
 **iOS storage eviction workaround:**
 ```javascript
@@ -29313,7 +29267,7 @@ Screenshots are optional. Include screenshot files only when `manifest.json` ref
 | Apple meta tags | ◻️ | For iOS |
 | Theme color set | ◻️ | Meta + manifest |
 | Viewport meta | ◻️ | Responsive |
-| Install prompt handled | ◻️ | Custom UI |
+| No install wording outside `/server/help#install` | ◻️ | "Install Action" |
 | Update notification | ◻️ | New SW prompt |
 | Update never hangs or needs a cache clear | ◻️ | Bounded navigation wait (`NAV_TIMEOUT_MS`), no redirected or error response cached, `controllerchange` listener registered once, "Update Now" always ends in a reload |
 | Offline indicator | ◻️ | Connection status |
@@ -30516,7 +30470,7 @@ Mobile:
 - Profile/preferences and theme toggle stay in header (NOT in menu) - keeps menu clean
 
 **Smart Menu :**
-- Below 768px, always show the hamburger drawer, even when the links would fit inline.
+- Below 768px, always show the hamburger drawer, even when the links would fit inline, when the navigation has two or more links; a navigation of one link (Home) has no hamburger, drawer or scrim (header rule 12).
 - At 768px and above, show inline links when they fit; when they overflow, the `app.js` enhancement below adds `nav-collapsed` and shows the hamburger drawer.
 - Without JavaScript, CSS keeps the 768px baseline: hamburger below 768px and inline links at or above 768px; wide-screen overflow detection is unavailable.
 - Do not show a hamburger at or above 768px when the links fit.
@@ -30641,7 +30595,7 @@ body {
   min-height: 100dvh;
 }
 
-main {
+#main-content {
   /* Grows to push footer to bottom */
   flex: 1;
 }
@@ -30654,9 +30608,9 @@ main {
 ```css
 @media print {
   /* Hide non-essential elements */
-  header,
-  nav,
-  footer,
+  .site-header,
+  .nav-links,
+  .site-footer,
   .nav-toggle,
   .nav-panel,
   .nav-overlay,
@@ -32769,7 +32723,7 @@ func trackingScript(r *http.Request) template.HTML {
 
 **Polish standard (what "uniform and professional" means, all measurable):** spacing only from the `--space-*` tokens and corners from the `--radius-*` tokens; one type scale; prose lines at most `70ch`; the same card padding, border and radius everywhere; destructive actions visually separate from safe ones and always behind a confirmation popover; sentence-case labels without trailing punctuation; the same word for the same thing on every page ("token", "revoke", "sync"); no layout shift on load; visible focus rings; contrast from the token pairs only; phone, tablet and desktop layouts defined per page type (one column on phones, content never wider than its container modifier).
 
-**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; a sub-page has exactly one breadcrumb link to its hub and a hub has none.
+**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; no install wording or install control appears on any page except the `#install` card of `/server/help`; a sub-page has exactly one breadcrumb link to its hub and a hub has none. The same test asserts the `<body>` child order of "Body and Page-Chrome Conformance", that every header and drawer name of header rule 9 exists in the markup and has a CSS rule, that every drawer selector matches a rendered element, that no stylesheet selects a bare `header`, `footer`, `nav` or `main` element, and that no page is wider than a 320 px viewport.
 
 ### Preferences and Help Hubs (page registry)
 
@@ -32833,7 +32787,28 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 | 5 | **Brand:** the branding logo (with `alt` equal to the application name) or the application name as text, linking to `/`; one brand element |
 | 6 | **Skip links:** "Skip to main content" and "Skip to navigation" are the first focusable elements of every page |
 | 7 | **One header:** the same markup on every page, error pages included; only `aria-current` and the theme icon state differ |
-| 8 | **The PWA install prompt** is not a header control: it appears in the install section of the page body or footer, as the PWA section defines |
+| 8 | **No install wording or control** in the header, the navigation, the footer, a banner or any dialog, or on any page except the dedicated `#install` section of `/server/help` ("Install Action"): browsers already offer installation, so the site does not advertise it |
+| 9 | **One vocabulary, exact names.** The header, drawer and scrim use these names and no others, in the markup and in the CSS: `nav-checkbox` (`id="nav-toggle"`), `site-header`, `site-brand`, `nav-links` (with `id="navigation"` on the `<nav>`), `nav-toggle` (the hamburger label), `site-header-actions`, `site-header-link`, `theme-toggle-form`, `theme-button`, `nav-panel` (`id="nav-panel"`), `nav-close` and `nav-overlay`. A synonym (`header`, `header-actions`, `header-icon`, `header-icon-btn`, `nav`, `subheader`) is a defect: it leaves the shared rules unmatched and the control unstyled |
+| 10 | **Every selector has a target and every class has a rule.** Each name of rule 9 that the markup uses has a rule in the shared CSS, and each drawer or header rule matches an element that the page renders: a `.nav-checkbox:checked ~ .nav-panel` rule on a page with no `.nav-panel`, a legacy rule that hides a `.nav` element that is never rendered, or a class in the markup with no rule is a defect. Dead rules are deleted, never left "for later" |
+| 11 | **Checkbox and label attributes.** The checkbox carries only `type`, `id`, `class` and `aria-label`: never `aria-controls` that names a missing id, never `aria-expanded` (not valid on a checkbox). The hamburger label carries `aria-label` and holds the `☰` character or an SVG with `aria-hidden="true"` |
+| 12 | **Nothing to collapse, no hamburger.** When the navigation holds a single link (Home), the checkbox, the hamburger label, `.nav-panel` and `.nav-overlay` are not rendered and the one link stays inline at every width; the drawer exists only when the nav has two or more links |
+| 13 | **The theme toggle form** posts to exactly `/server/preferences` with exactly the fields `csrf_token` and `theme` (the server-computed next mode); no other route (`/theme`), no extra hidden field and no `redirect` field |
+| 14 | **No element selectors for chrome.** Stylesheets never select the bare elements `header`, `footer`, `nav` or `main`, and never scope a rule as `#some-dialog header` or `#some-dialog main`: the site header and footer are styled by `.site-header` and `.site-footer`, and dialogs, modals and popovers are built from `<div>` parts (`.dialog-header`, `.dialog-body`, `.dialog-actions`), never from `<header>`, `<main>` or `<footer>` elements. The one nested `<header>` allowed is the `.page-header` of the page shell |
+| 15 | **One site header, first.** Exactly one `<header class="site-header">`, a direct child of `<body>` and the first `<header>` of the document. A dialog or modal never sits between the skip links and the header; only the announcement and consent banners may, in that order |
+
+### Body and Page-Chrome Conformance
+
+These rules tighten the document skeleton. A page that breaks one of them is a defect, and the page conformance test asserts each.
+
+| No. | Rule |
+|-----|------|
+| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner and the consent banner, when rendered ("Announcements", "Cookie Consent Banner"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) `.nav-panel` and `.nav-overlay`, when a drawer exists; (6) ONE `<main id="main-content">`; (7) ONE `<footer class="site-footer">`; (8) the toast region and every `<dialog>`, after the footer; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
+| 2 | **`<body>` attributes:** `class` only, holding at most one page hook (`page-{name}`, no rule of its own). Page data never sits in a `body` attribute (no `data-json`, no `data-widget`, no toast durations): configuration that `app.js` needs sits on the element it configures (the toast region), and data the visitor sees is rendered as content |
+| 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `main { flex: 1 0 auto; }` (by `#main-content`, not by element name, rule 14 of the header table) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
+| 4 | **Headings and brand:** the brand is a link, never a heading. The first heading is the one `<h1 class="page-title">`; the `<h1>`, the brand text and the first card `<h2>` never repeat the same word or phrase (a home page whose brand, `<h1>` and first card are all "Search" is a defect): the `<h1>` names the page and each `<h2>` names what its card does |
+| 5 | **Skip-link targets** `#main-content` and `#navigation` each exist exactly once on the page they are on; a skip link whose target is missing is a defect |
+| 6 | **Footer:** ONE `.site-footer` with the content of "Default Application Footer (Always Shown)"; the footer is a block of its own, not a `<p>` stack inside a page container, and it carries no install wording (header rule 8) |
+| 7 | **Stylesheets:** `common.css`, `components.css` and `public.css` only; a selector that matches no element of any page rendered by the conformance test is dead and is removed; `!important` appears only in the `prefers-reduced-motion` and print blocks |
 
 ### Language Selection
 
@@ -33436,6 +33411,7 @@ CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(
 |---------|-------------|
 | Getting started | Quick start guide |
 | Features | How to use key features |
+| Install the app | The dedicated `#install` card (why install, static steps per browser, one install button revealed only when the browser supports it); the only place install wording or an install control may appear, see "Install Action" |
 | More help | The `More help` card links every registered help page (`/server/help/mcp` and the project's own pages), see "Preferences and Help Hubs" |
 | API Documentation | Links to Swagger (`/server/docs/swagger`) and GraphQL (`/server/docs/graphql`); the MCP help page is linked once, by the "More help" card (the registry rule), never repeated here — UIs fetch from the versioned `/api/{api_version}/server/swagger` and `/api/{api_version}/server/graphql` routes |
 | Tor Access | Public Tor access instructions and address; shown only when Tor is enabled, running, an address is published, and `server.tor.expose` is `true` |
@@ -33924,7 +33900,7 @@ Unauthenticated and non-admin requests both fall through the same admin-auth mid
 |-------|---------|---------|
 | `/server/{admin_path}` | Dashboard overview | System status, quick stats |
 | `/server/{admin_path}/{admin_username}/profile` | Admin's personal account | Change own password, 2FA |
-| `/server/{admin_path}/{admin_username}/preferences` | Admin's UI preferences | Theme, language, timezone |
+| `/server/{admin_path}/{admin_username}/preferences` | Admin's UI preferences | Theme, font size, motion, date and time format (no language: "Language Selection"; no timezone) |
 | `/server/{admin_path}/{section}/*` | **EVERYTHING server-related** | Settings, users, logs, backup, security, etc. |
 
 ### INVALID Routes (NEVER DO THIS)
@@ -34985,7 +34961,7 @@ Admin Panel Header:
 | `/server/{admin_path}/security/auth/{kind}` | GET | Identity Providers | The provider list of one kind (`{kind}` is `oidc`, `ldap` or `saml`: three rows; each kind has `/server/{admin_path}/security/auth/{kind}/new` and `/server/{admin_path}/security/auth/{kind}/{provider}` pages in the nested table) |
 | `/server/{admin_path}/nodes/settings` | GET | Node Settings | Cluster settings (also `/server/{admin_path}/nodes/remove` and `/server/{admin_path}/nodes/{node}`) |
 | `/server/{admin_path}/{admin_username}/profile` | GET | Admin Profile | The signed-in admin's own profile, API token regeneration and password change (`/server/{admin_path}/{admin_username}/profile/security` is its security page, PART 17 "Admin - Profile") |
-| `/server/{admin_path}/{admin_username}/preferences` | GET | Admin Preferences | The signed-in admin's own preferences (theme, language, notification delivery) |
+| `/server/{admin_path}/{admin_username}/preferences` | GET | Admin Preferences | The signed-in admin's own preferences (appearance and notification delivery; the interface language is the `/server/preferences` setting, not an admin preference) |
 | `/server/{admin_path}/{admin_username}/notifications` | GET | Admin Notifications | The signed-in admin's own notification center |
 | `/server/{admin_path}/agents` | GET | Agents | Agent management (only when the project has an agent component; `/server/{admin_path}/agents/add`, `/server/{admin_path}/agents/remove`, `/server/{admin_path}/agents/{name}`) |
 
@@ -53947,7 +53923,7 @@ make test
 | Requirement | Description |
 |-------------|-------------|
 | **Encoding** | UTF-8 everywhere - files, database, HTTP responses |
-| **Default language** | English (en) when no preference detected |
+| **Default language** | `server.i18n.default_language` (`en` unless configured) when no preference is detected |
 | **Fallback chain** | `?lang= query param (used for this response; it also writes the cookie only when the Preferences consent category is accepted) → lang cookie → best supported `Accept-Language` match → `server.i18n.default_language` (default `en`)` |
 | **100% coverage** | Every user-facing string uses a translation key - no hardcoded text |
 | **Numeric content** | Numeric data is not a translation key merely because it contains dots; decimals such as `5.1`, versions, measurements, and numeric identifiers remain literal data. Visible labels and surrounding text still use complete translation messages, and localized number formatting follows the locale rules |
@@ -55631,7 +55607,7 @@ separate Makefile target is needed.
 
 **Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (en `01/02/2006` and `3:04 PM`; de `02.01.2006` and `15:04`), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTimeInZone(t, lang, zone)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits; the request-aware `FormatTime(r, t, lang)` resolves `zone` as below and calls it, and code without a request passes an explicit IANA zone and never reads the host's implicit local timezone.
 
-**Time zone for formatting.** `zone` is a `*time.Location` argument that the caller resolves once per request, in this order: (1) a Tor request, `UTC` ("Tor Timestamp Normalization"); (2) a signed-in user's or admin's `timezone` preference (IANA name; unset or Auto-detect means none); (3) the server timezone (`TZ`, default `America/New_York`). The zone is never read from global state and never from the request's `Accept-Language`. A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
+**Time zone for formatting.** `zone` is a `*time.Location` argument that the caller resolves once per request, in this order: (1) a Tor request, `UTC` ("Tor Timestamp Normalization"); (2) a signed-in user's `timezone` preference (IANA name; unset or Auto-detect means none; an admin has no timezone preference); (3) the server timezone (`TZ`, default `America/New_York`). The zone is never read from global state and never from the request's `Accept-Language`. A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
 
 | Format Type | Example (en-US) | Example (de-DE) | Example (ar-SA) | Example (it-IT) |
 |-------------|-----------------|-----------------|-----------------|-----------------|
