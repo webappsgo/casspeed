@@ -8245,7 +8245,7 @@ server:
 | **Sync to files** | A node writes the area file that owns a changed key atomically (temporary file, fsync, rename), `0600`, creating it when missing. Values only: comments are not kept |
 | **`app.yml`** | The project-defined sections in `yaml.d/app.yml` are an area file like every other: each dotted key is imported into the `srv_config` table, synced and written to every node's `app.yml`. Values are kept as written (the specification defines no schema for them); the project's own validation and its "Invalid → default" rule apply on each node |
 | **New node** | Setup is automatic, with no admin input: a node that joins a cluster writes every area file (including `app.yml`) and every `assets/` file from the database before it serves, and it replaces its own first-run generated secrets with the ones in the join payload ("Join Cluster Flow") |
-| **Conflicts** | Database writes are serialized per key using the row revision; a stale file-watcher update is rejected and the latest database value is written back. Database timestamps are for audit/order display, not cross-node conflict resolution |
+| **Conflicts** | Database writes are serialized per key using the row revision (`srv_config.revision`): an update is `UPDATE srv_config SET value = ?, revision = revision + 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND revision = ?` with the revision the writer observed, a new key is an `INSERT` with revision 1 (a duplicate-key failure is a conflict), and zero affected rows means the row changed first (a conflict), never a retry that overwrites; `srv_config_meta.version` is the database-wide change counter, incremented in the same transaction as every successful write, and is never a per-row precondition; mirrored `assets.{name}` rows and their tombstones use the same column; a stale file-watcher update is rejected and the latest database value is written back. Database timestamps are for audit/order display, not cross-node conflict resolution |
 | **Priority** | In Cluster Mode, the database is authoritative at startup. The first-node seed into an empty database is the sole file-to-database bootstrap; after initialization, startup and periodic reconciliation always rewrite stale area files from the database. Runtime hand edits are accepted only through the revision-checked watcher rule above |
 | **Database unavailable** | The node may serve using the last synced area-file copy in read-only/degraded mode. Configuration mutations, including local hand edits, are rejected/not accepted; after recovery, the database remains authoritative and refreshes each node copy |
 | **Migration** | The automatic migration runs on each node's own files before the first sync and never changes a value ("Area Files and Automatic Migration") |
@@ -13178,6 +13178,8 @@ func OpenDatabase(cfg *Config) (*Database, error) {
 CREATE TABLE IF NOT EXISTS srv_config (
     key        VARCHAR(255) PRIMARY KEY,
     value      TEXT NOT NULL,
+    -- Per-row revision: 1 on insert, +1 on every write; the compare-and-swap precondition of every update
+    revision   BIGINT NOT NULL DEFAULT 1,
     -- "admin" for a panel change, "node:{id}" for a hand edit imported by a node
     updated_by VARCHAR(255) NOT NULL DEFAULT 'admin',
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -30519,7 +30521,7 @@ Mobile:
   </div>
 </header>
 
-<!-- Slide-in panel for mobile: SAME links as .nav-links, solid background, after </header> -->
+<!-- Slide-in panel for mobile: SAME links as .nav-links, solid background; a sibling after <main> in <body> (body order: "Body and Page-Chrome Conformance") -->
 <div class="nav-panel" id="nav-panel">
   <label for="nav-toggle" class="nav-close" aria-label="Close menu">✕</label>
   <a href="/" aria-current="page">Home</a>
@@ -32905,17 +32907,17 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 
 ### Body and Page-Chrome Conformance
 
-These rules tighten the document skeleton. A page that breaks one of them is a defect, and the page conformance test asserts each.
+These rules tighten the document skeleton of the public pages. The admin tree keeps its own chrome ("Page Shell, Hubs and Uniformity") and follows rules 2 to 7 with `admin.css` in place of `public.css`. A page that breaks one of them is a defect, and the page conformance test asserts each.
 
 | No. | Rule |
 |-----|------|
-| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) `.nav-panel` and `.nav-overlay`, when a drawer exists; (6) ONE `<main id="main-content">`; (7) ONE `<footer class="site-footer">`; (8) the toast region and every `<dialog>`, after the footer; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
+| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) ONE `<main id="main-content">`; (6) ONE `<footer class="site-footer">`; (7) `.nav-panel` and `.nav-overlay`, when a drawer exists, as siblings after `<main>` ("Drawer containment"); (8) the toast region and every `<dialog>`; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
 | 2 | **`<body>` attributes:** `class` only, holding at most one page hook (`page-{name}`, no rule of its own). Page data never sits in a `body` attribute (no `data-json`, no `data-widget`, no toast durations): configuration that `app.js` needs sits on the element it configures (the toast region), and data the visitor sees is rendered as content |
 | 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `main { flex: 1 0 auto; }` (by `#main-content`, not by element name, rule 14 of the header table) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
 | 4 | **Headings and brand:** the brand is a link, never a heading. The first heading is the one `<h1 class="page-title">`; the `<h1>`, the brand text and the first card `<h2>` never repeat the same word or phrase (a home page whose brand, `<h1>` and first card are all "Search" is a defect): the `<h1>` names the page and each `<h2>` names what its card does |
 | 5 | **Skip-link targets** `#main-content` and `#navigation` each exist exactly once on the page they are on; a skip link whose target is missing is a defect |
 | 6 | **Footer:** ONE `.site-footer` with the content of "Default Application Footer (Always Shown)"; the footer is a block of its own, not a `<p>` stack inside a page container, and it carries no install wording (header rule 8) |
-| 7 | **Stylesheets:** `common.css`, `components.css` and `public.css` only; a selector that matches no element of any page rendered by the conformance test is dead and is removed; `!important` appears only in the `prefers-reduced-motion` and print blocks |
+| 7 | **Stylesheets:** `common.css`, `components.css` and `public.css` only (on admin pages `admin.css` replaces `public.css`); a selector that matches no element of any page rendered by the conformance test is dead and is removed; `!important` appears only in the `prefers-reduced-motion` and print blocks |
 
 ### Language Selection
 
@@ -36191,8 +36193,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/ssl` | GET | Get SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl` | PATCH | Update SSL settings |
 | `/api/{api_version}/server/{admin_path}/ssl/renew` | POST | Force renewal of an app-managed certificate (`{config_dir}/ssl/letsencrypt/{fqdn}/`); a system-managed (`/etc/letsencrypt`) or user-managed local certificate is not renewed by the app and answers `409 CONFLICT` naming the source. The renewal is synchronous (bounded by 60 seconds): `200` with `{ "renewed": true, "expires_at": "RFC 3339" }`, or `502 RENEWAL_FAILED` with the ACME error class (never provider secrets); a failure also fires the `ssl_renewal_failed` event |
-| `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | GET | The DNS-01 credential status: `{ "provider": "cloudflare", "variables": [ { "name": "CF_DNS_API_TOKEN", "set": true } ], "validated_at": "…" | null }`: the variable NAMES the provider needs and whether each is set, never a value |
-| `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | PATCH | Write-only credentials: body `{ "credentials": { "CF_DNS_API_TOKEN": "…" }, "clear": false, "current_password": "…" }`. Needs `current_password` (the sensitive-operation flow); an omitted name is unchanged, `null` removes one, `clear: true` removes all; values are plain strings of at most 4096 characters, and a name the provider does not use or a missing `dns_provider` answers `422`. The values are stored encrypted in `secrets.yml` exactly as the DNS-01 credential contract says, are never echoed or logged, and the audit event `config.updated` names the changed variable names only. A change clears `validated_at`. Answers `200 { "saved": true, "variables": [ { "name": "…", "set": true } ] }` with no values |
+| `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | GET | The DNS-01 credential status: `{ "provider": "cloudflare", "variables": [ { "name": "CF_DNS_API_TOKEN", "set": true } ], "validated_at": "…" | null }`: the NAMES of the variables that are configured (`set: true`) and, for a provider of the form-prefill table, its known names that are not set yet (`set: false`); lego publishes no runtime field list, so the list is never claimed to be complete; never a value |
+| `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | PATCH | Write-only credentials: body `{ "credentials": { "CF_DNS_API_TOKEN": "…" }, "clear": false, "current_password": "…" }`. Needs `current_password` (the sensitive-operation flow); an omitted name is unchanged, `null` removes one, `clear: true` removes all; values are plain strings of at most 4096 characters, and any name matching `^[A-Z][A-Z0-9_]{0,63}$` is accepted (lego decides which names matter, there is no provider catalog); a malformed name or a missing `dns_provider` answers `422`. After saving, the provider is constructed as in the Validation rule (no DNS record is touched) and a variable that lego reports missing or invalid comes back in a `warnings` list as its NAME only. The values are stored encrypted in `secrets.yml` exactly as the DNS-01 credential contract says, are never echoed or logged, and the audit event `config.updated` names the changed variable names only. A change clears `validated_at`. Answers `200 { "saved": true, "variables": [ { "name": "…", "set": true } ], "warnings": [] }` with no values |
 
 `GET /api/{api_version}/server/{admin_path}/ssl` returns writable settings `enabled`, `letsencrypt.enabled`, `letsencrypt.email`, `letsencrypt.challenge`, `letsencrypt.dns_provider` (the canonical key; the lego provider name, meaningful only for the `dns-01` challenge; its `dns_credentials` are never readable or writable here: they have their own write-only resource `ssl/dns-credentials` below, and live in `secrets.yml`), and configured domains, plus read-only `certificate_source`, `expires_at`, `last_attempt_at`, and sanitized `last_error_code`. The read-only fields are derived, not configured: `certificate_source` is `app` (certificate under `{config_dir}/ssl/letsencrypt/{fqdn}/`), `system` (`/etc/letsencrypt`), `user` (local certificate files) or `none`, read from the active certificate path; `expires_at` is the active certificate's `NotAfter` in RFC 3339 (`null` when none); `last_attempt_at` (UTC) and `last_error_code` (the ACME error class, `null` after a success) are server-written values kept like `validated_at` in PART 15, never in YAML, set by every issuance or renewal attempt. It never returns private keys, DNS credentials, or certificate PEM. `PATCH` accepts only the writable fields; omitted fields are unchanged, unknown/read-only/secret fields return `400`, invalid domains/provider/challenge return `422`, and saving validates the complete merged configuration before atomic persistence. A change of `enabled` (the TLS listener) returns `202 { "saved": true, "restart_required": true }`; other changes return `200 { "saved": true, "restart_required": false }`. A failed save leaves active settings unchanged.
 
@@ -43657,8 +43659,8 @@ GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64
 
 # Resource limits — overrideable; prevents any single container from starving concurrent agent builds
-# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
-DOCKER_MEM  ?= 6g
+# 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g; `govulncheck` alone has peaked near 8.4 GiB with an unbounded heap, so the Go gate bounds it with GOMEMLIMIT (a soft heap limit, 4GiB) and 8g leaves room for the rest of the run
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 
 # CPU weight under contention (Docker's default is 1024): a build never starves the host's other work
@@ -43808,7 +43810,7 @@ test:
 		go mod download && \
 		go vet ./... && \
 		staticcheck ./... && \
-		govulncheck ./... && \
+		GOMEMLIMIT=4GiB govulncheck ./... && \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && \
 		mkdir -p \$$COVDIR/data && \
 		TMPDIR=\$$COVDIR go test -v -cover ./... -args -test.gocoverdir=\$$COVDIR/data && \
