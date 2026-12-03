@@ -322,6 +322,19 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
 - `// See AI.md for details`
 - `# Based on AI.md`
 
+## ⚠️ CRITICAL: Always Work From the Newest Spec Files ⚠️
+
+**`AI.md`, `IDEA.md` and `SPEC.md` (and `TODO.AI.md`, `TODO.md` and `PLAN.AI.md`) can change while a session is open:** the user edits them, a `git pull` or merge brings new versions, the template is copied over `AI.md`, another tool or session writes them. Whatever was read earlier in the session, or remembered after the context was compacted or cleared, is a cache and may be stale. The assistant never works from that cache without checking it. When the copy in memory and the file on disk disagree, the file on disk wins.
+
+| Step | Rule |
+|------|------|
+| **Fingerprint when reading** | Every time one of these files (or a PART of it) is read, note its fingerprint: its size and modification time (`stat -c '%s %Y' {file}`) and, in a git repository, the last commit that touched it (`git log -1 --format=%h -- {file}`) |
+| **Check before acting** | Compare the fingerprints, and run `git status --porcelain -- AI.md IDEA.md SPEC.md`, at each of these moments: before starting each new user request, before starting to implement a PART or a TODO item, after any `git pull`, checkout, merge or `git stash pop`, after the context is compacted or cleared, and before writing a commit message. This is a status check, not a re-read: it costs one short command |
+| **Re-read only what changed** | A changed, new or missing file counts as changed (a newly created `SPEC.md` or `IDEA.md` can override what was assumed). Read the difference (`git diff` against the version that was read, or the headings that moved) and then only the affected PARTs or sections, never the whole file. A fingerprint that was never recorded counts as changed |
+| **Say what changed** | State in one line which file changed and which part of the work in progress it affects, update the task list or plan to match, then continue. A change that contradicts work already done is fixed before more work is built on it |
+| **If it cannot be checked** | When the files cannot be read or the fingerprint command fails, say so and do not guess from memory |
+| **What this never allows** | Re-reading the whole specification after every edit, or editing `AI.md` in a project (it stays a read-only copy of the template): the check above is the only recurring cost |
+
 ## ⚠️ CRITICAL: Keep Documentation in Sync ⚠️
 
 **All documentation MUST match actual code at all times.**
@@ -3169,6 +3182,7 @@ See IDEA.md for the full project breakdown.
 
 ## Before Starting Work
 
+0. **Check that the spec files are current** - fingerprint check of `AI.md`, `IDEA.md` and `SPEC.md`, and re-read only what changed ("Always Work From the Newest Spec Files")
 1. **Read the PART(s) of AI.md relevant to the current task** - not the whole file speculatively
 2. **Check TODO.AI.md and TODO.md** - read both if present; see pending tasks and their priority
 3. **Verify understanding** - if ANYTHING is unclear, ASK first
@@ -8536,7 +8550,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `NO_COLOR` | Disable ANSI color output when set and non-empty (see PART 8) |
 | `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=yes` restores ANSI color; it never enables emojis or other terminal features |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution) |
-| `PORT` | Listen port, read at EVERY startup (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override |
+| `PORT` | Listen port, read at EVERY startup (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form |
 | `LISTEN` | Listen address, read at EVERY startup: precedence is the `--address` flag, then `LISTEN`, then the early config peek of `server.address`, then `[::]` |
 | `MODE` | `production` (default; shortcut `prod`) · `development` (shortcuts `dev`, `devel`) · `debug` (explicit opt-in only) |
 | `DEBUG` | Truthy value turns the debug flag on (`--debug` wins; precedence and the `/debug/*` endpoints are defined in PART 6 → Debug Flag). Independent of `MODE`: `MODE=debug` only defaults the flag on |
@@ -18394,6 +18408,7 @@ server:
 |-------|-------------|-------------|
 | `token.created` | API token created | Token ID (partial), permissions, expiry, created by |
 | `token.revoked` | API token revoked | Token ID (partial), revoked by |
+| `token.rotated` | API token rotated in place | Token ID (partial), rotated by |
 | `token.expired` | API token expired | Token ID (partial) |
 | `token.used` | API token used (optional, high volume) | Token ID (partial), endpoint, IP |
 
@@ -22559,7 +22574,9 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 | `GET /api/{api_version}/users/tokens` | `GET /users/tokens` | List tokens |
 | `POST /api/{api_version}/users/tokens` | `POST /users/tokens` (form) | Create token |
 | `DELETE /api/{api_version}/users/tokens/{id}` | `POST /users/tokens/{id}/delete` | Delete token |
+| `POST /api/{api_version}/users/tokens/{id}/rotate` | `POST /users/tokens/{id}/rotate` | Rotate token |
 | `DELETE /api/{api_version}/users/security/sessions/{session_id}` | `POST /users/security/sessions/{session_id}/revoke` | Revoke one session |
+| `DELETE /api/{api_version}/users/security/passkeys/{passkey_id}` | `POST /users/security/passkeys/{passkey_id}/revoke` | Revoke one passkey |
 
 **API-only (no frontend needed):**
 
@@ -24347,7 +24364,7 @@ Before proceeding, confirm you understand:
 | TLS-ALPN-01 | TLS-based challenge (requires port 443) |
 | DNS-01 | DNS TXT record challenge (wildcard certs, no port requirements) |
 
-**Challenge listeners:** the server never opens a socket of its own for a challenge. HTTP-01 is answered on the server's HTTP listener and TLS-ALPN-01 on its HTTPS listener, so both are bound by the startup steps that determine and bind the server's ports (the early read covers only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`). The CA reaches them on ports 80 and 443, so the usual setup is `server.port: "80,443"` (the privileged ports are bound while root, before the drop), or a reverse proxy or port mapping that forwards 80 and 443 to the listener; on any other arrangement use DNS-01.
+**Challenge listeners:** the server never opens a socket of its own for a challenge. HTTP-01 is answered on the server's HTTP listener and TLS-ALPN-01 on its HTTPS listener, so both are bound by the startup steps that determine and bind the server's ports (the early read covers only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`). The CA reaches them on ports 80 and 443, so the usual setup is `server.port: "80,443"` (the dual form of PART 5: `server.port`, `PORT` and `--port` hold one port or `{http},{https}`, giving the server one HTTP listener and one HTTPS listener; the privileged ports are bound while root, before the drop), or a reverse proxy or port mapping that forwards 80 and 443 to the listener; on any other arrangement use DNS-01.
 
 ### DNS-01 Provider Configuration
 
@@ -64643,7 +64660,7 @@ User receives: "Password reset requested by administrator.
 | **NOT recoverable** | If lost, cannot be retrieved - account recovery required |
 | **Single use** | Each recovery key can only be used once |
 | **Case insensitive** | Keys are validated case-insensitively |
-| **Acknowledge before activation** | Every TOTP enrollment and every new passkey registration returns the recovery keys once and leaves the credential `pending_ack`: it cannot be used to log in until the keys are acknowledged. The browser acknowledges with the checkbox and Continue (a CSRF-protected `POST` of the profile security page to `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack`), API clients with `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack`. A credential left `pending` for 15 minutes is discarded and the registration starts over. Users acknowledge at `POST /api/{api_version}/users/security/recovery-keys/ack` (the web form posts the same action from `/users/security`) |
+| **Acknowledge before activation** | Every TOTP enrollment and every new passkey registration returns the recovery keys once and leaves the credential `pending_ack`: it cannot be used to log in until the keys are acknowledged. The browser acknowledges with the checkbox and Continue (a CSRF-protected `POST` of the profile security page to `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack`), API clients with `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack`. A credential left `pending` for 15 minutes is discarded and the registration starts over. Users acknowledge with the separate web action `POST /users/security/recovery-keys/ack` (CSRF-protected, `303` back to `/users/security`) or `POST /api/{api_version}/users/security/recovery-keys/ack` |
 
 **Recovery Key Flow:**
 ```
@@ -66342,7 +66359,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/users/security/sessions` | Active sessions: one row per session of the signed-in user (never another user's), each with a revoke form `POST /users/security/sessions/{session_id}/revoke` (CSRF, no fields besides the token, `303` back to this page with the result message; revoking the current session signs the user out: `303` to `/server/auth/login` with the logout cleanup headers). The API twin is the `DELETE` row of the API table |
 | `/users/security/2fa` | Two-factor settings |
 | `/users/security/recovery` | View/regenerate recovery keys |
-| `/users/security/passkeys` | Manage passkeys (WebAuthn) |
+| `/users/security/passkeys` | Manage passkeys (WebAuthn): one row per passkey with its name and a revoke form `POST /users/security/passkeys/{passkey_id}/revoke` (fields `current_password`, CSRF token; only the signed-in user's own passkey, never another user's; `303` back to this page with the result message; the API twin is `DELETE /api/{api_version}/users/security/passkeys/{passkey_id}` with `{ "current_password": "…" }`, `204` on success, `404` for a passkey that is not the caller's) |
 
 ### Orgs (`/orgs/`)
 
@@ -66594,6 +66611,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/users/tokens` | POST | Create API token |
 | `/api/{api_version}/users/tokens/{token_id}` | GET | Get token details |
 | `/api/{api_version}/users/tokens/{token_id}` | DELETE | Revoke API token |
+| `/api/{api_version}/users/tokens/{token_id}/rotate` | POST | Rotate the token in place: the same row and `id` get a new value; name, scope and expiry are kept, the old value stops working immediately, and the new value is returned once as `{ "ok": true, "data": { "id": "…", "token": "…" } }` with `200` (it is never retrievable again); `404` for a token that is not the caller's; audit `token.rotated`. The web form `POST /users/tokens/{token_id}/rotate` (CSRF, no fields, behind a confirmation popover) answers `303` to `/users/tokens` and shows the new value once through the one-use view cookie (`Cache-Control: no-store`) |
 | `/api/{api_version}/users/settings` | GET | Get user preferences |
 | `/api/{api_version}/users/settings` | PATCH | Update user preferences |
 | `/api/{api_version}/users/security/password` | POST | Change password |
@@ -66633,6 +66651,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/orgs/{slug}/tokens` | POST | Create org API token | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | GET | Get token details | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | DELETE | Revoke token | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` | POST | Rotate an organization token (owner or admin): the same contract as the user-token rotation above, with the web form `POST /orgs/{slug}/tokens/{token_id}/rotate` | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members` | GET | List members | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `users.id`, `role` is optional and defaults to the organization's `default_member_role` (see "Organization preference rules"; allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details | PART 35 Organizations enabled |
@@ -71445,7 +71464,7 @@ make docker
 - [ ] Unsupported `Accept-Language` → silently use `server.i18n.default_language` (`en` unless configured)
 - [ ] Valid locale files have exactly the same keys as `en.json`; a missing key is invalid and fails locale validation. Runtime fallback to `en` applies only if an embedded locale is unexpectedly missing or corrupt, as a defensive recovery path.
 - [ ] A key missing from `en.json` fails the build (the raw key is never rendered); a key missing in another language falls back to `en`; the runtime returns the key itself only as a defensive last resort that the key-parity test makes unreachable
-- [ ] Invalid `?lang=` param → silently use `en` (no error page)
+- [ ] Invalid `?lang=` param → silently use the configured default language (`server.i18n.default_language`, `en` unless configured; no error page)
 - [ ] Corrupted/missing locale file → fall back to `en` (never crash on startup)
 
 ### Content Coverage
