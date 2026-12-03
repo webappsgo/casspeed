@@ -10,6 +10,8 @@ Use HTTPS for deployments exposed to untrusted networks. Forwarded headers are t
 
 User and administrator accounts are separate. User passwords are never returned by the API. Login may require email verification and, when configured, a second factor. Users can configure authenticator-based two-factor authentication and manage passkeys at `/users/security/passkeys`; the CSRF-protected revoke form posts to `/users/security/passkeys/{passkey_id}/revoke`. Recovery keys are managed at `/users/security/recovery`, and regeneration posts the current password and authenticator code to `/users/security/recovery/regenerate`. New recovery keys are displayed only once and are single-use. Passkey registration requires a secure origin and a password recheck, and a new passkey remains inactive until recovery-key setup is confirmed.
 
+If an administrator completes a required password change but session rotation fails, the existing session remains restricted. The page directs the administrator to log out and sign in again with the new password.
+
 User tokens use the `usr_` prefix and administrator tokens use `adm_`. Token values are shown once; API listings contain metadata only. Administrators cannot view full user email addresses, passwords, recovery codes, or two-factor secrets. Account suspension revokes active user sessions. Private registration mode disables public registration while preserving admin-issued account setup links.
 
 ## Secrets and logs
