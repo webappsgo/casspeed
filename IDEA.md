@@ -2,7 +2,7 @@
 
 ## Project description
 
-CasSpeed is a self-hosted, privacy-respecting internet speed testing service and a free, open-source alternative to commercial speed test sites. Home users, network administrators, and developers use it to measure and track connection quality without advertisements, tracking, or paid feature gates.
+CasSpeed is a self-hosted, privacy-respecting internet speed testing service and a free, open-source alternative to commercial speed test sites. Home users, network administrators, and developers use it to measure and track connection quality without advertisements or paid feature gates. Optional analytics is administrator-configured and collected only after visitor consent.
 
 ## Project variables
 
@@ -25,7 +25,7 @@ api_version: v1
 - Let a test owner, including an anonymous visitor for the active session's result, explicitly create a shareable result page and export it as PNG or SVG. Shared pages provide social preview metadata.
 - PNG and SVG exports use the same styling as the shared result page.
 - Provide a command-line client with an interactive terminal interface and live test progress.
-- All product features are free. The product has no advertisements, tracking, or feature gating.
+- All product features are free. The product has no advertisements or feature gating. Optional analytics is consent-gated as specified in AI.md.
 - Speed testing has no required external API dependency.
 - Organizations and custom domains are not part of the product scope.
 

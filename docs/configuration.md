@@ -274,6 +274,9 @@ server:
     url: ""
 web:
   cors: "*"
+  announcements:
+    enabled: true
+    messages: []
   llms:
     include_endpoints: true
     include_schemas: false
@@ -304,6 +307,7 @@ server:
       about: ""
       privacy: ""
       terms: ""
+      footer: ""
   seo:
     keywords: []
     author: ""

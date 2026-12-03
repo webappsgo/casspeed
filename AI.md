@@ -1407,7 +1407,7 @@ paths:
 | CGO enabled? | NEVER (CGO_ENABLED=0 always) | PART 7 |
 | Premium features? | NEVER (all features free) | PART 1 |
 | External cron? | NEVER (built-in scheduler) | PART 19 |
-| Client-side rendering? | NEVER (server-side Go templates) | PART 16 |
+| Client-side rendering? | NEVER (server-side Go templates; the vendored API explorers are the one exception) | PART 16 |
 
 ## TERMINOLOGY
 | Term | Meaning |
@@ -1437,7 +1437,7 @@ For complete details, see AI.md PART 0, 1
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- ❌ Client-side rendering (React, Vue, Angular, etc.)
+- ❌ Client-side rendering (React, Vue, Angular, etc.) (the one exception is the vendored API explorers, Swagger UI and GraphiQL, under "Interactive API documentation pages")
 - ❌ Require JavaScript for core functionality
 - ❌ Client-side routing (SPA)
 - ❌ Business logic in JavaScript
@@ -8622,7 +8622,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | **Reload** | The file watcher watches `server.yml`, `yaml.d/`, `secrets.yml` and `assets/`. A change, add or remove re-merges everything; an invalid value resets that key to its default and an unparseable file keeps its last good copy ("Validation") |
 | **Generated values** | The server writes generated values (the saved random port) to `server.yml` and the secrets to `secrets.yml`. It writes area files only for the automatic migration, the admin panel, the setup flow, the CLI and the database sync. If two files set the same key, the later one wins and the startup log says which file did |
 | **Permissions** | `server.yml`, `secrets.yml` and every drop-in are ALWAYS `0600`, and `yaml.d/` is `0700` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start, and a drop-in that is group or world writable and cannot be fixed is refused: it is ignored and the error is logged. When the mode cannot be changed at all (a read-only mount such as a ConfigMap, or a file the process does not own), a file that is not group or world writable is used as it is with ONE warning per start naming the path; a group or world writable file that cannot be fixed is refused (a drop-in is ignored as above, an unusable `server.yml` or `secrets.yml` stops startup with a clear error) |
-| **Early read** | The pre-bind port peek reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile` plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`; `ssl.enabled` is read only during the full config load. `server.logs.audit.group` is the sole separate pre-drop read, in system mode only and solely for audit-log permissions (PART 8 startup step 8d2); it never affects binding or authorizes reading any other setting. User mode loads it with the rest of configuration, but ignores a nonempty value and logs one warning; it does not change user-mode permissions. The peek uses the merged `server.yml`/drop-in view, and changing a bind setting still requires restart (PART 12) |
+| **Early read** | The pre-bind port peek reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile` plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`; `ssl.enabled` is read only during the full config load. `server.logs.audit.group` and `server.logs.audit.filename` are the only separate pre-drop reads, in system mode only and solely for audit-log permissions (PART 8 startup step 8d2); it never affects binding or authorizes reading any other setting. User mode loads them with the rest of configuration, ignores a nonempty group with one warning and does not change user-mode permissions. The peek uses the merged `server.yml`/drop-in view, and changing a bind setting still requires restart (PART 12) |
 | **Backup** | `{config_dir}/yaml.d/` and `{config_dir}/secrets.yml` are included in backups whenever they exist (PART 22 → "Backup Contents") |
 - **Admin panel:** the panel writes each setting to its canonical owning file ("Area Files and Automatic Migration"), `secrets.yml` for secret keys ("Secrets File") and `assets/` for uploaded images ("Image Files"). A setting supplied by a non-owning file remains editable; saving it writes the value atomically to its canonical owner. Secret inputs are write-only. Only derived values and immutable build/runtime facts are read-only.
 - **Cluster Mode:** the area files are synced through the database ("Config Sync"); `server.yml` and `secrets.yml` are node-local.
@@ -8722,7 +8722,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | **Written by** | The server writes the FILE-based secrets (every key of this list; PART 11 keeps three others in `app_secrets`) to `secrets.yml` and ONLY there, never to `server.yml` and never to a drop-in (this limits what the server writes; an operator may still hand-write a value elsewhere, see "Operator-set values"): the first-run `server.token`, `server.security.encryption_key` with its version, and its rotation (`--maintenance secret rotate encryption_key`). The `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) are written to `server.db` and nowhere else; a rotation of `installation_secret` (`--maintenance secret rotate installation_secret`) updates its row there |
 | **Operator-set values** | An operator MAY write a secret key in `server.yml` or a drop-in (for example from configuration management). The automatic migration moves it to `secrets.yml` at the next start ("Area Files and Automatic Migration"), where it wins over any other file. A value may also be an environment reference such as `${DB_PASSWORD}`, which is moved like any other value. A plaintext DNS credential is encrypted as `enc:v1:` in `secrets.yml` by that same migration write, so it is never left as plaintext in `server.yml` or a drop-in. So `secrets.yml` is where a secret lives at rest, and a secret in `server.yml` or a drop-in is a hand-off that ends at the next start |
 | **Migration** | At start, if `server.token` or `server.security.encryption_key` is found in `server.yml` and `secrets.yml` does not hold it, the server writes `secrets.yml` first (atomic, `0600`, fsynced) and only then rewrites `server.yml` without those keys, so a secret is never in both files and never lost |
-| **Early read** | The bind-selection peek (PART 8 startup, step 8e) never opens `secrets.yml`: it reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`, plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`. The sole separate system-mode pre-drop read is `server.logs.audit.group` from `yaml.d/logs.yml` for audit-log permissions (PART 8 step 8d2); user mode loads it with the rest of configuration but ignores a nonempty value, logs one warning, and keeps user-mode permissions |
+| **Early read** | The bind-selection peek (PART 8 startup, step 8e) never opens `secrets.yml`: it reads only `server.port`, `server.address`, `server.daemonize` and `server.pidfile`, plus each raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`. The only separate system-mode pre-drop reads are `server.logs.audit.group` and `server.logs.audit.filename` from `yaml.d/logs.yml` for audit-log permissions (PART 8 step 8d2); user mode loads them with the rest of configuration, ignores a nonempty group with one warning, and keeps user-mode permissions |
 | **Permissions** | Always `0600` (PART 8 → "Directory Validation Rules": private paths); a wrong mode is fixed at start, and a file whose mode cannot be changed follows the read-only rule of the `server.yml` Permissions row |
 | **Reload** | The file watcher watches it with `server.yml`, `yaml.d/` and `assets/`; a change re-merges everything and an invalid result keeps the last good config |
 | **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `server.backup.encryption_password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (generated before serving and printed exactly once in the successful restore command output when it has none; subsequent output follows normal first-start redaction rules). Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
@@ -11128,6 +11128,7 @@ func PrintStartupBanner(cfg BannerConfig) {
 | Client | `{project_name}-cli` | `{project_name}-cli/{version}` |
 
 **ALL binaries can be renamed by users. Must show ACTUAL binary name in:**
+- PID identity checks ("Process identity"): the process behind a PID file is compared with the running executable's own name, so a renamed server is still recognized as itself
 - `--help` and `--version` output
 - Error messages showing "run X --help"
 - Any user-facing documentation/instructions
@@ -11587,6 +11588,17 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 
 // Process checking is platform-dependent - see pid_unix.go and pid_windows.go
 
+// ownExeName is the base name of the running executable as installed. Users may rename any binary, so every identity check
+// compares against this value and never against the literal {project_name}; the -cli binary still differs because it is a
+// different file with its own name.
+func ownExeName() string {
+    exe, err := os.Executable()
+    if err != nil {
+        return "{project_name}"
+    }
+    return filepath.Base(exe)
+}
+
 // --- pid_unix.go ---
 //go:build !windows
 // +build !windows
@@ -11614,8 +11626,9 @@ func isOurProcess(pid int) bool {
         // On macOS/BSD, use ps command
         return isOurProcessDarwin(pid)
     }
-    // Exact match - substring matching would also match {project_name}-cli
-    return filepath.Base(exePath) == "{project_name}"
+    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the -cli binary;
+    // after an in-place upgrade the kernel reports the replaced file as "<path> (deleted)"
+    return filepath.Base(strings.TrimSuffix(exePath, " (deleted)")) == ownExeName()
 }
 
 // isOurProcessDarwin checks process on macOS/BSD
@@ -11625,8 +11638,8 @@ func isOurProcessDarwin(pid int) bool {
     if err != nil {
         return false
     }
-    // Exact match - substring matching would also match {project_name}-cli
-    return strings.TrimSpace(string(output)) == "{project_name}"
+    // Exact match against this binary's own (possibly renamed) name - substring matching would also match the -cli binary
+    return filepath.Base(strings.TrimSpace(string(output))) == ownExeName()
 }
 
 // --- pid_windows.go ---
@@ -11668,9 +11681,9 @@ func isOurProcess(pid int) bool {
         return false
     }
     exePath := windows.UTF16ToString(buf[:size])
-    // Exact match (case-insensitive) - substring matching would also match {project_name}-cli.exe
+    // Exact match (case-insensitive) against this binary's own (possibly renamed) name - substring matching would also match the -cli binary
     base := filepath.Base(exePath)
-    return strings.EqualFold(base, "{project_name}.exe") || strings.EqualFold(base, "{project_name}")
+    return strings.EqualFold(base, ownExeName())
 }
 
 // WritePIDFile writes current process PID to file
@@ -11831,6 +11844,8 @@ PHASE 5: Server startup (actual server start)
       └─ /var/run/{internal_org}/{internal_name}/ (the per-service PID directory, owned by {internal_name}:{internal_name})
    c. Set ownership: chown -R {internal_name}:{internal_name} on every dir above EXCEPT {backup_dir}. {backup_dir} gets only the directory itself chowned, never recursively: it is often a NAS or another mount holding many archives, where a recursive chown is slow and fails under root squash. A chown refused on {backup_dir} is a WARN, not a startup failure; step 8j decides whether the service user can use it
    d. Set permissions: 0755 general dirs; 0700 dirs and 0600 files on every private path with everything below it (PART 8 → "Directory Validation Rules": security/, ssl/, tor/ INCLUDING tor/site/, i2p/, server.yml, yaml.d/)
+   d2. For system-mode audit permissions only, read just `server.logs.audit.group` and `server.logs.audit.filename` from the merged `yaml.d/logs.yml` configuration while still root. This is a narrow early-peek exception; do not parse or validate any other logging or configuration key. `filename` is accepted only as a plain file name (1-64 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit, never a path); any other value is treated as the default `audit.log` and reported by the normal full load. A missing or malformed group is treated as unset and reported by the normal full load; an unknown group logs one warning and is treated as unset.
+   d3. When the group is valid, set `{log_dir}` to group ownership and mode `2750` before dropping privileges. Create the audit file (`audit.log` unless `filename` names another) with that group and mode `0640` (the setgid directory supplies the group); do not recursively change unrelated log files. With no valid group in system mode, keep `{log_dir}` at general-directory mode `0755` and create the audit file at `0600`. In user mode, ignore a nonempty group setting, log one warning, and keep `{log_dir}` at `0700` and the audit file at `0600`.
    e. Determine ports (see PART 5 for full port rules):
       ├─ Format 1: --port {port} (single port)
       │   ├─ HTTP by default
@@ -11840,7 +11855,7 @@ PHASE 5: Server startup (actual server start)
       │   ├─ First port = HTTP
       │   └─ Second port = HTTPS
       ├─ No --port? → check PORT env var (same format)
-      ├─ No env var? → EARLY CONFIG PEEK: read ONLY `server.port`, `server.address`, `server.daemonize` and `server.pidfile` (plus every raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`, with the `{PROTO}_PORT` override) from the merged view of {config_dir}/server.yml and the ordered {config_dir}/yaml.d/* drop-ins (same file selection, order and replace-whole-value rule as PART 5 → "Drop-in Config Directory"; read-only, as root, after the step 8d permission fix; no other bind-selection key is read or validated here; the separate system-mode permission-only read of `server.logs.audit.group` occurs at step 8d2 and does not affect binding, and a file that does not parse is skipped for these three keys, its error is reported by the full load at step 13)
+      ├─ No env var? → EARLY CONFIG PEEK: read ONLY `server.port`, `server.address`, `server.daemonize` and `server.pidfile` (plus every raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`, with the `{PROTO}_PORT` override) from the merged view of {config_dir}/server.yml and the ordered {config_dir}/yaml.d/* drop-ins (same file selection, order and replace-whole-value rule as PART 5 → "Drop-in Config Directory"; read-only, as root, after the step 8d permission fix; no other bind-selection key is read or validated here; the separate system-mode permission-only read of `server.logs.audit.group` and `server.logs.audit.filename` occurs at step 8d2 and does not affect binding, and a file that does not parse is skipped for these three keys, its error is reported by the full load at step 13)
       └─ No file, or no `server.port` in it? → the default for the context: port `80` in an application container (it starts as root, so step 8f binds it before the drop), otherwise a random port in 64000-64999 (a system container or any host; single, HTTP); step 13 writes it to the new config
       Listen address (resolved in the same early step): `--address` flag > `LISTEN` env > the early peek of `server.address` > default `[::]` (IPv4 `0.0.0.0` fallback when the kernel has no IPv6, logged once as a warning). `[::]` and `::` are both accepted for `--address`, `LISTEN` and `server.address`; the brackets are stripped before the value is parsed as an IP. Privileged sockets are bound to THIS address and never to a broader one; step 13 never rebinds (`server.address` needs a restart, PART 12)
    e2. Daemonize (manual start only; never for `--service start` or in a container, see "Daemonization"): when `--daemon` was given, or the early peek found `server.daemonize: true`, re-execute now (marker `_DAEMON_CHILD=1`) and exit the parent with 0. This happens BEFORE any privileged socket is bound, so the child repeats steps 6-8e (all idempotent) and binds the ports itself; a bound socket never has to cross the re-execute.
@@ -12139,7 +12154,7 @@ func isContainer() bool {
     switch parentName {
     case "tini", "dumb-init", "s6-svscan", "runsv", "runsvdir", "catatonit":
         return true
-    case "{project_name}":
+    case ownExeName():
         // Parent is our own binary - likely container entrypoint
         return true
     }
@@ -12380,7 +12395,7 @@ func Daemonize() error {
 | Config reload | File watcher (auto) | File watcher (auto) |
 | SIGTERM/SIGINT | Full support | os.Interrupt only |
 | SIGUSR1/SIGUSR2 | Supported | Not supported |
-| PID file | /var/run or XDG | AppData or program dir |
+| PID file | /var/run or XDG | None (the Service Control Manager tracks the process) |
 | Service manager | systemd/launchd/runit | Windows SCM |
 
 **Startup with --daemon (Unix only):**
@@ -12410,10 +12425,10 @@ myapp is running (PID 12345)
 
 | Exit Code | Meaning | When |
 |-----------|---------|------|
-| `0` | Healthy | The health endpoint answers healthy (and, where a PID file is used, the recorded process is alive) |
+| `0` | Healthy | The health endpoint answers healthy (the PID or service line is informational: a stale or absent PID never changes the exit code) |
 | `1` | Degraded or unhealthy | Not running, not responding, the health endpoint reports degraded or unhealthy, or the health query failed |
 
-**--status per platform:** health is always asked of the health endpoint, and the exit code follows the health result alone. On Unix outside a container the PID file adds the process line (`running (PID n)`, or not running when the PID is stale or absent); a container has no PID file, so health alone decides; on Windows the Service Control Manager state is shown next to the health result, and a failed SCM query shows `unknown` without changing the exit code (see "Containers and Windows: no PID file").
+**--status per platform:** health is always asked of the health endpoint, and the exit code follows the health result alone. On Unix outside a container the PID file adds the process line (`running (PID n)`, or not running when the PID is stale or absent, which never turns a healthy answer into exit `1`); a container has no PID file, so health alone decides; on Windows the Service Control Manager state is shown next to the health result, and a failed SCM query shows `unknown` without changing the exit code (see "Containers and Windows: no PID file").
 
 **Used for Docker/compose healthcheck:**
 ```yaml
@@ -16317,13 +16332,15 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | SQL injection | Strict input validation by type/format | Parameterized queries ONLY — never `fmt.Sprintf` SQL with user input | ORM/query-builder layer rejects suspicious patterns | Database user has minimum privileges (no DROP, no DDL in app role) |
 | XSS | Reject control chars / null bytes at input | n/a | HTML-escape on render (templates auto-escape; raw output requires explicit `template.HTML` cast and review) | CSP script-src `'self'` blocks injected scripts — inline and cross-origin (PART 11 → CSP) |
 | Enumeration (account existence, valid IDs, valid tokens) | Rate limit per IP + per identifier + global | Constant-time comparison for tokens / passwords | Identical response shape and timing for "not found" vs "no access" | n/a |
-| Timing oracles | n/a | `subtle.ConstantTimeCompare` for all secret comparisons | Identical response time for success/fail by adding artificial sleep when faster than threshold | n/a |
+| Timing oracles | n/a | `subtle.ConstantTimeCompare` for all secret comparisons | Identical response time for success/fail: every covered response is padded to the 100 ms floor of "Response-time floor" | n/a |
 | Credential stuffing | Rate limit per IP + per username + global | Argon2id on every login attempt (no "fast path" for unknown users) | Generic "invalid credentials" message | Account lockout after N failures |
 | Path traversal | Validate paths, reject `..` / null bytes | `filepath.Clean()` + base-dir confinement | n/a | OS-level read perms restrict reachable files |
 | Token / credential leakage | n/a | Never `slog.Info("token=", t)` — log token ID hash only | Sanitization layer strips known sensitive query params from URL fields in reports / logs / error contexts (see PART 34 → "Public Reports Scope") | TLS in transit (PART 15) |
 | CSRF | Validate Origin + same-origin check | n/a | CSRF token on cookie-authenticated state-changing frontend requests only — never `/api/**` or compatibility layers (PART 16 → CSRF) | `SameSite=Strict` cookies (browser-level enforcement) |
 
 **Rule:** when implementing a feature, walk every layer. Don't assume "the input validator caught it" or "the output template will escape it" — write the code as if every other layer is broken.
+
+**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes must differ by at most 25 ms; this test belongs to the security test suite.
 
 ### Output Sanitization Pipeline
 
@@ -16336,7 +16353,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | 3. Strip internal IPs / paths | Regex-detect `10\.|172\.(1[6-9]\|2[0-9]\|3[01])\.|192\.168\.|127\.|169\.254\.` and filesystem paths in any string field; replace with `[redacted]`. |
 | 4. Truncate | Strings to 256 chars (URLs), 200 chars (messages, samples), 2KB (stacks). Long fields are a leakage and DOS risk. |
 | 5. Strip debug-only fields | When the debug flag is off, drop fields tagged `dev_only:"true"` (e.g., `_debug`, `_internal_id`). Only `--debug` / `DEBUG=true` keeps them for troubleshooting — mode (production vs development) does not affect this stage. |
-| 6. Constant-time finalize | For auth-sensitive paths (login, password reset, token validation), pad response time to a fixed minimum (e.g., 100ms) so success/fail timing doesn't differ. |
+| 6. Constant-time finalize | For auth-sensitive paths (login, password reset, token validation), pad response time to the 100 ms floor of "Response-time floor" so success/fail timing doesn't differ. |
 
 ### Untrusted File / Rich Content Handling
 
@@ -17193,7 +17210,7 @@ func extractContextFromPath(path string) (*Context, error) {
 
 **ALL projects require auth routes. The same routes handle both Server Admins and regular users (if multi-user enabled).**
 
-**Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are always routed so the router and OpenAPI document stay identical across projects, but each answers `404` until at least one provider of that kind is configured and enabled; a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
+**Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are part of every project's embedded route superset, so the route table and the embedded OpenAPI document stay identical across projects; each carries `x-mounted-when` and is mounted only while at least one provider of that kind is configured and enabled (the external-username row: while any OIDC, LDAP or SAML provider is). Until then the route is not mounted, answers the router's normal `404` and is absent from the served OpenAPI document ("Optional routes" of the OpenAPI rules; the same rule as "Provider route mount conditions"); a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
 
 | Route | Method | Purpose |
 |-------|--------|---------|
@@ -17216,7 +17233,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/saml/{provider}/metadata` | GET | SP metadata XML (public/enabled by default) so IdP admins can configure the relying party |
 | `/server/auth/saml/{provider}/slo` | GET | Start SP-initiated Single Logout (redirect a LogoutRequest to the IdP) |
 | `/server/auth/saml/{provider}/slo/callback` | GET/POST | Handle IdP-initiated LogoutRequest and the LogoutResponse for SP-initiated SLO |
-| `/server/auth/external/username` | GET/POST | Browser-only first-login username confirmation/selection step after successful OIDC/LDAP/SAML auth for new user/admin accounts; protected by the short-lived pre-auth session cookie and CSRF token, with username in the form body. No API mirror exists: native clients complete this browser step before exchanging their one-time login code |
+| `/server/auth/external/username` | GET/POST | Browser-only first-login username confirmation/selection step after successful OIDC/LDAP/SAML auth for new user/admin accounts; protected by the short-lived pre-auth session cookie and CSRF token, with username in the form body. No API mirror exists: native clients complete this browser step before exchanging their one-time login code (OIDC and SAML as in their API-mode flows, LDAP as in "LDAP API-mode onboarding handoff") |
 
 **Additional routes if multi-user (PART 34):**
 
@@ -18174,6 +18191,10 @@ server:
 |-------|-------------|-------------|
 | `org.created` | Organization created | Org ID, org slug, created by (user ID) |
 | `org.deleted` | Organization deleted | Org ID, org slug, deleted by, member count at deletion |
+| `org.disabled` | Organization disabled by a Server Admin | Org ID, org slug, disabled by |
+| `org.enabled` | Organization enabled by a Server Admin | Org ID, org slug, enabled by |
+| `org.creation_code_issued` | Organization creation code issued | Code ID, label, expires at, issued by |
+| `org.creation_code_revoked` | Organization creation code revoked | Code ID, revoked by |
 | `org.settings_updated` | Org settings changed | Org ID, changed keys, changed by |
 | `org.member_invited` | Member invitation sent | Org ID, invited email (masked), role, invited by |
 | `org.member_joined` | Member joined org | Org ID, user ID, role, join method (invite, direct) |
@@ -18562,12 +18583,12 @@ server:
 
 **File Permissions:**
 ```
-audit.log: 0640 with a valid system-mode group; otherwise 0600
+{filename} (default audit.log): 0640 with a valid system-mode group; otherwise 0600
 Owner: application user
 Group: `server.logs.audit.group` (system mode only; empty by default)
 ```
 
-Group read works only when the group can traverse the log directory. In system mode with a valid `server.logs.audit.group`, `{log_dir}` is `2750` with that group and `audit.log` is `0640`. If the key is unset, malformed, or names an unknown group, `{log_dir}` remains `0755` and `audit.log` is `0600`; an unknown group logs one warning. In user mode, a nonempty group setting is ignored with one warning, `{log_dir}` remains `0700`, and `audit.log` is `0600`.
+Group read works only when the group can traverse the log directory. In system mode with a valid `server.logs.audit.group`, `{log_dir}` is `2750` with that group and the audit file is `0640`. If the key is unset, malformed, or names an unknown group, `{log_dir}` remains `0755` and the audit file is `0600`; an unknown group logs one warning. In user mode, a nonempty group setting is ignored with one warning, `{log_dir}` remains `0700`, and the audit file is `0600`.
 
 ## Audit Log Retention
 
@@ -22959,6 +22980,27 @@ tail -c 2 file.txt | od -An -tx1
 | `/**` (frontend) | Beautiful formatted (HTML2TextConverter) | Full page with headers, navigation, formatting |
 
 ```go
+// acceptsExplicit reports whether the Accept header names exactly this media type with a quality greater than 0.
+// The header is split on commas and each range is parsed with mime.ParseMediaType, so the type is compared exactly and
+// case-insensitively ("application/jsonp" and "application/json-seq" never match "application/json"), `q=0` means
+// "not acceptable" and never matches, and other parameters (charset, profile) are ignored. The wildcards `*/*` and
+// `text/*` are never an explicit choice.
+func acceptsExplicit(accept, mediaType string) bool {
+    for _, part := range strings.Split(accept, ",") {
+        mt, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+        if err != nil || mt != mediaType {
+            continue
+        }
+        if q, ok := params["q"]; ok {
+            if v, err := strconv.ParseFloat(q, 64); err != nil || v <= 0 {
+                continue
+            }
+        }
+        return true
+    }
+    return false
+}
+
 // getAPIResponseFormat determines format for /api/** routes
 // Returns raw data as plain text - no HTML conversion needed
 func getAPIResponseFormat(r *http.Request) string {
@@ -22969,12 +23011,12 @@ func getAPIResponseFormat(r *http.Request) string {
 
     // 2. Explicit JSON request beats non-interactive client detection
     accept := r.Header.Get("Accept")
-    if strings.Contains(accept, "application/json") {
+    if acceptsExplicit(accept, "application/json") {
         return "json"
     }
 
     // 3. Explicit plain-text request
-    if strings.Contains(accept, "text/plain") {
+    if acceptsExplicit(accept, "text/plain") {
         return "text"
     }
 
@@ -23042,7 +23084,7 @@ func getAPIResponseFormat(r *http.Request) string {
 | **4** | Non-interactive client detected (HTTP tools: curl, wget, httpie, empty UA) | `curl /api/{api_version}/joke` with no explicit `Accept` | Plain text |
 | **5** | Default (browsers, API clients) | `/api/{api_version}/joke` | JSON |
 
-**What counts as an explicit `Accept`.** On `/api/**` only `application/json` and `text/plain` are explicit choices. Any other `Accept` (`*/*`, `text/html`, or an unsupported type) is not an explicit choice: priorities 4 and 5 decide, so a text browser sending `Accept: text/html` gets plain text, a graphical browser gets JSON, and a negotiable API route never answers `406`.
+**What counts as an explicit `Accept`.** On `/api/**` only `application/json` and `text/plain` are explicit choices. Any other `Accept` (`*/*`, `text/html`, or an unsupported type) is not an explicit choice: priorities 4 and 5 decide, so a text browser sending `Accept: text/html` gets plain text, a graphical browser gets JSON, and a negotiable API route never answers `406`. Matching is exact and parsed, never a substring test: each comma-separated media range is compared by its full type and subtype, case-insensitively (`application/jsonp` and `application/json-seq` are not `application/json`), a range with `q=0` is "not acceptable" and counts as absent, and other parameters such as `charset` are ignored; the order and the q-values of acceptable ranges do not rank them, because the priorities of this table already do.
 
 **A route declared `Binary` is outside this table.** It always answers with its binary body and `Content-Type`; no text or JSON form exists for a success, and only its error responses are negotiated as above.
 
@@ -23083,11 +23125,11 @@ func detectResponseFormat(r *http.Request) string {
     // Frontend routes: explicit Accept header wins (application/json, then text/html, then text/plain)
     accept := r.Header.Get("Accept")
     switch {
-    case strings.Contains(accept, "application/json"):
+    case acceptsExplicit(accept, "application/json"):
         return "application/json"
-    case strings.Contains(accept, "text/html"):
+    case acceptsExplicit(accept, "text/html"):
         return "text/html"
-    case strings.Contains(accept, "text/plain"):
+    case acceptsExplicit(accept, "text/plain"):
         return "text/plain"
     }
 
@@ -23159,7 +23201,7 @@ When an HTTP tool (curl, wget, httpie) is detected, the server MUST:
 - All functionality must work without JavaScript:
   - Forms submit via standard POST (not AJAX/fetch)
   - Navigation via `<a href>` links (not JS click handlers)
-  - No client-side rendering (React, Vue, etc.)
+  - No client-side rendering (React, Vue, etc.) (the one exception is the vendored API explorers, Swagger UI and GraphiQL, under "Interactive API documentation pages")
   - Server-side rendered content only
   - `<noscript>` content is NOT sufficient - serve completely different HTML
 
@@ -25656,13 +25698,13 @@ func detectClientType(r *http.Request) string {
     // 1. Explicit Accept header preference (JSON first, matching the frontend priority table)
     accept := r.Header.Get("Accept")
 
-    if strings.Contains(accept, "application/json") {
+    if acceptsExplicit(accept, "application/json") {
         return "json"
     }
-    if strings.Contains(accept, "text/html") {
+    if acceptsExplicit(accept, "text/html") {
         return "html"
     }
-    if strings.Contains(accept, "text/plain") {
+    if acceptsExplicit(accept, "text/plain") {
         return "text"
     }
 
@@ -29866,7 +29908,7 @@ func RecoverMiddleware(next http.Handler) http.Handler {
 // a constant with no header, footer, consent banner or theme, and no translation lookup (its text is fixed English, `http.StatusText` and "Home", because it runs when the template and i18n machinery itself failed), used only when the themed page cannot be
 // rendered. It is still valid HTML: a doctype, a title, one main and one h1, and a link home.
 func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
-	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if acceptsExplicit(r.Header.Get("Accept"), "application/json") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		// The canonical error envelope (PART 14): ok, error code and message; never a status field
@@ -31181,7 +31223,7 @@ server:
 | **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it; no handler reads the configuration itself |
 | **Overlay hosts** | Bodies are served as written. The Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity into a body that is also shown on `.onion` or `.i2p` |
 
-**Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys in `branding.yml`; there is no separate file, "Reset to default" removes the entry (the footer editor is a server-rendered form only: no pages API route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
+**Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys in `branding.yml`; there is no separate file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
 
 ### Image Files (`{config_dir}/assets/`)
 
@@ -32686,7 +32728,7 @@ func trackingScript(r *http.Request) template.HTML {
 | **Assets** | The tool's JavaScript and CSS are served from the project's own static files (`'self'`, never a CDN) and its start-up code lives in a static file (no inline script, no inline style, no `on*` handler), so the Content Security Policy of PART 11 holds unchanged |
 | **Vendor files** | The tool's libraries (for example React, ReactDOM, GraphiQL, the Swagger UI bundle and its preset) are pinned releases vendored under `static/vendor/{tool}/`, loaded only by their own page, never combined into `app.js` and never edited; the tool's start-up code is one small file, `static/js/docs-{tool}.js`. This is the explicit exception to the one-file, no-framework and no-bundler rules, which govern the project's own JavaScript |
 | **Theme** | The tool follows the project-wide theme through the project's Swagger and GraphiQL theme modules and the shared CSS custom properties; no hardcoded colors |
-| **Without JavaScript** | A `<noscript>` card states that the interactive view needs JavaScript and links to the plain endpoints: the OpenAPI JSON (`/api/{api_version}/server/swagger`) or the GraphQL endpoint (`/api/{api_version}/server/graphql`) |
+| **Without JavaScript** | A `<noscript>` card states that the interactive view needs JavaScript and links to the plain endpoints: the OpenAPI JSON (`/api/{api_version}/server/swagger`) or the GraphQL endpoint (`/api/{api_version}/server/graphql`). The text-browser variant of the page is served without the tool script and carries a server-rendered fallback inside the card: for Swagger an operation list (method, path, summary) built from the same spec, for GraphQL a `<form method="get" action="/api/{api_version}/server/graphql">` with a `query` textarea whose answer is the JSON response |
 | **Same chrome everywhere** | The same header, footer, consent banner and skip links on every page, error pages included. The two exemptions: the guaranteed last-resort fallback of the error handler, and the admin tree (which uses its own admin header and footer, PART 17), and the consent banner (and the header theme toggle) on `/server/preferences`, whose one form already carries the consent and appearance controls. A page never adds, removes or reorders header or footer elements |
 
 **Shared shell CSS (in `components.css`, tokens only, no pixel literals except the width caps):**
@@ -34908,6 +34950,10 @@ Admin Panel Header:
 | `/server/{admin_path}/network/geoip` | GET | GeoIP | Country blocking, database updates |
 | `/server/{admin_path}/network/blocklists` | GET | Blocklists | IP/domain blocklists |
 | `/server/{admin_path}/moderation/users` | GET | Users | User moderation (if multi-user) |
+| `/server/{admin_path}/moderation/orgs` | GET | Organizations | Organization moderation (if orgs enabled) |
+| `/server/{admin_path}/moderation/orgs/{slug}` | GET | Organization Detail | One organization: status, visibility, member count and the disable, enable and delete forms (if orgs enabled) |
+| `/server/{admin_path}/moderation/orgs/new` | GET | New Organization | The admin creation form (if orgs enabled and `server.orgs.creation.mode` is not `disabled`) |
+| `/server/{admin_path}/moderation/orgs/invites` | GET | Creation Codes | Organization creation codes for the `invite` mode (if orgs enabled) |
 | `/server/{admin_path}/users/invites` | GET | Invites | Invite codes (if multi-user) |
 | `/server/{admin_path}/backup` | GET | Backup | Create/restore backups |
 | `/server/{admin_path}/maintenance` | GET | Maintenance | Read-only status and fix guidance of the maintenance state (PART 5): maintenance is entered automatically after a critical failure and left by self-healing or the CLI, never by a toggle on this page; the self-healing pacing is edited under the Maintenance settings |
@@ -35037,8 +35083,9 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/scheduler/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/enable` |
 | `POST /server/{admin_path}/scheduler/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/disable` |
 | `POST /server/{admin_path}/backup` | `password` (optional, encrypts the archive) | `POST /api/{api_version}/server/{admin_path}/backup` |
-| `POST /server/{admin_path}/backup/settings` | the keys of the Backup table except `backup.encryption.password` ("Backup settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
+| `POST /server/{admin_path}/backup/settings` | the keys of the Backup table except `backup.encryption.enabled` and `backup.encryption.password` ("Backup settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
 | `POST /server/{admin_path}/backup/password` | `current_password`, `password`, `confirm_password` (sets `server.backup.encryption_password` in `secrets.yml`, stored as `enc:v1:`; never echoed) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
+| `POST /server/{admin_path}/backup/password/remove` | `current_password` (removes `server.backup.encryption_password`; refused with `409 COMPLIANCE_REQUIRES_ENCRYPTION` while compliance mode is on) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
 | `POST /server/{admin_path}/backup/test` | `backup_file` (optional: omitted tests the default restore set, named tests only that archive), `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
 | `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
@@ -35280,7 +35327,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `backup.retention.keep_monthly` | Number | `0` | No | Monthly backups (1st) - 0 = disabled |
 | `backup.retention.keep_yearly` | Number | `0` | No | Yearly backups (Jan 1st) - 0 = disabled |
 | `backup.retention.max_total_size` | Text | `"10%"` | No | Hard size cap (e.g. `"10%"`, `"50G"`); `0` = disabled; overrides count limits |
-| `backup.encryption.enabled` | Toggle | Off | No | Encrypt backups |
+| `backup.encryption.enabled` | Read-only indicator | Off | No | Derived: true exactly when the backup password is set; never written directly (set or remove the password) |
 | `backup.encryption.password` | Password | (none) | No | Encryption password |
 | `import.max_archive_size` | Text | `"1G"` | No | Max archive size accepted for import |
 | `import.max_expanded_size` | Text | `"4G"` | No | Max total expanded size; extraction aborts above it |
@@ -35288,7 +35335,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `import.max_file_size` | Text | `"512M"` | No | Max size of any single extracted file |
 | `import.max_ratio` | Number | `100` | No | Max expanded-to-compressed ratio (`100` = `100:1`); extraction aborts above it |
 
-**Backup settings API contract.** The Backup page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/backup/settings` cover exactly the keys of the Backup table above except `backup.encryption.password`, which only the web route `POST /server/{admin_path}/backup/password` writes and no route ever returns. `backup.enabled`, `backup.hourly_enabled` and `backup.schedule` are the setting names of the scheduler task fields given in the table and are stored there, so this page and the Scheduler page edit the same values. The web form posts the keys verbatim and JSON nests them as written (`{ "backup": { "enabled": true, "schedule": "0 2 * * *", "retention": { "max_backups": 3 } }, "import": { "max_files": 5000 } }`). `PATCH` takes a partial body: an unknown key answers `400`, an invalid value `422` (a `schedule` that is not a five-field cron expression, a count below its minimum, a size that does not parse); it returns the full `settings` object in the standard envelope.
+**Backup settings API contract.** The Backup page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/backup/settings` cover exactly the keys of the Backup table above except `backup.encryption.enabled` and `backup.encryption.password`. `backup.encryption.enabled` is derived (true exactly when the backup password is set): `GET` returns it and a `PATCH` that carries it answers `400`. The password is written only by the web routes `POST /server/{admin_path}/backup/password` (set or change) and `POST /server/{admin_path}/backup/password/remove` (remove it; refused with `409 COMPLIANCE_REQUIRES_ENCRYPTION` while compliance mode is on), and no route ever returns it. `backup.enabled`, `backup.hourly_enabled` and `backup.schedule` are the setting names of the scheduler task fields given in the table and are stored there, so this page and the Scheduler page edit the same values. The web form posts the keys verbatim and JSON nests them as written (`{ "backup": { "enabled": true, "schedule": "0 2 * * *", "retention": { "max_backups": 3 } }, "import": { "max_files": 5000 } }`). `PATCH` takes a partial body: an unknown key answers `400`, an invalid value `422` (a `schedule` that is not a five-field cron expression, a count below its minimum, a size that does not parse); it returns the full `settings` object in the standard envelope.
 
 #### Update Section (`/server/{admin_path}/updates`)
 
@@ -35996,6 +36043,19 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 **Server Admin disable/enable lifecycle:** `POST /api/{api_version}/server/{admin_path}/admins/{username}/disable` and `/enable` accept `{ "reason": "…" }` with a 10–500 character reason and return `{ "username", "status", "changed", "active_sessions_revoked" }`. Disabling is idempotent, persists `status=disabled`, revokes every session and API token, and blocks new sessions/tokens; the primary admin cannot disable itself or the final active admin. Enabling is allowed only to an active admin, restores login eligibility without restoring revoked credentials, and is idempotent. Both actions append an audit event. Missing users return `404`, invalid transitions return `409`, and validation errors return `422`.
 
 
+
+**Organization moderation actions and creation modes (HTML and API pairs).** Every row requires the admin session plus CSRF (web) or the admin token (API) and appends an audit event; a Server Admin never edits an organization's members or roles. The creation rows exist in every mode except `disabled`: in `admin_only` the Server Admin is the only creator, in `invite` users create with an admin-issued creation code, in `open` the rows stay available to the admin.
+
+| Web action (form `POST`, then `303` to the page) | Form fields | Paired API route | Audit event |
+|-----|-----|-----|-----|
+| `POST /server/{admin_path}/moderation/orgs` | `slug`, `name`, `owner` (the username of an existing active regular user, who becomes the initial `owner` member) | `POST /api/{api_version}/server/{admin_path}/moderation/orgs` with `{ "slug", "name", "owner" }`: `201` with the organization, `404` for an unknown owner, `409` for a taken slug, `422` for an invalid value | `org.created` (created by the admin) |
+| `POST /server/{admin_path}/moderation/orgs/{slug}/disable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/orgs/{slug}/disable` | `org.disabled` |
+| `POST /server/{admin_path}/moderation/orgs/{slug}/enable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/orgs/{slug}/enable` | `org.enabled` |
+| `POST /server/{admin_path}/moderation/orgs/{slug}/delete` | `confirm` (the slug, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/orgs/{slug}` with `{ "confirm": true, "slug": "{confirm}", "reason": "{reason}" }` | `org.deleted` |
+| `POST /server/{admin_path}/moderation/orgs/invites` | optional `label` (1–80 characters), `expires_in_days` (1–30, default 7) | `POST /api/{api_version}/server/{admin_path}/moderation/orgs/invites`: `201` with `{ "id", "code", "label", "expires_at" }`; the `code` (`ocr_` plus a random secret) is shown once and only its SHA-256 hash is stored | `org.creation_code_issued` |
+| `POST /server/{admin_path}/moderation/orgs/invites/{invite_id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/moderation/orgs/invites/{invite_id}` | `org.creation_code_revoked` |
+
+In `invite` mode a signed-in user supplies the code as `creation_code` in `POST /api/{api_version}/orgs` (the web create-organization form has the same field). The code is single-use and is consumed atomically with the creation, the redeemer becomes the owner, and an invalid, expired, used or revoked code answers the generic `403 FORBIDDEN` without saying which. The list shows `id`, `label`, `created_at`, `expires_at` and `status` (`active`, `used`, `expired`, `revoked`), never a code.
 
 ### Admin - Profile (`/api/{api_version}/server/{admin_path}/{admin_username}/profile/`)
 
@@ -37868,7 +37928,7 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | API token revoked | ✓ | | ✓ | Token deleted |
 | Account suspended | | ✓ | | Admin action notice |
 | Password reset required | | ✓ | | Admin-initiated reset |
-| Recovery keys running low | | | ✓ | Only 1-2 keys left |
+| Recovery keys running low | | | ✓ | 3 or fewer keys left, after one is used |
 
 **`recovery_keys_low` trigger (Server Admins and regular users alike).** A set holds 10 keys. The event fires each time a recovery key is used and the unused count is then 3 or fewer, so one account gets at most four alerts per set (at 3, 2, 1 and 0 remaining), each naming the remaining count and the regeneration link; it never fires on a schedule or on login without a key. Generating a new set resets the count to 10 and re-arms the alert; disabling the account's 2FA ends it. It is a Required Security event, delivered in-app and, when SMTP works, by email.
 
@@ -40446,7 +40506,7 @@ groups:
 | External TLS files | ✓ Always, when referenced | The files named by `server.ssl.cert` and `server.ssl.key` that lie OUTSIDE `{config_dir}/ssl/` (a manually supplied certificate), even without `--include-ssl`: only those two files, stored under `ssl-external/` in the archive. On restore they are written into `{config_dir}/ssl/` (the key with mode `0600`) and `server.ssl.cert` and `server.ssl.key` are rewritten to those paths, so the restored config never points at a file the archive lacks |
 | `{data_dir}/` | Optional | Data files (flag: `--include-data`) |
 
-**Remote database (PostgreSQL, MySQL, MariaDB, libSQL/Turso):** the remote database itself is never part of a backup (its `app_secrets` rows are the one exception, exported as `app_secrets.json`), and that is neither an error nor a warning (a remote database is backed up by its own provider; the backup writes one `info` line naming the driver). On restore with a remote driver configured, the archive's `app_secrets.json` is applied only when the remote has no `app_secrets` rows (a new setup generates them exactly as at first start); an archive taken with the SQLite driver seeds an empty remote database from its restored local `server.db` and `users.db`, exactly as a new setup initializes it; a remote database that already holds data is left untouched.
+**Remote database (PostgreSQL, MySQL, MariaDB, libSQL/Turso):** the remote database itself is never part of a backup (its `app_secrets` rows are the one exception, exported as `app_secrets.json`), and that is neither an error nor a warning (a remote database is backed up by its own provider; the backup writes one `info` line naming the driver). On restore with a remote driver configured, the archive's `app_secrets.json` is applied only when the remote has no `app_secrets` rows (a new setup generates them exactly as at first start); an archive taken with the SQLite driver seeds an empty remote database from its restored local `server.db` and `users.db`, exactly as a new setup initializes it; a remote database that already holds application data (any row in a table other than `app_secrets`) is left untouched, which includes never seeding it from the archive's local databases. The two conditions are independent and never override one another: `app_secrets.json` is applied exactly when the remote has no `app_secrets` rows, whether or not it holds application data, and the seeding or untouched rule looks only at the application tables.
 
 ### Admin Credentials in Backup
 
@@ -40552,7 +40612,6 @@ When compliance mode is on:
 │                                         │
 │  Password:         [••••••••••••]       │
 │  Confirm Password: [••••••••••••]       │
-│  Hint (optional):  [______________]     │
 │                                         │
 │           [Cancel]  [Save & Enable]     │
 └─────────────────────────────────────────┘
@@ -40570,7 +40629,7 @@ When compliance mode is on:
 
 **Important:**
 - Old backups encrypted with old password still need old password to restore; the first run after a change makes a new full and skips the incremental ("Incremental Backup Contract" -> Password change)
-- Password hint can be stored (optional): "Hint: First pet's name + year"
+- No password hint is stored: there is no field, key or table for one, because a hint would weaken a key that has no recovery
 - No password recovery - if lost, backups are unrecoverable
 - The Argon2id login-password hashing rule (PART 11) does not apply to this password: it is key material, and Argon2id is used here only to derive the encryption key
 
@@ -64800,7 +64859,7 @@ POST /api/{api_version}/users/security/recovery-keys/ack  { "acknowledgement_id"
 | Regeneration | New 2FA setup = new recovery keys |
 | Old keys invalidated | All old keys invalidated when new keys generated |
 | Remaining count | Show user how many keys remain |
-| Last key warning | ⚠️ Warning when only 1-2 keys remaining |
+| Low-keys warning | ⚠️ Warning when 3 or fewer keys remain |
 | Zero keys + lost 2FA | Must contact admin for manual verification |
 
 **OIDC/LDAP/SAML Configuration:**
@@ -64813,6 +64872,8 @@ server:
       providers:
         - name: authentik
           display_name: "Login with Authentik"
+          # Per-provider switch (default true): the provider is active only when the family switch above is also true
+          enabled: true
           issuer: "https://auth.example.com/application/o/myapp/"
           client_id: "{client_id}"
           client_secret: "{client_secret}"
@@ -64873,6 +64934,8 @@ server:
       providers:
         - name: corp
           display_name: "Corporate LDAP"
+          # Per-provider switch (default true): the provider is active only when the family switch above is also true
+          enabled: true
           server: "ldap://ldap.example.com:389"
           bind_dn: "cn=readonly,dc=example,dc=com"
           bind_password: "{ldap_password}"
@@ -64953,6 +65016,8 @@ server:
       providers:
         - name: okta
           display_name: "Login with Okta"
+          # Per-provider switch (default true): the provider is active only when the family switch above is also true
+          enabled: true
           # IdP metadata: fetch by URL (preferred) OR paste inline XML
           idp_metadata_url: "https://example.okta.com/app/abc123/sso/saml/metadata"
           # idp_metadata_xml: |
@@ -66302,6 +66367,8 @@ Organizations - only for projects with multi-user collaboration.
 | `/server/{admin_path}/moderation/users/{id}` | User detail |
 | `/server/{admin_path}/moderation/orgs` | Org moderation |
 | `/server/{admin_path}/moderation/orgs/{slug}` | Org detail |
+| `/server/{admin_path}/moderation/orgs/new` | Admin organization creation form |
+| `/server/{admin_path}/moderation/orgs/invites` | Organization creation codes |
 
 ## API Routes
 
@@ -66418,7 +66485,8 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/auth/oidc/{provider}` | GET | Begin OIDC login: returns `{ redirect_url, request_id }` for the native client to open in a system browser (see "OIDC API-mode flow") |
 | `/api/{api_version}/server/auth/oidc/{provider}/callback` | POST | Exchange `request_id` (+ one-time `code`) for a session token once the browser callback has completed, mapping rules already applied; returns `202 pending` until then |
 | `/api/{api_version}/server/auth/ldap` | GET | List enabled LDAP providers and their display names for login UI/client selection |
-| `/api/{api_version}/server/auth/ldap/{provider}` | POST | LDAP authentication for the selected provider, then apply user/admin mapping rules |
+| `/api/{api_version}/server/auth/ldap/{provider}` | POST | LDAP authentication for the selected provider, then apply user/admin mapping rules; a new account that needs the first-login username confirmation answers `202` instead of a token ("LDAP API-mode onboarding handoff") |
+| `/api/{api_version}/server/auth/ldap/{provider}/exchange` | POST | Exchange `request_id` (+ one-time `code`) for a session token once the browser username confirmation has completed; returns `202 pending` until then |
 | `/api/{api_version}/server/auth/saml` | GET | List enabled SAML providers and their display names for login UI/client selection |
 | `/api/{api_version}/server/auth/saml/{provider}` | GET | Begin SAML login: returns `{ redirect_url, request_id }` for the native client to open in a system browser |
 | `/api/{api_version}/server/auth/saml/{provider}/metadata` | GET | SP metadata XML (public/enabled by default) |
@@ -66427,7 +66495,7 @@ Organizations - only for projects with multi-user collaboration.
 
 **Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /api/{api_version}/server/auth/register` accepts `{ "username", "email", "password" }` with the same validation as the web form and answers `201` with `{ "status": "pending_verification" }` (when `require_email_verification` is on and SMTP works: the account stays pending until the emailed link is used) or `{ "status": "active" }`; a taken username or email answers the same generic registration message as the web form. `POST /server/auth/password/forgot` accepts `{ "email": "…" }` or `{ "username": "…" }` (exactly one identifier), always returns `202` with the same generic message, and sends the reset email only when a verified account matches and SMTP works; the response never confirms whether an account exists. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
 
-**Provider route mount conditions:** OIDC provider and callback routes carry `x-mounted-when: OIDC provider {provider} enabled`; LDAP provider login carries `x-mounted-when: LDAP provider {provider} enabled` and the provider list is mounted only when at least one LDAP provider is enabled; SAML routes carry the matching provider-enabled condition and its provider list is mounted only when at least one SAML provider is enabled. The router and served OpenAPI document use the same predicate and omit disabled operations. LDAP listing returns `{ "providers": [{ "id", "display_name" }] }` for enabled providers only. LDAP login accepts `{ "username": "…", "password": "…" }`; MFA returns `202 { "requires_2fa": true, "partial_token": "…", "expires_in": 300 }`, otherwise it returns the normal Bearer token response. Invalid provider, username, password, or disabled account share `401 INVALID_CREDENTIALS`; rate limits return `429`.
+**Provider route mount conditions:** OIDC provider and callback routes carry `x-mounted-when: OIDC provider {provider} enabled`; LDAP provider login and its exchange route carry `x-mounted-when: LDAP provider {provider} enabled` and the provider list is mounted only when at least one LDAP provider is enabled; SAML routes carry the matching provider-enabled condition and its provider list is mounted only when at least one SAML provider is enabled. The router and served OpenAPI document use the same predicate and omit disabled operations. LDAP listing returns `{ "providers": [{ "id", "display_name" }] }` for enabled providers only. LDAP login accepts `{ "username": "…", "password": "…" }`; MFA returns `202 { "requires_2fa": true, "partial_token": "…", "expires_in": 300 }`, otherwise it returns the normal Bearer token response. Invalid provider, username, password, or disabled account share `401 INVALID_CREDENTIALS`; rate limits return `429`.
 
 **OIDC API-mode (native/JSON client) flow:** the OIDC redirect lands in a browser, so the native client never holds the OAuth state or the PKCE verifier; the server does, in a short-lived transaction.
 
@@ -66446,6 +66514,8 @@ Organizations - only for projects with multi-user collaboration.
 5. `request_id`/`code` are single-use, bound to the originating client, and expire after a short window (default 5m) to prevent interception or replay.
 
 **SLO in API-mode:** `POST /api/{api_version}/server/auth/saml/{provider}/slo` ends the local session immediately and, when `slo_enabled`, returns `{ redirect_url }` for the client to open so the IdP session is also terminated; IdP-initiated logout is handled entirely server-side at `/server/auth/saml/{provider}/slo/callback`.
+
+**LDAP API-mode onboarding handoff.** A returning LDAP user is answered by the credential `POST` alone. When the login succeeds for a NEW external account that needs the first-login username confirmation, `POST /api/{api_version}/server/auth/ldap/{provider}` has already verified the credentials, so it creates a short-lived transaction (5 minutes, single-use) and answers `202 { "status": "username_required", "request_id": "…", "redirect_url": "{origin}/server/auth/external/username?request_id=…" }` instead of a token; no account exists yet and the password is never stored. The client opens `redirect_url` in the system browser, the server binds the transaction to the browser's pre-auth session cookie and answers `303` to the same page without the query (so `request_id` does not stay in a URL), and the user confirms or edits the username there ("Username Resolution"). Only once the account exists does the server mint the one-time `code`; the client calls `POST /api/{api_version}/server/auth/ldap/{provider}/exchange` with `{ "request_id": "…" }` (and the `code` when it captured a deep link), which returns `202 pending` until the browser step has completed and then `200` with the session token (or the 2FA challenge, matching the login response shape). `request_id` is a 256-bit secret returned only to the client that logged in, so holding it is the binding; a replayed, expired or mismatched `request_id` or `code` returns `400 INVALID_REQUEST` and ends the transaction.
 
 ### Users (`/api/{api_version}/users/`)
 
@@ -66612,6 +66682,10 @@ Moderation detail includes assigned role, the last 20 successful/failed login ti
 | `/api/{api_version}/server/{admin_path}/moderation/orgs/{slug}` | DELETE | Delete organization |
 | `/api/{api_version}/server/{admin_path}/moderation/orgs/{slug}/disable` | POST | Disable organization |
 | `/api/{api_version}/server/{admin_path}/moderation/orgs/{slug}/enable` | POST | Enable organization |
+| `/api/{api_version}/server/{admin_path}/moderation/orgs` | POST | Create an organization (admin creation, every creation mode except `disabled`) |
+| `/api/{api_version}/server/{admin_path}/moderation/orgs/invites` | GET | List the creation codes (never the code itself) |
+| `/api/{api_version}/server/{admin_path}/moderation/orgs/invites` | POST | Issue a creation code for the `invite` mode |
+| `/api/{api_version}/server/{admin_path}/moderation/orgs/invites/{invite_id}` | DELETE | Revoke a creation code |
 
 List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum 100), `status` (`active`, `disabled`, `deleted`), and `q` (case-insensitive prefix match on slug/name). It returns `{ "items": [{"id","slug","name","visibility","status","created_at","member_count"}], "next_cursor": null|string }`; never return member emails or private profile fields. Detail returns the same organization fields plus `description`, `owner_id`, `updated_at`, and aggregate `member_count`, with no member listing. Organization rows persist `status` (`active` default), `disabled_at`, `disabled_by`, and `deleted_at`. Disable/enable accept no body, are idempotent, return `200` with `{ "slug", "status" }`, and disabling blocks new writes and member access without deleting data. DELETE requires `{ "confirm": true, "reason": "…" }`, reason 10–500 characters; it returns `202` with `{ "slug", "status": "deleted", "purge_after": "<RFC3339 UTC>" }`, immediately blocks access, and schedules permanent removal of the org, memberships, tokens, invites, and org-owned data after 30 days. Organization audit records remain with a slug snapshot. `404` unknown slug, `409` already deleted, `400` invalid body, and `500` persistence failure use the shared error envelope. The status/timestamp columns are additive migrations and default existing organizations to `active`.
 
@@ -67377,7 +67451,8 @@ NEW NODE                                    EXISTING NODE
     │                                            │
     ▼                                            │
 8. Register self in nodes table                  │
-   - id: {hostname}                              │
+   - id, display_name, public_url: from this     │
+     node's own Node Identity settings           │
    - status: healthy                             │
    - joined_at: now()                            │
     │                                            │
@@ -67397,6 +67472,8 @@ NEW NODE                                    EXISTING NODE
     ▼                                            │
 11. Node is now part of cluster                  │
 ```
+
+**Node identity at join.** The join request stays `token`, `version` and `hostname`; the identity of the joining node never travels in it and the existing node never supplies or invents it. At step 8 the joining node writes its OWN row into the nodes table, taking `id`, `display_name` and `public_url` from its own Node Identity settings (the values saved on its `/server/{admin_path}/nodes/settings` page before joining, otherwise the defaults of Node Identity). The `public_url` is validated on the joining node by the Public URL rules before the row is written, and no hostname or IP fallback is ever stored in its place: a node whose default `https://{fqdn}` cannot be validated (the "Unresolved" case of PART 8 → "Resolution Order") keeps the join pending with a message naming the missing setting until the operator saves a valid Public URL, and an `id` already present in the nodes table is refused with `409 CONFLICT` and the node asks for another `id` before it retries.
 
 **Replacing first-run secrets.** A node that starts for the first time generates its own secrets ("Secrets File"), only so it can run until it joins. They protect nothing the node keeps, because the join replaces its local data with the remote database. Step 9 therefore overwrites, in `secrets.yml` (atomic, `0600`), every key the payload carries (`server.token`, `server.security.encryption_key` with its version, `server.metrics.auth.tokens.{prometheus,grafana,loki}`, the webhook `_secret` values and the database password) and records `config.secret_replaced` (key name only). A key the payload does not carry is left as it is, and nothing is generated again afterwards for a key that now has a value. The node restarts its services once, after the files are written, so no request is served with a replaced key half applied.
 
