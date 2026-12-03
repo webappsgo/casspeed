@@ -35521,7 +35521,7 @@ The paired API routes are inventoried in this table:
 | `notifications.ssl_expiring_days` | Number | `7` | No | The largest urgent rung that is emailed: one of `7`, `3`, `1`; the 30- and 14-day rungs are never emailed |
 | `notifications.ssl_renewal_failed` | Toggle | On | No | Notify on SSL renewal failure |
 | `notifications.security_alerts` | Toggle | On | No | Security event alerts |
-| `notifications.update_available` | Toggle | Off | No | New version available |
+| `notifications.update_available` | Toggle | Off | No | Email only: sends the `update_available` email event for a new version. The admin banner and the Notification Center entry are not controlled by it: they always surface to Server Admins, once per version ("Surfacing rules"), through the WebUI channel, whose default is On |
 
 **SSL expiry reminders.** The daily `ssl_renewal` task checks every managed or supplied certificate. The reminder ladder is fixed at 30, 14, 7, 3 and 1 days before expiry, one reminder per rung per certificate (never repeated). The 30- and 14-day rungs are early warnings: a WARN log line and the notification center, never an email. The 7, 3 and 1-day rungs are urgent: at or below `notifications.ssl_expiring_days` (default 7), and only while `notifications.ssl_expiring` is on, every Server Admin receives the email through the channels of their own `ssl_expiring` preference (PART 18), to their notification address, and the admin panel shows the urgent banner. A successful renewal ends the ladder and sends `ssl_renewed`. Renewal itself starts when 30 days remain (fixed) and is not an alert threshold; a failed renewal is its own event (`ssl_renewal_failed`).
 
