@@ -214,6 +214,24 @@ server:
       from:
         name: CasSpeed
         email: no-reply@example.org
+      events:
+        startup: false
+        shutdown: false
+        backup_complete: false
+        backup_failed: true
+        ssl_expiring: true
+        ssl_renewed: false
+        ssl_renewal_failed: true
+        login_alert: true
+        security_alert: true
+        scheduler_error: true
+        password_changed: true
+        token_regenerated: true
+        update_available: false
+        update_installed: true
+        update_failed: true
+        update_staged: true
+        welcome: true
   trusted_proxies:
     additional: []
     client_ip_header: auto
@@ -446,7 +464,7 @@ The following URL forms describe supported connection formats. PostgreSQL is con
 
 For remote database or cache URLs, choose a TLS mode explicitly. `sslmode=verify-full` verifies a database certificate chain and hostname; `tls_skip_verify: false` enables cache verification. Credentials in connection URLs are secrets: use deployment secret injection for first-run variables, keep the saved secret file private, and never add a real URL to a public example.
 
-SMTP settings may be supplied in `server.notifications.email.smtp` and `server.notifications.email.from`, or through `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_FROM_NAME`, and `SMTP_FROM_EMAIL`. The service checks the SMTP greeting and EHLO exchange at startup and after an email configuration change; email is available only after that probe succeeds. With no available SMTP transport, notification records remain available in the application but email delivery is skipped. User security notifications go to the verified account email. Other user notification emails go to the verified notification email when configured, falling back to the verified account email. Per-event WebUI and email preferences are independent; administrator-managed templates are rendered for events that support email.
+SMTP settings may be supplied in `server.notifications.email.smtp` and `server.notifications.email.from`, or through `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_FROM_NAME`, and `SMTP_FROM_EMAIL`. The service checks the SMTP greeting and EHLO exchange at startup and after an email configuration change; email is available only after that probe succeeds. With no available SMTP transport, notification records remain available in the application but email delivery is skipped. `server.notifications.email.events` defines the server-wide email defaults. Administrators can edit those switches at `/server/{admin_path}/notifications`, and the policy API returns and accepts the `email_events` map without exposing SMTP credentials. User security notifications go to the verified account email. Other user notification emails go to the verified notification email when configured, falling back to the verified account email. A user preference overrides its server-wide event default; required security events remain enabled. Per-event WebUI and email preferences are independent; administrator-managed templates are rendered for events that support email.
 
 Outbound webhook endpoints are configured under `server.contact.{admin,security,abuse,general}.webhooks` in `yaml.d/contact.yml`. Startup moves endpoint URLs and generated 32-byte signing keys into mode-`0600` `secrets.yml`; each transport uses a sibling `{transport}_secret` value. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS JSON. Webhook deliveries persist in `server.db`, use UUIDv7 idempotency IDs, and retry transient HTTP/network failures with the configured specification schedule. Failed email sends remain unqueued and are not retried.
 

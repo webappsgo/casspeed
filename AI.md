@@ -10556,14 +10556,14 @@ server:
 
 | Field | Rule |
 |-------|------|
-| `id` | Unique lowercase `[a-z0-9][a-z0-9_-]{0,63}`, and never `firehol_level1` (reserved for the built-in source). The stored file is `{data_dir}/security/blocklists/{id}.txt` and the health check is `blocklist_{id}` |
+| `id` | The one identifier of a source, used in the configuration, the create body and the `{id}` path segment of the update and remove routes, and immutable after creation. Unique lowercase `[a-z0-9][a-z0-9_-]{0,63}`, and never `firehol_level1` (reserved for the built-in source). The stored file is `{data_dir}/security/blocklists/{id}.txt` and the health check is `blocklist_{id}` |
 | `type` | `ip` (an address or a CIDR per line, IPv4 or IPv6) or `domain` (a lowercase hostname per line; a leading `*.` matches subdomains) |
 | `format` | `auto` (default), `plain`, `cidr`, or `hosts`; `cidr` and `hosts` require `type: ip`; `auto` detects only line layout |
 | `url` | `https://` only; any other scheme fails config validation |
 | `enabled` | Default `true` |
 | Freshness | There is no per-source age field. Every blocklist source (built-in and extra) shares one fixed `max_age` of 72 hours: three missed daily `blocklist_update` runs. Update attempts for each source are throttled to one per hour; `force` bypasses only this interval, never validation or atomic replacement. Past it the `blocklist_{id}` check reports `degraded` (never `error`) and the last good copy stays in use; a source that never loaded also reports `degraded`, because blocklists fail open |
 | Size limit | A download is rejected above 64 MiB as transferred (the compressed size when the server sends gzip) or above 256 MiB after decompression (checked while streaming, so a decompression bomb stops early). `force` bypasses only the hourly throttle, never this limit. An oversized download is handled like a corrupt file: the previous copy stays and `last_error` is `too_large` |
-| Line format | One entry per line. Blank lines and lines starting with `#` or `;` are ignored; anything after the first whitespace or `;` on a line is ignored. A line that does not parse as the source's `type` is skipped and counted; a file with no valid entry is rejected |
+| Line format | One entry per line. Blank lines and lines starting with `#` or `;` are ignored. By `format`: `plain` and `cidr` (and `auto` when it detects those layouts): the entry is the first whitespace-separated field, and everything after the first whitespace, `#` or `;` is ignored (an address or CIDR for `type: ip`, a hostname for `type: domain`). `hosts` (`type: ip` only, the `/etc/hosts` layout): the first field is the address (IPv4 or IPv6, no prefix) and every later field up to a `#` comment is a hostname that is ignored, so `203.0.113.7 bad.example.com alt.example.com` yields the one address `203.0.113.7`; a line with no hostname field is still accepted, and loopback, unspecified and private addresses are dropped by the same overlap rule as the built-in source (skipped and counted, never blocked). A line that does not parse in the declared layout is skipped and counted; a file with no valid entry is rejected |
 | Built-in | The source `firehol_level1` (type `ip`) is a constant: it is always active, is never written to `server.yml`, and `extra_sources` cannot remove or disable it. URL: `https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset`. Format: a plain-text `.netset` file: lines starting with `#` are comments, every other line is one IPv4 address or CIDR and nothing else (the list has no IPv6 entries). It is a firewall list for internet-facing hosts and also contains bogon ranges (`0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`): for every downloaded IP source the loader drops each entry that overlaps loopback, private, link-local, CGNAT or the always-trusted set (PART 12 → "Trusted Proxies") and counts it as skipped, so a blocklist can never lock out localhost or the LAN. The first-run download and every daily update follow "Atomic update": the previous file stays in use when a download fails or validates empty. There is no built-in domain source |
 | Domain match targets | A `domain` source is matched against exactly these values, never the request `Host` (that is this server's own name) and never a reverse DNS lookup of the client: (1) the host of the `Origin` header, else of the `Referer` header; (2) the domain of an email address the request submits (the contact and security forms); (3) the host of every URL the request asks the server to fetch or store (webhook targets, link destinations, any `url` field). A match on any target rejects the request with `403 FORBIDDEN` before the handler runs and counts against `blocklist_{id}` |
 | Domain normalization | Before matching and when loading: trim, lowercase, convert to ASCII (IDNA A-labels), drop a trailing dot, a port and userinfo, and ignore a request value that is an IP literal (the IP lists cover those). An entry `example.com` matches that name only; `*.example.com` matches every subdomain at a label boundary but not `example.com` itself, so list both to cover both. A wildcard over a public suffix (`*.com`, `*.co.uk`) is skipped and counted at load |
@@ -12426,7 +12426,7 @@ myapp is running (PID 12345)
 | Exit Code | Meaning | When |
 |-----------|---------|------|
 | `0` | Healthy | The health endpoint answers healthy (the PID or service line is informational: a stale or absent PID never changes the exit code) |
-| `1` | Degraded or unhealthy | Not running, not responding, the health endpoint reports degraded or unhealthy, or the health query failed |
+| `1` | Degraded or unhealthy | The health endpoint does not answer ("not running" here means exactly this: a refused or timed-out health query, never the PID or service state), reports degraded or unhealthy, or the health query failed |
 
 **--status per platform:** health is always asked of the health endpoint, and the exit code follows the health result alone. On Unix outside a container the PID file adds the process line (`running (PID n)`, or not running when the PID is stale or absent, which never turns a healthy answer into exit `1`); a container has no PID file, so health alone decides; on Windows the Service Control Manager state is shown next to the health result, and a failed SCM query shows `unknown` without changing the exit code (see "Containers and Windows: no PID file").
 
@@ -13549,7 +13549,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_user_preferences_user ON user_preferences(
 -- Append-only account consent history; anonymous cookie values are not stored here.
 CREATE TABLE IF NOT EXISTS user_consents (
     id              TEXT PRIMARY KEY,
-    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE NO ACTION,
     category        TEXT NOT NULL CHECK (category IN ('essential', 'preferences', 'analytics')),
     granted         INTEGER NOT NULL CHECK (granted IN (0, 1)),
     policy_version  TEXT NOT NULL,
@@ -15424,7 +15424,7 @@ the stale client and evicts its caches in one response.
 |------|--------|
 | **Build-stamp cookie** | Every successful top-level HTML document response (the same cases as "Top-level documents only" below) sets `{project_name}_build={asset_stamp}` (`Path=/`, `Max-Age=31536000`, `Secure` (omitted on an I2P request: the overlay cookie rule of PART 8 wins), `SameSite=Lax`, NOT HttpOnly-sensitive — the stamp is public). Essential cookie — no consent required. |
 | **Mismatch → purge** | If an HTML request carries a `{project_name}_build` cookie whose value ≠ the running stamp, the response adds `Clear-Site-Data: "cache", "storage"` — evicts the HTTP cache, all Cache API caches, and unregisters service workers in one shot. |
-| **`"cookies"` is FORBIDDEN here** | It would destroy the session and every cookie-stored preference (theme, language, consent). The session-revoke `Clear-Site-Data` keeps `"cookies"`; the version purge never includes it. |
+| **`"cookies"` is FORBIDDEN here** | It would destroy the session and every cookie-stored preference (theme, language, consent). No `Clear-Site-Data` response ever includes `"cookies"`: a revocation response removes its own cookie with an explicit `Set-Cookie` (`Max-Age=0`, same attributes). |
 | **Naturally one-shot** | The same response re-sets the cookie to the new stamp, so the next request matches and no purge loop is possible. First-ever visit (no cookie) never purges. |
 | **Safe by design** | `"storage"` wipes localStorage/IndexedDB — safe because nothing stored there is load-bearing (PART 16): preferences live in cookies, sessions in HttpOnly cookies. |
 
@@ -15641,6 +15641,9 @@ func (u *User) SetDisplayName(name string) {
 | SQLite | ✓ Native support | Ignore "duplicate column" error |
 | PostgreSQL | ✓ Native support | `ADD COLUMN IF NOT EXISTS` (v9.6+) |
 | MySQL | ✓ Native support | Ignore error code 1060 |
+| MSSQL | No `IF NOT EXISTS` form: `IF OBJECT_ID(N'dbo.{table}', N'U') IS NULL CREATE TABLE dbo.{table} (...)` | `IF COL_LENGTH(N'dbo.{table}', N'{column}') IS NULL ALTER TABLE dbo.{table} ADD {column} {type}` (no `COLUMN` keyword) |
+
+MSSQL has no `CREATE INDEX IF NOT EXISTS` either: guard it with `IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{index}' AND object_id = OBJECT_ID(N'dbo.{table}')) CREATE INDEX ...`. The migration runner emits these guarded forms for MSSQL, so a schema update is idempotent there like on the other engines.
 
 **PostgreSQL-specific (v9.6+):**
 ```sql
@@ -16660,7 +16663,7 @@ web:
 |--------|-----------|---------|----------|
 | `Sec-GPC: 1` (Global Privacy Control) | inbound | honored | When received, treat the request as opt-out of "sale or sharing of personal data" (CCPA/CPRA), opt-out of behavioral profiling (GDPR Art. 21), and skip non-essential cookies. Logged to audit (`compliance.gpc_honored`). |
 | `DNT: 1` (Do Not Track) | inbound | NOT honored by default | DNT was de-facto removed from Firefox/Chrome — honoring it now penalizes users on browsers that still emit it for legacy reasons. Operators with EU-only audiences can opt in via `web.headers.honor_dnt: true`. |
-| `Clear-Site-Data` | outbound | emitted on session-revoke | Sent on logout, account-delete and password-change responses (and any session revocation) with `"cache", "cookies", "storage"`, and on consent-withdrawal responses with `"cache", "storage"` only (never `"cookies"`: it would erase the `cookie_consent` choice just stored and the session). `"executionContexts"` opt-in only. Also sent on version-change purge (PART 9) with value `"cache", "storage"` only — never `"cookies"` there. |
+| `Clear-Site-Data` | outbound | emitted on session-revoke | Sent on logout, account-delete and password-change responses (and any session revocation) with `"cache", "storage"` (the session cookie is removed by its own `Set-Cookie`, never by `"cookies"`), and on consent-withdrawal responses with `"cache", "storage"` only (never `"cookies"`: it would erase the `cookie_consent` choice just stored and the session). `"executionContexts"` opt-in only. Also sent on version-change purge (PART 9) with value `"cache", "storage"` only — never `"cookies"` there. |
 
 **`Sec-GPC` is the load-bearing one.** When received, the binary MUST:
 1. Set the request's `gpc_opt_out=true` flag throughout the request lifecycle.
@@ -16930,7 +16933,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 | **Expiration** | Never, 7 days, 1 month, 6 months, 1 year, custom | Never |
 
 **Scope definitions:**
-- `global` - All permissions the owner has access to (auto-detected)
+- `global` - Every method (read, write and delete) that the owner's role allows, on every route its prefix reaches (the Allowed Routes table of "Server-Side Context from URL"): it is unrestricted by method inside that route set and never widens the route set itself (an `org_` token stays inside its one organization, a `usr_` token stays out of `/server/{admin_path}/*`), and it grants nothing the owner's role lacks. `read-write` and `read` narrow it by method
 - `read-write` - Read and write operations (no delete, no admin actions)
 - `read` - Read-only operations
 - `agent` - Only the agent routes of the owner type (register, heartbeat, report for its own agent). Created only by "Create agent", never by the normal token form, and rejected on every other route
@@ -22502,6 +22505,7 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 | `GET /api/{api_version}/users/tokens` | `GET /users/tokens` | List tokens |
 | `POST /api/{api_version}/users/tokens` | `POST /users/tokens` (form) | Create token |
 | `DELETE /api/{api_version}/users/tokens/{id}` | `POST /users/tokens/{id}/delete` | Delete token |
+| `DELETE /api/{api_version}/users/security/sessions/{session_id}` | `POST /users/security/sessions/{session_id}/revoke` | Revoke one session |
 
 **API-only (no frontend needed):**
 
@@ -22699,7 +22703,7 @@ Before adding ANY route, verify:
 | Route | Parameter | Notes |
 |-------|-----------|-------|
 | `/users/tokens/{token_id}` | `token_id` | User's token |
-| `/users/sessions/{session_id}` | `session_id` | User's session |
+| `/users/security/sessions/{session_id}` | `session_id` | User's session |
 | `/orgs/{slug}` | `slug` | Org identifier |
 | `/orgs/{slug}/members/{member_id}` | `member_id` | The integer `org_members.id` membership-row ID, never a username or `users.id`; authorization resolves this row within the selected organization before reading or mutating it |
 | `/orgs/{slug}/tokens/{token_id}` | `token_id` | Org's token |
@@ -29557,7 +29561,7 @@ A route opts into bare-value output only by declaring a primary value; there is 
 type Route struct {
     // GET, POST, PUT, PATCH, DELETE
     Method string
-    // api, page or internal: the class the route is compared under (api: OpenAPI, router and inventory; page: router, inventory and, for a rendered page, the PageRegistry; internal: router and inventory only). The registry checks it against the Path (a path under /api/ or the /mcp alias is api; the debug, metrics and local-CLI control routes are internal; every other route is page) and rejects a contradiction. Internal is true exactly when Kind is internal
+    // api, page or internal: the class the route is compared under (api: OpenAPI, router and inventory; page: router, inventory and, for a rendered page, the PageRegistry; internal: router and inventory only). The registry checks it against the Path (a path under /api/ or the /mcp alias is api, except that every metrics route, including /api/metrics[/{service}] and /api/{api_version}/server/metrics[/{service}], is internal: the metrics routes are in no OpenAPI, GraphQL, MCP or llms.txt document, yet they are never content-negotiated; the debug and local-CLI control routes are internal; every other route is page) and rejects a contradiction. Internal is true exactly when Kind is internal
     Kind string
     // The versioned path, for example /api/{api_version}/jokes/{id}
     Path string
@@ -31595,6 +31599,8 @@ server:
 
 **When fetching remote URLs for logo/favicon/images, use secure functions with validation.**
 
+**The policy below governs EVERY server-side fetch of a URL that a request, a user or a stored setting supplies** (images, webhook targets, data sources and the clone URL of a source or repository an IDEA.md feature takes), not only images: the scheme is `https` unless the project's SPEC.md declares another one for a named feature (for example a repository protocol), and a declared scheme gets the same address checks; the host is resolved once and the connection is made to the validated address itself (a second lookup at connect time could rebind to a private address), so the check applies to the address actually connected to (the example below validates by name for brevity; a real client enforces the same rules inside its dialer); every redirect hop is validated again, in the same way; loopback, private, link-local, CGNAT and metadata-service destinations are refused, and private-network support is never implied: a feature that needs it states it in SPEC.md and the operator enables it by a setting that defaults to off; a credential supplied for a fetch is bound to the one validated host, is never sent on a redirect to another host, is stored encrypted and never appears in a log or an error; content fetched from a user-supplied source is untrusted data, never executed or interpreted by the server itself.
+
 ```go
 // src/common/urlutil/fetch.go
 package urlutil
@@ -32835,7 +32841,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
 
 | Rule | Detail |
 |------|--------|
-| **Detection** | `?lang=` (a one-shot link that also pins the choice) → the `lang` cookie → the best match of `Accept-Language` against the supported set (quality values honored, a regional tag falls back to its base language, `fr-CA` → `fr`) → `en`. Detection never shows a banner, prompt or redirect |
+| **Detection** | `?lang=` (a one-shot link that also pins the choice) → the `lang` cookie → the best match of `Accept-Language` against the supported set (quality values honored, a regional tag falls back to its base language, `fr-CA` → `fr`) → `server.i18n.default_language` (default `en`) → `en` only when that value is not a supported code. Detection never shows a banner, prompt or redirect |
 | **Change** | Only on `/server/preferences`, Language section: ONE `<select name="lang">` listing the supported languages by native name (each `<option lang="…">`), whose first option is **Automatic** and shows what detection picked (`Automatic (Français)`). Choosing Automatic deletes the cookie so detection applies again; choosing a language sets the cookie |
 | **Cookie** | `lang` is written only when the visitor picks a language (the Preferences select or a `?lang=` link) or applies a sync import, AND the Preferences consent category is accepted (rule 18). Without consent a `?lang=` link still sets the language for that response but writes no cookie. An autodetected language never writes a cookie |
 | **Discoverability** | The footer shows the active language name as a plain link to `/server/preferences#language`. There is no language selector in the header or on any other page, and no flags |
@@ -35034,8 +35040,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/network/blocklists/update` | none (all sources) | `POST /api/{api_version}/server/{admin_path}/network/blocklists/update` |
 | `POST /server/{admin_path}/network/blocklists/update/{name}` | none | `POST /api/{api_version}/server/{admin_path}/network/blocklists/update/{name}` |
 | `POST /server/{admin_path}/network/blocklists/sources` | `id`, `type`, `url`, `format` (default `auto`), `enabled` | `POST /api/{api_version}/server/{admin_path}/network/blocklists/sources` |
-| `POST /server/{admin_path}/network/blocklists/sources/{name}` | `url`, `format`, `enabled` (a checkbox preceded by a hidden `0`; this one row also enables and disables a source) | `PATCH /api/{api_version}/server/{admin_path}/network/blocklists/sources/{name}` |
-| `POST /server/{admin_path}/network/blocklists/sources/{name}/remove` | `confirm` (the source id, typed) | `DELETE /api/{api_version}/server/{admin_path}/network/blocklists/sources/{name}` |
+| `POST /server/{admin_path}/network/blocklists/sources/{id}` | `url`, `type`, `format`, `enabled` (a checkbox preceded by a hidden `0`; this one row also enables and disables a source; the `id` is the path segment and is never editable) | `PATCH /api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` |
+| `POST /server/{admin_path}/network/blocklists/sources/{id}/remove` | `confirm` (the source id, typed) | `DELETE /api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` |
 | `POST /server/{admin_path}/ssl` | the SSL settings (`enabled`, `letsencrypt.*`, domains) | `PATCH /api/{api_version}/server/{admin_path}/ssl` |
 | `POST /server/{admin_path}/ssl/renew` | none | `POST /api/{api_version}/server/{admin_path}/ssl/renew` |
 | `POST /server/{admin_path}/email` | the SMTP settings | `PATCH /api/{api_version}/server/{admin_path}/email` |
@@ -35642,9 +35648,9 @@ func BlocklistMiddleware(lookup *BlocklistLookup, cfg BlocklistConfig) func(http
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/network/blocklists` | GET | List all blocklist sources with stats |
 | `/api/{api_version}/server/{admin_path}/network/blocklists` | PATCH | Update blocklist settings (enabled, action, etc.) |
-| `/api/{api_version}/server/{admin_path}/network/blocklists/sources` | POST | Add new blocklist source |
-| `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{name}` | PATCH | Update source (enable/disable, URL, format) |
-| `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{name}` | DELETE | Remove blocklist source |
+| `/api/{api_version}/server/{admin_path}/network/blocklists/sources` | POST | Add a blocklist source: required `id`, `type` and HTTPS `url`; optional `format` (default `auto`) and `enabled` (default `true`) |
+| `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | PATCH | Update a source: any of `url`, `type`, `format`, `enabled`; an `id` in the body answers `422` (the id is immutable) |
+| `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | DELETE | Remove blocklist source |
 | `/api/{api_version}/server/{admin_path}/network/blocklists/update` | POST | Trigger immediate update of all enabled sources |
 | `/api/{api_version}/server/{admin_path}/network/blocklists/update/{name}` | POST | Trigger update of specific source |
 | `/api/{api_version}/server/{admin_path}/network/blocklists/stats` | GET | Get aggregate blocklist statistics |
@@ -35767,7 +35773,7 @@ Response `data` (inside the standard `{"ok": true, "data": ...}` envelope) for `
 2. If `.gz` extension or `Content-Encoding: gzip`, decompress
 3. Auto-detect format if `format: auto` (examine first non-comment line)
 4. Parse all entries into `[]netip.Prefix`
-5. Save raw file to `{data_dir}/security/blocklists/{name}.txt`
+5. Save raw file to `{data_dir}/security/blocklists/{id}.txt`
 6. Build radix tree and swap atomically (no downtime during update)
 7. Update stats (rule_count, last_updated, file_size)
 8. Log result: `blocklist updated: {name} ({rule_count} rules, {duration})`
@@ -37180,10 +37186,10 @@ If you did not log in, your account may be compromised. Take action:
    {app_url}/server/auth/password/forgot
 
 2. Review your active sessions:
-   {app_url}/settings/sessions
+   {app_url}/users/security/sessions
 
 3. Enable 2FA if not already enabled:
-   {app_url}/settings/security
+   {app_url}/users/security
 ────────────────────────────────────────────────────────────────────────
 
 --
@@ -37218,7 +37224,7 @@ If this activity was not you:
    {app_url}/server/auth/password/forgot
 
 2. Review account activity:
-   {app_url}/settings/security
+   {app_url}/users/security
 
 3. Contact support if needed:
    {admin_email}
@@ -37255,7 +37261,7 @@ If you did not disable 2FA, your account may be compromised:
    {app_url}/server/auth/password/forgot
 
 2. Re-enable 2FA:
-   {app_url}/settings/security
+   {app_url}/users/security
 
 3. Contact support:
    {admin_email}
@@ -37294,7 +37300,7 @@ If you did not change your password, your account may be compromised:
    {app_url}/server/auth/password/forgot
 
 2. Review your account security:
-   {app_url}/settings/security
+   {app_url}/users/security
 
 3. Contact support:
    {admin_email}
@@ -43576,7 +43582,8 @@ DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
 
 # Docker - Set REGISTRY based on your platform (ghcr.io, registry.gitlab.com, git.example.com)
-REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
+# The image path is {project_org}/{internal_name}, lowercased because an OCI repository component must be lowercase (a project named `wordList` publishes `wordlist`)
+REGISTRY ?= ghcr.io/$(shell printf '%s' '$(PROJECT_ORG)/$(INTERNAL_NAME)' | tr '[:upper:]' '[:lower:]')
 # GO_DOCKER_RUN: shared docker run prefix (no image) so targets can add mounts before the image
 # --rm: never leave an exited container behind; --no-healthcheck: the toolchain image's service HEALTHCHECK must not poll a one-shot build container;
 # timeout: a hung run is stopped after DOCKER_TIMEOUT seconds (the signal is forwarded to the container, which stops)
@@ -49467,22 +49474,22 @@ pipeline {
         GIT_FQDN = 'github.com'
         // Jenkins credentials ID
         GIT_TOKEN = credentials('github-token')
-        REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
+        REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
         // ----- GITEA / FORGEJO (self-hosted) -----
         // GIT_FQDN = 'git.example.com'  // Your Gitea/Forgejo domain
         // GIT_TOKEN = credentials('gitea-token')  // Jenkins credentials ID
-        // REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
+        // REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
         // ----- GITLAB (gitlab.com or self-hosted) -----
         // GIT_FQDN = 'gitlab.com'  // or your self-hosted GitLab domain
         // GIT_TOKEN = credentials('gitlab-token')  // Jenkins credentials ID
-        // REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
+        // REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
         // ----- DOCKER HUB -----
         // GIT_FQDN = 'github.com'  // Git provider (separate from registry)
         // GIT_TOKEN = credentials('github-token')
-        // REGISTRY = "docker.io/${PROJECT_ORG}/${INTERNAL_NAME}"
+        // REGISTRY = "docker.io/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
         // =========================================================================
     }
@@ -50478,17 +50485,17 @@ In the Jenkinsfile, uncomment the appropriate block:
 // ----- GITHUB (default) -----
 GIT_FQDN = 'github.com'
 GIT_TOKEN = credentials('github-token')
-REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
+REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
 // ----- GITEA / FORGEJO (self-hosted) -----
 // GIT_FQDN = 'git.example.com'
 // GIT_TOKEN = credentials('gitea-token')
-// REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
+// REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 
 // ----- GITLAB (gitlab.com or self-hosted) -----
 // GIT_FQDN = 'gitlab.com'
 // GIT_TOKEN = credentials('gitlab-token')
-// REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
+// REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
 ```
 
 ### Triggers Comparison
@@ -50840,18 +50847,20 @@ Use mode `0700` for the project root and run directories when they may hold cred
 |------|-------------|
 | **Backends** | `incus` (`incus launch --vm`), `libvirt` (`virsh` and `virt-install` against `qemu:///system`), `virtualbox` (`VBoxManage`) |
 | **Selection** | `VIRT_BACKEND=auto` (the default) uses the first backend whose probe passes, in the order incus, libvirt, virtualbox. `VIRT_BACKEND=incus\|libvirt\|virtualbox` forces one and fails if its probe fails |
-| **Probes** | incus: `incus` is installed, `incus info` answers and `/dev/kvm` is writable. libvirt: `virsh` and `virt-install` are installed and `virsh -c qemu:///system uri` answers. virtualbox: `VBoxManage` is installed and, on Linux, `/dev/vboxdrv` exists (the `vboxdrv` module is loaded). Support depends on the host's hardware and software, so a failing probe returns ONE reason line |
+| **Probes** | incus: `incus` is installed, `incus info` answers and `/dev/kvm` is writable. libvirt: `virsh` and `virt-install` are installed and `virsh -c qemu:///system uri` answers. virtualbox: `VBoxManage` is installed, one of `xorriso`, `genisoimage` or `mkisofs` is installed (it builds the cloud-init seed ISO) and, on Linux, `/dev/vboxdrv` exists (the `vboxdrv` module is loaded). Support depends on the host's hardware and software, so a failing probe returns ONE reason line |
 | **Nothing supported** | When no probe passes (or the forced one fails) the script prints `ERROR: no supported hypervisor on this host` and one `backend: reason` line per probe to stderr, and exits `69` (`EX_UNAVAILABLE`). It does not skip and does not exit `0`: a clean-OS test that did not run is not a pass |
 | **Same rules** | Every backend follows "Incus Discipline" in its own terms: VM names `{project_name}-XXXXXXXX-{init}`, `trap cleanup EXIT INT TERM` before the first create (removing by exact name), caps (`VIRT_CPUS=2`, `VIRT_MEM_MB=4096`, `VIRT_DISK_GB=10`), a low CPU priority where the backend has one ("CPU priority of a VM" below), a ceiling on every wait and every hypervisor call (`VM_BOOT_WAIT`, default `180`; `VIRT_OP_TIMEOUT`, default `600`), one VM at a time, and an end-of-task check that lists nothing |
 | **Secure Boot** | Platform specific: each hypervisor has its own default and its own switch (table below). `VIRT_SECUREBOOT=default` (the default) leaves the hypervisor's setting untouched; `VIRT_SECUREBOOT=off` turns Secure Boot off for an image whose bootloader is not signed and fails to boot. Nothing is ever turned on or off silently, and `off` is never the default |
 | **Images** | Incus pulls `images:debian/trixie` and `images:alpine/{latest_stable}` itself. libvirt and VirtualBox have no image server: the caller points `VIRT_IMAGE_SYSTEMD` and `VIRT_IMAGE_OPENRC` at a cloud-init capable qcow2 (libvirt) or an OVA (VirtualBox). A missing or unreadable image exits `69` and names the variable |
-| **Guest access** | Incus uses its agent. libvirt and VirtualBox use SSH with a throwaway key pair generated under `$PROJECT_TMP_DIR/runs/{run-id}/` and removed by the trap; the public key is injected through cloud-init, and host key checking is off because the VM is disposable |
+| **Guest access** | Incus uses its agent. libvirt and VirtualBox use SSH with a throwaway key pair generated under `$PROJECT_TMP_DIR/runs/{run-id}/` and removed by the trap; the public key is injected through cloud-init (libvirt: `--cloud-init`; VirtualBox: a NoCloud seed ISO, see "VirtualBox cloud-init seed" below), and host key checking is off because the VM is disposable |
+
+**VirtualBox cloud-init seed.** `VBoxManage import` has no cloud-init or key input, so the public key reaches the guest through a NoCloud seed ISO built under `$PROJECT_TMP_DIR/runs/{run-id}/`: a volume labelled `cidata` holding `meta-data` (`instance-id: NAME`, `local-hostname: NAME`) and `user-data` (a `#cloud-config` that adds the generated PUBKEY to `ssh_authorized_keys` of the test user), built with `xorriso -as mkisofs -volid cidata -joliet -rock -o SEED.iso DIR` (or `genisoimage`/`mkisofs` with the same flags). Create attaches it before the first start with `VBoxManage storagectl NAME --name cidata --add sata` then `VBoxManage storageattach NAME --storagectl cidata --port 0 --device 0 --type dvddrive --medium SEED.iso`; a new controller is used because the imported controller names differ per OVA. The ISO is removed by the same trap as the key pair. An OVA whose guest does not run cloud-init never reaches SSH and fails the `VM_BOOT_WAIT` ceiling, which is the documented failure for an unsuitable image.
 
 **Backend operations (the six functions every backend implements):**
 
 | Operation | incus | libvirt | virtualbox |
 |-----------|-------|---------|------------|
-| create | `incus launch IMAGE NAME --vm -c limits.cpu=N -c limits.memory=MiB -d root,size=GiB` | `virt-install --connect qemu:///system --name NAME --memory MiB --vcpus N --import --disk size=GiB,backing_store=IMAGE,format=qcow2 --os-variant generic --cloud-init clouduser-ssh-key=PUBKEY --noautoconsole` | `VBoxManage import IMAGE --vsys 0 --vmname NAME --cpus N --memory MiB`, then `VBoxManage modifyvm NAME --natpf1 "ssh,tcp,127.0.0.1,PORT,,22"` and `VBoxManage startvm NAME --type headless` |
+| create | `incus launch IMAGE NAME --vm -c limits.cpu=N -c limits.memory=MiB -d root,size=GiB` | `virt-install --connect qemu:///system --name NAME --memory MiB --vcpus N --import --disk size=GiB,backing_store=IMAGE,format=qcow2 --os-variant generic --cloud-init clouduser-ssh-key=PUBKEY --noautoconsole` | `VBoxManage import IMAGE --vsys 0 --vmname NAME --cpus N --memory MiB`, then the seed ISO is attached ("VirtualBox cloud-init seed" below), then `VBoxManage modifyvm NAME --natpf1 "ssh,tcp,127.0.0.1,PORT,,22"` and `VBoxManage startvm NAME --type headless` |
 | wait | `incus exec NAME -- true` until it answers | `virsh domifaddr NAME --source lease` for the address, then `ssh ... true` | `ssh -p PORT ... true` |
 | exec | `incus exec NAME -- CMD` | `ssh -i KEY USER@ADDR CMD` | `ssh -i KEY -p PORT USER@127.0.0.1 CMD` |
 | push | `incus file push SRC NAME/DEST` | `scp -i KEY SRC USER@ADDR:DEST` | `scp -i KEY -P PORT SRC USER@127.0.0.1:DEST` |
@@ -53939,11 +53948,11 @@ make test
 |-------------|-------------|
 | **Encoding** | UTF-8 everywhere - files, database, HTTP responses |
 | **Default language** | English (en) when no preference detected |
-| **Fallback chain** | `?lang= query param (used for this response; it also writes the cookie only when the Preferences consent category is accepted) → lang cookie → Accept-Language header → default (en)` |
+| **Fallback chain** | `?lang= query param (used for this response; it also writes the cookie only when the Preferences consent category is accepted) → lang cookie → best supported `Accept-Language` match → `server.i18n.default_language` (default `en`)` |
 | **100% coverage** | Every user-facing string uses a translation key - no hardcoded text |
 | **Numeric content** | Numeric data is not a translation key merely because it contains dots; decimals such as `5.1`, versions, measurements, and numeric identifiers remain literal data. Visible labels and surrounding text still use complete translation messages, and localized number formatting follows the locale rules |
 | **Missing key fallback** | Valid locale files have exactly the same keys as `en.json`; a missing key is invalid and fails locale validation. Runtime fallback to `en` applies only if an embedded locale is unexpectedly missing or corrupt, as a defensive recovery path. |
-| **Unsupported language fallback** | If `--lang` or `Accept-Language` specifies an unsupported language, silently fall back to English (`en`) — never error or crash |
+| **Unsupported language fallback** | If `--lang` or `Accept-Language` specifies an unsupported language, silently fall back to the default language (`server.i18n.default_language`, `en` unless configured, and always a supported code) — never error or crash |
 | **Key validation** | Build-time check ensures all languages have the same keys as `en.json` |
 
 ### Supported Languages
@@ -53982,7 +53991,7 @@ GET /dashboard?lang=es
 GET /dashboard
   → Reads lang cookie → Spanish
   → No cookie? → Accept-Language header
-  → No header? → English (default)
+  → No supported match? → `server.i18n.default_language` (`en` unless configured)
 ```
 
 **Fallback chain (in order):**
@@ -53990,8 +53999,9 @@ GET /dashboard
 ```
 1. ?lang= query parameter (if present → use immediately; also set the cookie only when the Preferences consent category is accepted)
 2. lang cookie (persistent, 1 year)
-3. Accept-Language HTTP header (browser preference)
-4. Default: en
+3. Accept-Language HTTP header (best supported match; a header with no supported language counts as absent)
+4. `server.i18n.default_language` (default `en`)
+5. `en`, only when that configured value is not a supported code
 ```
 
 **Implementation:**
@@ -54034,9 +54044,9 @@ func LanguageMiddleware(next http.Handler) http.Handler {
             lang = parseAcceptLanguage(r.Header.Get("Accept-Language"))
         }
 
-        // 4. Default
+        // 4. Configured default (server.i18n.default_language, a supported code; "en" unless configured)
         if lang == "" {
-            lang = "en"
+            lang = defaultLanguage
         }
 
         ctx := context.WithValue(r.Context(), langKey, lang)
@@ -55234,7 +55244,7 @@ funcMap := template.FuncMap{
 // Extracts language from request context (set by language detection middleware)
 // If language is unsupported, silently falls back to "en"
 func t(r *http.Request, key string) string {
-    // ?lang= → cookie → Accept-Language → "en"
+    // ?lang= → cookie → Accept-Language → server.i18n.default_language → "en"
     lang := i18n.LangFromRequest(r)
     // unsupported lang → falls back to "en"
     return i18n.Translate(lang, key)
@@ -55247,7 +55257,7 @@ func tf(r *http.Request, key string, args map[string]string) string {
 
 // LangFromRequest extracts language preference from request.
 // Falls back to "en" if unsupported. Never returns an invalid language.
-// Priority: ?lang= query param → lang cookie → Accept-Language header → "en"
+// Priority: ?lang= query param → lang cookie → best supported Accept-Language match → server.i18n.default_language → "en"
 func LangFromRequest(r *http.Request) string {
     // 1. Query param (the middleware writes the cookie only with Preferences consent)
     if lang := r.URL.Query().Get("lang"); lang != "" {
@@ -55272,8 +55282,8 @@ func LangFromRequest(r *http.Request) string {
             return lang
         }
     }
-    // 4. Default
-    return "en"
+    // 4. Configured default (server.i18n.default_language, validated at startup; "en" unless configured)
+    return defaultLanguage
 }
 
 // Translate returns the translated string for the given key.
@@ -55506,7 +55516,7 @@ func (c *Client) newRequest(method, path string, body io.Reader) (*http.Request,
 | 1 | `?lang=` query param | `/api/v1/endpoint?lang=es` |
 | 2 | `lang` cookie | Set by previous `?lang=` visit |
 | 3 | `Accept-Language` header | Sent by CLI/agent/browser |
-| 4 | Server default | `en` |
+| 4 | `server.i18n.default_language` | `en` unless configured |
 
 ```bash
 # CLI output in Spanish
@@ -55619,7 +55629,9 @@ separate Makefile target is needed.
 
 ### Date/Time/Number Formatting
 
-**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (en `01/02/2006` and `3:04 PM`; de `02.01.2006` and `15:04`), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTime(t, lang)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits.
+**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (en `01/02/2006` and `3:04 PM`; de `02.01.2006` and `15:04`), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTimeInZone(t, lang, zone)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits; the request-aware `FormatTime(r, t, lang)` resolves `zone` as below and calls it, and code without a request passes an explicit IANA zone and never reads the host's implicit local timezone.
+
+**Time zone for formatting.** `zone` is a `*time.Location` argument that the caller resolves once per request, in this order: (1) a Tor request, `UTC` ("Tor Timestamp Normalization"); (2) a signed-in user's or admin's `timezone` preference (IANA name; unset or Auto-detect means none); (3) the server timezone (`TZ`, default `America/New_York`). The zone is never read from global state and never from the request's `Accept-Language`. A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
 
 | Format Type | Example (en-US) | Example (de-DE) | Example (ar-SA) | Example (it-IT) |
 |-------------|-----------------|-----------------|-----------------|-----------------|
@@ -63968,7 +63980,7 @@ Admin clicks "Invite New User"
 | Email Type | Purpose | Required | Examples |
 |------------|---------|----------|----------|
 | **Account Email** | Security-critical communications | YES | Password reset, 2FA recovery, security alerts, login from new device |
-| **Notification Email** | General notifications (non-security) | NO (defaults to account email) | Activity updates, mentions, newsletter, product updates |
+| **Notification Email** | General notifications (non-security) | NO (defaults to account email) | The optional events of the PART 17 Preference Schema that have an Email toggle (no newsletter, activity, mention or product-update mail exists) |
 
 **Rules:**
 - Account email is set during registration (required)
@@ -63996,7 +64008,7 @@ Admin clicks "Invite New User"
 │  │ notifications@example.com             ✓ Verified    │    │
 │  └─────────────────────────────────────────────────────┘    │
 │  [Change] [Remove]                                          │
-│  Used for: activity updates, mentions, newsletters          │
+│  Used for: optional events with an Email toggle             │
 │  [ ] Use account email for all notifications                │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
@@ -64186,7 +64198,7 @@ Identifier can be: username, user_id, or email.
 | Type | Purpose | Used For |
 |------|---------|----------|
 | **Account Email** | Security & account recovery | Password reset, 2FA recovery, security alerts, login notifications |
-| **Notification Email** | Non-security communications | Newsletters, updates, marketing, general notifications |
+| **Notification Email** | Non-security communications | The optional events of the Preference Schema that have an Email toggle; no marketing, newsletter or product-update mail exists |
 
 **Email Validation Rules :**
 
@@ -65585,7 +65597,6 @@ The `permissions` mapping defines custom roles only. Built-in permission sets ar
 | `website` | String | No | Yes | Yes | Personal website URL |
 | `visibility` | Enum | Yes | Yes | N/A | `public` (default), `private`: the user's profile visibility, the one field behind `/users/settings/privacy`; org and team pages show a private member as basic info only when `org_visibility` is on |
 | `timezone` | String | No | Yes | No | IANA timezone (e.g., `America/New_York`) |
-| `language` | String | No | Yes | No | Preferred language (e.g., `en`, `es`) |
 | `role` | String | Yes | No | No | User role (set by admin) |
 | `verified` | Boolean | Auto | No | Yes | Email verified badge |
 | `created_at` | Timestamp | Auto | No | Yes | Account creation date |
@@ -65614,7 +65625,6 @@ GET /api/{api_version}/users
     "website": "https://johndoe.dev",
     "visibility": "public",
     "timezone": "America/New_York",
-    "language": "en",
     "verified": true,
     "created_at": "2024-01-15T10:30:00Z"
 }
@@ -65660,7 +65670,8 @@ Settings are organized into categories. Each setting has a default value and can
 | `location` | String | null | Location |
 | `website` | URL | null | Personal website |
 | `timezone` | Select | Auto-detect | Timezone for dates/times |
-| `language` | Select | `en` | Interface language |
+
+There is no account language field and no language selector here: the interface language is the visitor preference of `/server/preferences` (Language section, the `lang` cookie), the same for signed-in users ("Language Selection").
 
 **Account Settings Form Example:**
 ```
@@ -65683,9 +65694,6 @@ Account Settings (/users/settings)
 │                                                             │
 │  Timezone                                                   │
 │  [America/New_York (UTC-5)               ▼]                │
-│                                                             │
-│  Language                                                   │
-│  [English                                ▼]                │
 │                                                             │
 │  Date Format                                                │
 │  ○ YYYY-MM-DD (2025-01-15)                                 │
@@ -65827,7 +65835,7 @@ Appearance Settings (/users/settings/appearance)
 
 | Setting Category | Storage Location |
 |------------------|------------------|
-| **Account** (display_name, bio, location, website, timezone, language) | `users` table |
+| **Account** (display_name, bio, location, website, timezone) | `users` table |
 | **Privacy** (visibility, org_visibility) | `users` table |
 | **Privacy** (show_email, show_activity, show_orgs, searchable) | `user_preferences` table |
 | **Notifications** (the PART 17 Preference Schema, the `notifications` JSON) | the `user_preferences` row of the user |
@@ -65861,8 +65869,7 @@ GET /api/{api_version}/users/settings
         "bio": "Software developer",
         "location": "San Francisco, CA",
         "website": "https://johndoe.dev",
-        "timezone": "America/New_York",
-        "language": "en"
+        "timezone": "America/New_York"
     },
     "privacy": {
         "visibility": "private",
@@ -66270,7 +66277,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/users/tokens` | Manage API tokens |
 | `/users/security` | Password, 2FA, sessions, recovery |
 | `/users/security/password` | Change password |
-| `/users/security/sessions` | Active sessions |
+| `/users/security/sessions` | Active sessions: one row per session of the signed-in user (never another user's), each with a revoke form `POST /users/security/sessions/{session_id}/revoke` (CSRF, no fields besides the token, `303` back to this page with the result message; revoking the current session signs the user out: `303` to `/server/auth/login` with the logout cleanup headers). The API twin is the `DELETE` row of the API table |
 | `/users/security/2fa` | Two-factor settings |
 | `/users/security/recovery` | View/regenerate recovery keys |
 | `/users/security/passkeys` | Manage passkeys (WebAuthn) |
@@ -66424,7 +66431,7 @@ Organizations - only for projects with multi-user collaboration.
 | Logging | Each report writes one entry to `security.log` (CSP/NEL/error) or `server.log` (deprecation/intervention/crash) — see PART 11 log events |
 | Rate limit | One per-IP token bucket shared across report types. `web.reports.rate_limit_per_minute` sets token refill rate (default 60/minute, one token/second); `rate_limit_per_ip_burst` sets capacity (default 10 tokens). The bucket starts full, refills continuously up to capacity, and a request without a token gets `429`; this is not an extra allowance beyond the sustained rate. `web.csp.reports_sample_rate` controls CSP sampling separately. |
 | Storage | Append to log only. Reports do NOT touch the application database — they are operational telemetry, not user data. |
-| Operator visibility | Admin panel `/server/{admin_path}/reports/*` views show recent entries with filtering by type, time range, and source IP/origin. Admin views are bearer-auth (the public POST endpoints are not). |
+| Operator visibility | There is no separate reports page: the entries are read in the admin Log Viewer, `/server/{admin_path}/logs/{type}` for the log named in the Logging row (a page of the admin registry, with the `q`, `since` and `until` filters of its API route: a report type or a source address is found with `q`). The viewer requires the admin session or token; the public POST endpoints require none. |
 
 **Authoring rule for new public reports:** if the project (or a third-party browser feature) needs to add a new public POST sink for telemetry, ALWAYS add it as `/api/{api_version}/server/reports/{new_name}` — never invent a new top-level path. This keeps the API tree predictable and the rate-limit / auth / logging policy uniform.
 
@@ -66451,7 +66458,7 @@ Organizations - only for projects with multi-user collaboration.
 | No echo, ever | Response body is always `{"ok": true}` (or 204 No Content). NEVER reflect any field from the request body in the response. |
 | No user identifier correlation | Reports are NOT joined with any logged-in user — even if the browser was authenticated when emitting the report. They are anonymous operational telemetry. |
 | No DB writes | Reports go to log files only (`security.log` for csp/nel/error, `server.log` for the rest). They do not touch the application database. |
-| Admin views run the same sanitization | The `/server/{admin_path}/reports/*` admin views display the *already-sanitized* log entries. There is no "raw" view, even for admins. |
+| Admin views run the same sanitization | The Log Viewer displays the *already-sanitized* log entries. There is no "raw" view, even for admins. |
 | Sample to prevent flood | High-volume types (csp from a misbehaving extension, nel from a flaky network) are dropped above the rate limit, NEVER buffered to disk first. |
 
 **Why the no-echo / no-correlation / no-DB rules:** a malicious extension or page in another tab could trigger reports on our domain. Treating reports as "trusted because they come from our origin" is wrong — the browser is the trust boundary, and the browser's contents are attacker-controlled. By keeping reports anonymous, append-only, log-only, and never echoed, a poisoned report cannot corrupt application state, leak another user's data, or escalate.
@@ -67287,7 +67294,7 @@ server:
 | **Data sync** | Writes go to the shared primary; each node applies the change events to its own replicas, so a replica never changes which database is the source of truth |
 | **Same schema version** | All nodes must run same application version |
 
-All foreign keys in new or normalized schemas use `ON DELETE NO ACTION`. The transactional deletion service explicitly deletes `agent_metrics` rows before their `agents` row; before deleting a custom domain it sets matching nullable `custom_domain_audit.domain_id` values to `NULL`, then deletes the domain. These steps and their replication outbox events commit in one transaction. Upgrades normalize legacy cascade/set-null constraints with the guarded table rebuild in Pattern 4; failed copies or foreign-key checks roll back without removing existing data.
+All foreign keys in new or normalized schemas use `ON DELETE NO ACTION`. The transactional deletion service explicitly deletes `agent_metrics` rows before their `agents` row, and a user's `user_consents` rows before their `users` row (the account's consent history is deleted with the account, except rows an enabled standard expressly requires to be retained under the anonymization rule of `POST /users/data/delete`); before deleting a custom domain it sets matching nullable `custom_domain_audit.domain_id` values to `NULL`, then deletes the domain. These steps and their replication outbox events commit in one transaction. Upgrades normalize legacy cascade/set-null constraints with the guarded table rebuild in Pattern 4; failed copies or foreign-key checks roll back without removing existing data.
 
 #### Mixed Mode Diagram
 
@@ -67778,20 +67785,21 @@ On confirm:
 |----------|--------|---------|-------|
 | PostgreSQL | `github.com/jackc/pgx/v5` | YES | Recommended for production |
 | MySQL/MariaDB | `github.com/go-sql-driver/mysql` | YES | Widely supported |
+| MSSQL | `github.com/microsoft/go-mssqldb` | YES | Windows environments |
 | SQLite | `modernc.org/sqlite` | YES | Single instance only |
 
 ### Schema Migration
 
 When using remote database, the same tables are created but with appropriate types:
 
-| SQLite Type | PostgreSQL Type | MySQL Type |
-|-------------|-----------------|------------|
-| TEXT | TEXT | VARCHAR(255) / TEXT |
-| INTEGER | INTEGER / BIGINT | INT / BIGINT |
-| BOOLEAN | BOOLEAN | TINYINT(1) |
-| TIMESTAMP | TIMESTAMPTZ | DATETIME |
-| UUID | UUID | CHAR(36) |
-| JSON | JSONB | JSON |
+| SQLite Type | PostgreSQL Type | MySQL Type | MSSQL Type |
+|-------------|-----------------|------------|------------|
+| TEXT | TEXT | VARCHAR(255) / TEXT | NVARCHAR(255) for keys and indexed columns, otherwise NVARCHAR(MAX) |
+| INTEGER | INTEGER / BIGINT | INT / BIGINT | INT / BIGINT |
+| BOOLEAN | BOOLEAN | TINYINT(1) | BIT |
+| TIMESTAMP | TIMESTAMPTZ | DATETIME | DATETIME2 |
+| UUID | UUID | CHAR(36) | UNIQUEIDENTIFIER |
+| JSON | JSONB | JSON | NVARCHAR(MAX) with a `CHECK (ISJSON(col) = 1)` |
 
 ## Database Schema
 
@@ -67876,7 +67884,6 @@ When using remote database, the same tables are created but with appropriate typ
 | `totp_secret` | String | 2FA secret (encrypted) |
 | `totp_enabled` | Boolean | 2FA enabled |
 | `timezone` | String | User timezone |
-| `language` | String | User language |
 | `created_at` | Timestamp | Account creation |
 | `updated_at` | Timestamp | Last update |
 | `last_login` | Timestamp | Last login |
@@ -71336,7 +71343,7 @@ make docker
 - [ ] `?lang=` query param sets language and cookie
 - [ ] `Accept-Language` header respected
 - [ ] `lang` cookie persists language preference
-- [ ] Priority: `?lang=` → cookie → `Accept-Language` → `en`
+- [ ] Priority: `?lang=` → cookie → `Accept-Language` → `server.i18n.default_language` → `en`
 - [ ] All `http.Error()` calls use `t(r, "errors.*")` — no hardcoded English
 - [ ] All API error/status responses use translation keys
 - [ ] `<html lang="{{.Lang}}" dir="{{.Dir}}">` on all pages — never hardcoded `lang="en"`
@@ -71373,7 +71380,7 @@ make docker
 ### Fallback Behavior
 
 - [ ] Unsupported `--lang` value → silently use `en` (no error, no crash)
-- [ ] Unsupported `Accept-Language` → silently use `en`
+- [ ] Unsupported `Accept-Language` → silently use `server.i18n.default_language` (`en` unless configured)
 - [ ] Valid locale files have exactly the same keys as `en.json`; a missing key is invalid and fails locale validation. Runtime fallback to `en` applies only if an embedded locale is unexpectedly missing or corrupt, as a defensive recovery path.
 - [ ] A key missing from `en.json` fails the build (the raw key is never rendered); a key missing in another language falls back to `en`; the runtime returns the key itself only as a defensive last resort that the key-parity test makes unreachable
 - [ ] Invalid `?lang=` param → silently use `en` (no error page)
