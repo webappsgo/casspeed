@@ -194,9 +194,9 @@ Administration APIs are below `/api/{api_version}/server/{admin_path}/` and requ
 | `GET` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/affected`, `/timeline` | Read the estimated affected count, affected-data category names, and queued/sent/failed notification counts or the event timeline. User identities are never returned. |
 | `GET` | `/api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}/report?authority={standard}&format=json|md` | Download an authority report draft for an enabled standard; defaults to JSON. Reports are never submitted externally and contain no affected-user identities. |
 | `GET` | `/api/{api_version}/server/{admin_path}/compliance/audit` | Read audit events with optional `cursor`, `limit` (1–100), `event_type`, `from`, and `to` filters |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` | List user and administrator API token metadata |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Revoke an API token |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Rotate an API token and return its new secret once |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` | List only the authenticated administrator's API token metadata |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Revoke one API token owned by the authenticated administrator |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Rotate one API token owned by the authenticated administrator and return its new secret once |
 | `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Read update settings and persisted check/staging state; partially update release channel, automatic install, defer days, and minimum client versions |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
