@@ -26948,16 +26948,16 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 ```css
 @layer base {
-  svg { flex-shrink: 0; max-inline-size: 100%; }
-  svg:not([width]):not([height]) { inline-size: var(--icon-md); block-size: var(--icon-md); }
+  svg { flex-shrink: 0; max-width: 100%; }
+  svg:not([width]):not([height]) { width: var(--icon-md); height: var(--icon-md); }
 }
 @layer components {
-  .icon { inline-size: var(--icon-md); block-size: var(--icon-md); }
-  .icon-sm { inline-size: var(--icon-sm); block-size: var(--icon-sm); }
-  .icon-lg { inline-size: var(--icon-lg); block-size: var(--icon-lg); }
-  .icon-xl { inline-size: var(--icon-xl); block-size: var(--icon-xl); }
-  .icon-hero { inline-size: var(--icon-hero); block-size: var(--icon-hero); }
-  .illustration { inline-size: min(100%, var(--measure)); block-size: auto; }
+  .icon { width: var(--icon-md); height: var(--icon-md); }
+  .icon-sm { width: var(--icon-sm); height: var(--icon-sm); }
+  .icon-lg { width: var(--icon-lg); height: var(--icon-lg); }
+  .icon-xl { width: var(--icon-xl); height: var(--icon-xl); }
+  .icon-hero { width: var(--icon-hero); height: var(--icon-hero); }
+  .illustration { width: min(100%, var(--measure)); height: auto; }
 }
 ```
 
@@ -26980,7 +26980,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | **Print** | One `@media print` block in `utilities`: white background, black text, no nav, no toast, no banner, links show their URL |
 | **Focus** | One `:focus-visible` rule in `base` draws `--focus-ring`; a component never removes an outline without a replacement of at least the same contrast |
 
-**CSS lint rules (in addition to "CSS Architecture"):** no literal color, `font-size`, `margin`, `padding`, `gap` or `border-radius` value outside the `tokens` layer; logical properties only (`overflow-x` and `overflow-y` stay physical because `overflow-block` and `overflow-inline` are not yet baseline; `inset: 0` is written `inset-block: 0; inset-inline: 0`); no ID selector; no `!important` outside the print and reduced-motion blocks; no class that is not in the catalog, the primitives, the utilities or a page hook.
+**CSS lint rules (in addition to "CSS Architecture"):** no literal color, `font-size`, `margin`, `padding`, `gap` or `border-radius` value outside the `tokens` layer; logical properties only for the direction-dependent properties (margin, padding, inset, border, border radius, `text-align`, `float`, `clear`); sizing stays physical and is written ONE way, `width`, `height` and their `min-`/`max-` forms (right-to-left text does not change them, and the page shell's `min-height: 100dvh` is that form), never `inline-size` or `block-size` (`overflow-x` and `overflow-y` stay physical because `overflow-block` and `overflow-inline` are not yet baseline; `inset: 0` is written `inset-block: 0; inset-inline: 0`); no ID selector; no `!important` outside the print and reduced-motion blocks; no class that is not in the catalog, the primitives, the utilities or a page hook.
 
 ## CSS Variable Reference
 
@@ -30627,7 +30627,7 @@ Without the script: Esc and overflow detection are unavailable, but the scrim, t
 ```css
 /* Base: Mobile styles (no media query) */
 /* Visually hidden but focusable: the keyboard focus target of the menu, with its focus ring drawn on the visible hamburger */
-.nav-checkbox { position: absolute; inline-size: 1px; block-size: 1px; margin: 0; opacity: 0; }
+.nav-checkbox { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
 .nav-checkbox:focus-visible ~ .site-header .nav-toggle { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .nav-toggle { display: block; cursor: pointer; }
 .nav-links { display: none; }
