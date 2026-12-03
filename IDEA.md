@@ -70,18 +70,18 @@ api_version: v1
 
 The API version is `v1`. There is no external-service compatibility API.
 
-| Method and route | Auth | Purpose | Request / response | Browser page |
-|---|---|---|---|---|
-| `POST /api/v1/speed-tests` | Anonymous or authenticated | Start a test | Test options; returns a test identifier and initial state | `GET /` starts and displays the test |
-| `GET /api/v1/speed-tests/{id}/status` | Originating anonymous session or owning account | Stream live phase and progress updates over WebSocket | Test identifier; progress events | `GET /speed-tests/{id}` displays progress |
-| `GET /api/v1/speed-tests/{id}/download` | Originating test session | Supply download measurement data | Test identifier and transfer parameters; returns bounded test bytes | Machine-only transfer endpoint used by the test page |
-| `POST /api/v1/speed-tests/{id}/uploads` | Originating test session | Receive upload measurement data | Test identifier and bounded payload; returns accepted byte count and timing | Machine-only transfer endpoint used by the test page |
-| `GET /api/v1/speed-tests/{id}` | Originating anonymous session or owning account | Retrieve an unshared result | Test identifier; returns the owner's result | `GET /speed-tests/{id}` |
-| `GET /api/v1/speed-tests` | Authenticated user | List the current user's history with pagination | Pagination parameters; returns result summaries and pagination metadata | `GET /history` |
-| `POST /api/v1/speed-tests/{id}/shares` | Originating anonymous session or owning account | Explicitly create a share for a result | Sharing preference; returns the share code and URL | Share form on `GET /speed-tests/{id}` |
-| `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `GET /shares/{code}` |
-| `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | Linked from `GET /shares/{code}` |
-| `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | Linked from `GET /shares/{code}` |
-| `POST /api/v1/server/administration/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | `POST /server/administration/network/tor/restart` |
+| Method and route | Auth | Purpose | Request / response | GraphQL field | Browser page |
+|---|---|---|---|---|---|
+| `POST /api/v1/speed-tests` | Anonymous or authenticated | Start a test | Test options; returns a test identifier and initial state | - Write | `GET /` starts and displays the test |
+| `GET /api/v1/speed-tests/{id}/status` | Originating anonymous session or owning account | Stream live phase and progress updates over WebSocket | Test identifier; progress events | - Authenticated | `GET /speed-tests/{id}` displays progress |
+| `GET /api/v1/speed-tests/{id}/download` | Originating test session | Supply download measurement data | Test identifier and transfer parameters; returns bounded test bytes | - Binary | Machine-only transfer endpoint used by the test page |
+| `POST /api/v1/speed-tests/{id}/uploads` | Originating test session | Receive upload measurement data | Test identifier and bounded payload; returns accepted byte count and timing | - Write | Machine-only transfer endpoint used by the test page |
+| `GET /api/v1/speed-tests/{id}` | Originating anonymous session or owning account | Retrieve an unshared result | Test identifier; returns the owner's result | - Authenticated | `GET /speed-tests/{id}` |
+| `GET /api/v1/speed-tests` | Authenticated user | List the current user's history with pagination | Pagination parameters; returns result summaries and pagination metadata | - Authenticated | `GET /history` |
+| `POST /api/v1/speed-tests/{id}/shares` | Originating anonymous session or owning account | Explicitly create a share for a result | Sharing preference; returns the share code and URL | - Write | Share form on `GET /speed-tests/{id}` |
+| `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `sharedSpeedTest` | `GET /shares/{code}` |
+| `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | - Binary | Linked from `GET /shares/{code}` |
+| `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | - Binary | Linked from `GET /shares/{code}` |
+| `POST /api/v1/server/administration/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | - Write | `POST /server/administration/network/tor/restart` |
 
 The authentication, profile, device, token, and remaining server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists the CasSpeed-specific routes and the Tor restart API exposed by this product.

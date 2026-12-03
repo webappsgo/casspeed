@@ -11314,7 +11314,7 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 | `74` | `EX_IOERR` | I/O error on a file or device | disk full, unreadable database file |
 | `75` | `EX_TEMPFAIL` | Temporary failure; a retry or a restart will help | a staged update waiting for the privileged restart |
 | `77` | `EX_NOPERM` | Permission denied or authentication failed | an invalid token, or a `--service` action on a system service by a caller who is not root (a non-root `--service --install` is not an error: it installs a user service, PART 23) |
-| `78` | `EX_CONFIG` | Configuration is invalid or missing | a bad `server.yml` (validation fails at startup and the process refuses to start; there is no separate config-test command) |
+| `78` | `EX_CONFIG` | Configuration is invalid or missing | a configuration the process cannot run with at all, such as a configuration directory that cannot be read or created; an invalid value or a file that cannot be parsed is never fatal (it is replaced by its default or the last good copy, "Invalid → default"), so a bad `server.yml` never stops startup |
 
 | Rule | Requirement |
 |------|-------------|
@@ -15078,7 +15078,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 | Native routes | `/api/{api_version}/**`, the MCP endpoint, and web management actions that accept a bearer credential: `Authorization: Bearer {token}` is the ONLY accepted form |
 | Other headers | `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Token`, `Token`, Basic and Digest are NOT credentials on native routes — they are ignored, so the request is anonymous |
 | Query string | A `?token=` parameter is never read as a credential: tokens in URLs leak through server logs, browser history and `Referer`. It is ignored and never logged (the one exception is the one-shot link token in the next row) |
-| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (security-report status, password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL. A failed one-shot token never says why: a link `GET` renders the generic not-found page (`404`) and the JSON `POST /server/auth/verify` answers `400 INVALID_VERIFICATION_TOKEN`, the same body for malformed, invalid, expired and replayed tokens |
+| One-shot link tokens | The one exception to the rule above: a one-shot token carried in an emailed link (security-report status, password reset, email verification, invite, and similar flows the project defines) is not a credential. It identifies one resource or action and cannot call the API. It is single-use or time-limited, stored only as `SHA-256(token)`, compared in constant time, and never accepted in `Authorization`. Pages reached by such a link send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and the token value is redacted (`[redacted]`) from access and application logs. A project adds no other token in a URL. A failed one-shot token never says why: a link `GET` renders the generic not-found page (`404`) and the JSON `POST /api/{api_version}/server/auth/verify` answers `400 INVALID_VERIFICATION_TOKEN`, the same body for malformed, invalid, expired and replayed tokens |
 | Compatibility-layer routes | Accept exactly the credential form the emulated protocol defines (for example an API-key header), on that layer's routes only |
 | Priority | There is no priority list: no `Authorization` header means anonymous |
 | `401` | A missing, invalid, expired or revoked token returns `401` with `WWW-Authenticate: Bearer realm="{project_name}"` (RFC 6750 §3); an invalid, expired or revoked token adds `error="invalid_token"` |
@@ -22618,6 +22618,13 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 | `POST /api/{api_version}/users/tokens/{id}/rotate` | `POST /users/tokens/{id}/rotate` | Rotate token |
 | `DELETE /api/{api_version}/users/security/sessions/{session_id}` | `POST /users/security/sessions/{session_id}/revoke` | Revoke one session |
 | `DELETE /api/{api_version}/users/security/passkeys/{passkey_id}` | `POST /users/security/passkeys/{passkey_id}/revoke` | Revoke one passkey |
+| `POST /api/{api_version}/users/security/2fa/start` | `POST /users/security/2fa/start` (form: `current_password`; answers `200` on the same page with the secret, the QR code and the code field, so no secret travels in a URL) | Start TOTP enrollment |
+| `POST /api/{api_version}/users/security/2fa/verify` | `POST /users/security/2fa/verify` (form: `code`; answers `200` with the recovery keys shown once and the acknowledgement form) | Verify the TOTP code |
+| `POST /api/{api_version}/users/security/recovery-keys/ack` | `POST /users/security/recovery-keys/ack` (form: `acknowledgement_id`, `acknowledged`; `303` back to `/users/security`) | Acknowledge the recovery keys |
+| `POST /api/{api_version}/users/security/2fa/disable` | `POST /users/security/2fa/disable` (form: `current_password`, `totp_code`; `303` back) | Disable 2FA |
+| `POST /api/{api_version}/users/security/recovery/regenerate` | `POST /users/security/recovery/regenerate` (form: `current_password`, `totp_code`; answers `200` with the new keys shown once) | Regenerate recovery keys |
+| `POST /api/{api_version}/users/security/passkeys/registration/start` | `POST /users/security/passkeys/registration/start` (form: `current_password`; answers `200` with the passkey page carrying the creation options and `challenge_id` as data for the page script) | Start passkey registration |
+| `POST /api/{api_version}/users/security/passkeys/registration/complete` | `POST /users/security/passkeys/registration/complete` (form posted by the page script after the browser ceremony: `challenge_id`, `credential` (the JSON of the WebAuthn response), `name`; answers `200` with the recovery keys shown once and the acknowledgement form; WebAuthn needs JavaScript by its nature, so a user without it enrolls TOTP instead) | Complete passkey registration |
 
 **API-only (no frontend needed):**
 
@@ -23197,7 +23204,7 @@ func getAPIResponseFormat(r *http.Request) string {
 | **1** | `.txt` extension | `/api/{api_version}/joke.txt` | Plain text (ALWAYS) |
 | **2** | `Accept: application/json` header | `Accept: application/json` | JSON (an explicit header beats client detection) |
 | **3** | `Accept: text/plain` header | `Accept: text/plain` | Plain text |
-| **4** | Non-interactive client detected (HTTP tools: curl, wget, httpie, empty UA) | `curl /api/{api_version}/joke` with no explicit `Accept` | Plain text |
+| **4** | Non-interactive client detected (HTTP tools: curl, wget, httpie; an empty or missing User-Agent is NOT one) | `curl /api/{api_version}/joke` with no explicit `Accept` | Plain text |
 | **5** | Default (browsers, API clients) | `/api/{api_version}/joke` | JSON |
 
 **What counts as an explicit `Accept`.** On `/api/**` only `application/json` and `text/plain` are explicit choices. Any other `Accept` (`*/*`, `text/html`, or an unsupported type) is not an explicit choice: priorities 4 and 5 decide, so a text browser sending `Accept: text/html` gets plain text, a graphical browser gets JSON, and a negotiable API route never answers `406`. Matching is exact and parsed, never a substring test: each comma-separated media range is compared by its full type and subtype, case-insensitively (`application/jsonp` and `application/json-seq` are not `application/json`), a range with `q=0` is "not acceptable" and counts as absent, and other parameters such as `charset` are ignored; the order and the q-values of acceptable ranges do not rank them, because the priorities of this table already do.
@@ -26140,7 +26147,7 @@ body {
   min-height: 100dvh;
 }
 
-#main-content {
+.site-main {
   flex: 1;
 }
 
@@ -28492,21 +28499,23 @@ function showUpdateNotification(registration) {
   }
   const dock = document.getElementById('banner-dock');
   if (!dock || dock.querySelector('[data-update-banner]')) return;
+  // The labels are translated server-side (i18n keys update.available, update.now, update.later) into the dock's data attributes
+  const labels = dock.dataset;
   const banner = document.createElement('div');
   banner.className = 'site-banner site-banner-info';
   banner.setAttribute('data-update-banner', '');
   const label = document.createElement('span');
   label.className = 'site-banner-text';
-  label.textContent = 'A new version is available';
+  label.textContent = labels.updateAvailable;
   const updateBtn = document.createElement('button');
   updateBtn.type = 'button';
   updateBtn.className = 'btn btn-primary btn-sm';
-  updateBtn.textContent = 'Update Now';
+  updateBtn.textContent = labels.updateNow;
   updateBtn.addEventListener('click', updateApp);
   const laterBtn = document.createElement('button');
   laterBtn.type = 'button';
   laterBtn.className = 'btn btn-secondary btn-sm';
-  laterBtn.textContent = 'Later';
+  laterBtn.textContent = labels.updateLater;
   laterBtn.addEventListener('click', () => banner.remove());
   banner.append(label, updateBtn, laterBtn);
   dock.appendChild(banner);
@@ -30756,7 +30765,7 @@ body {
   min-height: 100dvh;
 }
 
-#main-content {
+.site-main {
   /* Grows to push footer to bottom */
   flex: 1;
 }
@@ -32539,7 +32548,8 @@ message := cfg.Privacy.GetConsentMessage()
 <!-- No hidden-by-default + JS reveal: the server decides, so it works without JS -->
 <!-- {message} is dynamically selected based on server.privacy.data.sold -->
 <!-- The dock is always rendered: it is empty until the consent banner or the update banner of an installed app is in it -->
-<div class="banner-dock" id="banner-dock" aria-live="polite">
+<!-- The update banner labels come from i18n keys, rendered server-side; the script never holds a literal label -->
+<div class="banner-dock" id="banner-dock" aria-live="polite" data-update-available="{{t "update.available"}}" data-update-now="{{t "update.now"}}" data-update-later="{{t "update.later"}}">
 {{ if and (not .HasConsentCookie) (not .IsPreferencesPage) }}
 <div id="cookie-consent" class="cookie-banner" data-sold="{data_sold}">
   <div class="cookie-banner-content">
@@ -32822,12 +32832,12 @@ func trackingScript(r *http.Request) template.HTML {
 
 **Every public page under `/server/*` — and every sub-page of `/server/preferences/` and `/server/help/` — belongs to one family: the same public chrome, the same page shell, the same components. The separate admin tree is governed by the next rule. A public page that looks or behaves differently from its siblings is a defect, not a design choice.**
 
-**The admin tree `/server/{admin_path}/**` is the one exception to the shared chrome.** "Admin Panel Isolation" is about routes, authentication and sessions, and the admin panel keeps its own layout (`admin.tmpl`, with the admin header and footer, "Admin Layout"): the public header, its navigation and the public footer are not rendered there. The admin panel instead has its own chrome: the Admin Panel Header ("Admin Session Visibility") and the admin sidebar, which collapses behind a hamburger on small screens. "Header and Navigation Conformance" governs only the public header and does not apply to the admin header or sidebar. The admin chrome keeps the accessibility rules of the public one: "Skip to main content" and "Skip to navigation" are the first focusable elements, the header, the sidebar (`<nav>` with an `aria-label`), `<main id="main-content">` and the footer are landmarks, theme colors come from the shared CSS custom properties, and it needs no JavaScript to navigate. Inside `<main>` the page shell, the shared components and classes and the accessibility rules apply unchanged: `.page-header` with one `<h1 class="page-title">`, `.section-card`, skip links as the first focusable elements, no inline style or script, and a page usable without JavaScript.
+**The admin tree `/server/{admin_path}/**` is the one exception to the shared chrome.** "Admin Panel Isolation" is about routes, authentication and sessions, and the admin panel keeps its own layout (`admin.tmpl`, with the admin header and footer, "Admin Layout"): the public header, its navigation and the public footer are not rendered there. The admin panel instead has its own chrome: the Admin Panel Header ("Admin Session Visibility") and the admin sidebar, which collapses behind a hamburger on small screens. "Header and Navigation Conformance" governs only the public header and does not apply to the admin header or sidebar. The admin chrome keeps the accessibility rules of the public one: "Skip to main content" and "Skip to navigation" are the first focusable elements, the header, the sidebar (`<nav>` with an `aria-label`), `<main id="main-content" class="site-main">` and the footer are landmarks, theme colors come from the shared CSS custom properties, and it needs no JavaScript to navigate. Inside `<main>` the page shell, the shared components and classes and the accessibility rules apply unchanged: `.page-header` with one `<h1 class="page-title">`, `.section-card`, skip links as the first focusable elements, no inline style or script, and a page usable without JavaScript.
 
 ### Page Shell (one markup for every public `/server/*` page)
 
 ```html
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
       <!-- Sub-pages only: ONE link to the parent hub. Hubs have no breadcrumb. -->
@@ -32979,9 +32989,9 @@ These rules tighten the document skeleton of the public pages. The admin tree ke
 
 | No. | Rule |
 |-----|------|
-| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) ONE `<main id="main-content">`; (6) ONE `<footer class="site-footer">`; (7) `.nav-panel` and `.nav-overlay`, when a drawer exists, as siblings after `<main>` ("Drawer containment"); (8) the toast region, every `<dialog>` and, when the tracking provider has one, its `<noscript>` pixel; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
+| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) ONE `<main id="main-content" class="site-main">`; (6) ONE `<footer class="site-footer">`; (7) `.nav-panel` and `.nav-overlay`, when a drawer exists, as siblings after `<main>` ("Drawer containment"); (8) the toast region, every `<dialog>` and, when the tracking provider has one, its `<noscript>` pixel; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
 | 2 | **`<body>` attributes:** `class` only, holding at most one page hook (`page-{name}`, no rule of its own). Page data never sits in a `body` attribute (no `data-json`, no `data-widget`, no toast durations): configuration that `app.js` needs sits on the element it configures (the toast region), and data the visitor sees is rendered as content |
-| 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `main { flex: 1 0 auto; }` (by `#main-content`, not by element name, rule 14 of the header table) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
+| 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `.site-main { flex: 1 0 auto; }` (the class every `<main id="main-content">` carries: never by element name, rule 14 of the header table, and never by ID, which the CSS lint forbids; the `id` exists only as the skip-link target) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
 | 4 | **Headings and brand:** the brand is a link, never a heading. The first heading is the one `<h1 class="page-title">`; the `<h1>`, the brand text and the first card `<h2>` never repeat the same word or phrase (a home page whose brand, `<h1>` and first card are all "Search" is a defect): the `<h1>` names the page and each `<h2>` names what its card does |
 | 5 | **Skip-link targets** `#main-content` and `#navigation` each exist exactly once on the page they are on; a skip link whose target is missing is a defect |
 | 6 | **Footer:** ONE `.site-footer` with the content of "Default Application Footer (Always Shown)"; the footer is a block of its own, not a `<p>` stack inside a page container, and it carries no install wording (header rule 8) |
@@ -42601,8 +42611,8 @@ get [key]                             - Get configuration value
     --format FORMAT     Output format (table|json|yaml)
 
 set <key> <value>                     - Set configuration value
-                                        Changes take effect immediately
-    --no reload         Don't reload config after change
+                                        Hot-reloadable settings apply at once;
+                                        restart-required ones at the next start
 
 list                                  - List all configuration keys
     --category CAT      Filter by category (server|auth|registration|email)
@@ -55888,8 +55898,8 @@ server:
 |-------------|----------|-------------|
 | **WCAG 2.1 AA** | Mandatory | Full compliance required |
 | **Keyboard navigation** | Mandatory | All functionality via keyboard |
-| **Screen readers** | Mandatory | Full support for NVDA, JAWS, VoiceOver on the WebUI and on the TUI and CLI output (plain text in order). The desktop GUI mode of the client is covered by the interim rule in the next row |
-| **Screen readers, GUI mode (interim rule)** | Mandatory while the GUI toolkit has no native accessibility bridge | A GUI toolkit that has no platform accessibility adapter (UI Automation, AT-SPI2, NSAccessibility) cannot expose its widgets to a screen reader, so the GUI mode is never the only way to do anything: every GUI function exists in the TUI and CLI modes, the client's help says that the TUI (`display.mode: tui` in `cli.yml`; there is no UI-mode flag) and the CLI are the screen-reader path, and the GUI is never forced on a user. When the toolkit ships its adapters, the GUI meets the full requirement of the previous row and this row is removed |
+| **Screen readers** | Mandatory | Full support for NVDA, JAWS, VoiceOver on the WebUI and on the CLI output (plain, line-oriented text in reading order). The full-screen TUI redraws the screen and is not the screen-reader path; there is no separate accessible TUI mode or setting. The desktop GUI mode of the client is covered by the interim rule in the next row |
+| **Screen readers, GUI mode (interim rule)** | Mandatory while the GUI toolkit has no native accessibility bridge | A GUI toolkit that has no platform accessibility adapter (UI Automation, AT-SPI2, NSAccessibility) cannot expose its widgets to a screen reader, so the GUI mode is never the only way to do anything: every GUI and TUI function also exists as a CLI command, the client's help says that the CLI commands are the screen-reader path, and the GUI is never forced on a user (`display.mode: tui` in `cli.yml` avoids it). When the toolkit ships its adapters, the GUI meets the full requirement of the previous row and this row is removed |
 | **Color contrast** | 4.5:1 minimum | Text against background |
 | **Focus indicators** | Visible | Clear focus styles on all interactive elements |
 | **Touch targets** | 44x44px minimum | Mobile accessibility |
@@ -55904,7 +55914,7 @@ server:
   <a href="#navigation" class="skip-link">Skip to navigation</a>
 
   <nav id="navigation">...</nav>
-  <main id="main-content">...</main>
+  <main id="main-content" class="site-main">...</main>
 </body>
 ```
 
@@ -59520,7 +59530,7 @@ update:
 |----------|--------|------|---------|
 | `/api/autodiscover` | GET | None or bearer | Returns `cli_versions` and `agent_versions` (each entry has `version` + `sha256`), plus `cli_min_version` (from `server.update.cli_min_version`) and `agent_min_version` (from `server.update.agent_min_version`), alongside `name`, `version`, `api`, `urls` and the exposed `onion` and `i2p` addresses |
 | `/api/{api_version}/cli/binaries/{filename}` | GET | None (public — CLIs are user-distributed) OR bearer if `cli.binary_download.require_auth: true` is set | Streams the binary |
-| `{base}/agent/binaries/{project_name}-agent-{os}-{arch}` | GET | Bearer (agent token) | Streams the agent binary |
+| `{base}/agent/binaries/{project_name}-agent-{os}-{arch}` | GET | Bearer (agent token) | Streams the agent binary. Conditional: exists only when IDEA.md declares PART 33 Agent, as part of the scoped Agents API; without an agent, the route does not exist and `agent_versions` and `agent_min_version` are omitted from autodiscover |
 
 **Why CLI download default is unauthenticated:** the CLI is the entry point for new users. Forcing auth on the download means they need a token before they can install the tool that obtains the token. Operators who run a private deployment can flip `cli.binary_download.require_auth` to `true`.
 
@@ -65023,7 +65033,7 @@ POST /api/{api_version}/users/security/recovery-keys/ack  { "acknowledgement_id"
   ← { "ok": true, "data": { "status": "active" } }
 ```
 
-**TOTP setup sequence (three calls; the state lives server-side).** `POST /api/{api_version}/users/security/2fa/start` (body `password`) confirms the password and returns `{secret, qr_code}` with the credential in state `pending_setup` (discarded after 15 minutes); `POST /api/{api_version}/users/security/2fa/verify` (body `code`) checks the code against the pending secret and returns the recovery keys once, state `pending_ack`; `POST /api/{api_version}/users/security/recovery-keys/ack` (body `acknowledgement_id`, `acknowledged: true`) activates only the bound pending credential and begins login enforcement, and without a prior verified state it answers `409`. The Security page posts the same three steps as web forms.
+**TOTP setup sequence (three calls; the state lives server-side).** `POST /api/{api_version}/users/security/2fa/start` (body `password`) confirms the password and returns `{secret, qr_code}` with the credential in state `pending_setup` (discarded after 15 minutes); `POST /api/{api_version}/users/security/2fa/verify` (body `code`) checks the code against the pending secret and returns the recovery keys once, state `pending_ack`; `POST /api/{api_version}/users/security/recovery-keys/ack` (body `acknowledgement_id`, `acknowledged: true`) activates only the bound pending credential and begins login enforcement, and without a prior verified state it answers `409`. The Security page posts the same three steps as web forms, to the non-versioned routes of "Example - User Features" (`/users/security/2fa/start`, `/users/security/2fa/verify`, `/users/security/recovery-keys/ack`), each with the CSRF token and the session; the page never calls the versioned API.
 
 **Recovery Key Rules:**
 | Rule | Description |
@@ -66659,7 +66669,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/auth/saml/{provider}/exchange` | POST | Exchange `request_id` (+ one-time `code`) for a session token once the browser ACS callback has completed; returns `202 pending` until then |
 | `/api/{api_version}/server/auth/saml/{provider}/slo` | POST | Initiate SP-initiated Single Logout for the current session; returns `{ redirect_url }` to open in the browser |
 
-**Auth API contracts:** `POST /server/auth/verify` accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /api/{api_version}/server/auth/register` accepts `{ "username", "email", "password" }` with the same validation as the web form and answers `201` with `{ "status": "pending_verification" }` (when `require_email_verification` is on and SMTP works: the account stays pending until the emailed link is used) or `{ "status": "active" }`; a taken username or email answers the same generic registration message as the web form. `POST /server/auth/password/forgot` accepts `{ "email": "…" }` or `{ "username": "…" }` (exactly one identifier), always returns `202` with the same generic message, and sends the reset email only when a verified account matches and SMTP works; the response never confirms whether an account exists. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
+**Auth API contracts:** `POST /api/{api_version}/server/auth/verify` (the canonical JSON route; the web route `/server/auth/verify/{token}` is the link page and its CSRF form) accepts `{ "token": "…" }`, looks up only the token hash, and returns `200 { "verified": true }` after atomically marking the address verified and consuming the token. Malformed, invalid, expired, and replayed tokens share `400 INVALID_VERIFICATION_TOKEN`; the response never identifies the account. `POST /api/{api_version}/server/auth/register` accepts `{ "username", "email", "password" }` with the same validation as the web form and answers `201` with `{ "status": "pending_verification" }` (when `require_email_verification` is on and SMTP works: the account stays pending until the emailed link is used) or `{ "status": "active" }`; a taken username or email answers the same generic registration message as the web form. `POST /server/auth/password/forgot` accepts `{ "email": "…" }` or `{ "username": "…" }` (exactly one identifier), always returns `202` with the same generic message, and sends the reset email only when a verified account matches and SMTP works; the response never confirms whether an account exists. `POST /server/auth/username/forgot` accepts `{ "email": "…" }`, always returns `202` with the same generic message, and sends a username reminder only when a verified account matches; the response never confirms whether an account exists. `POST /server/auth/refresh` requires exactly one valid `admin_session` or `user_session` cookie; if both are present it returns `400 AMBIGUOUS_SESSION` without rotating either. Server Admin invite validation GET returns `200 { "valid": true, "expires_at": "…" }` for valid tokens and the same `404 INVALID_INVITE` for invalid, expired, consumed, or revoked tokens. Completion POST accepts `{ "username": "…", "email": "…", "password": "…" }` from both the web form and API, atomically consumes one use and creates an admin with an Argon2id password hash, then returns `201 { "admin": {"username":"…","email":"masked"}, "status":"active" }`; no credential or raw token is echoed. Admin invite creation accepts `{ "expires_at": "<RFC3339 UTC or null>", "max_uses": 1 }` (max uses 1–100; 0 is allowed only when an operator explicitly requests unlimited use), stores only a hash, and returns `201` with `{ "invite_id", "invite_url", "expires_at", "max_uses" }`; the URL is returned once and never logged. Invalid input is `400`, duplicate/exhausted conflicts `409`, unauthenticated `401`, insufficient role `403`, and unknown resources `404`.
 
 **Provider route mount conditions:** OIDC provider and callback routes carry `x-mounted-when: OIDC provider {provider} enabled`; LDAP provider login and its exchange route carry `x-mounted-when: LDAP provider {provider} enabled` and the provider list is mounted only when at least one LDAP provider is enabled; SAML routes carry the matching provider-enabled condition and its provider list is mounted only when at least one SAML provider is enabled. The router and served OpenAPI document use the same predicate and omit disabled operations. LDAP listing returns `{ "providers": [{ "id", "display_name" }] }` for enabled providers only. LDAP login accepts `{ "username": "…", "password": "…" }`; MFA returns `202 { "requires_2fa": true, "partial_token": "…", "expires_in": 300 }`, otherwise it returns the normal Bearer token response. Invalid provider, username, password, or disabled account share `401 INVALID_CREDENTIALS`; rate limits return `429`.
 
@@ -66714,7 +66724,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/users/security/passkeys/registration/complete` | POST | Complete WebAuthn registration; returns one-time recovery keys plus `acknowledgement_id` and leaves passkey pending acknowledgement |
 | `/api/{api_version}/users/security/passkeys/{passkey_id}` | DELETE | Remove passkey |
 
-**User passkey ceremony (when PART 34 Multi-User is enabled):** `POST /api/{api_version}/users/security/passkeys/registration/start` accepts `{ "password": "…" }`, verifies the current password, creates an unpredictable server-side challenge bound to the authenticated user and expected origin/RP ID, and returns WebAuthn creation options plus an opaque `challenge_id`; the challenge expires after five minutes and is single-use. `POST /api/{api_version}/users/security/passkeys/registration/complete` accepts `{ "challenge_id": "…", "credential": {…}, "name": "…" }`; the server consumes the stored challenge, validates the attestation, origin, RP ID, user verification and credential uniqueness, then stores the credential as `pending_ack`, rotates the recovery-key set, and returns the new keys and opaque `acknowledgement_id` once. The passkey cannot authenticate until the user acknowledges saving those keys with `POST /api/{api_version}/users/security/recovery-keys/ack` and `{ "acknowledgement_id": "…", "acknowledged": true }`; the pending credential expires after 15 minutes. Invalid, expired, replayed, mismatched, or unacknowledged ceremonies fail closed and do not create an active credential. The web page runs the same ceremony, submitting browser WebAuthn results through CSRF-protected forms.
+**User passkey ceremony (when PART 34 Multi-User is enabled):** `POST /api/{api_version}/users/security/passkeys/registration/start` accepts `{ "password": "…" }`, verifies the current password, creates an unpredictable server-side challenge bound to the authenticated user and expected origin/RP ID, and returns WebAuthn creation options plus an opaque `challenge_id`; the challenge expires after five minutes and is single-use. `POST /api/{api_version}/users/security/passkeys/registration/complete` accepts `{ "challenge_id": "…", "credential": {…}, "name": "…" }`; the server consumes the stored challenge, validates the attestation, origin, RP ID, user verification and credential uniqueness, then stores the credential as `pending_ack`, rotates the recovery-key set, and returns the new keys and opaque `acknowledgement_id` once. The passkey cannot authenticate until the user acknowledges saving those keys with `POST /api/{api_version}/users/security/recovery-keys/ack` and `{ "acknowledgement_id": "…", "acknowledged": true }`; the pending credential expires after 15 minutes. Invalid, expired, replayed, mismatched, or unacknowledged ceremonies fail closed and do not create an active credential. The web page runs the same ceremony through the non-versioned web routes of "Example - User Features" (`/users/security/passkeys/registration/start`, `/users/security/passkeys/registration/complete`, `/users/security/recovery-keys/ack`), each a CSRF-protected form posted with the session; the page never calls the versioned API.
 
 ### Orgs (`/api/{api_version}/orgs/`)
 
@@ -71139,7 +71149,7 @@ make docker
 - [ ] `isTextBrowser()` detects text browsers (INTERACTIVE - lynx, w3m, links, elinks)
 - [ ] `isHttpTool()` detects HTTP tools (NON-INTERACTIVE - curl, wget, httpie, libcurl, etc.)
 - [ ] `isNonInteractiveClient()` returns true ONLY for HTTP tools (NOT our CLI or text browsers)
-- [ ] Empty User-Agent treated as HTTP tool (non-interactive)
+- [ ] Empty or missing User-Agent is NOT an HTTP tool (browser HTML when `Accept` is absent too)
 
 **Our Client (INTERACTIVE):**
 - [ ] Receives JSON (not HTML or pre-formatted text)

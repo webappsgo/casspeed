@@ -20,7 +20,7 @@ MCP clients connect to any MCP endpoint above using the same API bearer token as
 
 ### GraphQL clients
 
-GraphQL is read-only. Send a query with `GET` query parameters or a JSON `POST` body to `/api/v1/server/graphql`; `/api/graphql` is an alias. Queries can read public health, the authenticated user's own profile, settings, security summary, devices, API token metadata and test history, an owned result, or a publicly shared result. Supply `Authorization: Bearer <user-token>` for private account data; API session cookies do not identify a user. The endpoint never provides mutations or returns credentials, token secrets, or private keys.
+GraphQL is read-only and public-data-only. Send a query with `GET` query parameters or a JSON `POST` body to `/api/v1/server/graphql`; `/api/graphql` is an alias. Queries can read public health and the public fields of a shared result by share code. Authenticated, owner-scoped, stateful, binary, document, redirect, and compatibility reads are not GraphQL fields; the endpoint does not accept credentials or visitor cookies.
 
 The GraphiQL page at `/server/docs/graphql` loads its pinned GraphiQL 4.1.2 and React/ReactDOM 18.3.1 assets from the server's embedded static files. It makes no request to a third-party asset CDN.
 
