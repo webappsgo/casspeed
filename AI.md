@@ -8313,16 +8313,30 @@ There is no `_cache` block: the area files in `yaml.d/` are the last synced copy
 |--------|------|-------------|
 | `key` | String | State key |
 | `value` | JSON | State value |
-| `node_id` | String | Node that owns this state (or NULL for global) |
+| `node_id` | String | Node that owns this state (the empty string for global state) |
 | `updated_at` | Timestamp | Last update |
+
+The table is `srv_cluster_state` (the `srv_` prefix of the shared database, "Table names"):
+
+```sql
+CREATE TABLE IF NOT EXISTS srv_cluster_state (
+    key        VARCHAR(255) NOT NULL,
+    -- the empty string means global state: a NULL cannot be part of a portable primary key
+    node_id    VARCHAR(255) NOT NULL DEFAULT '',
+    -- JSON text
+    value      TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (key, node_id)
+);
+```
 
 **Example state data:**
 
 | key | value | node_id | updated_at |
 |-----|-------|---------|------------|
-| `cluster.id` | `"cluster_abc123"` | NULL | 2025-01-10 |
-| `cluster.name` | `"Production"` | NULL | 2025-01-10 |
-| `encryption.key` | `"encrypted..."` | NULL | 2025-01-10 |
+| `cluster.id` | `"cluster_abc123"` | (global) | 2025-01-10 |
+| `cluster.name` | `"Production"` | (global) | 2025-01-10 |
+| `encryption.key` | `"encrypted..."` | (global) | 2025-01-10 |
 | `tor.onion_address` | `"abc...xyz.onion"` | `node-1` | 2025-01-15 |
 | `tor.onion_address` | `"def...uvw.onion"` | `node-2` | 2025-01-15 |
 
@@ -23627,6 +23641,7 @@ func renderNoJSHTML(w http.ResponseWriter, data interface{}) {
 |------|-------------|
 | **Sync with project** | Both MUST reflect current project API at all times |
 | **Sync with each other** | Both describe the same API: GraphQL is query-only (reads, per the route contract), so every public read operation a client may call appears in both (GraphQL carries public data only and needs no authentication: owner, operator and token-gated reads exist in REST only), while write operations (POST, PUT, PATCH, DELETE) exist in REST and Swagger only. Not every read is a GraphQL field: a route declared `Binary` (an image or a file, which a GraphQL response cannot carry) appears as its metadata and URL only, and the `service`-auth routes and the routes with `Internal` set (metrics, debug) are in neither GraphQL nor MCP GraphQL cannot declare keys that vary per project, so the health `checks` and `stats` objects (including their dynamic dataset, dependency and project keys) are exposed as lists of `{name, status, message}` and `{name, value}` entries on a single `health` query field; each REST key becomes one entry whose `name` is that key. |
+| **GraphQL mapping (the contract for every public read)** | Each public read operation is ONE `Query` field, derived the same way for every route so the schema is predictable. **Name:** the route's `operationId` (required and unique in the OpenAPI document) in lowerCamelCase with a leading `get`, `list`, `read` or `fetch` removed (`getHealth` is `health`, `listItems` is `items`, `getItem` is `item`); a collision keeps the verb. **Arguments:** every path and query parameter is an argument with the same name in lowerCamelCase and the type of its OpenAPI schema; required ones are non-null. **Result:** the `data` object of the response, typed from the OpenAPI response schema (an object is a GraphQL object type, an array a list, with the same field names in lowerCamelCase); the `{ "ok", "data" }` envelope is not part of the result. **Errors:** a failure is a GraphQL error whose `extensions.code` is the REST error code and whose `extensions.status` is the HTTP status, with the field `null`. **Where declared:** the template's public reads follow this rule and need no table here; each project-defined public read lists its field in the IDEA.md `### API routes` inventory (a `GraphQL field` column, or `-` for a read that is not a field, with the reason: `Binary`, `service` auth or `Internal`). The generated `schema.graphql` is compared with this derivation by the drift test, so a read without its field, or a field with no read, fails the build |
 | **Auto-generated** | Both specs generated from code (annotations, comments, or schema) |
 | **Never manual** | NEVER manually edit the generated OpenAPI JSON or generated GraphQL output (code-first: the schema built from the code; schema-first: the generated Go types). In schema-first the hand-written `schema.graphqls` is the one source and IS edited |
 | **Committed snapshots** | `src/swagger/openapi.json` and `src/graphql/schema.graphql` are generated source assets embedded by the binary; never edit them by hand |
@@ -27557,7 +27572,7 @@ function changePassword() {
 
 **Toast Container (for stacking):**
 ```html
-<div id="toast-container" class="toast-container" role="status" aria-label="Notifications">
+<div id="toast-container" class="toast-container" role="status" aria-label="Notifications" data-toast-duration="3" data-toast-warning-duration="5">
   <!-- Toasts inserted here, newest first -->
 </div>
 ```
@@ -27625,7 +27640,7 @@ function changePassword() {
 const toastId = showToast("Settings saved", "success");
 // No auto-dismiss
 const toastId = showToast("Save failed", "error");
-// 5s auto-dismiss (warning_duration); there is no per-toast duration argument: durations come from server.notifications.webui and the page's body data attributes, so the progress bar, driven by the stylesheet, always matches the removal timer
+// 5s auto-dismiss (warning_duration); there is no per-toast duration argument: durations come from server.notifications.webui and the data attributes of the toast region (`#toast-container`), so the progress bar, driven by the stylesheet, always matches the removal timer
 const toastId = showToast("Check your input", "warning");
 // 3s auto-dismiss
 const toastId = showToast("Tip: Use shortcuts", "info");
@@ -67088,7 +67103,7 @@ mysql://[username[:password]@]host[:port]/database[?params]
 
 | Prefix | Tables |
 |--------|--------|
-| `srv_` | `srv_config`, `srv_config_meta`, `srv_admin_sessions`, `srv_rate_limits`, `srv_audit_log`, `srv_scheduler_tasks`, `srv_scheduler_history`, `srv_backups` |
+| `srv_` | `srv_config`, `srv_config_meta`, `srv_admin_sessions`, `srv_rate_limits`, `srv_audit_log`, `srv_scheduler_tasks`, `srv_scheduler_history`, `srv_backups`, `srv_cluster_state` |
 | `usr_` | `usr_admins`, `usr_users`, `usr_tokens`, `usr_password_resets`, `usr_password_history`, `usr_email_verifications`, `usr_totp_secrets`, `usr_passkeys`, `usr_trusted_devices`, `usr_user_sessions` |
 
 ### Cluster Requirements
@@ -67566,7 +67581,7 @@ NEW NODE                                    EXISTING NODE
 11. Node is now part of cluster                  │
 ```
 
-**Node identity at join.** The join request stays `token`, `version` and `hostname`; the identity of the joining node never travels in it and the existing node never supplies or invents it. At step 8 the joining node writes its OWN row into the nodes table, taking `id`, `display_name` and `public_url` from its own Node Identity settings (the values saved on its `/server/{admin_path}/nodes/settings` page before joining, otherwise the defaults of Node Identity). The `public_url` is validated on the joining node by the Public URL rules before the row is written, and no hostname or IP fallback is ever stored in its place: a node whose default `https://{fqdn}` cannot be validated (the "Unresolved" case of PART 8 → "Resolution Order") keeps the join pending with a message naming the missing setting until the operator saves a valid Public URL, and an `id` already present in the nodes table is refused with `409 CONFLICT` and the node asks for another `id` before it retries.
+**Node identity at join.** The join request stays `token`, `version` and `hostname`; the identity of the joining node never travels in it and the existing node never supplies or invents it (the bootstrap response carries the consumed token's row `id`, never its secret, so the joining node can find the row). At step 8 the joining node writes its OWN row into the nodes table and records its ID in the token's `used_by`, taking `id`, `display_name` and `public_url` from its own Node Identity settings (the values saved on its `/server/{admin_path}/nodes/settings` page before joining, otherwise the defaults of Node Identity). The `public_url` is validated on the joining node by the Public URL rules before the row is written, and no hostname or IP fallback is ever stored in its place: a node whose default `https://{fqdn}` cannot be validated (the "Unresolved" case of PART 8 → "Resolution Order") keeps the join pending with a message naming the missing setting until the operator saves a valid Public URL, and an `id` already present in the nodes table is refused with `409 CONFLICT` and the node asks for another `id` before it retries.
 
 **Replacing first-run secrets.** A node that starts for the first time generates its own secrets ("Secrets File"), only so it can run until it joins. They protect nothing the node keeps, because the join replaces its local data with the remote database. Step 9 therefore overwrites, in `secrets.yml` (atomic, `0600`), every key the payload carries (`server.token`, `server.security.encryption_key` with its version, `server.metrics.auth.tokens.{prometheus,grafana,loki}`, the webhook `_secret` values and the database password) and records `config.secret_replaced` (key name only). A key the payload does not carry is left as it is, and nothing is generated again afterwards for a key that now has a value. The node restarts its services once, after the files are written, so no request is served with a replaced key half applied.
 
@@ -67698,7 +67713,7 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
 | `created_at` | Timestamp | Creation time |
 | `expires_at` | Timestamp | Expiration (created_at + 15 min) |
 | `used_at` | Timestamp | When token was used (NULL if unused) |
-| `used_by` | String | Node ID that used token |
+| `used_by` | String | Node ID that used the token: NULL from consumption (`used_at` is set by the existing node when it accepts the request) until the joining node records its own ID at step 8, in the same transaction as its nodes row (`UPDATE … SET used_by = {its id} WHERE id = {token id} AND used_by IS NULL`); a join that never reaches step 8 leaves it NULL |
 | `lockout_until` | Timestamp | Cannot reuse until (used_at + 90 days) |
 
 #### Heartbeat
