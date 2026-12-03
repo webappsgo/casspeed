@@ -10543,7 +10543,7 @@ data:
 
 ### Update Contract and Sources
 
-**Blocklist sources** (`server.security.blocklists`, file-only, hot-reloaded). `extra_sources` entries have `id`, `type`, `url`, `format`, and `enabled` (`format` defaults to `auto` and is persisted; `type` declares IP or domain values, while `format` selects line syntax); the master keys of `server.security.blocklists` apply to every source: `enabled` (default `true`), `auto_update` (default `true`), `action` (`reject`, the default, answers `403`; or `drop`, which closes the connection silently), `reject_message` (optional text that overrides the translated `errors.forbidden`) and `log_blocked` (default `true`). `auto_update: false` disables only the recurring scheduled refresh: a source with no usable copy on disk is still downloaded once at startup (the feature is required and cannot run on nothing), and a manual refresh always works. `type` is required and is `ip` or `domain`. `format` is `auto`, `plain`, `cidr`, or `hosts`; it defaults to `auto`, which detects line syntax only. `cidr` and `hosts` are valid only with `type: ip`. `POST` requires `type`; PATCH revalidates all downloaded entries before applying a type or format change. A line that does not parse as the declared type is skipped, and a download with no valid line of that type fails the atomic-update validation, so the previous data stays in use. `extra_sources` takes the same fields as below, for example `- {id: my_list, type: domain, url: "https://example.com/list.txt", enabled: true}`:
+**Blocklist sources** (`server.security.blocklists`, saved from the admin page or the API, or edited in the file, and hot-reloaded). `extra_sources` entries have `id`, `type`, `url`, `format`, and `enabled` (`format` defaults to `auto` and is persisted; `type` declares IP or domain values, while `format` selects line syntax); the master keys of `server.security.blocklists` apply to every source: `enabled` (default `true`), `auto_update` (default `true`), `action` (`reject`, the default, answers `403`; or `drop`, which closes the connection silently), `reject_message` (optional text that overrides the translated `errors.forbidden`) and `log_blocked` (default `true`). `auto_update: false` disables only the recurring scheduled refresh: a source with no usable copy on disk is still downloaded once at startup (the feature is required and cannot run on nothing), and a manual refresh always works. `type` is required and is `ip` or `domain`. `format` is `auto`, `plain`, `cidr`, or `hosts`; it defaults to `auto`, which detects line syntax only. `cidr` and `hosts` are valid only with `type: ip`. `POST` requires `type`; PATCH revalidates all downloaded entries before applying a type or format change. A line that does not parse as the declared type is skipped, and a download with no valid line of that type fails the atomic-update validation, so the previous data stays in use. `extra_sources` takes the same fields as below, for example `- {id: my_list, type: domain, url: "https://example.com/list.txt", enabled: true}`:
 
 ```yaml
 server:
@@ -10560,7 +10560,6 @@ server:
 | `type` | `ip` (an address or a CIDR per line, IPv4 or IPv6) or `domain` (a lowercase hostname per line; a leading `*.` matches subdomains) |
 | `format` | `auto` (default), `plain`, `cidr`, or `hosts`; `cidr` and `hosts` require `type: ip`; `auto` detects only line layout |
 | `url` | `https://` only; any other scheme fails config validation |
-| `format` | Persisted per-source syntax: `auto` (default), `plain`, `cidr`, or `hosts`; `cidr`/`hosts` require `type: ip` |
 | `enabled` | Default `true` |
 | Freshness | There is no per-source age field. Every blocklist source (built-in and extra) shares one fixed `max_age` of 72 hours: three missed daily `blocklist_update` runs. Update attempts for each source are throttled to one per hour; `force` bypasses only this interval, never validation or atomic replacement. Past it the `blocklist_{id}` check reports `degraded` (never `error`) and the last good copy stays in use; a source that never loaded also reports `degraded`, because blocklists fail open |
 | Size limit | A download is rejected above 64 MiB as transferred (the compressed size when the server sends gzip) or above 256 MiB after decompression (checked while streaming, so a decompression bomb stops early). `force` bypasses only the hourly throttle, never this limit. An oversized download is handled like a corrupt file: the previous copy stays and `last_error` is `too_large` |
@@ -18844,6 +18843,9 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/users/security/recovery/regenerate` | POST | Regenerate the recovery keys (fields `password` and, when 2FA is on, `totp_code`); the old keys stop working and the new keys are shown ONCE |
 | `/server/privacy` | GET | Privacy policy |
 | `/server/dpo` | GET | Data Protection Officer contact (GDPR) |
+| `/server/consent` | POST | The cookie-consent banner choice (CSRF-protected form; field `choice`: `accept`, `decline` or `save`); sets the `cookie_consent` cookie and answers `303` back to the originating page |
+| `/server/ccpa` | POST | The CCPA "Do Not Sell" opt-out form on the privacy page (CSRF-protected; rendered only when `server.privacy.data.sold` is `true`); sets the `ccpa_opt_out` cookie and redirects back |
+| `/server/announcements/dismiss` | POST | Dismiss an announcement banner (CSRF-protected form; field `id`); appends the id to the `dismissed_announcements` cookie and redirects back |
 
 **DPO contact source:** `server.contact.dpo.email` (with optional `server.contact.dpo.name`), part of the Contact Configuration tree (PART 12). When `dpo.email` is empty the page shows `server.contact.general.email`; when that is empty too it renders only a link to `/server/security` (the form is never linked from this page). It never invents an address and never shows the admin address. The JSON mirror is `GET /api/{api_version}/server/dpo` (`name`, `email`, `privacy_url`) and follows the same fallback chain for `email`; when no address resolves it still answers `200` with `email` = `""` (and `name` = `""` when unset), never `404`; `privacy_url` is always present: an absolute URL, the request's resolved base URL (PART 8 → "Resolution Order", never a cached value) + `/server/privacy`, so on an onion or I2P request it carries that address, or `null` only when no origin resolves at all (the `{fqdn}` order including its machine-hostname fallbacks yields nothing), because an origin is never invented; the HTML page itself links with the root-relative path `/server/privacy`. The HTML page shows the DPO name when set, the address as a `mailto:` link when one resolves, always links to `/server/privacy`, and links to `/server/security` (never `/server/contact`) when no address resolves.
 | Endpoint | Method | Description |
@@ -18992,7 +18994,7 @@ server:
 | **Session Anomaly** | Same session from multiple IPs/locations | High | Invalidate session, alert user |
 | **Database Anomaly** | Unusual query patterns (injection attempts) | Critical | Block request, alert admin |
 | **File Access Anomaly** | Access to backup/export files without request | Critical | Block, alert admin |
-| **Config Tampering** | Unauthorized config file modification | Critical | Rollback, alert admin |
+| **Invalid Config Change** | A watched config edit cannot be parsed, or a key has the wrong container type, during hot reload (a bad scalar value is not this event: it takes its default with one warning); a file edit carries no authenticated editor identity, so valid edits are not classified as tampering | Critical | Keep the active last-known-good in-memory configuration, reject the reload, leave the operator's file untouched, log `config.reload_rejected` and alert |
 
 **Detection Configuration:**
 
@@ -22588,6 +22590,8 @@ Before adding ANY route, verify:
 | `/api/{api_version}/users` | `/api/{api_version}/user` |
 | `/api/{api_version}/orgs` | `/api/{api_version}/org` |
 | `/api/{api_version}/orgs/{slug}/members` | `/api/{api_version}/org/{slug}/members` |
+
+**A singleton is not a collection.** The plural rule covers resources of which there can be many. A resource that exists once per parent, and a wizard step, keeps its noun as the route inventories define it: `profile`, `settings`, `preferences`, the steps under `setup`, and the single token of a profile or of a guest owner. Every collection stays plural, and a token that can be issued many times is a collection (`tokens`).
 
 ### Route Scopes
 
@@ -27528,6 +27532,95 @@ function showToast(message, type = 'info') {
     }, duration);
   }
 }
+```
+
+### Site Banner
+
+**Site-wide announcements (scheduled maintenance, service notices) are a server-rendered banner — the first element inside `<body>` AFTER the two skip links (the skip links stay the first focusable elements of the page), before the header and `<main>`. It exists regardless of optional features and is the ONLY announcements surface: per-account notifications live in the notification center, a different surface. The banner renders and dismisses without JavaScript; JS only makes dismissal reload-free.**
+
+**Banner Behavior:**
+
+| Feature | Description |
+|---------|-------------|
+| **Source** | `web.announcements` config (see "Announcements"); each message whose `start`–`end` window is active renders as a banner; disabled or empty list = no banner |
+| **Placement** | Immediately after the two skip links (the first children of `<body>`), before `<header>` and `<main>` — rendered server-side in the base template, so there is no layout shift and no JS dependency |
+| **Types** | `info`, `warning`, `error`, `success` |
+| **ARIA** | `role="status"` for `info` and `success`; `role="alert"` for `warning` and `error` |
+| **Dismissal** | X button (only when `dismissible: true`) is a tiny POST form — the server appends the announcement `id` to the `dismissed_announcements` cookie (comma-separated ids), redirects back, and skips rendering dismissed announcements entirely; changing the `id` reshows the banner for everyone. Works with zero JS; external JS intercepts to dismiss without reload |
+| **Expiry** | Per-announcement `start`/`end` (ISO 8601, UTC); outside the window = banner not rendered |
+| **Stacking** | Multiple active announcements stack in config order; cookie consent and the PWA update banner share this one slot (the banner region right after the skip links), ordered: cookie consent → announcements → PWA update |
+
+**HTML Structure:**
+```html
+<body>
+  <!-- Rendered only when the id is absent from the dismissed_announcements cookie -->
+  <div class="site-banner site-banner-warning" role="alert" data-announcement-id="maintenance-2025-01">
+    <span class="site-banner-icon" aria-hidden="true">⚠</span>
+    <span class="site-banner-text">Scheduled maintenance: 2026-07-06 02:00–04:00 UTC</span>
+    <!-- Dismissal works with zero JS - the server appends the id to the cookie and redirects back -->
+    <form method="post" action="/server/announcements/dismiss" class="site-banner-dismiss">
+      <input type="hidden" name="id" value="maintenance-2025-01">
+      <button type="submit" class="site-banner-close" aria-label="Dismiss announcement">&times;</button>
+    </form>
+  </div>
+
+  <main>
+    <!-- Page content -->
+  </main>
+</body>
+```
+
+**CSS:**
+```css
+.site-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  background: var(--color-info-bg);
+  color: var(--color-text);
+}
+
+.site-banner-warning, .site-banner-error {
+  background: var(--color-warning-bg);
+  color: var(--color-text);
+}
+
+.site-banner-text {
+  flex: 1;
+  text-align: center;
+}
+
+.site-banner-close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+```
+
+**Dismissal JavaScript (enhancement only — the form POST works without it):**
+```javascript
+// Intercept the dismiss form to skip the reload; the cookie stays
+// server-readable so dismissed announcements are never rendered again.
+// Dismissal is keyed on the announcement id — changing the id resets dismissals
+document.querySelectorAll(".site-banner .site-banner-dismiss").forEach((form) => {
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const banner = form.closest(".site-banner");
+    const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
+    const ids = match ? decodeURIComponent(match[1]).split(",") : [];
+    if (!ids.includes(banner.dataset.announcementId)) {
+      ids.push(banner.dataset.announcementId);
+    }
+    document.cookie = "dismissed_announcements=" + encodeURIComponent(ids.join(",")) +
+      "; path=/; max-age=31536000; SameSite=Lax";
+    banner.remove();
+  });
+});
 ```
 
 ### Notification Bell
@@ -67578,7 +67671,7 @@ On confirm:
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/nodes` | GET | List all nodes |
-| `/api/{api_version}/server/{admin_path}/nodes/token` | POST | Generate join token |
+| `/api/{api_version}/server/{admin_path}/nodes/tokens` | POST | Generate join token |
 | `/api/{api_version}/server/{admin_path}/nodes/join` | POST | Join cluster with token |
 | `/api/{api_version}/server/{admin_path}/nodes/leave` | POST | Remove this node from cluster |
 | `/api/{api_version}/server/{admin_path}/nodes/{node}` | GET | Get node details |
@@ -67589,12 +67682,12 @@ On confirm:
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
-| `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/token`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
+| `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/tokens`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
 | `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `join_token` (the joining node's own page: it sends the node's `POST /api/{api_version}/server/{admin_path}/nodes/join` request to the existing node) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
 | `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
 | `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
 
-**Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope, with ONE exception: `POST /api/{api_version}/server/{admin_path}/nodes/join` is authenticated by the one-time join token itself, because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST /api/{api_version}/server/{admin_path}/nodes/token` accepts `{ "hostname": "node2.example.com", "label": "optional operator label" }`: `hostname` is required and names the node that will join (an RFC 1123 host name, lowercased, 1–253 characters, without port or scheme; a missing or invalid value is `422`), `label` is trimmed, 1–80 Unicode characters (omitted label is empty). It returns `201` with `{ "token": "node_<secret>", "hostname": "node2.example.com", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored, with the bound `hostname`, the label, `expires_at`, `used_at` and the creating admin, in the `cluster_join_tokens` table of the database. `POST /api/{api_version}/server/{admin_path}/nodes/join` compares its `hostname` with the bound one case-insensitively; a mismatch answers the same `401` as an unknown or used token, and the token stays unused. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
+**Cluster API contracts:** All routes require Server Admin authorization and use the standard JSON envelope, with ONE exception: `POST /api/{api_version}/server/{admin_path}/nodes/join` is authenticated by the one-time join token itself, because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST /api/{api_version}/server/{admin_path}/nodes/tokens` accepts `{ "hostname": "node2.example.com", "label": "optional operator label" }`: `hostname` is required and names the node that will join (an RFC 1123 host name, lowercased, 1–253 characters, without port or scheme; a missing or invalid value is `422`), `label` is trimmed, 1–80 Unicode characters (omitted label is empty). It returns `201` with `{ "token": "node_<secret>", "hostname": "node2.example.com", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored, with the bound `hostname`, the label, `expires_at`, `used_at` and the creating admin, in the `cluster_join_tokens` table of the database. `POST /api/{api_version}/server/{admin_path}/nodes/join` compares its `hostname` with the bound one case-insensitively; a mismatch answers the same `401` as an unknown or used token, and the token stays unused. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
 
 `GET /api/{api_version}/server/{admin_path}/nodes` returns `{ "nodes": [...] }` with `id`, `display_name`, `public_url`, `hostname`, `version`, `commit_hash`, `status`, `last_heartbeat`, and `joined_at`; omit private IPs. `GET /api/{api_version}/server/{admin_path}/nodes/{node}` returns that node plus `system`, `database`, and `tor` objects sourced only from its latest heartbeat: system has `cpu_percent`, `memory_used_bytes`, `memory_total_bytes`, `disk_used_bytes`, `disk_total_bytes`; database has `status` (`healthy`, `degraded`, `unavailable`) and `latency_ms` or null; Tor has `status` (`enabled`, `disabled`, `unavailable`) and public onion address or null. Missing/stale heartbeat fields are null and mark the corresponding section degraded; do not probe remote nodes during the GET. `GET /api/{api_version}/server/{admin_path}/nodes/settings` returns `{ "id", "display_name", "public_url" }`. `PATCH` accepts `display_name` and `public_url`; `id` is accepted only before the node has joined a cluster and must match the node-ID syntax above without colliding. Display name is 1–80 characters, and URL follows the Public URL rules above. Identity is persisted in the node-local `server.yml` cluster identity section and atomically applied to the local node registry before the next heartbeat. A failed write leaves both old identity and registry state intact. Public URL validation uses a five-second GET to `/server/healthz`, requires a valid TLS certificate, forbids redirects, and requires HTTP 200 with the documented healthy response. Errors use `400` invalid input, `401` unauthenticated, `403` insufficient role, `404` unknown node, `409` duplicate identity or cluster-not-ready, and `500` persistence failure.
 
