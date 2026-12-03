@@ -9548,7 +9548,7 @@ A user service always runs with the per-user paths of "User (non-privileged)" fo
 | 80 | 443 | Let's Encrypt challenges enabled, standard web ports |
 | 64xxx | 64xxx+1 | Common pattern for random ports |
 
-**HTTP redirect.** In the dual form the HTTP listener has no setting and no off switch: it answers every request with `308 Permanent Redirect` (the method and body are kept on replay) to the same path and query on `https://{host}[:{https_port}]`, where the port is omitted when it is `443`. `{host}` is the request's host name when it is the server's FQDN or one of its configured domains, otherwise the FQDN, so a forged `Host` header never makes an open redirect. Two kinds of request are never redirected and are served on the HTTP port: the ACME HTTP-01 challenge path (`/.well-known/acme-challenge/*`) and a request whose peer is a loopback address (the local health query of `--status` and a container health check). An operator who needs plain HTTP uses the single-port form. The HTTPS listener adds HSTS as usual.
+**HTTP redirect.** In the dual form the HTTP listener has no setting and no off switch: it answers every request with `308 Permanent Redirect` (the method and body are kept on replay) to the same path and query on `https://{host}[:{https_port}]`, where the port is omitted when it is `443`. `{host}` is the request's host name when it is the server's FQDN or one of its configured domains, otherwise the FQDN, so a forged `Host` header never makes an open redirect. Three kinds of request are never redirected and are served as plain HTTP: the ACME HTTP-01 challenge path (`/.well-known/acme-challenge/*`), a request whose peer is a loopback address (the local health query of `--status` and a container health check), and a request detected as a Tor or I2P request (an overlay address stays `http://`, never receives an HTTPS redirect and never gets HSTS, "overlay HTTP semantics"). An operator who needs plain HTTP uses the single-port form. The HTTPS listener adds HSTS as usual.
 
 **`8090` and `8443` below are example values only, never defaults: the default is the random 64xxx port (`80` in an application container), see "Port Selection Logic".**
 
@@ -27678,7 +27678,7 @@ dismissAllToasts();
 ```javascript
 // Auto-dismiss defaults: success/info 3s, warning 5s, error never (duration 0 = manual dismiss)
 function showToast(message, type = 'info') {
-  // the duration comes from the type (TOAST_DURATIONS, see the complete implementation in PART 16), never from an argument
+  // the duration comes from the type, never from an argument: TOAST_DURATIONS (complete implementation in PART 16) holds MILLISECONDS, the seconds of data-toast-duration and data-toast-warning-duration on #toast-container (set from server.notifications.webui) times 1000, the same values the stylesheet's countdown uses
   const duration = TOAST_DURATIONS[type] ?? TOAST_DURATIONS.info;
   const container = document.getElementById('toast-container');
   const toast = document.createElement('div');
@@ -55855,7 +55855,8 @@ server:
 |-------------|----------|-------------|
 | **WCAG 2.1 AA** | Mandatory | Full compliance required |
 | **Keyboard navigation** | Mandatory | All functionality via keyboard |
-| **Screen readers** | Mandatory | Full support for NVDA, JAWS, VoiceOver |
+| **Screen readers** | Mandatory | Full support for NVDA, JAWS, VoiceOver on the WebUI and on the TUI and CLI output (plain text in order). The desktop GUI mode of the client is covered by the interim rule in the next row |
+| **Screen readers, GUI mode (interim rule)** | Mandatory while the GUI toolkit has no native accessibility bridge | A GUI toolkit that has no platform accessibility adapter (UI Automation, AT-SPI2, NSAccessibility) cannot expose its widgets to a screen reader, so the GUI mode is never the only way to do anything: every GUI function exists in the TUI and CLI modes, the client's help says that the TUI (`display.mode: tui` in `cli.yml`; there is no UI-mode flag) and the CLI are the screen-reader path, and the GUI is never forced on a user. When the toolkit ships its adapters, the GUI meets the full requirement of the previous row and this row is removed |
 | **Color contrast** | 4.5:1 minimum | Text against background |
 | **Focus indicators** | Visible | Clear focus styles on all interactive elements |
 | **Touch targets** | 44x44px minimum | Mobile accessibility |
@@ -67699,7 +67700,6 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
 **What's NOT encrypted (not sensitive):**
 - Database host/port/name
 - Cluster ID
-- Node suggestions
 
 #### Database Tables for Clustering
 
@@ -67899,7 +67899,7 @@ On confirm:
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
 | `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/tokens`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
-| `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `join_token` (the joining node's own page: it sends the node's `POST /api/{api_version}/server/{admin_path}/nodes/join` request to the existing node) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
+| `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `primary_admin_path` (optional, default `administration`: the existing node's configurable `{admin_path}`, which no discovery endpoint reveals), `join_token` (the joining node's own page: it sends the node's `POST /api/{api_version}/server/{primary_admin_path}/nodes/join` request to the existing node, with the `{api_version}` of its own binary: nodes of one cluster run the same release, and the existing node's `version` check refuses any other; the page that shows a new token on the existing node also shows the `primary_url` and `primary_admin_path` to enter) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
 | `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
 | `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
 

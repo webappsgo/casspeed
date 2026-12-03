@@ -197,7 +197,7 @@ Administration APIs are below `/api/{api_version}/server/{admin_path}/` and requ
 | `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` | List only the authenticated administrator's API token metadata |
 | `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Revoke one API token owned by the authenticated administrator |
 | `POST` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Rotate one API token owned by the authenticated administrator and return its new secret once |
-| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Read update settings and persisted check/staging state; partially update release channel, automatic install, defer days, and minimum client versions |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Read update settings and persisted check/staging state, including the cluster rollout object when shared cluster storage is active; partially update release channel, automatic install, defer days, and minimum client versions |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/dismiss` | Dismiss one available version for the authenticated administrator; JSON body: `{"version":"x.y.z"}` |
