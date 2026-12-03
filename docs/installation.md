@@ -35,6 +35,8 @@ sudo casspeed --service --install
 
 The service manager runs the server in the foreground and owns its lifecycle. On a first start with an interactive operator terminal, the server displays the one-time setup credential once. A service manager normally has no interactive terminal, so after startup run `sudo casspeed --maintenance setup-token` from an interactive terminal to rotate and display the pending credential. The command requires root and a TTY; store the displayed credential securely. Use `casspeed --help`, `casspeed --service --help`, and `casspeed --maintenance --help` for the commands available on your platform. Manual starts can detach with `casspeed --daemon` or `server.daemonize: true`; the server re-executes before binding listeners, while service starts and containers stay in the foreground under their supervisor.
 
+Service installation asks before requesting administrator access. If escalation is unavailable or declined, installation uses a supported per-user service manager; Linux hosts without a user systemd manager and BSD platforms report that no user service is available and leave the server ready for manual startup. Managing an installed system service requires administrator access. Unix escalation tries the detected `sudo`, `doas`, and graphical `pkexec`/`osascript` paths in platform order, then uses `su` only as a post-consent terminal fallback where supported. Windows requests UAC elevation, waits for the elevated process, and returns its exit status; the `runas` fallback is used only when UAC cannot launch the child, never after a completed child returns an error.
+
 Install the CLI separately if needed:
 
 ```sh
