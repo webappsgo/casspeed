@@ -12,7 +12,7 @@
 - AI agent discovery: `/.well-known/llms.txt` and `/llms.txt`
 - MCP Streamable HTTP: `/api/v1/server/mcp` (aliases: `/api/mcp`, `/mcp`)
 
-The speed test runs against the CasSpeed server itself; no external test network or identity provider is required. Optional OIDC, LDAP, and SAML identity providers are supported and remain unavailable to sign-in until both the provider family and a provider are enabled and configured. CasSpeed does not provide webhook delivery, federation, Android App Links, or Apple Universal Links.
+The speed test runs against the CasSpeed server itself; no external test network or identity provider is required. Optional OIDC, LDAP, and SAML identity providers are supported and remain unavailable to sign-in until both the provider family and a provider are enabled and configured. Outbound notification webhooks support Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS JSON; see [admin notifications](admin.md#outbound-notification-webhooks) for role routing, signing, retries, and privacy limits. CasSpeed does not provide federation, Android App Links, or Apple Universal Links.
 
 ### MCP clients
 

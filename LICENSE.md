@@ -502,7 +502,7 @@ This software includes the following open-source libraries. All licenses are com
 
 ### Data sources
 
-**Required city-data attribution:** [IP Geolocation by DB-IP](https://db-ip.com/)  
+**Required city-data attribution:** <a href="https://db-ip.com/">IP Geolocation by DB-IP</a><br>
 **IP geolocation city data (CC BY 4.0)** - [DB-IP](https://db-ip.com/), distributed by [sapics/ip-location-db](https://github.com/sapics/ip-location-db)  
 **IP geolocation ASN and country data (PDDL)** - public routing and network data distributed by [sapics/ip-location-db](https://github.com/sapics/ip-location-db)
 

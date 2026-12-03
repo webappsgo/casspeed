@@ -92,9 +92,10 @@ In an interactive terminal, run `casspeed-cli` to open the TUI menu for speed te
 ```sh
 casspeed-cli --server https://YOUR_SERVER test
 casspeed-cli --server https://YOUR_SERVER --output json test
+casspeed-cli --server https://YOUR_SERVER api GET /api/v1/server/about
 ```
 
-See the [CLI guide](https://casapps-casspeed.readthedocs.io/en/latest/cli/) for available commands and options.
+The `api METHOD PATH [JSON]` command sends authenticated JSON API requests to the configured server for operations without a dedicated CLI command. See the [CLI guide](https://casapps-casspeed.readthedocs.io/en/latest/cli/) for available commands and options.
 
 ## Configuration
 

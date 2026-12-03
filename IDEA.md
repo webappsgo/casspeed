@@ -82,5 +82,6 @@ The API version is `v1`. There is no external-service compatibility API.
 | `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | Linked from `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | Linked from `GET /shares/{code}` |
+| `POST /api/v1/server/administration/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | `POST /server/administration/network/tor/restart` |
 
-The authentication, profile, device, token, and server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists only CasSpeed-specific routes.
+The authentication, profile, device, token, and remaining server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists the CasSpeed-specific routes and the Tor restart API exposed by this product.

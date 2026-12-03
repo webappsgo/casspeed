@@ -65463,11 +65463,7 @@ server:
       require_2fa: false
       # Allow 2FA (user choice)
       allow_2fa: true
-      # Password requirements
-      password_min_length: 8
-      password_require_uppercase: false
-      password_require_number: false
-      password_require_special: false
+      # Password policy: none here; server.security.password is the one policy for admin and user accounts (including compliance upgrades)
 
     limits:
       # Rate limits per user (0 = use global)
