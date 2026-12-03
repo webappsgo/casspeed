@@ -5088,7 +5088,9 @@ func gUBE(e string) (*U, error) {
 | `src/service/` | Business logic | `user_service.go`, `auth_service.go` |
 | `src/mode/` | Run modes | `mode.go`, `production.go`, `development.go` |
 | `src/signal/` | Signal handling | `signal.go`, `signal_unix.go`, `signal_windows.go` |
+| `src/svcmgr/` | OS service management | `svcmgr.go`, `svcmgr_unix.go`, `svcmgr_windows.go` |
 
+**Package rule.** The directory tree above fixes the top-level layout and the entry points; the rows of this table are the packages the template's own parts require (`config`, `server`, `mode`, `signal`, `svcmgr`, plus `paths`, `ssl`, `scheduler` and `admin` where their parts are built), and a project has each package its features need. The rule "if it is not in SPEC, do not add it" applies to top-level directories, never to packages under `src/`: a project adds its own domain packages beside these as its business logic requires. `src/service/` holds the project's business logic; the OS service manager (install, uninstall, start, stop, PART 7) is the separate `src/svcmgr/` package, so the two never share a name.
 ---
 
 ### Required Documentation Files
@@ -11244,7 +11246,7 @@ The client binary applies the same pre-scan to its own command flags (PART 33). 
 | **Help and usage** | `--help` and `--version` asked for explicitly: stdout, exit `0`. A usage error (bad flag, missing argument, or unknown child command after a recognized parent command) prints the one-line problem and a usage hint to stderr and exits `2`. In a CLI that supports bare search terms, a recognized command takes precedence; an unmatched first word is search input, and `-- <term>` explicitly searches for a term that matches a command name |
 | **Color and emoji output** | stdout must be a TTY for ANSI color or emojis; CLI/config cannot enable either for pipes or files. `--color=no` always disables color. On a TTY, only CLI `--color=yes` overrides `NO_COLOR` and `TERM=dumb` for ANSI; it never enables emoji or other terminal features. On a non-dumb TTY, explicit `output.color` and `output.emoji` may override `NO_COLOR` for their own output only Where these preferences live: every binary reads them from its own configuration (`output.color` and `output.emoji` in `server.yml` for the server, `agent.yml` for the agent and `cli.yml` for the CLI; the server's are held in `ServerConfig.Output`), and the environment variables `{PROJECT_NAME}_OUTPUT_COLOR` and `{PROJECT_NAME}_OUTPUT_EMOJI` apply to all of them. |
 | **Logging is separate** | Log files, console log lines and their levels follow the logging PART; this section governs what a command prints as its own output. A fatal startup failure is printed to stderr before the process exits AND logged |
-| **`--status`** | Healthy: the result on stdout, exit `0`. Unhealthy: the reason on stderr, exit `1`. The update field follows “Persisted Update Check Result” and never makes a network request |
+| **`--status`** | Healthy: the result on stdout, exit `0`. Unhealthy: the reason on stderr, exit `1`. The update field follows “Persisted Update Check Result” and never makes a release-service request (`--status` itself only queries the local health endpoint, and on Windows the Service Control Manager) |
 
 ### Exit Codes
 
@@ -16739,6 +16741,56 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 | `X-DNS-Prefetch-Control` | Browser feature, not security | Omitted by default (browser default applies). Operators wanting privacy-strict can set `web.headers.dns_prefetch_control: "off"`. |
 | `Public-Key-Pins` (HPKP) | Deprecated (RFC 7469 effectively dead — Chrome removed enforcement 2018) | NEVER emit. Pinning is a footgun (lockout risk). Use Certificate Transparency monitoring instead. |
 | `Feature-Policy` | Renamed to `Permissions-Policy` (W3C 2020) | NOT emitted. Permissions-Policy supersedes; older browsers fall through harmlessly. |
+
+## Third-Party Services
+
+**A third-party service is allowed when the application's purpose needs it, and only then.** A location app may show a map from OpenStreetMap; a paste service, a search page or an API reference may not, whatever is convenient. The purpose is the test, and it is decided in IDEA.md, never by the AI while coding.
+
+| Rule | Detail |
+|------|--------|
+| **Declared first** | Every third-party service is declared in IDEA.md `## Business logic` → `### Trust boundaries & external services` with: name, the purpose that needs it, the data that leaves the server or the browser (never credentials, account identifiers or more of the client address than the call needs), the policy URL and the failure mode. A service that is not declared there is not added, and one whose purpose the application does not have is refused |
+| **Code is never third-party** | Scripts, stylesheets, fonts and icons are served from `'self'` (`script-src 'self'` never changes). A service supplies data or media only: map tiles, geocoding results, routing results, an embedded video. A map or media library is a pinned release vendored under `static/vendor/{tool}/`, loaded only by the page that uses it, exactly like the Swagger and GraphiQL libraries ("Vendor files") |
+| **Server-side by default** | A call the server can make is made by the server: geocoding, routing, search and data APIs are server-side calls with the outbound-URL policy of "Remote URL Fetching" (a configured host, never a request-supplied URL), a timeout, a response cache, the provider's rate limit and an identifying `User-Agent`; the browser never contacts them (`connect-src` stays `'self'`). Only media the browser must load itself (map tiles, a video frame) may be contacted by the browser, and then through the rules below |
+| **Disclosed** | Every enabled service is listed in `server.privacy.third_party.services` automatically (name, purpose, `data_sent`, `policy_url`) and therefore on `/server/privacy`; the admin list cannot remove an entry for a service that is enabled. A service that gets the visitor's address from the browser says so in `data_sent` |
+| **Narrow CSP** | An enabled service that the browser contacts adds its host, by name, to the one directive it needs (`img-src` for tiles, `frame-src` for an embed) and only on the pages that use it (the default `img-src` already allows `https:`; an operator who tightens it keeps the named hosts): never `script-src` or `connect-src` |
+| **Failure is quiet** | When a service is down, slow or refused, the feature degrades to a text fallback (coordinates and a link, the address as text) and the page still renders; a service never blocks the page and never fails a request that did not need it |
+| **Tor and I2P** | A request that arrives over Tor or I2P never makes the browser contact a clearnet host ("Third-party clearnet embeds"): a map is shown only through the tile proxy below, otherwise the map is replaced by its text fallback |
+| **Terms of use** | The provider's usage policy is part of the contract: the attribution the license requires is always visible, bulk download and prefetching are never done, an identifying `User-Agent` and a `Referer` are sent where the policy asks for them, and a provider that forbids the use is not used. The public OpenStreetMap servers are for modest use; an application with real map traffic points `tile_url` at its own or a commercial tile server |
+
+**Service classes and how each is allowed:**
+
+| Class | Examples | Allowed when | How |
+|-------|----------|--------------|-----|
+| **Map tiles** | OpenStreetMap, OpenTopoMap, a self-hosted tile server, a commercial provider | The application shows a location, an area, a route or a place | Tiles are images: the host is added to `img-src` on the map page only. The library (Leaflet or MapLibre GL) is vendored. The attribution control is always rendered with the license text (for OpenStreetMap: "© OpenStreetMap contributors" linking to its copyright page). With `proxy: true` the server fetches the tiles and serves them from `/server/maps/tiles/{z}/{x}/{y}` (same origin, cached, bounded to valid tile coordinates, the configured host only; registered like every route with `x-mounted-when: server.third_party.maps.proxy`), so no browser contacts the provider and no visitor address reaches it |
+| **Geocoding and routing** | Nominatim, Photon, OSRM, Valhalla | The application searches addresses or places or computes routes | Server-side only. The query is sent without client identifiers; results are cached; the provider's limit is enforced in a queue (the public Nominatim allows at most one request per second); an unavailable provider answers `503` with `Retry-After` |
+| **Embedded media** | A video player frame, a social post | IDEA.md says the content is part of the product | A link or a poster image first; the frame loads only after the visitor's click, from a named `frame-src` host, with a restrictive `sandbox`, and never over Tor or I2P |
+| **Data and enrichment APIs** | Weather, exchange rates, an IP or ASN dataset | The application's purpose is that data | Server-side only, cached, with the key in `secrets.yml` and never in a page, a log or a URL the browser sees |
+| **Identity, payment, mail, push** | OIDC, SAML, a payment provider, SMTP, a push service | Defined by their own parts (authentication, billing, notifications) | Those parts govern them; this section adds only the declaration and disclosure rules above |
+| **Analytics and ads** | Any tracker | Never by default | Only through `server.tracking` and the consent rules of PART 11, after the visitor accepts |
+
+**Configuration (a map as the model; every service has the same shape under `server.third_party.{id}`):**
+
+```yaml
+server:
+  third_party:
+    maps:
+      # The project's source sets the default: true only when IDEA.md declares a map, otherwise the key has no effect
+      enabled: false
+      # openstreetmap or custom
+      provider: openstreetmap
+      tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      attribution: "© OpenStreetMap contributors"
+      # true: the server fetches tiles and no browser contacts the provider (required for Tor and I2P visitors)
+      proxy: false
+      geocoder_url: "https://nominatim.openstreetmap.org"
+```
+
+| Key | Rule |
+|-----|------|
+| `enabled` | A service that IDEA.md does not declare cannot be enabled: the key is rejected with `422` on save and an unknown `{id}` is ignored with one warning at load |
+| `tile_url`, `geocoder_url` | `https://` only, a fixed host, no credentials or fragment; `{z}`, `{x}` and `{y}` are the only placeholders; the host is the one added to the CSP and to the privacy page |
+| `attribution` | Plain text, never empty, always rendered; the provider's required wording is the default |
+| `proxy` | Default `false`; `true` is forced for a Tor or I2P request that shows a map |
 
 ## Content Security Policy
 
@@ -26809,7 +26861,8 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 | Feature component | Classes (block and elements) | Defined in |
 |-------------------|------------------------------|------------|
-| Cookie banner | `.cookie-banner` (fixed at the bottom edge: `inset-inline: 0`, `inset-block-end: 0`, `z-index: var(--z-banner)`; one of the allowed fixed elements), `.cookie-banner-content`, `.cookie-message`, `.cookie-buttons`, `.policy-link`, `.btn-accept`, `.btn-decline` | Cookie banner section |
+| Banner dock | `.banner-dock` (the ONE bottom banner region: fixed at the bottom edge with `inset-inline: 0`, `inset-block-end: 0`, `z-index: var(--z-banner)`; one of the allowed fixed elements; holds the consent banner and the update banner, stacked in flow, never overlapping) | Cookie banner section |
+| Cookie banner | `.cookie-banner` (in flow inside `.banner-dock`, never `position: fixed` itself), `.cookie-banner-content`, `.cookie-message`, `.cookie-buttons`, `.policy-link`, `.btn-accept`, `.btn-decline` | Cookie banner section |
 | Navigation drawer | `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox` | Navigation section |
 | Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner` | Status and health sections |
 | Code and copy | `.code-block`, `.copy-btn`, `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.api-token`, `.hash` | Code block section |
@@ -27598,7 +27651,7 @@ function showToast(message, type = 'info') {
 | **ARIA** | `role="status"` for `info` and `success`; `role="alert"` for `warning` and `error` |
 | **Dismissal** | X button (only when `dismissible: true`) is a tiny POST form — the server appends the announcement `id` to the `dismissed_announcements` cookie (comma-separated ids), redirects back, and skips rendering dismissed announcements entirely; changing the `id` reshows the banner for everyone. Works with zero JS; external JS intercepts to dismiss without reload |
 | **Expiry** | Per-announcement `start`/`end` (ISO 8601, UTC); outside the window = banner not rendered |
-| **Stacking** | Multiple active announcements stack in config order; cookie consent and the PWA update banner share this one slot (the banner region right after the skip links), ordered: cookie consent → announcements → PWA update |
+| **Stacking** | Multiple active announcements stack in config order; announcements are in-flow banners at the top, right after the skip links; the cookie consent banner and the update banner of an installed app share the bottom `.banner-dock` instead, consent first, then the update banner ("Banner dock") |
 
 **HTML Structure:**
 ```html
@@ -28090,7 +28143,7 @@ if ('serviceWorker' in navigator) {
         newWorker.addEventListener('statechange', () => {
           if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
             // New version available
-            showUpdateNotification();
+            showUpdateNotification(registration);
           }
         });
       });
@@ -28110,7 +28163,7 @@ if ('serviceWorker' in navigator) {
 | **Reconnect with backoff** | Every long-lived client connection (EventSource, WebSocket, polling loop) reconnects with exponential backoff (1 s -> 30 s) + jitter; every `fetch` has an `AbortController` timeout (30 s) |
 | **Restart window** | While the server is down or starting, the client shows a non-blocking "reconnecting" banner (not a frozen page) and retries; `503` + `Retry-After` is honored |
 | **New build detected** | Every API/SSE response carries the build stamp in `X-Build` (public value). When it differs from the stamp the page was rendered with, the client finishes the current action, then does ONE `location.reload()` (guarded by the `{project_name}_recovered` flag) - never mid-form-edit: if a form is dirty, show an "Update available - reload" button instead |
-| **Service worker handover** | First install: the worker activates by itself and `clients.claim()` runs in `activate`. Update (a controller already exists): the new worker WAITS, the page shows the update prompt, and only after the user accepts it the page posts `SKIP_WAITING`, the worker calls `skipWaiting()`, and the page reloads once on `controllerchange`, never repeatedly. The `controllerchange` listener is registered once at page load (not inside the click handler) and reloads only after the user accepted the update; if no worker is waiting, or no takeover arrives within 5 s, the page reloads anyway, so "Update Now" never hangs |
+| **Service worker handover** | First install: the worker activates by itself and `clients.claim()` runs in `activate`. Update (a controller already exists): the new worker WAITS, an installed app shows the update prompt in the bottom banner dock, and only after the user accepts it the page posts `SKIP_WAITING` (an ordinary browser tab shows nothing: the page posts `SKIP_WAITING` itself and the `X-Build` rule does the one guarded reload), the worker calls `skipWaiting()`, and the page reloads once on `controllerchange`, never repeatedly. The `controllerchange` listener is registered once at page load (not inside the click handler) and reloads only after the user accepted the update; if no worker is waiting, or no takeover arrives within 5 s, the page reloads anyway, so "Update Now" never hangs |
 
 ### Service Worker Lifecycle
 
@@ -28333,22 +28386,39 @@ setInterval(() => {
 **Notify user when new version is available:**
 
 ```javascript
-// Show the update prompt: it is a `.site-banner-info` in the site-banner slot ("Site banner" in PART 16) and replaces an announcement banner while it is shown
-function showUpdateNotification() {
+// Show the update prompt. Only an INSTALLED app (standalone display mode) shows it: a `.site-banner-info`
+// inside the bottom `#banner-dock` ("Banner dock" in PART 16), after the consent banner, never at the end of <body>
+function isInstalledApp() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function showUpdateNotification(registration) {
+  // An ordinary browser tab shows nothing: the page activates the waiting worker itself, and the
+  // X-Build rule ("New build detected") does the one guarded reload at the next safe moment
+  if (!isInstalledApp()) {
+    if (registration.waiting) registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    return;
+  }
+  const dock = document.getElementById('banner-dock');
+  if (!dock || dock.querySelector('[data-update-banner]')) return;
   const banner = document.createElement('div');
   banner.className = 'site-banner site-banner-info';
+  banner.setAttribute('data-update-banner', '');
   const label = document.createElement('span');
+  label.className = 'site-banner-text';
   label.textContent = 'A new version is available';
   const updateBtn = document.createElement('button');
+  updateBtn.type = 'button';
   updateBtn.className = 'btn btn-primary btn-sm';
   updateBtn.textContent = 'Update Now';
   updateBtn.addEventListener('click', updateApp);
   const laterBtn = document.createElement('button');
+  laterBtn.type = 'button';
   laterBtn.className = 'btn btn-secondary btn-sm';
   laterBtn.textContent = 'Later';
   laterBtn.addEventListener('click', () => banner.remove());
   banner.append(label, updateBtn, laterBtn);
-  document.body.appendChild(banner);
+  dock.appendChild(banner);
 }
 
 // Registered ONCE at page load, never inside updateApp(): reloads only after the
@@ -32377,6 +32447,8 @@ message := cfg.Privacy.GetConsentMessage()
 <!-- Cookie Consent Banner - server renders it ONLY when no cookie_consent cookie exists -->
 <!-- No hidden-by-default + JS reveal: the server decides, so it works without JS -->
 <!-- {message} is dynamically selected based on server.privacy.data.sold -->
+<!-- The dock is always rendered: it is empty until the consent banner or the update banner of an installed app is in it -->
+<div class="banner-dock" id="banner-dock" aria-live="polite">
 {{ if and (not .HasConsentCookie) (not .IsPreferencesPage) }}
 <div id="cookie-consent" class="cookie-banner" data-sold="{data_sold}">
   <div class="cookie-banner-content">
@@ -32399,6 +32471,7 @@ message := cfg.Privacy.GetConsentMessage()
   </div>
 </div>
 {{ end }}
+</div>
 ```
 
 **Server-side consent handler:**
@@ -32461,16 +32534,24 @@ The opt-out is a POST form on the privacy page to `/server/ccpa`; the server set
 **Banner CSS (`static/css/components.css` - never inline):**
 
 ```css
-/* Cookie Consent Banner - matches reference design */
-.cookie-banner {
+/* Banner dock: the one fixed bottom region; its children stack in flow, so the consent and update banners never overlap */
+.banner-dock {
   position: fixed;
-  bottom: 0;
-  inset-inline-start: 0;
-  inset-inline-end: 0;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--z-banner);
+  display: flex;
+  flex-direction: column;
+}
+.banner-dock > :last-child {
+  padding-block-end: env(safe-area-inset-bottom);
+}
+
+/* Cookie Consent Banner: in flow inside the dock */
+.cookie-banner {
   width: 100%;
   background: var(--color-primary);
   color: white;
-  z-index: var(--z-banner);
 }
 
 /* Base: Mobile styles - stacked, centered */
@@ -32794,7 +32875,7 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 | 12 | **Nothing to collapse, no hamburger.** When the navigation holds a single link (Home), the checkbox, the hamburger label, `.nav-panel` and `.nav-overlay` are not rendered and the one link stays inline at every width; the drawer exists only when the nav has two or more links |
 | 13 | **The theme toggle form** posts to exactly `/server/preferences` with exactly the fields `csrf_token` and `theme` (the server-computed next mode); no other route (`/theme`), no extra hidden field and no `redirect` field |
 | 14 | **No element selectors for chrome.** Stylesheets never select the bare elements `header`, `footer`, `nav` or `main`, and never scope a rule as `#some-dialog header` or `#some-dialog main`: the site header and footer are styled by `.site-header` and `.site-footer`, and dialogs, modals and popovers are built from `<div>` parts (`.dialog-header`, `.dialog-body`, `.dialog-actions`), never from `<header>`, `<main>` or `<footer>` elements. The one nested `<header>` allowed is the `.page-header` of the page shell |
-| 15 | **One site header, first.** Exactly one `<header class="site-header">`, a direct child of `<body>` and the first `<header>` of the document. A dialog or modal never sits between the skip links and the header; only the announcement and consent banners may, in that order |
+| 15 | **One site header, first.** Exactly one `<header class="site-header">`, a direct child of `<body>` and the first `<header>` of the document. A dialog or modal never sits between the skip links and the header; only the announcement banner and `.banner-dock` may, in that order |
 
 ### Body and Page-Chrome Conformance
 
@@ -32802,7 +32883,7 @@ These rules tighten the document skeleton. A page that breaks one of them is a d
 
 | No. | Rule |
 |-----|------|
-| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner and the consent banner, when rendered ("Announcements", "Cookie Consent Banner"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) `.nav-panel` and `.nav-overlay`, when a drawer exists; (6) ONE `<main id="main-content">`; (7) ONE `<footer class="site-footer">`; (8) the toast region and every `<dialog>`, after the footer; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
+| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) `.nav-panel` and `.nav-overlay`, when a drawer exists; (6) ONE `<main id="main-content">`; (7) ONE `<footer class="site-footer">`; (8) the toast region and every `<dialog>`, after the footer; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
 | 2 | **`<body>` attributes:** `class` only, holding at most one page hook (`page-{name}`, no rule of its own). Page data never sits in a `body` attribute (no `data-json`, no `data-widget`, no toast durations): configuration that `app.js` needs sits on the element it configures (the toast region), and data the visitor sees is rendered as content |
 | 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `main { flex: 1 0 auto; }` (by `#main-content`, not by element name, rule 14 of the header table) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
 | 4 | **Headings and brand:** the brand is a link, never a heading. The first heading is the one `<h1 class="page-title">`; the `<h1>`, the brand text and the first card `<h2>` never repeat the same word or phrase (a home page whose brand, `<h1>` and first card are all "Search" is a defect): the `<h1>` names the page and each `<h2>` names what its card does |
@@ -41393,13 +41474,13 @@ server:
 - "Update available" surfaces ONLY to Server Admins: Banner + Notification Center on `/server/{admin_path}/*` routes, plus the `update_available` email event (off by default)
 - Fires once per version — the banner persists until updated or dismissed; dismissing suppresses that version only, the next release notifies again
 - NEVER on public pages — running-version and update status are Tier 3 information (Public Endpoint Safety Principle, PART 11), and update prompts are operator concerns, not visitor concerns
-- PWA exception: the service-worker "A new version is available" banner is allowed on app pages — an installed PWA is an app updating its own frontend assets; it discloses no server version
+- PWA exception: the service-worker "A new version is available" banner is shown ONLY when the app is running installed (`display-mode: standalone`), in the bottom banner dock — an installed PWA is an app updating its own frontend assets; it discloses no server version. An ordinary browser tab never shows it and updates silently
 
 ### Persisted Update Check Result
 
 A successful manual `--update check` or `update_check` task upserts the singleton `id = 'server'` row in `update_check_state` with the active channel, running version, newest eligible release version, availability, and the UTC Unix time of the successful check. `latest_version` equals `current_version` when no newer eligible release exists. A failed network or parsing attempt leaves the last successful row unchanged and is reported through the scheduler/task error status; it never records a false “current” result.
 
-`--status` performs no network request. It reports the persisted result as `available` or `current` only when `checked_at` is no more than 48 hours old and `current_version` matches the running binary. Otherwise it reports `unknown` with the last successful check time, if any. If the latest `update_check` task attempt failed, `--status` identifies the displayed result as the last successful result and includes the task failure state without replacing that result. This field does not change service health or its exit code.
+`--status` makes no release-service request for this field: it reads the persisted result only. The command itself still queries the local health endpoint (and on Windows the Service Control Manager), as its platform rules state. It reports the persisted result as `available` or `current` only when `checked_at` is no more than 48 hours old and `current_version` matches the running binary. Otherwise it reports `unknown` with the last successful check time, if any. If the latest `update_check` task attempt failed, `--status` identifies the displayed result as the last successful result and includes the task failure state without replacing that result. This field does not change service health or its exit code.
 
 ## Self-Update Implementation
 
@@ -70303,7 +70384,7 @@ make docker
 - [ ] `src/paths/paths.go` - Path resolution
 - [ ] `src/ssl/ssl.go` - SSL/TLS handling
 - [ ] `src/scheduler/scheduler.go` - Background tasks
-- [ ] `src/service/service.go` - Service management
+- [ ] `src/svcmgr/svcmgr.go` - OS service management (install, uninstall, start, stop)
 - [ ] `src/admin/` - Admin panel package
 - [ ] `src/server/` - HTTP server with subdirs
 - [ ] `docker/` - Docker configuration
