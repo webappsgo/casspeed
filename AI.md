@@ -11167,7 +11167,7 @@ func PrintStartupBanner(cfg BannerConfig) {
 | Binary | Default Name | Purpose | Key Flags |
 |--------|--------------|---------|-----------|
 | **Server** | `{project_name}` | Runs the HTTP server | `--config`, `--data`, `--port`, `--mode` |
-| **Agent** | `{project_name}-agent` | Reports to server | `--server`, `--token`, `--config` |
+| **Agent** | `{project_name}-agent` | Reports to server | `--server`, `--token-file`, `--config` |
 | **Client** | `{project_name}-cli` | User interface to server | `--server`, `--token`, `--output` |
 
 **Shared flags (ALL binaries):** `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`
@@ -23661,7 +23661,7 @@ func renderNoJSHTML(w http.ResponseWriter, data interface{}) {
 |------|-------------|
 | **Sync with project** | Both MUST reflect current project API at all times |
 | **Sync with each other** | Both describe the same API: GraphQL is query-only (reads, per the route contract), so every public read operation a client may call appears in both (GraphQL carries public data only and needs no authentication: owner, operator and token-gated reads exist in REST only), while write operations (POST, PUT, PATCH, DELETE) exist in REST and Swagger only. Not every read is a GraphQL field: a route declared `Binary` (an image or a file, which a GraphQL response cannot carry) appears as its metadata and URL only, and the `service`-auth routes and the routes with `Internal` set (metrics, debug) are in neither GraphQL nor MCP (the GraphQL endpoint's own `GET /api/{api_version}/server/graphql` is the transport, never a field: a field for it would call itself) GraphQL cannot declare keys that vary per project, so the health `checks` and `stats` objects (including their dynamic dataset, dependency and project keys) are exposed as lists of `{name, status, message}` and `{name, value}` entries on a single `health` query field; each REST key becomes one entry whose `name` is that key. |
-| **GraphQL mapping (the contract for every public read)** | Each public read operation is ONE `Query` field, derived the same way for every route so the schema is predictable. **Name:** the route's `operationId` (required and unique in the OpenAPI document) in lowerCamelCase with a leading `get`, `list`, `read` or `fetch` removed (`getHealth` is `health`, `listItems` is `items`, `getItem` is `item`); a collision, or a removal that would leave an empty name, keeps the verb (an operationId of just `get` is the field `get`). **Health exception:** every public health read (`/healthz`, `/api/{api_version}/server/healthz` and their aliases, whatever their operationIds) is the ONE `health` field, whose result is the `data` object of `GET /api/{api_version}/server/healthz` with `checks` and `stats` as the entry lists described above; no other field is derived from a health route. **State-changing GET exception:** the sanctioned GETs that write the visitor's preference cookies (`GET /server/preferences/sync/import` and its API mirror) are never fields, because a GraphQL query never mutates. **Arguments:** every path and query parameter is an argument with the same name in lowerCamelCase and the type of its OpenAPI schema; required ones are non-null. **Result:** the `data` object of the response, typed from the OpenAPI response schema (an object is a GraphQL object type, an array a list, with the same field names in lowerCamelCase); the `{ "ok", "data" }` envelope is not part of the result. **Errors:** a failure is a GraphQL error whose `extensions.code` is the REST error code and whose `extensions.status` is the HTTP status, with the field `null`. **Where declared:** the template's public reads follow this rule and need no table here; each project-defined public read lists its field in the IDEA.md `### API routes` inventory (a `GraphQL field` column, or `-` for a read that is not a field, with the reason: `Binary`, `service` auth, `Internal`, `Authenticated` (an owner, operator or token-gated read, which GraphQL never carries), `Transport` (the GraphQL endpoint's own GET route, which is the transport itself and has no field) or `Cookie write` (a sanctioned GET that writes preference cookies)). The generated `schema.graphql` is compared with this derivation by the drift test, so a read without its field, or a field with no read, fails the build |
+| **GraphQL mapping (the contract for every public read)** | Each public read operation is ONE `Query` field, derived the same way for every route so the schema is predictable. **Name:** the route's `operationId` (required and unique in the OpenAPI document) in lowerCamelCase with a leading `get`, `list`, `read` or `fetch` removed (`getHealth` is `health`, `listItems` is `items`, `getItem` is `item`); a collision, or a removal that would leave an empty name, keeps the verb (an operationId of just `get` is the field `get`). **Health exception:** every public health read (`/healthz`, `/api/{api_version}/server/healthz` and their aliases, whatever their operationIds) is the ONE `health` field, whose result is the `data` object of `GET /api/{api_version}/server/healthz` with `checks` and `stats` as the entry lists described above; no other field is derived from a health route. **State-changing GET exception:** the sanctioned GETs that write the visitor's preference cookies (`GET /server/preferences/sync/import` and its API mirror) are never fields, because a GraphQL query never mutates. **Personalized read exception:** a GET whose result depends on the requesting visitor's own cookies (`GET /server/preferences`, `GET /server/preferences/sync` and their API mirrors) is never a field, because GraphQL carries public data only and its responses are cached as `public`. **Arguments:** every path and query parameter is an argument with the same name in lowerCamelCase and the type of its OpenAPI schema; required ones are non-null. **Result:** the `data` object of the response, typed from the OpenAPI response schema (an object is a GraphQL object type, an array a list, with the same field names in lowerCamelCase; a map whose keys are data rather than a fixed schema, OpenAPI `additionalProperties`, is a list of `{ key, value }` entries in key order, `key: String!` and `value` typed from the map's value schema, the same pattern as the health `checks` and `stats` lists; no JSON scalar is used); the `{ "ok", "data" }` envelope is not part of the result. **Errors:** a failure is a GraphQL error whose `extensions.code` is the REST error code and whose `extensions.status` is the HTTP status, with the field `null`. **Where declared:** the template's public reads follow this rule and need no table here; each project-defined public read lists its field in the IDEA.md `### API routes` inventory (a `GraphQL field` column, or `-` for a read that is not a field, with the reason: `Binary`, `service` auth, `Internal`, `Authenticated` (an owner, operator or token-gated read, which GraphQL never carries), `Transport` (the GraphQL endpoint's own GET route, which is the transport itself and has no field) `Cookie write` (a sanctioned GET that writes preference cookies) or `Personalized` (a read whose result depends on the visitor's own cookies)). The generated `schema.graphql` is compared with this derivation by the drift test, so a read without its field, or a field with no read, fails the build |
 | **Auto-generated** | Both specs generated from code (annotations, comments, or schema) |
 | **Never manual** | NEVER manually edit the generated OpenAPI JSON or generated GraphQL output (code-first: the schema built from the code; schema-first: the generated Go types). In schema-first the hand-written `schema.graphqls` is the one source and IS edited |
 | **Committed snapshots** | `src/swagger/openapi.json` and `src/graphql/schema.graphql` are generated source assets embedded by the binary; never edit them by hand |
@@ -27153,7 +27153,7 @@ html.theme-light {
 | Layer | Holds | Rules |
 |-------|-------|-------|
 | `reset` | Box sizing, margin and padding reset | Nothing visual |
-| `tokens` | The `:root` custom properties (colors, spacing, radius, type) | The only place a literal color or a literal `font-size`, `margin`, `padding`, `gap` or `border-radius` value is written (other dimensions such as `width`, `max-inline-size` or `border-width` may be literal when no token fits; a token is preferred) |
+| `tokens` | The `:root` custom properties (colors, spacing, radius, type) | The only place a literal color or a literal `font-size`, `margin`, `padding`, `gap` or `border-radius` value is written (other dimensions such as `width`, `max-width` or `border-width` may be literal when no token fits; a token is preferred) |
 | `base` | Bare element selectors (`body`, `a`, `h1`..`h6`, `label`, `input`) | Typography, color and spacing of plain elements, plus the one page-shell rule (`body` as a column flex container with `min-height: 100dvh`, `main { flex: 1 }`); never the layout or internals of a component |
 | `components` | Every shared component (`.btn`, `.section-card`, `.form-group`, `.toggle`, `.hub-list`, `.badge`, `.table-wrapper`) | Class selectors only, specificity at most `(0,4,1)` (a state selector such as `.toggle input:checked + .toggle-track` is allowed), self-contained: a component sets its own `display`, size and alignment and never relies on its parent for them. A descendant selector is allowed only when its parent is the component's OWN block class and its subject is an element that component owns (`.info-list dt`, `.data-table th`, `.toggle input`); one whose parent is a generic or foreign component (`.form-group label`, `.section-card h2`) is forbidden: write `.form-group-label` or `label:not(.toggle)` |
 | `pages` | Page-specific placement | Grid placement and spacing of shared components through their documented custom properties (`--toggle-size`); a page never restyles a component's internals and never invents a styled class (see "Classes" in the page shell rules) |
@@ -36497,16 +36497,16 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 │  Run this command on the target machine:                                       │
 │                                                                             │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │ curl -q -LSsf https://app.example.com/install-agent | sh -s -- \    │    │
-│  │   --server https://app.example.com \                                │    │
-│  │   --token adm_abc123def456ghi789jkl012mno345pqr6              │    │
+│  │ curl -q -LSsf https://app.example.com/install-agent | \             │    │
+│  │   PROJECTNAME_AGENT_TOKEN='adm_abc123def456ghi789jkl012mno345pqr6' \ │    │
+│  │   sh -s -- --server https://app.example.com                        │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 │  [Copy to Clipboard]                                                        │
 │                                                                             │
 │  Or manually:                                                               │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │ projectname-agent --server https://app.example.com \                │    │
-│  │   --token adm_abc123def456ghi789jkl012mno345pqr6              │    │
+│  │ printf '%s\n' 'adm_abc123def456ghi789jkl012mno345pqr6' | \          │    │
+│  │   projectname-agent --server https://app.example.com --token-file - │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 │  [Copy to Clipboard]                                                        │
 │                                                                             │
@@ -36520,7 +36520,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 **Server generates the complete command string:**
 ```go
 func GenerateAgentConnectionCommand(serverURL, token string) string {
-    return fmt.Sprintf("projectname-agent --server %s --token %s", serverURL, token)
+    // the token reaches the agent on standard input, never as a process argument
+    return fmt.Sprintf("printf '%%s\\n' '%s' | projectname-agent --server %s --token-file -", token, serverURL)
 }
 ```
 
@@ -51867,7 +51868,7 @@ docker run --rm \
         echo '--- Agent Full Functionality Tests ---'
         if [ -n \"\${API_TOKEN:-}\" ]; then
             # Test agent registration/status with API token
-            /app/${PROJECT_NAME}-agent --server http://localhost:64580 --token \"\$API_TOKEN\" status || echo 'Agent status failed'
+            printf '%s\\n' \"\$API_TOKEN\" | /app/${PROJECT_NAME}-agent --server http://localhost:64580 --token-file - status || echo 'Agent status failed'
             # Project-specific agent commands go here (IDEA.md)
         else
             echo 'Agent tests skipped (no API token)'
@@ -55649,7 +55650,7 @@ func (c *Client) newRequest(method, path string, body io.Reader) (*http.Request,
 # ...
 
 # Agent output in Spanish
-{project_name}-agent --lang es --server https://example.com --token adm_xxx
+printf '%s\n' 'adm_xxx' | {project_name}-agent --lang es --server https://example.com --token-file -
 
 # Server banner in Spanish
 LANG=es_ES.UTF-8 {project_name}
@@ -63075,8 +63076,8 @@ Tags: production, web-tier
 # Connection (can also be set in agent.yml)
 # Server URL to connect to
 --server {url}
-# Authentication token (from server)
---token {token}
+# Authentication token (from server): a file path, or - for one line on standard input (never --token)
+--token-file {path}
 
 # Runtime
 # Force mode (auto-detected by default)
@@ -63130,7 +63131,7 @@ Flags:
 --data DIR                             - Data directory
 --log DIR                              - Log directory
 --server URL                           - Server URL to connect to
---token TOKEN                          - Authentication token
+--token-file PATH                      - Authentication token file (- reads standard input)
 
 --mode {production|development|debug}  - Application mode
 --debug                                - Enable debug mode
@@ -63170,7 +63171,7 @@ Shells: completions for bash, zsh, fish, powershell, pwsh; init for those and al
   ✅ Agent registered
 
 # Connect: one-liner from server panel (preferred)
-{project_name}-agent --server https://monitor.example.com --token adm_abc123def456...
+printf '%s\n' 'adm_abc123def456...' | {project_name}-agent --server https://monitor.example.com --token-file -
   Connecting to https://monitor.example.com...
   ✅ Connection successful
   ✅ Token validated
@@ -63197,6 +63198,8 @@ Shells: completions for bash, zsh, fish, powershell, pwsh; init for those and al
 
 ### Agent Setup Process
 
+**The agent token never travels in a process argument.** Process arguments are readable by every local user (`ps`, `/proc/{pid}/cmdline`) and are stripped from debug output as credential-bearing (PART 9), so the agent has no `--token` flag. It reads the token from `--token-file {path}`: a file owned by the agent's user and not readable by group or others (the agent refuses any other mode, naming the file), whose first line is the token; `--token-file -` reads one line from standard input. The copied one-liner pipes the token in with the shell's built-in `printf`, which starts no process: `printf '%s\n' '{token}' | {project_name}-agent --server {url} --token-file -` (on Windows PowerShell: `'{token}' | {project_name}-agent.exe --server {url} --token-file -`). The install script takes it from the environment of `sh`, never from its arguments: `curl -q -LSsf {url}/install-agent | {PROJECT_NAME}_AGENT_TOKEN='{token}' sh -s -- --server {url}`, and hands it to the agent the same way. The token is saved to `agent.yml` (`0600`) at enrollment, so a later start reads no token at all.
+
 **Agent setup is initiated from the SERVER admin panel, NOT via setup token:**
 
 ```
@@ -63210,7 +63213,8 @@ Shells: completions for bash, zsh, fish, powershell, pwsh; init for those and al
 │                                                             │
 │  2. On Target Machine (one command)                            │
 │     └─→ Paste and run the one-liner:                        │
-│         {project_name}-agent --server {url} --token {token}  │
+│         printf '%s\n' '{token}' | {project_name}-agent \       │
+│           --server {url} --token-file -                     │
 │     └─→ Agent connects, registers, saves config             │
 │     └─→ Server shows notification: "{name} has connected"   │
 │                                                             │
@@ -63224,8 +63228,9 @@ Shells: completions for bash, zsh, fish, powershell, pwsh; init for those and al
 **Server generates the complete command:**
 ```go
 func GenerateAgentCommand(serverURL, token string) string {
-    return fmt.Sprintf("%s-agent --server %s --token %s",
-        projectName, serverURL, token)
+    // the token reaches the agent on standard input, never as a process argument
+    return fmt.Sprintf("printf '%%s\\n' '%s' | %s-agent --server %s --token-file -",
+        token, projectName, serverURL)
 }
 ```
 
