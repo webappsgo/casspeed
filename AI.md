@@ -12410,8 +12410,10 @@ myapp is running (PID 12345)
 
 | Exit Code | Meaning | When |
 |-----------|---------|------|
-| `0` | Healthy | Server running and responding |
-| `1` | Unhealthy | Server not running, not responding, or error |
+| `0` | Healthy | The health endpoint answers healthy (and, where a PID file is used, the recorded process is alive) |
+| `1` | Degraded or unhealthy | Not running, not responding, the health endpoint reports degraded or unhealthy, or the health query failed |
+
+**--status per platform:** health is always asked of the health endpoint, and the exit code follows the health result alone. On Unix outside a container the PID file adds the process line (`running (PID n)`, or not running when the PID is stale or absent); a container has no PID file, so health alone decides; on Windows the Service Control Manager state is shown next to the health result, and a failed SCM query shows `unknown` without changing the exit code (see "Containers and Windows: no PID file").
 
 **Used for Docker/compose healthcheck:**
 ```yaml
@@ -23821,7 +23823,7 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
    - Default to dark if no preference set
 
 2. **Theme Switching:**
-   - Provide theme toggle in UI (light/dark/auto) as a small POST form that sets the `theme` cookie server-side - works without JS
+   - Provide the theme control as a small POST form that sets the `theme` cookie server-side - works without JS: the header control is ONE cycle button whose hidden `theme` value is the server-computed next mode (`nextTheme()`: dark → light → auto → dark), and the Preferences page offers the three named choices (light, dark, auto) as a selector
    - An optional external JS enhancement applies the theme class instantly as a preview; it never replaces the submit, so the cookie is always set server-side
    - Apply theme class to root element (`theme-light`, `theme-dark`)
 
@@ -27761,12 +27763,10 @@ No JS required — the button is a real form submit whose target is the server-c
     <a href="/users/tokens" class="dropdown-item" role="menuitem">API Tokens</a>
     <a href="/server/preferences" class="dropdown-item" role="menuitem">Preferences</a>
     <div class="dropdown-divider" role="separator"></div>
-    <form action="/server/preferences" method="POST" class="dropdown-item theme-toggle">
+    <form action="/server/preferences" method="POST" class="dropdown-item theme-toggle-form">
       <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-      Theme:
-      <button type="submit" name="theme" value="dark">Dark</button> |
-      <button type="submit" name="theme" value="light">Light</button> |
-      <button type="submit" name="theme" value="auto">Auto</button>
+      <input type="hidden" name="theme" value="{{ nextTheme .Theme }}">
+      <button type="submit" class="theme-button" aria-label="Switch theme (currently {{ .Theme }})">Theme: {{ .Theme }}</button>
     </form>
     <div class="dropdown-divider" role="separator"></div>
     <a href="/server/help" class="dropdown-item" role="menuitem">Help</a>
@@ -27829,7 +27829,7 @@ No JS required — the button is a real form submit whose target is the server-c
   border: 1px solid var(--color-border);
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-  z-index: 1000;
+  z-index: var(--z-dropdown);
 }
 
 .dropdown-item {
@@ -30079,30 +30079,17 @@ func nextTheme(current string) string {
 ```
 
 ```javascript
-// Instant-preview enhancement only - the real POST still happens on submit,
-// since a logged-in user's preference is persisted server-side (DB), not just
-// a cookie, and must reach the server either way. Recomputes the next mode
-// from the LIVE <html> class on every click rather than trusting the form's
-// hidden value (rendered once at page load, and stale after the first
-// JS-driven switch) - this is what keeps repeated clicks cycling instead of
-// sticking after the first one.
-const THEME_CYCLE = ['dark', 'light', 'auto'];
-
-function currentTheme() {
-  const match = document.documentElement.className.match(/theme-(dark|light|auto)/);
-  return match ? match[1] : 'dark';
-}
-
-function setTheme(theme) {
-  document.documentElement.className = `theme-${theme}`;
-}
+// Instant-preview enhancement only (a block of the external static/js/app.js) - the real POST still happens on submit.
+// The form's hidden `theme` value is the server-computed next mode (nextTheme()), so the preview applies exactly the
+// value the server is about to store and never recomputes a cycle of its own. The submit reloads the page, so the
+// value is never stale. `auto` = the `theme-auto` class, whose CSS follows prefers-color-scheme.
+const THEMES = ['dark', 'light', 'auto'];
 
 document.querySelectorAll('.theme-toggle-form').forEach((form) => {
   form.addEventListener('submit', () => {
-    // Does NOT call preventDefault() - the form still submits normally so the
-    // server persists the new value and re-renders with the correct next target.
-    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(currentTheme()) + 1) % THEME_CYCLE.length];
-    setTheme(next);
+    // Does NOT call preventDefault() - the form still submits normally so the server persists the value and re-renders.
+    const next = form.elements.theme.value;
+    if (THEMES.includes(next)) document.documentElement.className = `theme-${next}`;
   });
 });
 ```
@@ -31049,7 +31036,7 @@ the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
 ```
 
 **Theme Switching:**
-- Provide theme toggle in UI (☀️ Light / 🌙 Dark / 🔄 Auto) as a POST form that sets the `theme` cookie (guests) or saves the DB preference (logged-in) - works without JS
+- Provide the theme control in the UI (one cycle button in the header whose icon shows the current mode, ☀️ Light / 🌙 Dark / 🔄 Auto, and the three named choices on the Preferences page) as a POST form that sets the `theme` cookie (guests) or saves the DB preference (logged-in) - works without JS
 - Apply theme class to `<html>` element: `theme-light`, `theme-dark`, `theme-auto`
 - The toggle's target is always the NEXT mode computed server-side from the
   current preference (`nextTheme()`, dark → light → auto → dark) - never a
@@ -31811,6 +31798,8 @@ messages:
 | Dismissible | Toggle | Allow users to dismiss |
 | Delete | Button | Remove announcement |
 
+**Announcements API contract.** The page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/announcements` read and write exactly `web.announcements` (`enabled` and `messages`), and the keys of one message are `id`, `type`, `title`, `message`, `start`, `end` and `dismissible` as in "Announcement Structure". A save replaces the whole message list and writes the configuration file, and the change is live at once (the hot reload of PART 12), so the file and the page never disagree. Validation answers `422` for a missing or duplicate `id`, a `type` outside `warning`, `info`, `error` and `success`, a `start` or `end` that is not ISO 8601, or an `end` not after `start`; the web form posts the same keys and a JSON body nests them as in the YAML. Every save is audited as `config.updated`. A banner a visitor dismissed stays dismissed while its `id` is unchanged.
+
 ## CORS
 
 **Default CORS policy allows all origins (`*`).**
@@ -32479,7 +32468,7 @@ The opt-out is a POST form on the privacy page to `/server/ccpa`; the server set
   width: 100%;
   background: var(--color-primary);
   color: white;
-  z-index: 9999;
+  z-index: var(--z-banner);
 }
 
 /* Base: Mobile styles - stacked, centered */
@@ -34937,6 +34926,8 @@ Admin Panel Header:
 | `/server/{admin_path}/compliance` | GET | Compliance | Compliance score and controls (breach pages: `/server/{admin_path}/compliance/breaches`) |
 | `/server/{admin_path}/tracking` | GET | Tracking | Analytics and tracking provider settings |
 | `/server/{admin_path}/web` | GET | Web Settings | Web section index (`/server/{admin_path}/web/security`, `/server/{admin_path}/web/robots`, `/server/{admin_path}/web/well-known`) |
+| `/server/{admin_path}/announcements` | GET | Announcements | The announcements form: the enable toggle and the message list; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/announcements` |
+| `/server/{admin_path}/footer` | GET | Footer | The custom footer HTML with its sanitized and rendered previews; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/footer` |
 | `/server/{admin_path}/notifications` | GET | Notifications | Server-wide notification policy |
 | `/server/{admin_path}/admins` | GET | Administrators | Server Admin accounts and invitations (`/server/{admin_path}/admins/invite`) |
 | `/server/{admin_path}/security/auth/{kind}` | GET | Identity Providers | The provider list of one kind (`{kind}` is `oidc`, `ldap` or `saml`: three rows; each kind has `/server/{admin_path}/security/auth/{kind}/new` and `/server/{admin_path}/security/auth/{kind}/{provider}` pages in the nested table) |
@@ -35015,6 +35006,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `GET /server/{admin_path}/security/auth/saml/{provider}/metadata` | none (downloads the SP metadata XML; a route, not a page) | `GET /api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` |
 | `POST /server/{admin_path}/security/ratelimit` | the rate-limit fields | `PATCH /api/{api_version}/server/{admin_path}/security/ratelimit` |
 | `POST /server/{admin_path}/web` | the web-section fields | `PATCH /api/{api_version}/server/{admin_path}/web` |
+| `POST /server/{admin_path}/announcements` | `enabled` and the whole message list (each message: `id`, `type`, `title`, `message`, `start`, `end`, `dismissible`), keyed as `web.announcements.*` | `PATCH /api/{api_version}/server/{admin_path}/announcements` |
+| `POST /server/{admin_path}/footer` | `html` (the custom footer HTML, stored as `server.branding.content.footer` with format `html`) | `PATCH /api/{api_version}/server/{admin_path}/footer` |
 | `POST /server/{admin_path}/web/robots` | the robots fields | `PATCH /api/{api_version}/server/{admin_path}/web/robots` |
 | `POST /server/{admin_path}/web/security` | the `security.txt` fields | `PATCH /api/{api_version}/server/{admin_path}/web/security` |
 | `POST /server/{admin_path}/web/well-known` | the well-known fields | `PATCH /api/{api_version}/server/{admin_path}/web/well-known` |
@@ -35044,9 +35037,9 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/scheduler/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/enable` |
 | `POST /server/{admin_path}/scheduler/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/disable` |
 | `POST /server/{admin_path}/backup` | `password` (optional, encrypts the archive) | `POST /api/{api_version}/server/{admin_path}/backup` |
-| `POST /server/{admin_path}/backup/settings` | the retention limits and `backup.hourly_enabled` | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
+| `POST /server/{admin_path}/backup/settings` | the keys of the Backup table except `backup.encryption.password` ("Backup settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
 | `POST /server/{admin_path}/backup/password` | `current_password`, `password`, `confirm_password` (sets `server.backup.encryption_password` in `secrets.yml`, stored as `enc:v1:`; never echoed) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
-| `POST /server/{admin_path}/backup/test` | `backup_file`, `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
+| `POST /server/{admin_path}/backup/test` | `backup_file` (optional: omitted tests the default restore set, named tests only that archive), `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
 | `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
@@ -35294,6 +35287,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `import.max_files` | Number | `10000` | No | Max files in an archive |
 | `import.max_file_size` | Text | `"512M"` | No | Max size of any single extracted file |
 | `import.max_ratio` | Number | `100` | No | Max expanded-to-compressed ratio (`100` = `100:1`); extraction aborts above it |
+
+**Backup settings API contract.** The Backup page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/backup/settings` cover exactly the keys of the Backup table above except `backup.encryption.password`, which only the web route `POST /server/{admin_path}/backup/password` writes and no route ever returns. `backup.enabled`, `backup.hourly_enabled` and `backup.schedule` are the setting names of the scheduler task fields given in the table and are stored there, so this page and the Scheduler page edit the same values. The web form posts the keys verbatim and JSON nests them as written (`{ "backup": { "enabled": true, "schedule": "0 2 * * *", "retention": { "max_backups": 3 } }, "import": { "max_files": 5000 } }`). `PATCH` takes a partial body: an unknown key answers `400`, an invalid value `422` (a `schedule` that is not a five-field cron expression, a count below its minimum, a size that does not parse); it returns the full `settings` object in the standard envelope.
 
 #### Update Section (`/server/{admin_path}/updates`)
 
@@ -35947,6 +35942,8 @@ The admin panel MUST include a scheduler section with:
 
 **Setup state and token acknowledgement.** Setup keeps no session. The setup Bearer token authenticates every call and each step writes its result durably as soon as it succeeds (the admin row, the hash of the generated token, the configuration values, the pending security choices), so the progress is derived from stored data: `GET /api/{api_version}/server/{admin_path}/setup` returns each step as `done` or `pending`, a step whose earlier steps are not done answers `409 SETUP_STEP_ORDER`, a completed `account` step is not repeated, the `token` step is the one intentional repeat (it may be called again until its token is acknowledged, below), and `config`, `security` and `services` may be saved again until `complete`. The generated token is disclosed once, in the response of `POST /api/{api_version}/server/{admin_path}/setup/token`; a lost response or a missing acknowledgement never shows the same value again: repeating `POST /api/{api_version}/server/{admin_path}/setup/token` revokes the unacknowledged token and returns a replacement (again once), so at most one unacknowledged setup token exists and acknowledgement is always possible.
 
+**Pending admin and completion.** The admin row written by the `account` step is a pending admin until `complete`: it has no session, cannot sign in, and neither its password nor the generated API token authenticates anything (every route outside setup still treats the instance as not yet set up), so a half-finished setup can never be used as an account. `complete` is ONE transaction: it checks that every required step is `done` and that the generated token is acknowledged (the web `token_ack`; for an API client the disclosure itself is the acknowledgement), then activates the admin row and the token hash, marks setup complete and invalidates the setup token; when any check fails nothing changes and it answers `409 SETUP_STEP_ORDER` naming the pending steps. A restart, a crash or an abandoned wizard loses nothing: the progress is stored data, so the same setup token (or its replacement from `--maintenance setup-token`) resumes at the first pending step with the earlier results intact, and a pending admin never expires or becomes usable on its own.
+
 **Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token.
 
 | Web action | Form fields | Paired API route |
@@ -36022,7 +36019,7 @@ Setup writes the server-node settings (Step 3) to `server.yml` and its branding 
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions/{id}` | DELETE | End one of the admin's own sessions (not the current one); audit `admin.session_revoked` with revoked by = the admin |
 | `/server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke` | POST | Web form of the row above (CSRF-protected, no fields); `303` back to the security page |
 
-Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode characters and rejects control characters. `{id}` is the decimal `passkeys.id` database row ID, never the WebAuthn credential ID. Success returns `200` with `{ "id", "name", "created_at", "last_used_at" }`; unknown IDs return `404`, invalid names `422`. Names are metadata only and do not alter the credential or challenge data. A rename writes the audit event `admin.passkey_renamed` (the passkey `id`, the old and the new name, the actor).
+Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode characters and rejects control characters. `{id}` is the opaque `passkeys.id` (the UUID string of the schema, the value the list returns as `id`), never the WebAuthn credential ID. Success returns `200` with `{ "id", "name", "created_at", "last_used_at" }`; unknown IDs return `404`, invalid names `422`. Names are metadata only and do not alter the credential or challenge data. A rename writes the audit event `admin.passkey_renamed` (the passkey `id`, the old and the new name, the actor).
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Body `{ "acknowledgement_id": "…", "acknowledged": true }`; Web form of the recovery-key acknowledgement (CSRF-protected; `303` back to the profile security page) |
@@ -36086,6 +36083,10 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/web` | GET | Get web settings |
 | `/api/{api_version}/server/{admin_path}/web` | PATCH | Update web settings |
+| `/api/{api_version}/server/{admin_path}/announcements` | GET | Get the announcements (`{ "web": { "announcements": { "enabled", "messages" } } }`, "Announcements API contract") |
+| `/api/{api_version}/server/{admin_path}/announcements` | PATCH | Replace the announcements with a `{ "web": { "announcements": { ... } } }` body (the message list is replaced as a whole; invalid value `422`; returns the stored object) |
+| `/api/{api_version}/server/{admin_path}/footer` | GET | Get the custom footer HTML and its sanitized preview |
+| `/api/{api_version}/server/{admin_path}/footer` | PATCH | Set the custom footer HTML with `{ "html": "..." }` (sanitized on output, an empty string resets to the default; `422` when it is not a string; returns the stored value and the sanitized preview) |
 | `/api/{api_version}/server/{admin_path}/web/robots` | GET | Get robots.txt config |
 | `/api/{api_version}/server/{admin_path}/web/robots` | PATCH | Update robots.txt |
 | `/api/{api_version}/server/{admin_path}/web/robots/preview` | GET | Preview robots.txt |
@@ -36157,9 +36158,9 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/backup/{id}` | DELETE | Delete backup; if it is the `base_backup` of any retained incremental, reject with `409 BACKUP_BASE_IN_USE` and identify the dependent incremental(s). Delete the incremental first (or replace it with a new incremental); never cascade-delete a dependent backup; emit `backup.delete_rejected` with the backup and dependent incremental IDs; do not emit `backup.deleted` |
 | `/api/{api_version}/server/{admin_path}/backup/{id}/download` | GET | Download backup file |
 | `/api/{api_version}/server/{admin_path}/backup/restore` | POST | Restore from backup; body includes `backup_file`, `password` when encrypted, and `scheduled_backup_password` when encrypted (see "Restore Password Handling"); validate before changing live files and never log either secret |
-| `/api/{api_version}/server/{admin_path}/backup/test` | POST | Verify a backup without restoring it (body `backup_file`, and `password` when encrypted; the same checks as `--maintenance backup test`) |
-| `/api/{api_version}/server/{admin_path}/backup/settings` | GET | Read the backup retention limits (`backup.retention.*`) and the hourly-backup toggle (`backup.hourly_enabled`) |
-| `/api/{api_version}/server/{admin_path}/backup/settings` | PATCH | Update the backup retention limits and the hourly-backup toggle |
+| `/api/{api_version}/server/{admin_path}/backup/test` | POST | Verify a backup without restoring it (body `backup_file`, optional: omitted tests the default restore set, named tests only that archive; and `password` when encrypted, one password for the whole run, "Default archive selection"; the same checks as `--maintenance backup test`) |
+| `/api/{api_version}/server/{admin_path}/backup/settings` | GET | Read the backup settings ("Backup settings API contract") |
+| `/api/{api_version}/server/{admin_path}/backup/settings` | PATCH | Update the backup settings (partial body; unknown key `400`, invalid value `422`; returns the full `settings`) |
 
 ### Admin - Logs (`/api/{api_version}/server/{admin_path}/logs/`)
 
@@ -40426,7 +40427,7 @@ groups:
 {project_name} --maintenance backup test [file]
 ```
 
-`backup test` verifies a backup without touching live data: `file` defaults to the newest full backup in `{backup_dir}` (chosen by the UTC date in the file name, "Default archive selection") and also tests the daily and hourly incrementals when present, each together with its base: every file the next restore could use (incrementals have fixed names without a date, so they are tested when present, never "dated"). An encrypted backup takes its password like restore: the `{PROJECT_NAME}_BACKUP_PASSWORD` environment variable when set, otherwise an interactive prompt (without either the command fails with a message that says so); there is no password flag. It first authenticates and decrypts the ciphertext when the archive is encrypted (the manifest is inside it), then extracts into a temporary directory and verifies every content file against `manifest.json` `sha256`, reports each result and removes the temporary directory.
+`backup test` verifies a backup without touching live data: `file` defaults to the newest full backup in `{backup_dir}` (chosen by the UTC date in the file name, "Default archive selection") and also tests the daily and hourly incrementals when present, each together with its base: every file the next restore could use (incrementals have fixed names without a date, so they are tested when present, never "dated"). An encrypted backup takes its password like restore: the `{PROJECT_NAME}_BACKUP_PASSWORD` environment variable when set, otherwise an interactive prompt (without either the command fails with a message that says so); there is no password flag. A named archive replaces that default: `file` (CLI) and `backup_file` (web and API) test exactly the named archive, an incremental together with its base, and nothing else; only an omitted name tests the whole default set. The run uses ONE password for every encrypted archive of the set (the one supplied, or `{PROJECT_NAME}_BACKUP_PASSWORD`). A restorable pair shares one password but different pairs may not ("Password change"), so an archive that password cannot open is reported as failed with the reason `password_mismatch`, never skipped and never passed, the other archives are still verified and the overall result is failed; test that archive on its own by naming it and giving its own password. It first authenticates and decrypts the ciphertext when the archive is encrypted (the manifest is inside it), then extracts into a temporary directory and verifies every content file against `manifest.json` `sha256`, reports each result and removes the temporary directory.
 
 ### Backup Contents
 
@@ -55686,7 +55687,7 @@ server:
   background: var(--color-primary);
   color: white;
   padding: 8px 16px;
-  z-index: 100;
+  z-index: var(--z-tooltip);
   transition: top 0.3s;
 }
 
@@ -64885,6 +64886,8 @@ server:
             email: "mail"
             name: "cn"
             groups: "memberOf"
+            # The immutable per-entry ID stored as `external_id`; it survives renames and moves, unlike the DN
+            unique_id: "entryUUID"
           username_resolution:
             # prompt_on_first_login | reject_if_conflict (the confirmation step runs for every new external account in both modes)
             # prompt_on_first_login suggests a free numeric suffix for a taken name; reject_if_conflict rejects it and asks for another
@@ -65124,15 +65127,16 @@ server:
 
 **LDAP MUST support custom mappings, but the template should define the usual defaults clearly.**
 
-| Directory Type | User Filter | Username Attr | Email Attr | Display Name Attr | Groups Attr | Admin Groups Format |
-|----------------|------------|---------------|------------|-------------------|-------------|---------------------|
-| **OpenLDAP** | `(uid={username})` | `uid` | `mail` | `cn` | `memberOf` | Full group DN |
-| **Active Directory** | `(&(objectClass=user)(sAMAccountName={username}))` | `sAMAccountName` | `mail` | `displayName` | `memberOf` | Full group DN |
-| **FreeIPA / 389 DS style** | `(&(objectClass=person)(uid={username}))` | `uid` | `mail` | `cn` | `memberOf` | Full group DN |
-| **Generic POSIX LDAP** | `(uid={username})` | `uid` | `mail` | `cn` | `memberOf` or `isMemberOf` | Full group DN |
+| Directory Type | User Filter | Username Attr | Email Attr | Display Name Attr | Groups Attr | Unique ID Attr (default) | Admin Groups Format |
+|----------------|------------|---------------|------------|-------------------|-------------|--------------------------|---------------------|
+| **OpenLDAP** | `(uid={username})` | `uid` | `mail` | `cn` | `memberOf` | `entryUUID` | Full group DN |
+| **Active Directory** | `(&(objectClass=user)(sAMAccountName={username}))` | `sAMAccountName` | `mail` | `displayName` | `memberOf` | `objectGUID` | Full group DN |
+| **FreeIPA / 389 DS style** | `(&(objectClass=person)(uid={username}))` | `uid` | `mail` | `cn` | `memberOf` | `ipaUniqueID` (FreeIPA) or `nsUniqueId` (389 DS) | Full group DN |
+| **Generic POSIX LDAP** | `(uid={username})` | `uid` | `mail` | `cn` | `memberOf` or `isMemberOf` | `entryUUID` | Full group DN |
 
 **LDAP rules:**
 - The project MUST support overriding every LDAP attribute/filter mapping
+- `attributes.unique_id` names the entry attribute whose value becomes `external_id`; its default is the one in the table for the directory type (`entryUUID`, `objectGUID`, `ipaUniqueID`, `nsUniqueId`), and a binary value (`objectGUID`) is stored as its canonical lowercase UUID string. The DN, the username and the email are never `external_id`, so the login identity survives a rename or a move; when the attribute is missing from the entry, the login fails with a provider configuration error rather than falling back to the DN or the username
 - `admin_groups` MUST use the exact identifier format returned by the configured directory lookup
 - If nested groups are needed (common in AD), the project MUST document whether it resolves nested membership or only direct membership (`nested_groups`)
 - If the LDAP directory does not expose `memberOf`, the project MUST support a documented alternate membership lookup or explicitly state that the provider is unsupported
@@ -65893,7 +65897,7 @@ PATCH /api/{api_version}/users/settings
 |-----|-----|-----|-----|
 | `POST /server/{admin_path}/moderation/users/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/disable` | `user.disabled` |
 | `POST /server/{admin_path}/moderation/users/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | `user.enabled` |
-| `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": true, "username": "{confirm}", "reason": "{reason}" }`: a soft delete (status `deleted`, login disabled, every session revoked) answering `202` with `purge_after` 30 days later, when the daily cleanup task purges the account | `user.deleted` |
+| `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": true, "username": "{confirm}", "reason": "{reason}" }`: a soft delete (status `deleted`, login disabled, every session revoked) answering `202` with `purge_after` 30 days later, when the daily cleanup task purges the account. Like the user's own deletion ("Data Request Lifecycle and Subject Inventory"), it never auto-transfers or deletes an organization: when the user owns one, it answers `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` with the owned org slugs and changes nothing, until each of those organizations has been transferred by its owner (`POST /api/{api_version}/orgs/{slug}/transfer`) or deliberately deleted by the admin through org moderation; a soft-deleted account therefore never owns an organization when the purge runs | `user.deleted` |
 | `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke`: `200` with `{ "revoked": 3 }` (the number of sessions ended; `0` is a success) | `user.sessions_revoked` |
 | `POST /server/{admin_path}/moderation/users/{id}/role` | `role` (an existing role name) | `PUT /api/{api_version}/server/{admin_path}/moderation/users/{id}/role` with `{ "role": "name" }` | `user.role_changed` (old role, new role, changed by) |
 
@@ -66670,6 +66674,10 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/web` | GET | Get web settings |
 | `/api/{api_version}/server/{admin_path}/web` | PATCH | Update web settings |
+| `/api/{api_version}/server/{admin_path}/announcements` | GET | Get the announcements (`{ "web": { "announcements": { "enabled", "messages" } } }`, "Announcements API contract") |
+| `/api/{api_version}/server/{admin_path}/announcements` | PATCH | Replace the announcements with a `{ "web": { "announcements": { ... } } }` body (the message list is replaced as a whole; invalid value `422`; returns the stored object) |
+| `/api/{api_version}/server/{admin_path}/footer` | GET | Get the custom footer HTML and its sanitized preview |
+| `/api/{api_version}/server/{admin_path}/footer` | PATCH | Set the custom footer HTML with `{ "html": "..." }` (sanitized on output, an empty string resets to the default; `422` when it is not a string; returns the stored value and the sanitized preview) |
 | `/api/{api_version}/server/{admin_path}/web/robots` | GET | Get robots.txt config |
 | `/api/{api_version}/server/{admin_path}/web/robots` | PATCH | Update robots.txt |
 | `/api/{api_version}/server/{admin_path}/web/robots/preview` | GET | Preview robots.txt |
@@ -66737,9 +66745,9 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/backup/{id}` | DELETE | Delete backup; if it is the `base_backup` of any retained incremental, reject with `409 BACKUP_BASE_IN_USE` and identify the dependent incremental(s). Delete the incremental first (or replace it with a new incremental); never cascade-delete a dependent backup; emit `backup.delete_rejected` with the backup and dependent incremental IDs; do not emit `backup.deleted` |
 | `/api/{api_version}/server/{admin_path}/backup/{id}/download` | GET | Download backup file |
 | `/api/{api_version}/server/{admin_path}/backup/restore` | POST | Restore from backup; body includes `backup_file`, `password` when the archive is encrypted, and a separately supplied `scheduled_backup_password` for an encrypted archive (see "Restore Password Handling"); validate before changing live files and never log either secret |
-| `/api/{api_version}/server/{admin_path}/backup/test` | POST | Verify a backup without restoring it (body `backup_file`, and `password` when encrypted; the same checks as `--maintenance backup test`) |
-| `/api/{api_version}/server/{admin_path}/backup/settings` | GET | Read the backup retention limits (`backup.retention.*`) and the hourly-backup toggle (`backup.hourly_enabled`) |
-| `/api/{api_version}/server/{admin_path}/backup/settings` | PATCH | Update the backup retention limits and the hourly-backup toggle |
+| `/api/{api_version}/server/{admin_path}/backup/test` | POST | Verify a backup without restoring it (body `backup_file`, optional: omitted tests the default restore set, named tests only that archive; and `password` when encrypted, one password for the whole run, "Default archive selection"; the same checks as `--maintenance backup test`) |
+| `/api/{api_version}/server/{admin_path}/backup/settings` | GET | Read the backup settings ("Backup settings API contract") |
+| `/api/{api_version}/server/{admin_path}/backup/settings` | PATCH | Update the backup settings (partial body; unknown key `400`, invalid value `422`; returns the full `settings`) |
 
 ### Admin - Logs (`/api/{api_version}/server/{admin_path}/logs/`)
 
@@ -70349,7 +70357,7 @@ make docker
 ### Phase 4: Server Core (PARTS 12-14)
 
 **PART 12: Server Configuration**
-- [ ] All server settings in `server.yml`
+- [ ] Every setting lives in the file the configuration tables assign it to: `server.yml` for the general settings, the `yaml.d/` area files for the areas they own, and `secrets.yml` for credentials
 - [ ] Runtime reload of safe settings
 - [ ] Restart required clearly documented
 - [ ] Valkey/Redis configuration (if applicable)
