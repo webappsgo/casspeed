@@ -998,7 +998,7 @@ src/server/                 # HTTP server package
 src/mode/                   # Run modes (REQUIRED)
 src/signal/                 # Signal handling (REQUIRED)
 src/svcmgr/                 # OS service management (REQUIRED)
-src/service/                # Project business logic (domain services; add per domain as needed)
+src/service/                # Project business logic (CONDITIONAL: only when the project has business logic)
 src/client/                 # client (REQUIRED - all projects)
 src/agent/                  # Agent (OPTIONAL - monitoring/management projects only)
 deps/                       # OPTIONAL - committed, project-specific support
@@ -5108,7 +5108,7 @@ func gUBE(e string) (*U, error) {
 | `src/signal/` | Signal handling | `signal.go`, `signal_unix.go`, `signal_windows.go` |
 | `src/svcmgr/` | OS service management | `svcmgr.go`, `svcmgr_unix.go`, `svcmgr_windows.go` |
 
-**Package rule.** The directory tree above fixes the top-level layout and the entry points; the rows of this table are the packages the template's own parts require (`config`, `server`, `mode`, `signal`, `svcmgr`, plus `paths`, `ssl`, `scheduler` and `admin` where their parts are built), and a project has each package its features need. The rule "if it is not in SPEC, do not add it" applies to top-level directories, never to packages under `src/`: a project adds its own domain packages beside these as its business logic requires. `src/service/` holds the project's business logic; the OS service manager (install, uninstall, start, stop, PART 7) is the separate `src/svcmgr/` package, so the two never share a name.
+**Package rule.** The directory tree above fixes the top-level layout and the entry points; the rows of this table are the packages the template's own parts require (`config`, `server`, `mode`, `signal`, `svcmgr`, plus `paths`, `ssl`, `scheduler` and `admin` where their parts are built), and a project has each package its features need. The rule "if it is not in SPEC, do not add it" applies to top-level directories, never to packages under `src/`: a project adds its own domain packages beside these as its business logic requires. `src/service/` holds the project's business logic and is CONDITIONAL, created only when the project has business logic that is not placed in feature packages of its own (a project with neither has no such directory); the OS service manager (install, uninstall, start, stop, PART 7) is the separate `src/svcmgr/` package, so the two never share a name.
 ---
 
 ### Required Documentation Files
