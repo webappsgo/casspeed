@@ -36,15 +36,18 @@ User agents use these routes:
 | Method and route | Purpose |
 | --- | --- |
 | `GET/POST /api/v1/users/agents` | List agents or create an enrollment token |
-| `GET/PATCH/DELETE /api/v1/users/agents/{agentID}` | View, edit, or remove an owned agent |
-| `POST /api/v1/users/agents/{agentID}/token` | Regenerate the agent credential |
-| `GET /api/v1/users/agents/{agentID}/metrics` | Read private, paginated history |
+| `GET/PATCH/DELETE /api/v1/users/agents/{name}` | View, edit, or remove an owned agent |
+| `POST /api/v1/users/agents/{name}/token` | Regenerate the agent credential |
+| `GET /api/v1/users/agents/{name}/metrics` | Read private, paginated history |
 | `POST /api/v1/users/agents/register` | Complete one-time registration |
 | `POST /api/v1/users/agents/heartbeat` | Refresh liveness and agent version |
 | `POST /api/v1/users/agents/report` | Submit metric samples |
+| `GET /api/v1/users/agents/agent/binaries/casspeed-agent-{os}-{arch}` | Download the matching agent update binary |
 
 Admin agents use the same operations below
-`/api/v1/server/{admin_path}/agents`. Agent tokens have access only to
+`/api/v1/server/{admin_path}/agents`. The machine-only binary route is
+`GET /api/v1/server/{admin_path}/agents/agent/binaries/casspeed-agent-{os}-{arch}`.
+Agent tokens have access only to
 registration, heartbeat, report, and the binary-download route. Account
 management routes require an account credential and enforce owner scope.
 
