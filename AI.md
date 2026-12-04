@@ -28403,6 +28403,7 @@ if ('serviceWorker' in navigator) {
 > - **Offline copies are for public pages only** — the server adds the internal header `X-Offline-Cache: public` to a navigation response ONLY when the page is identical for every visitor: the request carries no session or owner cookie, and the body holds no signed-in state, owner token or per-visitor value. The CSRF value of the shared header theme form and the consent forms does not count against eligibility: it is only used online, a form submitted from an offline copy fails, and nothing is queued. Theme, language and consent are rendering inputs. Every eligible response MUST include `Vary: Cookie, Accept-Language` (for HTTP caches) and the internal header `X-Offline-Variant: {theme}.{lang}.{consent}`, an opaque key built only from the theme, language and consent values the page was rendered with (never a credential or an identifier); the page also carries it as `<meta name="offline-variant" content="…">`. A service worker cannot see the browser-added `Cookie` header, so the Cache API `Vary` match cannot tell the cookie variants apart and is not relied on (`ignoreVary` is not used either): the worker stores each eligible response under the synthetic cache key `/__offline/{variant}{path}{query}` (never requested over the network) and, offline, looks a navigation up under the variant key that the page's script last posted to the worker (it reads the meta tag and posts `{ type: 'OFFLINE_VARIANT', variant }` on every online load). A variant miss falls through to the synthesized offline page. `Cache-Control` stays `no-store`; the header is only a signal to the worker. The worker puts a navigation response in the cache only when it also has that header; any other navigation response is not cached, and the worker deletes an existing entry for that URL, so a page that becomes private leaves no old copy. Authenticated pages, token pages, the admin area and every page with a form of its own (the shared header theme and consent forms do not count) never carry the header, and on offline they show the synthesized offline page.
 > - **Every `respondWith()` branch ends in a guaranteed `Response`** — a terminal `.catch()` returning a real `Response` (a synthesized 503 offline page for navigations, a 504 for subresources). Never end a chain on `cached || caches.match('/offline…')`: that link can itself miss and resolve `undefined`.
 > - **Only intercept same-origin GET.** Let API calls, cross-origin requests, and non-GET methods fall through untouched — never call `respondWith()` for them.
+> - **A failure is retried once, and only real offline is called offline** — a navigation that fails or times out is fetched again ONCE before any fallback (a restart or a dropped connection usually clears at once); the synthesized page says "You are offline" only when `navigator.onLine` is `false`, and otherwise says the site did not respond; it carries `color-scheme: dark light`, a link back to the page, and a `<meta http-equiv="refresh" content="10">` so it retries by itself until the page loads.
 > - **The wait for the network is bounded** — a navigation `fetch` races an 8 s timer (`NAV_TIMEOUT_MS`); on timeout the worker falls back to the cached public page, then the synthesized offline page. A server that is restarting, updating or hung never leaves a tab on a blank page with a stuck load bar.
 > - **Never cache or replay a redirect or an error** — only `response.ok && !response.redirected` (and, for a page, `X-Offline-Cache: public`) is put in the cache, and a URL that redirects (the age gate, a login redirect, `/` behind a redirect) is never precached. A live redirect from the network is returned to the navigation unchanged and the browser follows it; a cached or rebuilt `redirected` response handed to a navigation is a network error (blank page), which is why none is ever cached.
 > - **A user never has to clear cache, cookies or local storage to recover.** Every state the worker or the page can reach after an update must self-heal: bounded waits, a build-stamped cache name, old caches deleted in `activate`, and the update prompt below that always ends in a reload. Telling a user to clear site data is a defect in the template or the app, never a fix.
@@ -28473,6 +28474,16 @@ function withTimeout(promise, ms) {
   });
 }
 
+// A failed or timed-out navigation is retried ONCE right away: a server restart or a dropped connection
+// usually clears within a moment, and the visitor should not see a fallback page for it
+async function fetchNavigation(request) {
+  try {
+    return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (e) {
+    return withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  }
+}
+
 // OFFLINE VARIANTS - a worker cannot see the Cookie header, so each public page is stored under the
 // synthetic key /__offline/{variant}{path}{query}, and the page posts its variant
 // ({ type: 'OFFLINE_VARIANT', variant } from <meta name="offline-variant">) on every online load.
@@ -28522,7 +28533,7 @@ self.addEventListener('fetch', event => {
   // error page, never net::ERR_FAILED
   if (request.mode === 'navigate') {
     event.respondWith(
-      withTimeout(fetch(request), NAV_TIMEOUT_MS)
+      fetchNavigation(request)
         .then(response => {
           // Only a public page (X-Offline-Cache: public) is kept for offline use; anything else is
           // not cached and any older copy of that URL is deleted
@@ -28539,7 +28550,7 @@ self.addEventListener('fetch', event => {
           const cache = await caches.open(CACHE_NAME);
           const variant = await currentVariant(cache);
           return (variant && await cache.match(offlineKey(variant, url)))
-            || (await offlineFallbackResponse());
+            || (await offlineFallbackResponse(url));
         })
     );
     return;
@@ -28581,12 +28592,14 @@ const STRINGS_CACHE = '{app_name}-offline-strings';
 const DEFAULT_STRINGS = {
   lang: 'en', dir: 'ltr', title: 'Offline', heading: 'You are offline',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
+  unavailable_title: 'Unavailable', unavailable_heading: 'This page could not be loaded',
+  unavailable_message: 'The site did not respond. It may be restarting; this page tries again automatically.',
   reload: 'Reload'
 };
 function escapeHtml(text) {
   return String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
-async function offlineFallbackResponse() {
+async function offlineFallbackResponse(url) {
   let s = DEFAULT_STRINGS;
   try {
     const stored = await (await caches.open(STRINGS_CACHE)).match('/offline-strings.json');
@@ -28594,11 +28607,22 @@ async function offlineFallbackResponse() {
   } catch (e) {
     s = DEFAULT_STRINGS;
   }
+  // "Offline" only when the browser itself reports no network; otherwise the SITE did not answer
+  // (a restart, an update, a proxy), and the page says so instead of blaming the visitor's connection
+  const offline = self.navigator.onLine === false;
+  const title = offline ? s.title : s.unavailable_title;
+  const heading = offline ? s.heading : s.unavailable_heading;
+  const message = offline ? s.message : s.unavailable_message;
+  const target = url ? url.pathname + url.search : '/';
   return new Response(
     '<!doctype html><html lang="' + escapeHtml(s.lang) + '" dir="' + escapeHtml(s.dir) + '"><head><meta charset="utf-8">'
       + '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      + '<title>' + escapeHtml(s.title) + '</title></head><body><main>'
-      + '<h1>' + escapeHtml(s.heading) + '</h1><p>' + escapeHtml(s.message) + '</p>'
+      + '<meta name="color-scheme" content="dark light">'
+      // Retries by itself every 10 s, without JavaScript, until the page loads
+      + '<meta http-equiv="refresh" content="10">'
+      + '<title>' + escapeHtml(title) + '</title></head><body><main>'
+      + '<h1>' + escapeHtml(heading) + '</h1><p>' + escapeHtml(message) + '</p>'
+      + '<p><a href="' + escapeHtml(target) + '">' + escapeHtml(s.reload) + '</a></p>'
       + '</main></body></html>',
     { status: 503, statusText: 'Service Unavailable',
       headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -28607,7 +28631,7 @@ async function offlineFallbackResponse() {
 
 // PAGE SIDE (app.js, on every load): store the strings for the worker. The values are
 // rendered by the server from the translation keys offline.title, offline.heading,
-// offline.message and offline.reload (the label of the watchdog's reload link) in the visitor's resolved language (lang and dir are the page's own)
+// offline.message, offline.unavailable_title, offline.unavailable_heading, offline.unavailable_message and offline.reload (the label of the watchdog's reload link) in the visitor's resolved language (lang and dir are the page's own)
 // caches.open('{app_name}-offline-strings').then(c => c.put('/offline-strings.json',
 //   new Response(JSON.stringify(window.OFFLINE_STRINGS), { headers: { 'Content-Type': 'application/json' } })))
 ```
