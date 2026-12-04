@@ -21,7 +21,7 @@ casspeed --maintenance backup test
 casspeed --maintenance backup test /path/to/backup.tar.gz.enc
 ```
 
-The server binary supports manual update checks and installation. `--update branch` selects the server's published release channel; the client follows the channel published by its connected server.
+The server binary supports manual update checks and installation. `--update branch` selects the server's published release channel; the client follows the channel published by its connected server. A manual update verifies the staged release, preserves the previous binary and pending recovery record, and waits for server readiness before reporting success. Windows service updates restart through the Service Control Manager. For a user-owned installation without a service manager, the command reports that manual startup is still required to complete readiness verification.
 
 ```sh
 casspeed --update check
@@ -31,7 +31,7 @@ casspeed --update branch beta
 
 Channels are cumulative: `stable` follows stable releases, `beta` follows beta and stable releases, and `devel` follows rolling devel, beta, and stable releases. The scheduled `update_check` task runs daily at 06:00, applies `server.update.defer_days` to stable and beta releases, and sends update notifications to administrators. Manual checks and installs do not use the defer window.
 
-Successful manual and scheduled checks are stored locally. `casspeed --status` reports the saved result as `available` or `current` only when it is at most 48 hours old and matches the running version; otherwise it reports `unknown` and includes the last successful check time when available. The status command does not contact the release service.
+Successful manual and scheduled checks are stored locally. `casspeed --status` reports the saved result as `available` or `current` only when it is at most 48 hours old and matches the running version; otherwise it reports `unknown` and includes the last successful check time when available. That timestamp uses the CLI language and the machine's timezone (`TZ` when set, otherwise the operating-system timezone). The status command does not contact the release service.
 
 Both binaries provide shell integration without separate completion files. Bash, zsh, fish, PowerShell, and pwsh support completions. `sh`, `dash`, and `ksh` support only `init`, which prints a comment that is safe to evaluate.
 

@@ -174,7 +174,7 @@ server:
       require_email_verification: true
       allowed_domains: []
       blocked_domains: []
-      invite_expiration_days: 7
+      invite_expiration: 7d
     roles:
       available: [admin, user]
       default: user
