@@ -30114,40 +30114,47 @@ See **JavaScript Rules** section below for `app.js` structure.
 | `src/server/template/page/` | Page-specific templates |
 | `src/server/static/` | Static assets (CSS, JS, images) |
 
-**Template Structure (all files use `.tmpl` extension):**
+**Template Structure (the same in every project; the engine is Go's `html/template` package, `.tmpl` files):**
 ```
 src/server/template/
 ├── layout/
-│   ├── public.tmpl         # Public-facing layout (/, /server/auth/*, /server/*)
-│   └── admin.tmpl          # Admin panel layout (/server/{admin_path}/*)
+│   ├── base.tmpl            # Root shell of EVERY page: <html>, head, skip links, banner dock, then the layout body, toast container, confirm dialog, scripts
+│   ├── public.tmpl          # Public and server pages: /, /server/*, /server/auth/*, project routes
+│   ├── account.tmpl         # Signed-in user and organization pages: /users/*, /orgs/* (only when the project has Regular User accounts)
+│   └── admin.tmpl           # Admin panel: /server/{admin_path}/* (only when the project has an admin panel)
 ├── partial/
-│   ├── public/
-│   │   ├── header.tmpl     # Public header (logo, nav, login)
-│   │   ├── nav.tmpl        # Public navigation
-│   │   └── footer.tmpl     # Public footer (about, privacy, etc.)
-│   ├── admin/
-│   │   ├── header.tmpl     # Admin header (logo, search, notifications, logout)
-│   │   ├── sidebar.tmpl    # Admin sidebar navigation
-│   │   └── footer.tmpl     # Admin footer (version, docs)
-│   ├── head.tmpl           # <head> contents (meta, CSS)
-│   └── scripts.tmpl        # JavaScript includes
-├── page/
-│   ├── index.tmpl          # Home page
-│   ├── healthz.tmpl        # Health check page
-│   └── error.tmpl          # Error pages (404, 500, 502, 503, etc.) - MUST use site theme
-├── auth/
-│   ├── login.tmpl          # Login page
-│   ├── register.tmpl       # Registration page
-│   └── forgot.tmpl         # Password reset
-├── admin/
-│   ├── dashboard.tmpl      # Admin dashboard
-│   ├── settings.tmpl       # Settings page
-│   └── ...
-└── component/
-    ├── modal.tmpl          # Reusable modal component
-    ├── toast.tmpl          # Toast notifications
-    └── ...
+│   ├── head.tmpl            # <head>: meta, title, CSS links
+│   ├── skip_links.tmpl      # The skip links
+│   ├── banner_dock.tmpl     # The bottom banner region: cookie consent banner and update banner
+│   ├── toast.tmpl           # Toast container (with its i18n and consent data)
+│   ├── confirm_dialog.tmpl  # The shared <dialog> confirm modal
+│   ├── scripts.tmpl         # JavaScript includes before </body>
+│   ├── public/             # Chrome of the public AND account layouts
+│   │   ├── header.tmpl      # Brand, nav row, header actions
+│   │   ├── nav.tmpl         # Nav links in the header row
+│   │   ├── nav_drawer.tmpl  # The mobile nav drawer (the same links), rendered after the footer
+│   │   ├── actions_guest.tmpl  # Header actions while signed out: preferences link, theme toggle
+│   │   ├── actions_user.tmpl   # Header actions while signed in: notification bell, profile menu, theme toggle (only with sign-in for non-admins)
+│   │   └── footer.tmpl      # Footer links, onion and I2P address, version, last update
+│   ├── account/            # Only when the project has Regular User accounts
+│   │   └── subnav.tmpl      # Account section navigation (Profile, Settings, Tokens, Organizations)
+│   └── admin/              # Only when the project has an admin panel
+│       ├── header.tmpl      # Admin header: brand, notification bell, admin menu
+│       ├── sidebar.tmpl     # Admin sidebar navigation
+│       └── footer.tmpl      # Admin footer: version, docs, status
+├── page/                  # Public and server pages: index, healthz, error, about, privacy, terms, help, preferences, ...
+├── auth/                   # Sign-in pages the project has (login; register and forgot only with Regular User accounts)
+├── user/                  # Account pages (only with Regular User accounts)
+├── org/                  # Organization pages (only with organizations)
+├── admin/                  # Admin pages (only with an admin panel)
+└── component/                  # Reusable page components: pagination, search, {project}/...
 ```
+
+**The base is the same everywhere; only the feature-dependent parts differ.** Every page is rendered as ONE layout plus ONE page block, and every layout is built on `base.tmpl`, so the shell (head, skip links, banner dock, toast container, confirm dialog, scripts) and the theme rules are identical on public, account and admin pages. A layout or partial marked "only when" exists exactly when the project has that feature, and is otherwise absent, never stubbed.
+
+**Render order of `base.tmpl`:** `<!DOCTYPE html>`, `<html lang dir class="theme-…">`, the `head` partial, `<body>`, `skip_links`, `banner_dock`, the layout's chrome (public and account: `public/header`; admin: `admin/header` and `admin/sidebar`), `<main id="main-content" class="site-main">` holding the page block (account pages: `account/subnav` first), the layout's footer (`public/footer` or `admin/footer`), `public/nav_drawer` (public and account), `toast`, `confirm_dialog`, `scripts`.
+
+**Engine (`html/template`).** A page is executed from ONE parsed set: `layout/base.tmpl`, the page's layout, every partial and the page file (`template.ParseFS`), executing `"base"`; the layout fills `{{define "body"}}`, the page fills `{{define "content"}}`, and a page never parses another page. The header actions variant is chosen in the template from the page context (`.SignedIn`), never by a second header.
 
 ## Error Pages (MUST Match Theme)
 
@@ -30214,7 +30221,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 
 **Error page structure:**
 ```html
-{{template "public.tmpl" .}}
+{{/* page/error.tmpl: parsed with layout/base.tmpl and layout/public.tmpl, executed as "base" */}}
 {{define "content"}}
 <div class="error-page">
   <h1>{{.StatusCode}}</h1>
@@ -30231,8 +30238,9 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 
 | Layout | Routes | Design Philosophy |
 |--------|--------|-------------------|
-| `public.tmpl` | `/`, `/server/auth/*`, `/server/*`, `/users/*` | Clean, marketing-friendly, top navigation |
-| `admin.tmpl` | `/server/{admin_path}/*` | Dashboard-style, sidebar navigation, data-dense |
+| `public.tmpl` | `/`, `/server/*`, `/server/auth/*`, project routes | Clean, marketing-friendly, top navigation |
+| `account.tmpl` | `/users/*`, `/orgs/*` (only with Regular User accounts) | The public chrome plus the account section navigation |
+| `admin.tmpl` | `/server/{admin_path}/*` (only with an admin panel) | Dashboard-style, sidebar navigation, data-dense |
 
 ### Public Layout (`public.tmpl`)
 
@@ -30270,7 +30278,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 | **Direct access only** | Admin panel accessed by navigating directly to `{fqdn}/server/{admin_path}` |
 
 **Public nav contains (project-specific):**
-- Home (`/`)
+- Home (`/`), omitted when it would be the only link and the page is `/`
 - App-specific feature pages (e.g., API docs, features, pricing)
 - Login link, and Register when registration is open: only while nobody is signed in and Multi-User is on (plain `<a>` links in `.nav-links`)
 - No user menu in the nav: a signed-in user gets the Profile dropdown (Profile, Settings, Logout) in `.site-header-actions`
@@ -30429,16 +30437,19 @@ document.querySelectorAll('.theme-toggle-form').forEach((form) => {
 
 ### Layout Partials
 
-| Partial | Public | Admin | Purpose |
-|---------|:------:|:-----:|---------|
-| `partial/public/header.tmpl` | ✓ | | Brand, top nav and `.site-header-actions` (the Guest Header, or the notification bell and profile menu), then `branding.content.header` ("Page Content") |
-| `partial/public/nav.tmpl` | ✓ | | Horizontal navigation links, included by `header.tmpl` inside the header row |
-| `partial/public/footer.tmpl` | ✓ | | About, Privacy links (never the report form) |
-| `partial/admin/header.tmpl` | | ✓ | Logo + search + bell + admin menu |
-| `partial/admin/sidebar.tmpl` | | ✓ | Collapsible sidebar navigation |
-| `partial/admin/footer.tmpl` | | ✓ | Version, docs, status |
-| `partial/head.tmpl` | ✓ | ✓ | Shared `<head>` contents |
-| `partial/scripts.tmpl` | ✓ | ✓ | Shared JavaScript includes |
+| Partial | Public | Account | Admin | Purpose |
+|---------|:------:|:-------:|:-----:|---------|
+| `partial/head.tmpl`, `partial/skip_links.tmpl`, `partial/banner_dock.tmpl`, `partial/toast.tmpl`, `partial/confirm_dialog.tmpl`, `partial/scripts.tmpl` | ✓ | ✓ | ✓ | The shell, rendered by `base.tmpl` on every page |
+| `partial/public/header.tmpl` | ✓ | ✓ | | Brand, top nav and `.site-header-actions`, then `branding.content.header` ("Page Content") |
+| `partial/public/nav.tmpl` | ✓ | ✓ | | Navigation links in the header row |
+| `partial/public/nav_drawer.tmpl` | ✓ | ✓ | | The mobile nav drawer with the same links, after the footer |
+| `partial/public/actions_guest.tmpl` | ✓ | | | Header actions while signed out (the Guest Header) |
+| `partial/public/actions_user.tmpl` | ✓ | ✓ | | Header actions while signed in: notification bell, profile menu (only with sign-in for non-admins) |
+| `partial/public/footer.tmpl` | ✓ | ✓ | | Footer links (never the report form) |
+| `partial/account/subnav.tmpl` | | ✓ | | Account section navigation |
+| `partial/admin/header.tmpl` | | | ✓ | Brand + bell + admin menu |
+| `partial/admin/sidebar.tmpl` | | | ✓ | Collapsible sidebar navigation |
+| `partial/admin/footer.tmpl` | | | ✓ | Version, docs, status |
 
 ### Static Assets Organization
 
@@ -30565,56 +30576,48 @@ function confirmDelete(form, dialogId = 'confirm-modal') {
 
 | Rule | Description |
 |------|-------------|
-| **Go templates only** | `html/template` package, `.tmpl` extension |
-| **Layouts for structure** | `layout/public.tmpl`, `layout/admin.tmpl` |
-| **Partials for reuse** | Header, nav, footer, components |
-| **Pages for content** | One `.tmpl` per page/route |
-| **No logic in templates** | Minimal `{{if}}`, `{{range}}` - logic in handlers |
+| **One engine** | Go's `html/template` package, `.tmpl` files |
+| **Layouts for structure** | `layout/base.tmpl` under `public`, `account` and `admin` ("Template Structure") |
+| **Partials for reuse** | The shell, the public/account chrome and the admin chrome; a context that needs a different piece gets its own partial in its own folder, never a branch that renders two looks from one partial |
+| **Pages for content** | One file per page/route |
+| **No logic in templates** | Only conditionals and loops over handler data; decisions are made in handlers |
 
 **Template Inheritance:**
 ```
-layout/public.tmpl
-  └── includes partial/head.tmpl
-  └── includes partial/public/header.tmpl
-        └── includes partial/public/nav.tmpl (inside the header row; the mobile drawer is rendered after the header)
-  └── yields to page content
-  └── includes partial/public/footer.tmpl
-  └── includes partial/scripts.tmpl
+layout/base.tmpl
+  └── partial/head, skip_links, banner_dock
+  └── body block, filled by the layout:
+        public.tmpl   → public/header (with public/nav and actions_guest or actions_user), content, public/footer, public/nav_drawer
+        account.tmpl  → public/header (actions_user), account/subnav, content, public/footer, public/nav_drawer
+        admin.tmpl    → admin/header, admin/sidebar, content, admin/footer
+  └── partial/toast, confirm_dialog, scripts
 ```
 
 ### Partials Rules
 
 | Rule | Description |
 |------|-------------|
-| **Shared partials** | `partial/head.tmpl`, `partial/scripts.tmpl` |
-| **Context partials** | `partial/public/*`, `partial/admin/*` |
-| **Component partials** | Reusable UI: `partial/toast.tmpl`, `partial/modal.tmpl` |
+| **Shell partials** | `partial/head`, `skip_links`, `banner_dock`, `toast`, `confirm_dialog`, `scripts`: rendered by `base.tmpl` on every page, never by a page |
+| **Context partials** | `partial/public/*` (public and account layouts), `partial/account/*`, `partial/admin/*` |
+| **Component partials** | Reusable page components in `component/` (pagination, search, project components) |
 | **No page-specific partials** | If used once, it's not a partial |
 | **Self-contained** | Partials include their own styles/scripts if needed |
 
-**Mandatory Partials:**
+**Mandatory Partials** (every project; the account and admin ones exactly when the project has that feature):
 ```
 partial/
-├── head.tmpl           # <head> - meta, CSS links (REQUIRED)
-├── scripts.tmpl        # JS includes before </body> (REQUIRED)
-├── public/
-│   ├── header.tmpl     # Public header (REQUIRED)
-│   ├── nav.tmpl        # Public nav (REQUIRED)
-│   └── footer.tmpl     # Public footer (REQUIRED)
-└── admin/
-    ├── header.tmpl     # Admin header (REQUIRED)
-    ├── sidebar.tmpl    # Admin sidebar (REQUIRED)
-    └── footer.tmpl     # Admin footer (REQUIRED)
+├── head.tmpl  skip_links.tmpl  banner_dock.tmpl  toast.tmpl  confirm_dialog.tmpl  scripts.tmpl
+├── public/   header.tmpl  nav.tmpl  nav_drawer.tmpl  actions_guest.tmpl  footer.tmpl  (actions_user.tmpl with sign-in for non-admins)
+├── account/  subnav.tmpl  (only with Regular User accounts)
+└── admin/    header.tmpl  sidebar.tmpl  footer.tmpl  (only with an admin panel)
 ```
 
 **Optional Component Partials:**
 ```
-partial/
-├── toast.tmpl          # Toast notification container
-├── modal.tmpl          # Reusable modal structure
+component/
 ├── pagination.tmpl     # Pagination controls
 ├── search.tmpl         # Search form
-└── {project}/          # Project-specific partials
+└── {project}/          # Project-specific components
     └── *.tmpl
 ```
 
@@ -30655,7 +30658,7 @@ partial/
 | `<footer>` | BOTTOM | Information | About, Privacy, Help, Preferences, GitHub, version (never the report form) |
 
 **Nav contains (app navigation):**
-- Home link
+- Home link (omitted when it would be the only link and the page is `/`, "Header and Navigation Conformance" rule 2)
 - App-specific sections (project-defined)
 - Login link, and Register when registration is open: only while nobody is signed in and Multi-User is on (plain `<a>` links, as the last nav items)
 - No user menu in the nav: a signed-in user gets the Profile dropdown (Username → Profile, Settings, Logout) in `.site-header-actions`
@@ -31001,7 +31004,7 @@ body {
 
 **App-Specific Partials (Optional):**
 
-Projects can create additional partials for functionality unique to that application. Place these in `partial/` alongside the mandatory ones.
+Projects can create additional partials for functionality unique to that application. Place these in `component/` ("Template Structure"), never in `partial/`, which holds only the shell and the layout chrome.
 
 | Example Partial | Project | Purpose |
 |-----------------|---------|---------|
@@ -31018,15 +31021,9 @@ Projects can create additional partials for functionality unique to that applica
 
 **App-Specific Partials (add to existing structure):**
 
-See **Template Structure** above for mandatory partials (`partial/public/*`, `partial/admin/*`, `partial/head.tmpl`, `partial/scripts.tmpl`).
-
-Projects add app-specific partials alongside the mandatory ones:
+See **Template Structure** above for the mandatory partials (the shell, `partial/public/*`, and `partial/account/*` and `partial/admin/*` where the project has those features). App-specific components go in `component/`:
 ```
-src/server/template/partial/
-├── public/                  # MANDATORY (see Template Structure)
-├── admin/                   # MANDATORY (see Template Structure)
-├── head.tmpl                # MANDATORY
-├── scripts.tmpl             # MANDATORY
+src/server/template/component/
 ├── search-box.tmpl          # APP-SPECIFIC - search component
 ├── result-card.tmpl         # APP-SPECIFIC - result display
 └── pagination.tmpl          # APP-SPECIFIC - pagination controls
@@ -31036,16 +31033,16 @@ src/server/template/partial/
 ```go
 {{ define "content" }}
 <section class="section-card">
-  {{ template "search-box" . }}
+  {{ template "component/search-box" . }}
 </section>
 
 <section class="section-card">
   {{ range .Results }}
-    {{ template "result-card" . }}
+    {{ template "component/result-card" . }}
   {{ end }}
 </section>
 
-{{ template "pagination" .Pagination }}
+{{ template "component/pagination" .Pagination }}
 {{ end }}
 ```
 
@@ -31064,27 +31061,36 @@ package server
 
 import "embed"
 
-//go:embed template/*.tmpl template/**/*.tmpl
+//go:embed template
 var templateFS embed.FS
 
-//go:embed static/*
+//go:embed static
 var staticFS embed.FS
 ```
 
-**Template Usage:**
+**Template Usage** (every partial and layout defines a template named after its path without the extension, for example `{{define "public/header"}}`; the page defines `"content"`):
 ```go
 {{ define "base" }}
 <!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Dir}}">
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}">
 <head>{{ template "head" . }}</head>
 <body>
-  {{ template "header" . }}
-  {{ template "nav" . }}
-  <main>{{ template "content" . }}</main>
-  {{ template "footer" . }}
+  {{ template "skip_links" . }}
+  {{ template "banner_dock" . }}
+  {{ template "body" . }}
+  {{ template "toast" . }}
+  {{ template "confirm_dialog" . }}
   {{ template "scripts" . }}
 </body>
 </html>
+{{ end }}
+
+{{/* layout/public.tmpl */}}
+{{ define "body" }}
+  {{ template "public/header" . }}
+  <main id="main-content" class="site-main">{{ template "content" . }}</main>
+  {{ template "public/footer" . }}
+  {{ template "public/nav_drawer" . }}
 {{ end }}
 ```
 
@@ -33173,7 +33179,7 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 | No. | Rule |
 |-----|------|
 | 1 | **Allowed elements, in this order, and nothing else:** the brand link, `<nav class="nav-links">`, the hamburger label (below the desktop breakpoint), then `.site-header-actions` containing exactly: the Guest Header (the preferences link, then the theme-toggle form) when nobody is signed in or Multi-User is off; otherwise the notification bell and the profile menu, whose dropdown holds the theme toggle ("Notification Bell", "Profile Icon"). No language selector, no search box (a project's search lives in `<main>`), no install button, no sign-in or sign-up buttons in `.site-header-actions` (the Login link is a nav link, rule 2), no sponsor or social icons, no second preferences link for mobile. The one addition is the operator's `branding.content.header` fragment ("Page Content"): when the operator sets it, it is rendered as the last child of `<header>`, after `.site-header-actions`; with the entry unset nothing is rendered. The conformance test renders every page with it unset, and one more render with it set asserts the fragment is the last child and that nothing else in the header changed. This list is the content of `<header>`: the `nav-toggle` checkbox, the drawer panel and the scrim are not header elements but siblings of `<header>` in `<body>` (as in the example), and the `~` selectors need only those three to share that parent |
-| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link (and Register when registration is open) while nobody is signed in and Multi-User is on; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer; the Contact form is linked nowhere (see "/server/contact" → "Who can reach the form"). The current page carries `aria-current="page"` and `.active`. A project with many sections groups them behind a landing page instead of growing the bar |
+| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link (and Register when registration is open) while nobody is signed in and Multi-User is on; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer; the Contact form is linked nowhere (see "/server/contact" → "Who can reach the form"). The current page carries `aria-current="page"` and `.active`. A project with many sections groups them behind a landing page instead of growing the bar **Home is not a lone link:** when Home (`/`) would be the ONLY link of the nav and the current page is `/`, the nav renders no links at all (and no drawer toggle); the brand already links to `/`. |
 | 3 | **Mobile:** one hamburger (checkbox plus label, no JavaScript) opens the drawer; the preferences link and the theme toggle stay in the bar and never move into the drawer; the drawer holds the nav links plus the `.nav-close` label |
 | 4 | **No JavaScript required:** the theme toggle is a form `POST` whose target is the server-computed next mode; no `<noscript>` copy of a control; option and button labels come from the value enum (`dark`, `light`, `auto` → their translated names), never by position |
 | 5 | **Brand:** the branding logo (with `alt` equal to the application name) or the application name as text, linking to `/`; one brand element |
