@@ -72,12 +72,12 @@ The API version is `v1`. There is no external-service compatibility API.
 
 | Method and route | Auth | Purpose | Request / response | GraphQL field | Browser page |
 |---|---|---|---|---|---|
-| `POST /api/v1/speed-tests` | Anonymous or authenticated | Start a test | Test options; returns a test identifier and initial state | - Write | `GET /` starts and displays the test |
+| `POST /api/v1/speed-tests` | Anonymous or authenticated | Start a test | Empty request; returns a test identifier, initial state, and the server-configured duration, thread count, and chunk size | - Write | `GET /` starts and displays the test |
 | `GET /api/v1/speed-tests/{id}/status` | Originating anonymous session or owning account | Stream live phase and progress updates over WebSocket | Test identifier; progress events | - Authenticated | `GET /speed-tests/{id}` displays progress |
 | `GET /api/v1/speed-tests/{id}/download` | Originating test session | Supply download measurement data | Test identifier and transfer parameters; returns bounded test bytes | - Binary | Machine-only transfer endpoint used by the test page |
 | `POST /api/v1/speed-tests/{id}/uploads` | Originating test session | Receive upload measurement data | Test identifier and bounded payload; returns accepted byte count and timing | - Write | Machine-only transfer endpoint used by the test page |
 | `GET /api/v1/speed-tests/{id}` | Originating anonymous session or owning account | Retrieve an unshared result | Test identifier; returns the owner's result | - Authenticated | `GET /speed-tests/{id}` |
-| `GET /api/v1/speed-tests` | Authenticated user | List the current user's history with pagination | Pagination parameters; returns result summaries and pagination metadata | - Authenticated | `GET /history` |
+| `GET /api/v1/speed-tests` | Authenticated user | List the current user's history with pagination | Optional `limit` (1–100, default 50) and `offset` (0 or greater, default 0); returns result summaries and `{limit, offset, has_more}` metadata | - Authenticated | `GET /history` |
 | `POST /api/v1/speed-tests/{id}/shares` | Originating anonymous session or owning account | Explicitly create a share for a result | Sharing preference; returns the share code and URL | - Write | Share form on `GET /speed-tests/{id}` |
 | `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `sharedSpeedTest` | `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | - Binary | Linked from `GET /shares/{code}` |

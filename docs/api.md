@@ -19,6 +19,8 @@ CasSpeed's canonical REST base is `/api/{api_version}`, selected by `server.api_
 
 An unshared result is visible only to its owning account or the anonymous browser session that started it. A share link makes the result public. Shared responses omit the plain client IP and user agent. Treat the share URL as public.
 
+Starting a test has an empty request body and returns `{ok, data: {test_id, status, duration_seconds, threads, chunk_size}}`; the settings are selected by the server. History accepts `limit` from 1 through 100 (default 50) and a non-negative `offset` (default 0), returning result summaries plus `{limit, offset, has_more}` pagination metadata. Uploads send raw `application/octet-stream` bytes, are limited to 16 MiB, and return the accepted byte count and elapsed milliseconds. Download `bytes` defaults to 1 MiB and accepts 64 KiB through 16 MiB.
+
 The browser client bounds each measurement phase to 100 download requests and 7 upload requests per test. These transfers still use the configured read, write, and global rate limits; a request rejected by those limits fails the measurement. The server-side request limits also apply to direct API clients.
 
 ## Initial setup
@@ -36,6 +38,14 @@ The browser wizard starts with a no-JavaScript form that POSTs `setup_token` to 
 The operator policy page is `/server/{admin_path}/notifications`. Its no-JavaScript form requires the administrator session, a same-origin POST, and CSRF protection. The Bearer-protected API mirror is `GET` and `PATCH /api/{api_version}/server/{admin_path}/notifications`. The response contains the WebUI notification switches, `ssl_expiring_days`, and the server-wide `email_events` map; it never contains SMTP credentials. PATCH accepts those fields partially, rejects unknown fields and unsupported email event names, and preserves omitted values. Email event defaults are `false` for `startup`, `shutdown`, `backup_complete`, and `update_available`; `true` for `backup_failed`, `ssl_expiring`, `ssl_renewal_failed`, `login_alert`, `security_alert`, `scheduler_error`, `password_changed`, `two_factor_changed`, `token_regenerated`, `recovery_key_used`, `recovery_keys_low`, `update_installed`, `update_failed`, `update_staged`, and `welcome`; and `false` for `ssl_renewed`. The SSL reminder day setting accepts only `7`, `3`, or `1`. A user or administrator's optional email preference applies after the server-wide event policy; required security events remain enabled. Email delivery also requires an available SMTP transport and a verified recipient.
 
 ## Accounts
+
+`GET /api/{api_version}/users` returns the authenticated user's JSON-visible profile; secrets, password state, and external identity data are excluded. `PATCH` accepts only the supplied `display_name`, `bio`, `location`, `website`, `timezone`, `language`, `visibility`, and `share_show_username` fields, leaving omitted fields unchanged. `GET /api/{api_version}/users/settings` returns `account`, `privacy`, `notifications`, and `appearance` objects; `PATCH` accepts any non-empty subset of those categories and applies only supplied fields. Notification maps contain supported event names only, and required security events cannot be disabled.
+
+`POST /api/{api_version}/users/devices` accepts only `{ "name": "…" }` with a non-empty name of at most 64 characters. Device list, create, and delete responses have typed `data` models and never include credentials.
+
+`GET /api/{api_version}/users/security` returns password configuration, active-session count, a local password-change URL, and safe passkey metadata. `GET /api/{api_version}/users/security/sessions` lists only session ID, creation/expiry times, and whether it is the current browser session; the page and API responses use `Cache-Control: no-store`. Deleting an owned session returns `{ "ok": true, "data": { "status": "revoked" } }`; no session payload or credential is exposed. Revoking the current browser session clears its `user_session` cookie, and the page redirects to the login form; revoking another session returns to the session list.
+
+TOTP and passkey API operations use typed request and response models. The browser security pages use their own CSRF-protected form routes under `/users/security`; they never call the versioned API. Passkey enrollment's browser ceremony uses same-origin `/users/security/passkeys/registration/start` and `/users/security/passkeys/registration/complete` actions, then submits the one-use `acknowledgement_id` and `acknowledged=true` to `/users/security/recovery-keys/ack`. The versioned API's passkey removal answers `204` for an owned credential and `404` when the credential does not belong to the caller.
 
 The browser registration route is `/server/auth/register`; public registration is available only when `users.enabled` is true and `users.registration.mode` is `open`. Login, logout, registration, and password recovery are also available as API operations:
 
@@ -70,15 +80,18 @@ The browser registration route is `/server/auth/register`; public registration i
 | `POST` | `/api/{api_version}/users/security/2fa/disable` | Disable two-factor authentication after reauthentication |
 | `GET` | `/api/{api_version}/users/security/recovery` | Read recovery-code status |
 | `POST` | `/api/{api_version}/users/security/recovery/regenerate` | Regenerate recovery codes |
-| `GET` / `POST` | `/api/{api_version}/users/security/passkeys` | List passkeys or begin registration |
+| `GET` | `/api/{api_version}/users/security/passkeys` | List passkeys |
+| `POST` | `/api/{api_version}/users/security/passkeys/registration/start` | Start WebAuthn registration with the current password |
+| `POST` | `/api/{api_version}/users/security/passkeys/registration/complete` | Complete WebAuthn registration and return recovery keys once |
 | `DELETE` | `/api/{api_version}/users/security/passkeys/{passkey_id}` | Revoke an owned passkey |
 | `GET` | `/api/{api_version}/users/devices` | List the current user's devices |
 | `POST` | `/api/{api_version}/users/devices` | Add a named device |
-| `DELETE` | `/api/{api_version}/users/devices/{deviceId}` | Remove an owned device |
+| `DELETE` | `/api/{api_version}/users/devices/{device_id}` | Remove an owned device |
 | `GET` | `/api/{api_version}/users/tokens` | List token metadata (never token values) |
 | `POST` | `/api/{api_version}/users/tokens` | Create a user token; its value is returned once |
-| `POST` | `/api/{api_version}/users/tokens/{tokenId}/rotate` | Replace an owned token value while preserving its settings; the new value is returned once |
-| `DELETE` | `/api/{api_version}/users/tokens/{tokenId}` | Revoke an owned token |
+| `GET` | `/api/{api_version}/users/tokens/{token_id}` | Read owned token metadata without its secret |
+| `POST` | `/api/{api_version}/users/tokens/{token_id}/rotate` | Replace an owned token value while preserving its settings; the new value is returned once |
+| `DELETE` | `/api/{api_version}/users/tokens/{token_id}` | Revoke an owned token |
 | `POST` | `/api/{api_version}/users/data/export` | Request a personal data export |
 | `GET` | `/api/{api_version}/users/data/export/{export_id}` | Download a ready export |
 | `POST` | `/api/{api_version}/users/data/delete` | Queue account deletion after fresh identity verification |
@@ -90,7 +103,7 @@ The browser registration route is `/server/auth/register`; public registration i
 | `POST` | `/api/{api_version}/users/consents/import` | Import the current cookie consent snapshot into the authenticated account |
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/{api_version}/users/avatar` | Read, upload, select Gravatar, or reset the current user's avatar |
 
-Signed-in users can also manage their API tokens in the no-JavaScript page at `/users/tokens` (also available from the preferences hub). It lists metadata only; creation uses `POST /users/tokens`, rotation uses `POST /users/tokens/{token_id}/rotate`, and revocation uses the confirmed `POST /users/tokens/{token_id}/delete` form. Creation and rotation reveal the resulting token once. Browser actions use the account session, same-origin validation, and CSRF protection.
+Signed-in users can also manage their API tokens in the no-JavaScript page at `/users/tokens` (also available from the preferences hub). The API list and detail routes return metadata only; creation accepts `name`, optional `scope` (`read`, `read-write`, or `global`), and optional RFC3339 `expires_at`, and returns `201`. Create and rotate are owner-scoped; missing or foreign token IDs return `404`. Rotation returns exactly `{ "ok": true, "data": { "id": "…", "token": "…" } }` with `200`, preserves name/scope/expiry, and invalidates the previous value immediately. Secret-bearing API responses use `Cache-Control: no-store`; the list, detail, and revoke responses never contain the secret. The token page uses POST→303→GET, account-session authentication, same-origin validation, and CSRF. Its one-use `user_token_view` cookie contains only the token ID; the secret stays in short-lived server memory and is consumed on the next page load. The token is shown in a no-store “Your token” card once, with Copy; existing entries display a masked value using the stored prefix and last four characters. The `tokens.token_last4` metadata is stored and replaced atomically with the hash during rotation; older records whose one-way hash predates the field cannot have their historical suffix recovered.
 
 Call `POST /api/{api_version}/users/reauthenticate` with `{"password":"…","second_factor":{"type":"totp|recovery_key|passkey","proof":"…"}}` before exporting, deleting, or cancelling a deletion. A passkey factor uses an assertion response object with its `challenge_id` and `credential`; obtain the challenge from `/api/{api_version}/users/reauthenticate/passkey/challenge`. When MFA is enrolled, a second factor is required. Successful verification is bound to the exact account session or Bearer token, expires after 15 minutes, and is consumed by one data-rights action. Invalid, missing, expired, or replayed proofs return `401 REAUTHENTICATION_REQUIRED`.
 
@@ -199,6 +212,10 @@ Administration APIs are below `/api/{api_version}/server/{admin_path}/` and requ
 | `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` | List only the authenticated administrator's API token metadata |
 | `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Revoke one API token owned by the authenticated administrator |
 | `POST` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Rotate one API token owned by the authenticated administrator and return its new secret once |
+| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Read the authenticated administrator's named profile-token metadata, without the secret; `404` when none exists |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Create the profile token (`201`) or regenerate it in place (`200`), returning its secret once; Bearer only, empty body, no-store |
+
+The browser profile page uses session authentication, CSRF, current password, and TOTP when enabled. `POST /server/{admin_path}/{admin_username}/profile/token` creates or regenerates the profile token. `POST /server/{admin_path}/{admin_username}/profile/token/existing` adopts a same-admin active `adm_` token outside agent scope. These web forms never echo a submitted credential, and the adoption action does not disclose a token.
 | `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Read update settings and persisted check/staging state, including the cluster rollout object when shared cluster storage is active; partially update release channel, automatic install, defer days, and minimum client versions |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Check the configured release channel and persist a successful result |
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/apply` | Stage the eligible release and request a graceful restart; JSON body requires `{"confirm":"UPDATE"}`; returns `409 NOT_ELEVATED` with a manual command when the server cannot replace its installation |
@@ -280,6 +297,8 @@ Metrics are available when `server.metrics.enabled` is true at `/api/{api_versio
 ## Autodiscovery
 
 `GET /api/autodiscover` is unversioned so clients can discover the server's current API version before choosing a versioned route. It returns the standard JSON envelope with `ok: true` and a `data` object containing `name`, `version`, `api.current_version`, `urls`, `onion`, `i2p`, `cli_versions`, `cli_min_version`, `agent_versions`, and `agent_min_version`. `urls` contains deduplicated public origins on clearnet requests; a Tor request receives only its current onion origin. Overlay addresses are exposed in their own fields only when configured. Each available CLI or agent version entry includes its version and SHA-256. The response does not publish admin paths, secrets, settings, or a configuration schema.
+
+`GET /api/{api_version}/` is the versioned API-root alias for the same discovery envelope. The root and health API mounts derive their method, path, and response metadata from the shared operation registry; the canonical health response also supplies GraphQL's `health` field.
 
 CLI release binaries are served at `GET /api/{api_version}/cli/binaries/{filename}` from the operator-provisioned CLI release directory. The handler verifies the binary against `sha256.txt`; downloads are public unless `cli.binary_download.require_auth` is enabled. The CLI discovers the active API version and release checksums through `/api/autodiscover` before downloading.
 

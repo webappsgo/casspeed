@@ -84,7 +84,6 @@ casspeed-cli --admin server config set server.mode production
 casspeed-cli --admin server config set branding.title "My Server"
 ```
 
-The `--no reload` setting is currently rejected because the server's immediate configuration apply contract does not define a no-reload operation.
 
 At startup, the CLI refreshes `server.cluster` from the versioned health response. It only uses URLs listed in `cluster.nodes`; `cluster.primary` changes their order only when it is also in that advertised list. `/api/autodiscover` is not used for cluster discovery. Requests retry according to `server.retry` and `server.retry_delay`; after connection failures or exhausted server errors, the CLI tries the configured primary and then each discovered node in order. Authentication and other client errors are returned without failover. The first responding node is preferred for the rest of the invocation. If the configured primary remains unavailable for more than five minutes and a discovered node is still responding, the CLI saves that node as `server.primary`; the old primary remains in `server.cluster` for later recovery.
 
