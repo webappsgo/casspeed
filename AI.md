@@ -19080,6 +19080,10 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 | `/users/consents` | POST | Update consent preferences (CSRF-protected form action; the API mirror uses `PATCH`) |
 | `/users/settings` | GET | User settings page |
 | `/users/settings` | POST | Save user settings (CSRF-protected form action; the API mirror uses `PATCH`) |
+| `/users/settings/privacy` | GET | Privacy settings page |
+| `/users/settings/privacy` | POST | Save the privacy settings (CSRF; mirror `PATCH /api/{api_version}/users/settings/privacy`) |
+| `/users/settings/appearance` | GET | Appearance settings page |
+| `/users/settings/appearance` | POST | Save the appearance settings (CSRF; mirror `PATCH /api/{api_version}/users/settings/appearance`) |
 | `/users/data/requests/{request_id}/status` | GET | One-time deletion-status capability page: renders a form asking for the status capability token; no state change |
 | `/users/data/requests/{request_id}/status` | POST | Submit the capability token (CSRF-protected); shows the request state once and consumes the capability |
 | `/users/settings/email` | GET | Email settings page (account email and notification email) |
@@ -65364,8 +65368,9 @@ server:
             # Attribute carrying group memberships
             groups: "groups"
             # Stable attribute used as external_id. Empty (default) = the NameID, which must then be persistent;
-            # REQUIRED when the IdP sends a transient (or email) NameID: a login whose NameID is transient and whose
-            # external_id attribute is unset or missing from the assertion is refused (saml.login_failed, reason external_id_unavailable)
+            # REQUIRED when the IdP sends a transient or email NameID: a login whose
+            # NameID is transient or an email address and whose external_id attribute is unset or missing from the assertion is refused
+            # (saml.login_failed, reason external_id_unavailable); only a persistent NameID is used directly
             external_id: ""
           username_resolution:
             # prompt_on_first_login | reject_if_conflict (the confirmation step runs for every new external account in both modes)
@@ -65561,7 +65566,7 @@ server:
 | Format | URN | External ID Stability |
 |--------|-----|-----------------------|
 | **Persistent** (default) | `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent` | Stable per SP; use directly as `external_id` |
-| **Email address** | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | Stable but mutable; prefer a persistent attribute for `external_id` |
+| **Email address** | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | Mutable, so it is never the `external_id` ("the `external_id` MUST NOT be a mutable email"): `attribute_mapping.external_id` is REQUIRED, exactly as for a transient NameID |
 | **Transient** | `urn:oasis:names:tc:SAML:2.0:nameid-format:transient` | NOT stable; MUST map `external_id` to a documented persistent attribute with `attribute_mapping.external_id` (a login without it is refused) |
 | **Unspecified** | `urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified` | IdP-dependent; document the resolved value |
 
@@ -65984,10 +65989,8 @@ Settings are organized into categories. Each setting has a default value and can
 | `location` | String | null | Location |
 | `website` | URL | null | Personal website |
 | `timezone` | Select | Auto-detect | Timezone for dates/times |
-| `date_format` | Select | `auto` | Date display format (stored in `user_preferences`) |
-| `time_format` | Select | `auto` | Time display format (stored in `user_preferences`) |
 
-**Account settings contract (the page, its `POST` form and `GET`/`PATCH /api/{api_version}/users/settings`).** Exactly the fields of the table above, no others. `display_name`, `bio` (at most 500 characters), `location`, `website` (an `https://` URL or empty) and `timezone` are stored on the `users` row; `date_format` and `time_format` in `user_preferences`. `timezone` is an IANA name or "Auto-detect", which is stored as NULL (the form posts an empty value, the API `null`) and means the account has no zone, so "Time zone for formatting" falls through to the server timezone; nothing defaults it to `UTC`, and the browser's zone is never applied implicitly. `GET` returns `{ "display_name", "bio", "location", "website", "timezone", "date_format", "time_format" }` (`timezone` is the IANA name or `null`); `PATCH` takes a partial object of those keys (an unknown key `400`, an invalid value `422`) and returns the full object; the web form posts the same keys with CSRF and answers `303` back to the page. Email, password, 2FA and notification settings have their own pages and routes.
+**Account settings contract (the page, its `POST` form and `GET`/`PATCH /api/{api_version}/users/settings`).** Exactly the five fields of the table above, no others, all stored on the `users` row: `display_name`, `bio` (at most 500 characters), `location`, `website` (an `https://` URL or empty) and `timezone`. `timezone` is an IANA name or "Auto-detect", which is stored as NULL (the form posts an empty value, the API `null`) and means the account has no zone, so "Time zone for formatting" falls through to the server timezone; nothing defaults it to `UTC`, and the browser's zone is never applied implicitly. `GET` returns `{ "display_name", "bio", "location", "website", "timezone" }` (`timezone` is the IANA name or `null`); `PATCH` takes a partial object of those keys (an unknown key `400`, an invalid value `422`) and returns the full object; the web form posts the same keys with CSRF and answers `303` back to the page. Each other settings page has its own resource with the same shape rules (a flat object of exactly that page's table, partial `PATCH`, unknown key `400`, invalid value `422`, web form `POST` to the page path with CSRF and `303` back): privacy `GET`/`PATCH /api/{api_version}/users/settings/privacy` (stored in `user_preferences`, `visibility` and `org_visibility` on `users`), appearance `GET`/`PATCH /api/{api_version}/users/settings/appearance` (`theme`, `font_size`, `date_format`, `time_format`, `reduce_motion`, in `user_preferences`), notifications `GET`/`PATCH /api/{api_version}/users/notifications/preferences` (PART 17), and email, password and 2FA through their own security routes. No endpoint returns the sections nested together.
 
 There is no account language field and no language selector here: the interface language is the visitor preference of `/server/preferences` (Language section, the `lang` cookie), the same for signed-in users ("Language Selection").
 
@@ -66012,15 +66015,6 @@ Account Settings (/users/settings)
 │                                                             │
 │  Timezone                                                   │
 │  [America/New_York (UTC-5)               ▼]                │
-│                                                             │
-│  Date Format                                                │
-│  ○ YYYY-MM-DD (2025-01-15)                                 │
-│  ● MM/DD/YYYY (01/15/2025)                                 │
-│  ○ DD/MM/YYYY (15/01/2025)                                 │
-│                                                             │
-│  Time Format                                                │
-│  ● 24-hour (14:30)                                         │
-│  ○ 12-hour (2:30 PM)                                       │
 │                                                             │
 │  [Save Changes]                                             │
 └─────────────────────────────────────────────────────────────┘
@@ -66178,48 +66172,27 @@ func GetOrCreatePreferences(db *sql.DB, userID int) (*UserPreferences, error) {
 }
 ```
 
-**Get All Settings:**
+**Get the account settings** (each settings page is its own flat resource, "Account settings contract"):
 ```json
 GET /api/{api_version}/users/settings
 {
-    "account": {
+    "ok": true,
+    "data": {
         "display_name": "John Doe",
         "bio": "Software developer",
         "location": "San Francisco, CA",
         "website": "https://johndoe.dev",
         "timezone": "America/New_York"
-    },
-    "privacy": {
-        "visibility": "private",
-        "show_email": false,
-        "show_activity": true,
-        "show_orgs": true,
-        "searchable": false,
-        "org_visibility": true
-    },
-    "notifications": {
-        "webui": { "{event}": true },
-        "email": { "{event}": false },
-        "webpush": { "{event}": false }
-    },
-    "appearance": {
-        "theme": "dark",
-        "font_size": "medium",
-        "reduce_motion": false,
-        "date_format": "MM/DD/YYYY",
-        "time_format": "24h"
     }
 }
 ```
 
-**Update Settings (partial update):**
+**Update the privacy settings (partial update):**
 ```json
-PATCH /api/{api_version}/users/settings
+PATCH /api/{api_version}/users/settings/privacy
 {
-    "privacy": {
-        "visibility": "public",
-        "org_visibility": true
-    }
+    "visibility": "public",
+    "org_visibility": true
 }
 ```
 
@@ -66855,6 +66828,10 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/users/tokens/{token_id}/rotate` | POST | Rotate the token in place: the same row and `id` get a new value; name, scope and expiry are kept, the old value stops working immediately, and the new value is returned once as `{ "ok": true, "data": { "id": "…", "token": "…" } }` with `200` (it is never retrievable again); `404` for a token that is not the caller's; audit `token.rotated`. The web form `POST /users/tokens/{token_id}/rotate` (CSRF, no fields, behind a confirmation popover) answers `303` to `/users/tokens` and shows the new value once through the one-use view cookie (`Cache-Control: no-store`) |
 | `/api/{api_version}/users/settings` | GET | Get the account settings ("Account settings contract") |
 | `/api/{api_version}/users/settings` | PATCH | Update the account settings: a partial object of the contract's keys ("Account settings contract") |
+| `/api/{api_version}/users/settings/privacy` | GET | Get the privacy settings ("Account settings contract") |
+| `/api/{api_version}/users/settings/privacy` | PATCH | Update the privacy settings: a partial object of the Privacy Settings keys |
+| `/api/{api_version}/users/settings/appearance` | GET | Get the appearance settings |
+| `/api/{api_version}/users/settings/appearance` | PATCH | Update the appearance settings: a partial object of the Appearance Settings keys |
 | `/api/{api_version}/users/security/password` | POST | Change password |
 | `/api/{api_version}/users/security/sessions` | GET | List active sessions |
 | `/api/{api_version}/users/security/sessions/{session_id}` | DELETE | Revoke session |
