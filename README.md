@@ -130,6 +130,16 @@ Public information and help pages are served below `/server/`. The browser inter
 
 See the [translation guide](https://casapps-casspeed.readthedocs.io/en/latest/translating/) to contribute interface translations.
 
+## Disclaimer
+
+CasSpeed measurements are estimates affected by the client device, network path, server capacity, and other traffic. They do not guarantee the performance a service provider delivers. This software is provided "as is" without warranty of any kind. By using it, you acknowledge the following:
+
+- **No warranty:** The project provides no guarantee that the software will meet your needs or operate without interruption.
+- **No professional advice:** Measurements and reports are informational and are not professional advice.
+- **Third-party services:** If you configure email, DNS, cache, or identity services, their terms and privacy practices apply separately.
+- **Security:** The project follows security practices, but no software can be guaranteed free of vulnerabilities.
+- **Production use:** Review the configuration, protect credentials, and keep independent backups before deploying it.
+
 ## Development
 
 ### Prerequisites
@@ -142,7 +152,7 @@ Go commands run in the `casjaysdev/go:latest` toolchain container. Do not build 
 ### Build and test
 
 ```sh
-make build     # Server and CLI for all eight OS/architecture combinations
+make build     # Server, CLI, and agent binaries for all eight OS/architecture combinations
 make test      # CI quality gates, unit tests, coverage, and isolated container smoke checks
 make docker    # Build and load the local-platform image; does not push
 make release   # Build release artifacts
@@ -154,16 +164,6 @@ of `make test`; see the [development guide](https://casapps-casspeed.readthedocs
 for its resource limits and other settings.
 
 See the [development guide](https://casapps-casspeed.readthedocs.io/en/latest/development/) for source layout and contribution workflow.
-
-## Disclaimer
-
-CasSpeed measurements are estimates affected by the client device, network path, server capacity, and other traffic. They do not guarantee the performance a service provider delivers. This software is provided "as is" without warranty of any kind. By using it, you acknowledge the following:
-
-- **No warranty:** The project provides no guarantee that the software will meet your needs or operate without interruption.
-- **No professional advice:** Measurements and reports are informational and are not professional advice.
-- **Third-party services:** If you configure email, DNS, cache, or identity services, their terms and privacy practices apply separately.
-- **Security:** The project follows security practices, but no software can be guaranteed free of vulnerabilities.
-- **Production use:** Review the configuration, protect credentials, and keep independent backups before deploying it.
 
 ## License
 

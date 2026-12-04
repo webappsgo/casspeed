@@ -2,7 +2,30 @@
 
 CasSpeed is a self-hosted internet speed testing service for measuring download and upload throughput, latency, jitter, and packet loss. Its product contract is documented in the repository's [`IDEA.md`](https://github.com/webappsgo/casspeed/blob/main/IDEA.md); implementation requirements are in [`AI.md`](https://github.com/webappsgo/casspeed/blob/main/AI.md).
 
-## Guides
+## Quick Start
+
+Run the container image with persistent configuration and data volumes:
+
+```bash
+docker run --rm --name "casspeed-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)" \
+  -p 172.17.0.1:64580:80 \
+  -v casspeed-config:/config \
+  -v casspeed-data:/data \
+  ghcr.io/casapps/casspeed:latest
+
+# Binary (after downloading the matching release)
+./casspeed-linux-amd64 --config server.yml
+```
+
+Open `http://172.17.0.1:64580`. See the [installation guide](installation.md) for Docker Compose, binary, TLS, and service deployment options.
+
+## Features
+
+- Measure download and upload throughput, latency, jitter, and packet loss against the CasSpeed server.
+- Keep private account history, devices, and per-machine agent measurements over time.
+- Share selected test results with an explicit share link while keeping other results private.
+
+## Documentation
 
 - [Installation](installation.md): Docker, binary, and service deployment
 - [PWA behavior](pwa.md): installation, cache updates, and public offline pages
@@ -23,3 +46,14 @@ Public information pages are `/server/about`, `/server/privacy`, `/server/help`,
 ## Privacy model
 
 An unshared result is visible only to the originating anonymous session or owning account. A result is public only after its owner explicitly creates a share link. Anonymous results expire according to the configured retention period; authenticated history remains available to its owner. Account owners can manage their profile, devices, tokens, sessions, and two-factor authentication from the browser pages.
+
+## Links
+
+- [Source repository](https://github.com/webappsgo/casspeed)
+- [Read the Docs](https://casapps-casspeed.readthedocs.io)
+- API documentation route: `/server/docs/swagger` (available as a link only when a deployment URL is supplied)
+- GraphiQL route: `/server/docs/graphql` (available as a link only when a deployment URL is supplied)
+
+## License
+
+CasSpeed is distributed under the MIT License. See [LICENSE.md](https://github.com/webappsgo/casspeed/blob/main/LICENSE.md).

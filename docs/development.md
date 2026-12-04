@@ -28,16 +28,18 @@ Use the repository's test/lint wrapper for direct test and lint commands. Run fo
 Build the local-platform image, then start it with private persistent Docker volumes:
 
 ```sh
+HOST_PORT="$(__random_port)"
 make docker
-docker run --rm --name casspeed-development \
-  -p 127.0.0.1:64580:80 \
+docker run --rm --detach --name casspeed-development \
+  -p "172.17.0.1:${HOST_PORT}:80" \
   -v casspeed-development-config:/config \
   -v casspeed-development-data:/data \
   -e MODE=development -e DEBUG=true \
   ghcr.io/casapps/casspeed:latest
+printf 'Open http://172.17.0.1:%s\n' "$HOST_PORT"
 ```
 
-Open `http://127.0.0.1:64580` on the development machine. This is a local-development URL; production deployments should use HTTPS through a trusted reverse proxy.
+`__random_port` selects an unused host port in the documented range. The Docker bridge address limits the published port to the bridge interface; production deployments should use HTTPS through a trusted reverse proxy.
 
 ## Source layout
 

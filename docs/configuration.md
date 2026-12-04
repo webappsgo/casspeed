@@ -1,24 +1,850 @@
 # Configuration
 
-CasSpeed reads `server.yml` from its configuration directory and applies built-in defaults to omitted settings. Keep `server.yml` and `secrets.yml` private. Do not commit runtime configuration or copy secret values into support requests.
+CasSpeed reads configuration files from its configuration directory and applies built-in defaults. Keep the files private, never commit runtime configuration, and do not copy secrets into support requests.
 
-If only the legacy `server.yaml` exists, startup migrates it to `server.yml`. The merged configuration applies built-in defaults, `server.yml`, `.yml`/`.yaml` files in `server.d/` in byte-wise filename order, generated `server.d/cluster.yml` in Cluster Mode, `secrets.yml`, every-start environment variables, then command-line flags. `cluster.yml` always follows hand-written drop-ins. Maps merge recursively; lists replace lower values except LDAP, OIDC, and SAML provider lists, which merge by `name`. Hidden files, backups, other extensions, and subdirectories are ignored. A symlinked `server.d/` directory is followed; an individual symlinked drop-in may target any location and is read-only. Configuration files are secured to mode `0600` and `server.d/` to `0700`; safe read-only files can be used with a warning.
+## Files
 
-`server.yml` is the base configuration. `server.d/` contains optional operator-managed overrides, with no prescribed file-per-feature layout. Credentials belong in `secrets.yml`. The only file the server generates in `server.d/` is `cluster.yml`. A malformed or invalid higher-layer setting falls through to the next lower usable value; reload keeps the last good copy of an unparseable file. Duplicate scalar keys are ignored with a warning. Empty values act as unset unless the setting explicitly defines an empty value. The server logs loaded drop-ins and identifies the winning source at debug level without logging secret values. An individual symlinked drop-in is never modified; UI, API, setup, or CLI changes to a value it supplies are refused with the file path.
+The configuration directory is selected by `--config`, then `CONFIG_DIR`, then the operating-system default. The usual defaults are `/etc/casapps/casspeed/` for a privileged Linux service, `~/.config/casapps/casspeed/` for a regular Linux user, `/Library/Application Support/casapps/casspeed/` or `~/Library/Application Support/casapps/casspeed/` on macOS, `%ProgramData%\casapps\casspeed\` or `%AppData%\casapps\casspeed\` on Windows, and `/config/casspeed/` in a container. Explicit path flags and environment variables may select another directory.
 
-When a defined setting is invalid, the server emits one warning with the source file, YAML line, and dotted key. Warning messages never include the configured value. Typed list and map members are checked against the YAML schema; invalid members are defaulted or omitted while valid siblings remain active. Unknown keys are ignored with one source-aware warning and are never deleted. Settings from legacy area files remain ordinary drop-ins after the `yaml.d/` migration.
+| File | Purpose |
+|---|---|
+| `{config_dir}/server.yml` | Base configuration; created on first run |
+| `{config_dir}/server.d/*.yml` and `*.yaml` | Optional overrides; filenames are applied in byte-wise order |
+| `{config_dir}/secrets.yml` | Credentials and generated secret values; one file |
 
-Recognized legacy keys are renamed in place in the file where they occur, with a byte-for-byte `.bak` copy. The server never splits `server.yml`, moves settings between config files, or writes generated area files. Credential values found outside `secrets.yml` are the exception: they are moved to `secrets.yml` and removed from their source after a backup. Admin, CLI, setup, and API changes target the file that currently supplies the setting; only the changed key is updated, and unrelated keys, ordering, and comments are preserved. Environment- or flag-sourced settings are read-only and identify their source.
+On BSD, the default config directory is `/usr/local/etc/casapps/casspeed/`. On macOS, Windows, and Linux, the defaults are shown in the paragraph above; containers use `/config/casspeed/`.
 
-Legacy-key migration follows the merged file priority: an existing canonical value wins, and lower-priority legacy source keys are left untouched when a higher-priority file already defines the destination. Unknown children under the legacy logging and cookie-consent sections are warned about and retained. Legacy DNS credentials are migrated only after validation and remain encrypted in `secrets.yml`; conflicting DNS provider aliases are preserved and reported through the degraded configuration health check.
+Only regular `*.yml`/`*.yaml` drop-ins are loaded. Hidden files, backup suffixes, other extensions, and subdirectories are ignored. The generated `server.d/cluster.yml` is applied after hand-written drop-ins. Maps merge recursively; scalar and list values replace the lower layer, except OIDC, LDAP, and SAML provider lists, which merge by provider `name`. Configuration files use mode `0600`; `server.d/` uses `0700`. A safe read-only file may be used with a warning. A symlinked drop-in is read-only, and edits to a key supplied by it are refused.
 
-The coordinated-disclosure policy is `server.pages.security_policy` in the merged configuration. CAPTCHA secrets remain in `secrets.yml`.
+## Precedence
 
-The watcher observes `server.yml`, `server.d/`, `secrets.yml`, and `{data_dir}/assets/`. Valid edits are merged and applied without restarting where supported; listener, database, and SSL setting changes are reported as restart-required. Invalid YAML retains that file's last known-good contents. Branding assets are read from disk when requested, and TLS certificates are selected from disk for each handshake, so replacing those files takes effect without a process restart. SMTP configuration is rebuilt when the watched configuration changes.
+The effective order, lowest to highest, is:
 
-Security log records honor the configured `server.logs.security.format` (`fail2ban`, `syslog`, `cef`, `json`, or `text`) in the local and remote stream. Security events are emitted at INFO level independently of the general application log threshold.
+1. Built-in defaults
+2. `server.yml`
+3. `server.d/` drop-ins in byte-wise filename order
+4. Generated `server.d/cluster.yml` in Cluster Mode
+5. `secrets.yml`
+6. Every-start environment variables
+7. Command-line flags
 
-`debug.log` is created only when `server.logs.debug.enabled` is true or runtime debug logging is enabled. Debug records use the configured text or JSON format, rotate and close with the other log files, and are not duplicated into `server.log` or stdout. Remote debug forwarding remains independently controlled by each sink's `forward_debug` option. Request query logging redacts credential-bearing parameter names and suppresses malformed query strings entirely.
+For example, `server.port` set to `8080` in `server.yml`, `8443` in `server.d/20-listener.yml`, and `9000` in `PORT` resolves to `9000`; `--port 9443` overrides all of them. A cluster-shared setting in the generated cluster file overrides the same key in local files.
+
+## Missing, empty and invalid values
+
+A missing or `null` value does not override a lower layer. An empty string, list, or map also acts as unset unless that setting explicitly assigns a meaning to empty. For CasSpeed, `server.port: ""` requests a random port in the 64xxx range, while `web.cors: ""` disables CORS. Empty `server.branding.content.footer` produces no custom footer block. Invalid values fall through to the next lower layer and produce one warning naming the source file, YAML line, and dotted key; the configured value is never included. Unknown keys are ignored with one source-aware warning. A malformed file is skipped at startup; during reload, the last known-good copy remains active. Invalid members of a list or map are omitted or defaulted while valid siblings remain active. Malformed `server.token` and unusable `server.yml`/`secrets.yml` permissions are startup errors.
+
+## Where changes are saved
+
+The admin panel, CLI, setup flow, and API update the file that currently supplies a setting. If only the built-in default supplies it, the value is written to `server.yml`; credentials are written to `secrets.yml`. The update preserves unrelated keys, ordering, and comments. It refuses writes to environment- or flag-sourced settings, read-only files, and symlinked drop-ins. The server does not move settings between files; the one exception is a credential found outside `secrets.yml`, which is moved there after a byte-for-byte `.bak` copy. A legacy key is renamed in the file where it occurs, also with a `.bak` copy.
+
+## Environment variables
+
+Init-only variables seed settings on first run and are ignored after the saved value exists. The exception is automated cluster joining: `CLUSTER_API_KEY` and `CLUSTER_API_SERVER` are read at each start until the node successfully joins, then ignored.
+
+### Every-start variables
+
+| Variables | Effect |
+|---|---|
+| `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR`, `DATABASE_DIR`, `PID_FILE` | Select configuration, data, cache, log, backup, SQLite database, or PID paths; matching path flags take precedence |
+| `PORT`, `LISTEN`, `DOMAIN`, `MODE`, `DEBUG`, `TZ` | Select listener, public hostnames, run mode, diagnostics, or process timezone |
+| `NO_COLOR`, `TERM` | Apply terminal output policy; `NO_COLOR` disables color and emoji, and `TERM=dumb` disables color |
+
+### Init-only variables
+
+| Variables | Seeded settings |
+|---|---|
+| `APPLICATION_NAME`, `APPLICATION_TAGLINE` | `server.branding.title`, `server.branding.tagline` |
+| `DATABASE_URL` | `server.database.url` |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate `server.database` connection settings when `DATABASE_URL` is unset; credentials go to `secrets.yml`. `DATABASE_DRIVER` is a deprecated alias for `DB_TYPE` |
+| `CACHE_URL` | `server.cache.url` |
+| `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate `server.cache` connection settings when `CACHE_URL` is unset; credentials go to `secrets.yml` |
+| `I2P_ENABLED` | Initial `server.i2p.enabled` value |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS`, `SMTP_PASSWORD`, `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Initial mail transport and sender settings; the password goes to `secrets.yml` |
+| `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` | Automated join credentials and primary URL until a node joins; automation only, and `CLUSTER_API_KEY` is not recommended |
+
+Command-scoped variables are not server configuration: `CASSPEED_BACKUP_PASSWORD` and `CASSPEED_BACKUP_PASSWORD_NEW` apply only to restore commands; `CASSPEED_TOKEN`, `CASSPEED_SERVER_PRIMARY`, `CASSPEED_SERVER_TIMEOUT`, `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI`, and `CASSPEED_DEBUG` apply to the CLI; `LC_ALL`/`LANG` select CLI language and `SHELL` selects completion output. `CASSPEED_UPDATE_ATTEMPT` is an internal updater marker, not an operator setting.
+
+## Cluster Mode
+
+In Cluster Mode, shared configuration is stored in the remote database and each node writes the database state to its generated `server.d/cluster.yml`. Node-local keys are `server.port`, `server.address`, `server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`, `server.pidfile`, `server.daemonize`, `server.debug.*`, `server.database.*`, `server.cache.*`, `server.ssl.*`, and `server.trusted_proxies.*`. All other keys, including CasSpeed-defined sections and `server.cluster.prune_after`, are shared. Credentials are synchronized separately in encrypted form; they are not rows in the configuration table.
+
+The database is authoritative after the initial seed. A local copy of a shared key in `server.yml` or a hand-written drop-in is shadowed by `cluster.yml`; editing that copy has no effect. Change shared settings through the admin panel, CLI, or API. A hand-edited `cluster.yml` is overwritten at the next sync. If the database is unavailable, the node uses its last generated file in read-only degraded mode and refuses shared-setting writes.
+
+## Upgrading
+
+On upgrade, the legacy `yaml.d/` directory is renamed to `server.d/` once. Recognized legacy keys are renamed in place in the file that contains them, after creating a byte-for-byte `.bak` copy. A canonical destination already present takes precedence; lower-priority legacy source keys remain untouched when a higher-priority file defines that destination. Unknown legacy keys are warned about and retained. Credentials found in other config files are moved to `secrets.yml` after a backup; DNS credentials remain encrypted there.
+
+## Reference
+
+This reference contains all 520 YAML-tagged configuration fields, including provider entry fields. Defaults are from `config.Default()` and the AI.md runtime rules; credentials are redacted. A blank or `null` value can inherit from a lower-precedence source as described above. Restart means the change applies only after a server restart.
+
+The public `.well-known` configuration inventory is empty for CasSpeed. The public health aliases are `server.healthz.root.enabled` (maps `/healthz` directly to `/server/healthz`) and the versioned API health route under `/api/{api_version}/server/healthz`.
+
+### `cli`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `cli.binary_download.dir` | `string` | `""` | No | Controls the configured cli binary download dir value. |
+| `cli.binary_download.require_auth` | `bool` | `false` | No | Controls the configured cli binary download require auth value. |
+
+### `data`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `data.cve.api_key` | `string` | `""` | No | Controls the configured data cve api key value. |
+| `data.cve.filter_by_cpe` | `bool` | `false` | No | Controls the configured data cve filter by cpe value. |
+| `data.cve.source` | `string` | `"https://services.nvd.nist.gov/rest/json/cves/2.0"` | No | Controls the configured data cve source value. |
+| `data.trivy.enabled` | `bool` | `false` | No | Controls the configured data trivy enabled value. |
+| `data.trivy.source` | `string` | `"ghcr.io/aquasecurity/trivy-db:2"` | No | Controls the configured data trivy source value. |
+
+### `lang`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `lang` | `string` | `""` | No | Controls the configured lang value. |
+
+### `output`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `output.color` | `string` | `"auto"` | No | Controls the configured output color value. |
+| `output.emoji` | `*bool` | `null` | No | Controls the configured output emoji value. |
+
+### `server.address`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.address` | `string` | `"[::]"` | Yes | Address on which the HTTP listener binds. |
+
+### `server.admin`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.admin.email` | `string` | `"admin@9bcbefb03c6a"` | No | Controls the configured server admin email value. |
+
+### `server.admin_path`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.admin_path` | `string` | `"administration"` | No | URL path segment for the server administration panel. |
+
+### `server.api_version`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.api_version` | `string` | `"v1"` | No | Controls the configured server api version value. |
+
+### `server.auth`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.auth.ldap.enabled` | `bool` | `false` | No | Controls the configured server auth ldap enabled value. |
+| `server.auth.ldap.providers` | `[]config.LDAPProviderConfig` | `null` | No | LDAP identity-provider entries; a family and provider must both be enabled. |
+| `server.auth.ldap.providers[].admin_groups` | `[]string` | `null` | No | Controls the configured server auth ldap providers entries admin groups value. |
+| `server.auth.ldap.providers[].attributes` | `map[string]string` | `null` | No | Controls the configured server auth ldap providers entries attributes value. |
+| `server.auth.ldap.providers[].auto_register` | `bool` | `false` | No | Controls the configured server auth ldap providers entries auto register value. |
+| `server.auth.ldap.providers[].base_dn` | `string` | `""` | No | Controls the configured server auth ldap providers entries base dn value. |
+| `server.auth.ldap.providers[].bind_dn` | `string` | `""` | No | Controls the configured server auth ldap providers entries bind dn value. |
+| `server.auth.ldap.providers[].bind_failure_backoff` | `string` | `""` | No | Controls the configured server auth ldap providers entries bind failure backoff value. |
+| `server.auth.ldap.providers[].connect_timeout` | `string` | `""` | No | Controls the configured server auth ldap providers entries connect timeout value. |
+| `server.auth.ldap.providers[].display_name` | `string` | `""` | No | Controls the configured server auth ldap providers entries display name value. |
+| `server.auth.ldap.providers[].enabled` | `bool` | `false` | No | Controls the configured server auth ldap providers entries enabled value. |
+| `server.auth.ldap.providers[].failover_servers` | `[]string` | `null` | No | Controls the configured server auth ldap providers entries failover servers value. |
+| `server.auth.ldap.providers[].follow_referrals` | `bool` | `false` | No | Controls the configured server auth ldap providers entries follow referrals value. |
+| `server.auth.ldap.providers[].group_base_dn` | `string` | `""` | No | Controls the configured server auth ldap providers entries group base dn value. |
+| `server.auth.ldap.providers[].group_filter` | `string` | `""` | No | Controls the configured server auth ldap providers entries group filter value. |
+| `server.auth.ldap.providers[].name` | `string` | `""` | No | Controls the configured server auth ldap providers entries name value. |
+| `server.auth.ldap.providers[].nested_groups` | `bool` | `false` | No | Controls the configured server auth ldap providers entries nested groups value. |
+| `server.auth.ldap.providers[].page_size` | `int` | `0` | No | Controls the configured server auth ldap providers entries page size value. |
+| `server.auth.ldap.providers[].pool.max_conns` | `int` | `0` | No | Controls the configured server auth ldap providers entries pool max conns value. |
+| `server.auth.ldap.providers[].pool.max_idle` | `int` | `0` | No | Controls the configured server auth ldap providers entries pool max idle value. |
+| `server.auth.ldap.providers[].pool.reconnect` | `bool` | `false` | No | Controls the configured server auth ldap providers entries pool reconnect value. |
+| `server.auth.ldap.providers[].request_timeout` | `string` | `""` | No | Controls the configured server auth ldap providers entries request timeout value. |
+| `server.auth.ldap.providers[].role_mapping` | `map[string][]string` | `null` | No | Controls the configured server auth ldap providers entries role mapping value. |
+| `server.auth.ldap.providers[].server` | `string` | `""` | No | Controls the configured server auth ldap providers entries server value. |
+| `server.auth.ldap.providers[].tls_mode` | `string` | `""` | No | Controls the configured server auth ldap providers entries tls mode value. |
+| `server.auth.ldap.providers[].tls_verify` | `bool` | `false` | No | Controls the configured server auth ldap providers entries tls verify value. |
+| `server.auth.ldap.providers[].user_filter` | `string` | `""` | No | Controls the configured server auth ldap providers entries user filter value. |
+| `server.auth.ldap.providers[].username_resolution.allow_custom_on_first_login` | `bool` | `false` | No | Controls the configured server auth ldap providers entries username resolution allow custom on first login value. |
+| `server.auth.ldap.providers[].username_resolution.mode` | `string` | `""` | No | Controls the configured server auth ldap providers entries username resolution mode value. |
+| `server.auth.oidc.enabled` | `bool` | `false` | No | Controls the configured server auth oidc enabled value. |
+| `server.auth.oidc.providers` | `[]config.OIDCProviderConfig` | `null` | No | OIDC identity-provider entries; a family and provider must both be enabled. |
+| `server.auth.oidc.providers[].admin_groups` | `[]string` | `null` | No | Controls the configured server auth oidc providers entries admin groups value. |
+| `server.auth.oidc.providers[].auto_register` | `bool` | `false` | No | Controls the configured server auth oidc providers entries auto register value. |
+| `server.auth.oidc.providers[].backchannel_logout` | `bool` | `false` | No | Controls the configured server auth oidc providers entries backchannel logout value. |
+| `server.auth.oidc.providers[].claims_mapping` | `map[string]string` | `null` | No | Controls the configured server auth oidc providers entries claims mapping value. |
+| `server.auth.oidc.providers[].client_id` | `string` | `""` | No | Controls the configured server auth oidc providers entries client id value. |
+| `server.auth.oidc.providers[].clock_skew` | `string` | `""` | No | Controls the configured server auth oidc providers entries clock skew value. |
+| `server.auth.oidc.providers[].discovery_cache_ttl` | `string` | `""` | No | Controls the configured server auth oidc providers entries discovery cache ttl value. |
+| `server.auth.oidc.providers[].discovery_url` | `string` | `""` | No | Controls the configured server auth oidc providers entries discovery url value. |
+| `server.auth.oidc.providers[].display_name` | `string` | `""` | No | Controls the configured server auth oidc providers entries display name value. |
+| `server.auth.oidc.providers[].enabled` | `bool` | `false` | No | Controls the configured server auth oidc providers entries enabled value. |
+| `server.auth.oidc.providers[].issuer` | `string` | `""` | No | Controls the configured server auth oidc providers entries issuer value. |
+| `server.auth.oidc.providers[].name` | `string` | `""` | No | Controls the configured server auth oidc providers entries name value. |
+| `server.auth.oidc.providers[].pkce` | `bool` | `false` | No | Controls the configured server auth oidc providers entries pkce value. |
+| `server.auth.oidc.providers[].redirect_uri` | `string` | `""` | No | Controls the configured server auth oidc providers entries redirect uri value. |
+| `server.auth.oidc.providers[].revoke_sessions_on_delete` | `bool` | `false` | No | Controls the configured server auth oidc providers entries revoke sessions on delete value. |
+| `server.auth.oidc.providers[].role_mapping` | `map[string][]string` | `null` | No | Controls the configured server auth oidc providers entries role mapping value. |
+| `server.auth.oidc.providers[].rp_initiated_logout` | `bool` | `false` | No | Controls the configured server auth oidc providers entries rp initiated logout value. |
+| `server.auth.oidc.providers[].scopes` | `[]string` | `null` | No | Controls the configured server auth oidc providers entries scopes value. |
+| `server.auth.oidc.providers[].token_refresh_interval` | `string` | `""` | No | Controls the configured server auth oidc providers entries token refresh interval value. |
+| `server.auth.oidc.providers[].use_nonce` | `bool` | `false` | No | Controls the configured server auth oidc providers entries use nonce value. |
+| `server.auth.oidc.providers[].use_state` | `bool` | `false` | No | Controls the configured server auth oidc providers entries use state value. |
+| `server.auth.oidc.providers[].username_resolution.allow_custom_on_first_login` | `bool` | `false` | No | Controls the configured server auth oidc providers entries username resolution allow custom on first login value. |
+| `server.auth.oidc.providers[].username_resolution.mode` | `string` | `""` | No | Controls the configured server auth oidc providers entries username resolution mode value. |
+| `server.auth.saml.enabled` | `bool` | `false` | No | Controls the configured server auth saml enabled value. |
+| `server.auth.saml.providers` | `[]config.SAMLProviderConfig` | `null` | No | SAML identity-provider entries; a family and provider must both be enabled. |
+| `server.auth.saml.providers[].acs_url` | `string` | `""` | No | Controls the configured server auth saml providers entries acs url value. |
+| `server.auth.saml.providers[].admin_groups` | `[]string` | `null` | No | Controls the configured server auth saml providers entries admin groups value. |
+| `server.auth.saml.providers[].allow_idp_initiated` | `bool` | `false` | No | Controls the configured server auth saml providers entries allow idp initiated value. |
+| `server.auth.saml.providers[].attribute_mapping` | `map[string]string` | `null` | No | Controls the configured server auth saml providers entries attribute mapping value. |
+| `server.auth.saml.providers[].auto_generate_cert` | `bool` | `false` | No | Controls the configured server auth saml providers entries auto generate cert value. |
+| `server.auth.saml.providers[].auto_register` | `bool` | `false` | No | Controls the configured server auth saml providers entries auto register value. |
+| `server.auth.saml.providers[].cert_expiry_days` | `int` | `0` | No | Controls the configured server auth saml providers entries cert expiry days value. |
+| `server.auth.saml.providers[].clock_skew` | `string` | `""` | No | Controls the configured server auth saml providers entries clock skew value. |
+| `server.auth.saml.providers[].display_name` | `string` | `""` | No | Controls the configured server auth saml providers entries display name value. |
+| `server.auth.saml.providers[].enabled` | `bool` | `false` | No | Controls the configured server auth saml providers entries enabled value. |
+| `server.auth.saml.providers[].idp_metadata_url` | `string` | `""` | No | Controls the configured server auth saml providers entries idp metadata url value. |
+| `server.auth.saml.providers[].idp_metadata_xml` | `string` | `""` | No | Controls the configured server auth saml providers entries idp metadata xml value. |
+| `server.auth.saml.providers[].idp_slo_url` | `string` | `""` | No | Controls the configured server auth saml providers entries idp slo url value. |
+| `server.auth.saml.providers[].name` | `string` | `""` | No | Controls the configured server auth saml providers entries name value. |
+| `server.auth.saml.providers[].nameid_format` | `string` | `""` | No | Controls the configured server auth saml providers entries nameid format value. |
+| `server.auth.saml.providers[].role_mapping` | `map[string][]string` | `null` | No | Controls the configured server auth saml providers entries role mapping value. |
+| `server.auth.saml.providers[].sign_requests` | `bool` | `false` | No | Controls the configured server auth saml providers entries sign requests value. |
+| `server.auth.saml.providers[].slo_enabled` | `bool` | `false` | No | Controls the configured server auth saml providers entries slo enabled value. |
+| `server.auth.saml.providers[].sp_cert_path` | `string` | `""` | No | Controls the configured server auth saml providers entries sp cert path value. |
+| `server.auth.saml.providers[].sp_entity_id` | `string` | `""` | No | Controls the configured server auth saml providers entries sp entity id value. |
+| `server.auth.saml.providers[].sp_key_path` | `string` | `""` | No | Controls the configured server auth saml providers entries sp key path value. |
+| `server.auth.saml.providers[].username_resolution.allow_custom_on_first_login` | `bool` | `false` | No | Controls the configured server auth saml providers entries username resolution allow custom on first login value. |
+| `server.auth.saml.providers[].username_resolution.mode` | `string` | `""` | No | Controls the configured server auth saml providers entries username resolution mode value. |
+| `server.auth.saml.providers[].want_assertions_signed` | `bool` | `false` | No | Controls the configured server auth saml providers entries want assertions signed value. |
+
+### `server.backup`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.backup.encryption.enabled` | `bool` | `false` | No | Controls the configured server backup encryption enabled value. |
+| `server.backup.retention.keep_monthly` | `int` | `0` | No | Controls the configured server backup retention keep monthly value. |
+| `server.backup.retention.keep_weekly` | `int` | `0` | No | Controls the configured server backup retention keep weekly value. |
+| `server.backup.retention.keep_yearly` | `int` | `0` | No | Controls the configured server backup retention keep yearly value. |
+| `server.backup.retention.max_backups` | `int` | `1` | No | Controls the configured server backup retention max backups value. |
+| `server.backup.retention.max_total_size` | `string` | `"10%"` | No | Controls the configured server backup retention max total size value. |
+
+### `server.baseurl`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.baseurl` | `string` | `"/"` | No | Controls the configured server baseurl value. |
+
+### `server.branding`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.branding.content.about` | `string` | `""` | No | Controls the configured server branding content about value. |
+| `server.branding.content.footer` | `string` | `""` | No | Controls the configured server branding content footer value. |
+| `server.branding.content.privacy` | `string` | `""` | No | Controls the configured server branding content privacy value. |
+| `server.branding.content.terms` | `string` | `""` | No | Controls the configured server branding content terms value. |
+| `server.branding.description` | `string` | `"A self-hosted, privacy-respecting internet speed testing service and a free, open-source alternative to commercial speed test sites."` | No | Controls the configured server branding description value. |
+| `server.branding.favicon` | `string` | `""` | No | Controls the configured server branding favicon value. |
+| `server.branding.logo` | `string` | `""` | No | Controls the configured server branding logo value. |
+| `server.branding.tagline` | `string` | `""` | No | Controls the configured server branding tagline value. |
+| `server.branding.title` | `string` | `"casspeed"` | No | Controls the configured server branding title value. |
+
+### `server.cache`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.cache.cluster` | `bool` | `false` | No | Controls the configured server cache cluster value. |
+| `server.cache.cluster_nodes` | `[]string` | `[]` | No | Controls the configured server cache cluster nodes value. |
+| `server.cache.db` | `int` | `0` | No | Controls the configured server cache db value. |
+| `server.cache.host` | `string` | `"localhost"` | No | Controls the configured server cache host value. |
+| `server.cache.min_idle` | `int` | `2` | No | Controls the configured server cache min idle value. |
+| `server.cache.password` | `string` | `""` | No | Controls the configured server cache password value. |
+| `server.cache.pool_size` | `int` | `10` | No | Controls the configured server cache pool size value. |
+| `server.cache.port` | `int` | `6379` | No | Controls the configured server cache port value. |
+| `server.cache.prefix` | `string` | `"casspeed:"` | No | Controls the configured server cache prefix value. |
+| `server.cache.timeout` | `string` | `"5s"` | No | Controls the configured server cache timeout value. |
+| `server.cache.tls` | `bool` | `false` | No | Controls the configured server cache tls value. |
+| `server.cache.tls_ca` | `string` | `""` | No | Controls the configured server cache tls ca value. |
+| `server.cache.tls_cert` | `string` | `""` | No | Controls the configured server cache tls cert value. |
+| `server.cache.tls_key` | `string` | `""` | No | Controls the configured server cache tls key value. |
+| `server.cache.tls_skip_verify` | `bool` | `true` | No | Controls the configured server cache tls skip verify value. |
+| `server.cache.ttl` | `string` | `"1h"` | No | Controls the configured server cache ttl value. |
+| `server.cache.type` | `string` | `"memory"` | No | Controls the configured server cache type value. |
+| `server.cache.url` | `string` | `""` | No | Controls the configured server cache url value. |
+| `server.cache.username` | `string` | `""` | No | Controls the configured server cache username value. |
+
+### `server.cluster`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.cluster.display_name` | `string` | `""` | No | Controls the configured server cluster display name value. |
+| `server.cluster.node_id` | `string` | `""` | No | Controls the configured server cluster node id value. |
+| `server.cluster.prune_after` | `string` | `"1h"` | No | Controls the configured server cluster prune after value. |
+| `server.cluster.public_url` | `string` | `""` | No | Controls the configured server cluster public url value. |
+
+### `server.compliance`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.compliance` | `map[string]bool` | `null` | No | Controls the configured server compliance value. |
+
+### `server.contact`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.contact.abuse.email` | `string` | `""` | No | Controls the configured server contact abuse email value. |
+| `server.contact.abuse.webhooks` | `map[string]string` | `{}` | No | Controls the configured server contact abuse webhooks value. |
+| `server.contact.admin.email` | `string` | `"admin@9bcbefb03c6a"` | No | Controls the configured server contact admin email value. |
+| `server.contact.admin.webhooks` | `map[string]string` | `{}` | No | Controls the configured server contact admin webhooks value. |
+| `server.contact.dpo.email` | `string` | `""` | No | Controls the configured server contact dpo email value. |
+| `server.contact.dpo.name` | `string` | `""` | No | Controls the configured server contact dpo name value. |
+| `server.contact.general.email` | `string` | `""` | No | Controls the configured server contact general email value. |
+| `server.contact.general.webhooks` | `map[string]string` | `{}` | No | Controls the configured server contact general webhooks value. |
+| `server.contact.security.email` | `string` | `"security@9bcbefb03c6a"` | No | Controls the configured server contact security email value. |
+| `server.contact.security.webhooks` | `map[string]string` | `{}` | No | Controls the configured server contact security webhooks value. |
+
+### `server.daemonize`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.daemonize` | `bool` | `false` | Yes | Controls the configured server daemonize value. |
+
+### `server.database`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.database.driver` | `string` | `"file"` | Yes | Database backend; the default \`file\` alias selects SQLite for a single node. |
+| `server.database.host` | `string` | `""` | Yes | Controls the configured server database host value. |
+| `server.database.max_idle` | `int` | `5` | Yes | Controls the configured server database max idle value. |
+| `server.database.max_lifetime` | `string` | `"5m"` | Yes | Controls the configured server database max lifetime value. |
+| `server.database.max_open` | `int` | `25` | Yes | Controls the configured server database max open value. |
+| `server.database.name` | `string` | `""` | Yes | Controls the configured server database name value. |
+| `server.database.password` | `string` | `""` | Yes | Controls the configured server database password value. |
+| `server.database.port` | `int` | `0` | Yes | Controls the configured server database port value. |
+| `server.database.ssl_ca` | `string` | `""` | Yes | Controls the configured server database ssl ca value. |
+| `server.database.ssl_cert` | `string` | `""` | Yes | Controls the configured server database ssl cert value. |
+| `server.database.ssl_key` | `string` | `""` | Yes | Controls the configured server database ssl key value. |
+| `server.database.sslmode` | `string` | `""` | Yes | Controls the configured server database sslmode value. |
+| `server.database.token` | `string` | `""` | Yes | Controls the configured server database token value. |
+| `server.database.url` | `string` | `""` | Yes | Controls the configured server database url value. |
+| `server.database.username` | `string` | `""` | Yes | Controls the configured server database username value. |
+
+### `server.fqdn`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.fqdn` | `string` | `"9bcbefb03c6a"` | No | Controls the configured server fqdn value. |
+
+### `server.geoip`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.geoip.allow_countries` | `[]string` | `[]` | No | Controls the configured server geoip allow countries value. |
+| `server.geoip.content_restrictions` | `map[string][]string` | `{}` | No | Controls the configured server geoip content restrictions value. |
+| `server.geoip.deny_countries` | `[]string` | `[]` | No | Controls the configured server geoip deny countries value. |
+| `server.geoip.presets` | `map[string][]string` | `{}` | No | Controls the configured server geoip presets value. |
+| `server.geoip.tor_behavior` | `string` | `"allow"` | No | Controls the configured server geoip tor behavior value. |
+| `server.geoip.unknown_behavior` | `string` | `"allow"` | No | Controls the configured server geoip unknown behavior value. |
+
+### `server.group`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.group` | `string` | `"auto"` | No | Controls the configured server group value. |
+
+### `server.healthz`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.healthz.root.enabled` | `bool` | `false` | No | Controls the configured server healthz root enabled value. |
+
+### `server.i18n`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.i18n.available_languages` | `[]string` | `["ar","de","en","es","fr","it"]` | No | Controls the configured server i18n available languages value. |
+| `server.i18n.default_language` | `string` | `"en"` | No | Controls the configured server i18n default language value. |
+
+### `server.i2p`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.i2p.binary` | `string` | `""` | No | Controls the configured server i2p binary value. |
+| `server.i2p.bootstrap_timeout` | `int` | `300` | No | Controls the configured server i2p bootstrap timeout value. |
+| `server.i2p.enabled` | `bool` | `true` | No | Controls the configured server i2p enabled value. |
+| `server.i2p.expose` | `bool` | `false` | No | Controls the configured server i2p expose value. |
+| `server.i2p.inbound_length` | `int` | `3` | No | Controls the configured server i2p inbound length value. |
+| `server.i2p.inbound_quantity` | `int` | `5` | No | Controls the configured server i2p inbound quantity value. |
+| `server.i2p.outbound_length` | `int` | `3` | No | Controls the configured server i2p outbound length value. |
+| `server.i2p.outbound_quantity` | `int` | `5` | No | Controls the configured server i2p outbound quantity value. |
+| `server.i2p.sam_address` | `string` | `"127.0.0.1:7656"` | No | Controls the configured server i2p sam address value. |
+| `server.i2p.signature_type` | `int` | `7` | No | Controls the configured server i2p signature type value. |
+| `server.i2p.virtual_port` | `int` | `80` | No | Controls the configured server i2p virtual port value. |
+
+### `server.limits`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.limits.idle_timeout` | `string` | `"120s"` | No | Controls the configured server limits idle timeout value. |
+| `server.limits.max_active_requests` | `*int` | `null` | No | Controls the configured server limits max active requests value. |
+| `server.limits.max_body_size` | `string` | `"10MB"` | No | Controls the configured server limits max body size value. |
+| `server.limits.read_timeout` | `string` | `"30s"` | No | Controls the configured server limits read timeout value. |
+| `server.limits.write_timeout` | `string` | `"30s"` | No | Controls the configured server limits write timeout value. |
+
+### `server.logs`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.logs.access.custom` | `string` | `""` | No | Controls the configured server logs access custom value. |
+| `server.logs.access.enabled` | `*bool` | `null` | No | Controls the configured server logs access enabled value. |
+| `server.logs.access.filename` | `string` | `"access.log"` | No | Controls the configured server logs access filename value. |
+| `server.logs.access.format` | `string` | `"apache"` | No | Controls the configured server logs access format value. |
+| `server.logs.access.keep` | `string` | `""` | No | Controls the configured server logs access keep value. |
+| `server.logs.access.rotate` | `string` | `"monthly"` | No | Controls the configured server logs access rotate value. |
+| `server.logs.audit.compress` | `bool` | `false` | No | Controls the configured server logs audit compress value. |
+| `server.logs.audit.custom` | `string` | `""` | No | Controls the configured server logs audit custom value. |
+| `server.logs.audit.enabled` | `bool` | `true` | No | Controls the configured server logs audit enabled value. |
+| `server.logs.audit.filename` | `string` | `"audit.log"` | No | Controls the configured server logs audit filename value. |
+| `server.logs.audit.format` | `string` | `"json"` | No | Controls the configured server logs audit format value. |
+| `server.logs.audit.group` | `string` | `""` | No | Controls the configured server logs audit group value. |
+| `server.logs.audit.keep` | `string` | `"none"` | No | Controls the configured server logs audit keep value. |
+| `server.logs.audit.rotate` | `string` | `"daily"` | No | Controls the configured server logs audit rotate value. |
+| `server.logs.debug.custom` | `string` | `""` | No | Controls the configured server logs debug custom value. |
+| `server.logs.debug.enabled` | `*bool` | `false` | No | Controls the configured server logs debug enabled value. |
+| `server.logs.debug.filename` | `string` | `"debug.log"` | No | Controls the configured server logs debug filename value. |
+| `server.logs.debug.format` | `string` | `"text"` | No | Controls the configured server logs debug format value. |
+| `server.logs.debug.keep` | `string` | `""` | No | Controls the configured server logs debug keep value. |
+| `server.logs.debug.rotate` | `string` | `""` | No | Controls the configured server logs debug rotate value. |
+| `server.logs.defaults.custom` | `string` | `""` | No | Controls the configured server logs defaults custom value. |
+| `server.logs.defaults.keep` | `string` | `"none"` | No | Controls the configured server logs defaults keep value. |
+| `server.logs.defaults.rotate` | `string` | `"weekly,50MB"` | No | Controls the configured server logs defaults rotate value. |
+| `server.logs.error.custom` | `string` | `""` | No | Controls the configured server logs error custom value. |
+| `server.logs.error.enabled` | `*bool` | `null` | No | Controls the configured server logs error enabled value. |
+| `server.logs.error.filename` | `string` | `"error.log"` | No | Controls the configured server logs error filename value. |
+| `server.logs.error.format` | `string` | `"text"` | No | Controls the configured server logs error format value. |
+| `server.logs.error.keep` | `string` | `""` | No | Controls the configured server logs error keep value. |
+| `server.logs.error.rotate` | `string` | `""` | No | Controls the configured server logs error rotate value. |
+| `server.logs.level` | `string` | `""` | No | Controls the configured server logs level value. |
+| `server.logs.remote.loki.auth.bearer_token` | `string` | `""` | No | Controls the configured server logs remote loki auth bearer token value. |
+| `server.logs.remote.loki.auth.password` | `string` | `""` | No | Controls the configured server logs remote loki auth password value. |
+| `server.logs.remote.loki.auth.type` | `string` | `"none"` | No | Controls the configured server logs remote loki auth type value. |
+| `server.logs.remote.loki.auth.username` | `string` | `""` | No | Controls the configured server logs remote loki auth username value. |
+| `server.logs.remote.loki.batch_size` | `int` | `1000` | No | Controls the configured server logs remote loki batch size value. |
+| `server.logs.remote.loki.enabled` | `bool` | `false` | No | Controls the configured server logs remote loki enabled value. |
+| `server.logs.remote.loki.flush_interval` | `string` | `"1s"` | No | Controls the configured server logs remote loki flush interval value. |
+| `server.logs.remote.loki.labels` | `map[string]string` | `{"environment":"","service":"casspeed"}` | No | Controls the configured server logs remote loki labels value. |
+| `server.logs.remote.loki.push_url` | `string` | `""` | No | Controls the configured server logs remote loki push url value. |
+| `server.logs.remote.loki.queue_capacity` | `int` | `10000` | No | Controls the configured server logs remote loki queue capacity value. |
+| `server.logs.remote.loki.tenant_id` | `string` | `""` | No | Controls the configured server logs remote loki tenant id value. |
+| `server.logs.remote.syslog.address` | `string` | `""` | No | Controls the configured server logs remote syslog address value. |
+| `server.logs.remote.syslog.app_name` | `string` | `"casspeed"` | No | Controls the configured server logs remote syslog app name value. |
+| `server.logs.remote.syslog.enabled` | `bool` | `false` | No | Controls the configured server logs remote syslog enabled value. |
+| `server.logs.remote.syslog.facility` | `string` | `"user"` | No | Controls the configured server logs remote syslog facility value. |
+| `server.logs.remote.syslog.tls.ca_file` | `string` | `""` | No | Controls the configured server logs remote syslog tls ca file value. |
+| `server.logs.remote.syslog.tls.client_cert_file` | `string` | `""` | No | Controls the configured server logs remote syslog tls client cert file value. |
+| `server.logs.remote.syslog.tls.client_key_file` | `string` | `""` | No | Controls the configured server logs remote syslog tls client key file value. |
+| `server.logs.remote.syslog.tls.verify_peer` | `bool` | `true` | No | Controls the configured server logs remote syslog tls verify peer value. |
+| `server.logs.remote.syslog.transport` | `string` | `"udp"` | No | Controls the configured server logs remote syslog transport value. |
+| `server.logs.security.custom` | `string` | `""` | No | Controls the configured server logs security custom value. |
+| `server.logs.security.enabled` | `*bool` | `null` | No | Controls the configured server logs security enabled value. |
+| `server.logs.security.filename` | `string` | `"security.log"` | No | Controls the configured server logs security filename value. |
+| `server.logs.security.format` | `string` | `"fail2ban"` | No | Controls the configured server logs security format value. |
+| `server.logs.security.keep` | `string` | `""` | No | Controls the configured server logs security keep value. |
+| `server.logs.security.rotate` | `string` | `""` | No | Controls the configured server logs security rotate value. |
+| `server.logs.server.custom` | `string` | `""` | No | Controls the configured server logs server custom value. |
+| `server.logs.server.enabled` | `*bool` | `null` | No | Controls the configured server logs server enabled value. |
+| `server.logs.server.filename` | `string` | `"server.log"` | No | Controls the configured server logs server filename value. |
+| `server.logs.server.format` | `string` | `"text"` | No | Controls the configured server logs server format value. |
+| `server.logs.server.keep` | `string` | `""` | No | Controls the configured server logs server keep value. |
+| `server.logs.server.rotate` | `string` | `""` | No | Controls the configured server logs server rotate value. |
+
+### `server.maintenance`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.maintenance.cleanup.disk_threshold` | `int` | `90` | No | Controls the configured server maintenance cleanup disk threshold value. |
+| `server.maintenance.cleanup.log_retention_days` | `int` | `7` | No | Controls the configured server maintenance cleanup log retention days value. |
+| `server.maintenance.notify.on_enter` | `bool` | `true` | No | Controls the configured server maintenance notify on enter value. |
+| `server.maintenance.notify.on_exit` | `bool` | `true` | No | Controls the configured server maintenance notify on exit value. |
+| `server.maintenance.self_healing.max_attempts` | `int` | `0` | No | Controls the configured server maintenance self healing max attempts value. |
+| `server.maintenance.self_healing.retry_interval` | `string` | `"30s"` | No | Controls the configured server maintenance self healing retry interval value. |
+
+### `server.metrics`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.metrics.auth.allow_unauthenticated` | `bool` | `false` | No | Controls the configured server metrics auth allow unauthenticated value. |
+| `server.metrics.duration_buckets` | `[]float64` | `[0.001,0.005,0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10]` | No | Controls the configured server metrics duration buckets value. |
+| `server.metrics.enabled` | `bool` | `true` | No | Controls the configured server metrics enabled value. |
+| `server.metrics.include_runtime` | `bool` | `true` | No | Controls the configured server metrics include runtime value. |
+| `server.metrics.include_system` | `bool` | `true` | No | Controls the configured server metrics include system value. |
+| `server.metrics.loki.max_age` | `string` | `"1h"` | No | Controls the configured server metrics loki max age value. |
+| `server.metrics.loki.max_entries` | `int` | `1000` | No | Controls the configured server metrics loki max entries value. |
+| `server.metrics.root.enabled` | `bool` | `true` | No | Controls the configured server metrics root enabled value. |
+| `server.metrics.size_buckets` | `[]int64` | `[100,1000,10000,100000,1000000,10000000]` | No | Controls the configured server metrics size buckets value. |
+
+### `server.mode`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.mode` | `string` | `"production"` | No | production, development, or debug |
+
+### `server.notifications`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.notifications.backup_failure` | `bool` | `true` | No | Controls the configured server notifications backup failure value. |
+| `server.notifications.backup_success` | `bool` | `false` | No | Controls the configured server notifications backup success value. |
+| `server.notifications.email.events` | `map[string]bool` | `{"backup_complete":false,"backup_failed":true,"login_alert":true,"password_changed":true,"recovery_key_used":true,"recovery_keys_low":true,"scheduler_error":true,"security_alert":true,"shutdown":false,"ssl_expiring":true,"ssl_renewal_failed":true,"ssl_renewed":false,"startup":false,"token_regenerated":true,"two_factor_changed":true,"update_available":false,"update_failed":true,"update_installed":true,"update_staged":true,"welcome":true}` | No | Controls the configured server notifications email events value. |
+| `server.notifications.email.from.email` | `string` | `"no-reply@9bcbefb03c6a"` | No | Controls the configured server notifications email from email value. |
+| `server.notifications.email.from.name` | `string` | `"CasSpeed"` | No | Controls the configured server notifications email from name value. |
+| `server.notifications.email.smtp.host` | `string` | `""` | No | Controls the configured server notifications email smtp host value. |
+| `server.notifications.email.smtp.password` | `string` | `""` | No | Controls the configured server notifications email smtp password value. |
+| `server.notifications.email.smtp.port` | `int` | `587` | No | Controls the configured server notifications email smtp port value. |
+| `server.notifications.email.smtp.tls` | `string` | `"auto"` | No | Controls the configured server notifications email smtp tls value. |
+| `server.notifications.email.smtp.username` | `string` | `""` | No | Controls the configured server notifications email smtp username value. |
+| `server.notifications.retention_days` | `int` | `30` | No | Controls the configured server notifications retention days value. |
+| `server.notifications.security_alerts` | `bool` | `true` | No | Controls the configured server notifications security alerts value. |
+| `server.notifications.ssl_expiring` | `bool` | `true` | No | Controls the configured server notifications ssl expiring value. |
+| `server.notifications.ssl_expiring_days` | `int` | `7` | No | Controls the configured server notifications ssl expiring days value. |
+| `server.notifications.ssl_renewal_failure` | `bool` | `true` | No | Controls the configured server notifications ssl renewal failure value. |
+| `server.notifications.update_available` | `bool` | `false` | No | Controls the configured server notifications update available value. |
+| `server.notifications.webui.duration` | `int` | `3` | No | Controls the configured server notifications webui duration value. |
+| `server.notifications.webui.position` | `string` | `"top-right"` | No | Controls the configured server notifications webui position value. |
+| `server.notifications.webui.warning_duration` | `int` | `5` | No | Controls the configured server notifications webui warning duration value. |
+
+### `server.pages`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.pages.contact.antispam.ban_hours` | `int` | `24` | No | Controls the configured server pages contact antispam ban hours value. |
+| `server.pages.contact.antispam.blocked_email_domains` | `[]string` | `null` | No | Controls the configured server pages contact antispam blocked email domains value. |
+| `server.pages.contact.antispam.blocked_words` | `[]string` | `null` | No | Controls the configured server pages contact antispam blocked words value. |
+| `server.pages.contact.antispam.duplicate_window_hours` | `int` | `24` | No | Controls the configured server pages contact antispam duplicate window hours value. |
+| `server.pages.contact.antispam.global` | `int` | `60` | No | Controls the configured server pages contact antispam global value. |
+| `server.pages.contact.antispam.honeypot` | `bool` | `true` | No | Controls the configured server pages contact antispam honeypot value. |
+| `server.pages.contact.antispam.max_age_seconds` | `int` | `43200` | No | Controls the configured server pages contact antispam max age seconds value. |
+| `server.pages.contact.antispam.max_links` | `int` | `10` | No | Controls the configured server pages contact antispam max links value. |
+| `server.pages.contact.antispam.min_fill_seconds` | `int` | `3` | No | Controls the configured server pages contact antispam min fill seconds value. |
+| `server.pages.contact.antispam.per_email` | `int` | `3` | No | Controls the configured server pages contact antispam per email value. |
+| `server.pages.contact.antispam.per_ip` | `int` | `5` | No | Controls the configured server pages contact antispam per ip value. |
+| `server.pages.contact.antispam.reject_markup` | `bool` | `true` | No | Controls the configured server pages contact antispam reject markup value. |
+| `server.pages.contact.antispam.review_max_seconds` | `int` | `900` | No | Controls the configured server pages contact antispam review max seconds value. |
+| `server.pages.contact.antispam.review_min_seconds` | `int` | `2` | No | Controls the configured server pages contact antispam review min seconds value. |
+| `server.pages.contact.antispam.strikes` | `int` | `3` | No | Controls the configured server pages contact antispam strikes value. |
+| `server.pages.contact.antispam.window` | `string` | `"1h"` | No | Controls the configured server pages contact antispam window value. |
+| `server.pages.contact.captcha` | `string` | `"simple"` | No | Controls the configured server pages contact captcha value. |
+| `server.pages.contact.captcha_secret_key` | `string` | `""` | No | Controls the configured server pages contact captcha secret key value. |
+| `server.pages.contact.captcha_site_key` | `string` | `""` | No | Controls the configured server pages contact captcha site key value. |
+| `server.pages.contact.enabled` | `bool` | `true` | No | Controls the configured server pages contact enabled value. |
+| `server.pages.contact.success_message` | `string` | `"Thank you for your message. We'll respond soon."` | No | Controls the configured server pages contact success message value. |
+| `server.pages.help.content` | `string` | `""` | No | Controls the configured server pages help content value. |
+| `server.pages.help.mcp` | `string` | `""` | No | Controls the configured server pages help mcp value. |
+| `server.pages.security_policy` | `string` | `""` | No | Controls the configured server pages security policy value. |
+
+### `server.pidfile`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.pidfile` | `bool` | `true` | Yes | Controls the configured server pidfile value. |
+
+### `server.port`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.port` | `number or string` | `"random unused port in 64000–64999; 80 in application containers"` | Yes | HTTP/HTTPS listener port. |
+
+### `server.privacy`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.privacy.consent.buttons.accept` | `string` | `"I Agree"` | No | Controls the configured server privacy consent buttons accept value. |
+| `server.privacy.consent.buttons.decline` | `string` | `"Decline"` | No | Controls the configured server privacy consent buttons decline value. |
+| `server.privacy.consent.message` | `string` | `"In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data is stored on our servers and is never sold."` | No | Controls the configured server privacy consent message value. |
+| `server.privacy.consent.message_if_sold` | `string` | `"In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy."` | No | Controls the configured server privacy consent message if sold value. |
+| `server.privacy.consent.policy.text` | `string` | `"Privacy Policy"` | No | Controls the configured server privacy consent policy text value. |
+| `server.privacy.consent.policy.url` | `string` | `"/server/privacy"` | No | Controls the configured server privacy consent policy url value. |
+| `server.privacy.consent.policy.version` | `string` | `"1"` | No | Controls the configured server privacy consent policy version value. |
+| `server.privacy.consent.position` | `string` | `"bottom"` | No | Controls the configured server privacy consent position value. |
+| `server.privacy.consent.preferences_text` | `string` | `"Manage Preferences"` | No | Controls the configured server privacy consent preferences text value. |
+| `server.privacy.consent.show_preferences` | `bool` | `true` | No | Controls the configured server privacy consent show preferences value. |
+| `server.privacy.consent.show_until_acknowledged` | `bool` | `true` | No | Controls the configured server privacy consent show until acknowledged value. |
+| `server.privacy.cookies.analytics.description` | `string` | `"Help us understand how visitors use our site to improve the experience."` | No | Controls the configured server privacy cookies analytics description value. |
+| `server.privacy.cookies.analytics.description_suffix_not_sold` | `string` | `"Analytics data is anonymized and never sold."` | No | Controls the configured server privacy cookies analytics description suffix not sold value. |
+| `server.privacy.cookies.analytics.description_suffix_sold` | `string` | `"Analytics data may be shared with third parties."` | No | Controls the configured server privacy cookies analytics description suffix sold value. |
+| `server.privacy.cookies.analytics.enabled` | `bool` | `true` | No | Controls the configured server privacy cookies analytics enabled value. |
+| `server.privacy.cookies.essential.description` | `string` | `"Required for the site to function. Includes session management, security tokens (CSRF), and authentication. These cookies are strictly necessary and cannot be disabled."` | No | Controls the configured server privacy cookies essential description value. |
+| `server.privacy.cookies.essential.enabled` | `bool` | `true` | No | Controls the configured server privacy cookies essential enabled value. |
+| `server.privacy.cookies.preferences.description` | `string` | `"Remember your settings such as theme (dark/light), language, and UI preferences. Without it nothing is saved and the defaults apply on each visit."` | No | Controls the configured server privacy cookies preferences description value. |
+| `server.privacy.cookies.preferences.enabled` | `bool` | `true` | No | Controls the configured server privacy cookies preferences enabled value. |
+| `server.privacy.data.sharing` | `[]config.PrivacySharingRule` | `[{"condition":"analytics","when":"Tracking configured (server.tracking.type set) AND user consents","data":"Anonymized: page views, browser type, country"},{"condition":"email","when":"SMTP configured for sending emails","data":"Email address, message content"},{"condition":"user_initiated","when":"User explicitly shares content","data":"Whatever user chooses to share"}]` | No | Controls the configured server privacy data sharing value. |
+| `server.privacy.data.sharing[].condition` | `string` | `""` | No | Controls the configured server privacy data sharing entries condition value. |
+| `server.privacy.data.sharing[].data` | `string` | `""` | No | Controls the configured server privacy data sharing entries data value. |
+| `server.privacy.data.sharing[].when` | `string` | `""` | No | Controls the configured server privacy data sharing entries when value. |
+| `server.privacy.data.sold` | `bool` | `false` | No | Controls the configured server privacy data sold value. |
+| `server.privacy.data.stored_on_server` | `bool` | `true` | No | Controls the configured server privacy data stored on server value. |
+| `server.privacy.hash_report_ips` | `bool` | `false` | No | Controls the configured server privacy hash report ips value. |
+| `server.privacy.retention.deletion_available` | `bool` | `true` | No | Controls the configured server privacy retention deletion available value. |
+| `server.privacy.retention.export_available` | `bool` | `true` | No | Controls the configured server privacy retention export available value. |
+| `server.privacy.retention.period` | `string` | `"Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months."` | No | Controls the configured server privacy retention period value. |
+| `server.privacy.third_party.services` | `[]config.PrivacyThirdPartyService` | `[]` | No | Controls the configured server privacy third party services value. |
+| `server.privacy.third_party.services[].data_sent` | `string` | `""` | No | Controls the configured server privacy third party services entries data sent value. |
+| `server.privacy.third_party.services[].name` | `string` | `""` | No | Controls the configured server privacy third party services entries name value. |
+| `server.privacy.third_party.services[].policy_url` | `string` | `""` | No | Controls the configured server privacy third party services entries policy url value. |
+| `server.privacy.third_party.services[].purpose` | `string` | `""` | No | Controls the configured server privacy third party services entries purpose value. |
+
+### `server.rate_limit`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.rate_limit.auth.login.requests` | `int` | `5` | No | Controls the configured server rate limit auth login requests value. |
+| `server.rate_limit.auth.login.window` | `int` | `900` | No | Controls the configured server rate limit auth login window value. |
+| `server.rate_limit.auth.password_reset.requests` | `int` | `3` | No | Controls the configured server rate limit auth password reset requests value. |
+| `server.rate_limit.auth.password_reset.window` | `int` | `3600` | No | Controls the configured server rate limit auth password reset window value. |
+| `server.rate_limit.auth.registration.requests` | `int` | `5` | No | Controls the configured server rate limit auth registration requests value. |
+| `server.rate_limit.auth.registration.window` | `int` | `3600` | No | Controls the configured server rate limit auth registration window value. |
+| `server.rate_limit.auth_failures.requests` | `int` | `5` | No | Controls the configured server rate limit auth failures requests value. |
+| `server.rate_limit.auth_failures.window` | `int` | `900` | No | Controls the configured server rate limit auth failures window value. |
+| `server.rate_limit.global_burst` | `int` | `240` | No | Controls the configured server rate limit global burst value. |
+| `server.rate_limit.health.requests` | `int` | `120` | No | Controls the configured server rate limit health requests value. |
+| `server.rate_limit.health.window` | `int` | `60` | No | Controls the configured server rate limit health window value. |
+| `server.rate_limit.read.requests` | `int` | `120` | No | Controls the configured server rate limit read requests value. |
+| `server.rate_limit.read.window` | `int` | `60` | No | Controls the configured server rate limit read window value. |
+| `server.rate_limit.strict.requests` | `int` | `10` | No | Controls the configured server rate limit strict requests value. |
+| `server.rate_limit.strict.window` | `int` | `900` | No | Controls the configured server rate limit strict window value. |
+| `server.rate_limit.write.requests` | `int` | `10` | No | Controls the configured server rate limit write requests value. |
+| `server.rate_limit.write.window` | `int` | `60` | No | Controls the configured server rate limit write window value. |
+
+### `server.restore`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.restore.max_archive_size` | `string` | `"20GB"` | No | Controls the configured server restore max archive size value. |
+| `server.restore.max_expanded_size` | `string` | `"50GB"` | No | Controls the configured server restore max expanded size value. |
+| `server.restore.max_files` | `int64` | `1000000` | No | Controls the configured server restore max files value. |
+| `server.restore.max_path_length` | `int` | `4096` | No | Controls the configured server restore max path length value. |
+
+### `server.scheduler`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.scheduler.catch_up_window` | `string` | `"1h"` | No | Controls the configured server scheduler catch up window value. |
+| `server.scheduler.tasks` | `map[string]config.ScheduledTask` | `{"backup_daily":{"Enabled":true,"Schedule":"0 2 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"backup_hourly":{"Enabled":false,"Schedule":"@hourly","RetryOnFail":false,"RetryDelay":"","Timeout":""},"blocklist_update":{"Enabled":true,"Schedule":"0 4 * * *","RetryOnFail":true,"RetryDelay":"1h","Timeout":""},"breach_notification_worker":{"Enabled":true,"Schedule":"*/1 * * * *","RetryOnFail":true,"RetryDelay":"5m","Timeout":""},"cluster_heartbeat":{"Enabled":true,"Schedule":"@every 30s","RetryOnFail":false,"RetryDelay":"","Timeout":""},"cve_update":{"Enabled":true,"Schedule":"0 5 * * *","RetryOnFail":true,"RetryDelay":"5m","Timeout":"1h"},"geoip_update":{"Enabled":true,"Schedule":"0 3 * * 0","RetryOnFail":true,"RetryDelay":"5m","Timeout":"1h"},"healthcheck_self":{"Enabled":true,"Schedule":"@every 5m","RetryOnFail":false,"RetryDelay":"","Timeout":""},"i2p_health":{"Enabled":true,"Schedule":"@every 10m","RetryOnFail":false,"RetryDelay":"","Timeout":""},"ip_block_cleanup":{"Enabled":true,"Schedule":"@every 1m","RetryOnFail":false,"RetryDelay":"","Timeout":""},"keyserver_retry":{"Enabled":true,"Schedule":"@every 15m","RetryOnFail":false,"RetryDelay":"","Timeout":""},"learned_origins_cleanup":{"Enabled":true,"Schedule":"0 3 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"log_rotation":{"Enabled":true,"Schedule":"0 0 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"privacy_request_cleanup":{"Enabled":true,"Schedule":"45 3 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"privacy_request_worker":{"Enabled":true,"Schedule":"*/1 * * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"public_ip_refresh":{"Enabled":true,"Schedule":"@every 12h","RetryOnFail":false,"RetryDelay":"","Timeout":""},"saml_certificate_rotation":{"Enabled":true,"Schedule":"0 4 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"security_cleanup":{"Enabled":true,"Schedule":"30 3 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"session_cleanup":{"Enabled":true,"Schedule":"*/15 * * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"ssl_renewal":{"Enabled":true,"Schedule":"0 3 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"token_cleanup":{"Enabled":true,"Schedule":"*/15 * * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""},"tor_health":{"Enabled":true,"Schedule":"@every 10m","RetryOnFail":false,"RetryDelay":"","Timeout":""},"update_check":{"Enabled":true,"Schedule":"0 6 * * *","RetryOnFail":false,"RetryDelay":"","Timeout":""}}` | No | Controls the configured server scheduler tasks value. |
+| `server.scheduler.tasks.{key}.enabled` | `bool` | `false` | No | Controls the configured server scheduler tasks entries enabled value. |
+| `server.scheduler.tasks.{key}.retry_delay` | `string` | `""` | No | Controls the configured server scheduler tasks entries retry delay value. |
+| `server.scheduler.tasks.{key}.retry_on_fail` | `bool` | `false` | No | Controls the configured server scheduler tasks entries retry on fail value. |
+| `server.scheduler.tasks.{key}.schedule` | `string` | `""` | No | Controls the configured server scheduler tasks entries schedule value. |
+| `server.scheduler.tasks.{key}.timeout` | `string` | `""` | No | Controls the configured server scheduler tasks entries timeout value. |
+| `server.scheduler.timezone` | `string` | `"America/New_York"` | No | Controls the configured server scheduler timezone value. |
+
+### `server.security`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.security.account_lockout.hard_lock_attempts` | `int` | `10` | No | Controls the configured server security account lockout hard lock attempts value. |
+| `server.security.account_lockout.hard_lock_duration` | `string` | `"1h"` | No | Controls the configured server security account lockout hard lock duration value. |
+| `server.security.account_lockout.hard_lock_window` | `string` | `"1h"` | No | Controls the configured server security account lockout hard lock window value. |
+| `server.security.account_lockout.permanent_lock_attempts` | `int` | `15` | No | Controls the configured server security account lockout permanent lock attempts value. |
+| `server.security.account_lockout.permanent_lock_window` | `string` | `"24h"` | No | Controls the configured server security account lockout permanent lock window value. |
+| `server.security.account_lockout.soft_lock_attempts` | `int` | `5` | No | Controls the configured server security account lockout soft lock attempts value. |
+| `server.security.account_lockout.soft_lock_duration` | `string` | `"15m"` | No | Controls the configured server security account lockout soft lock duration value. |
+| `server.security.account_lockout.soft_lock_window` | `string` | `"15m"` | No | Controls the configured server security account lockout soft lock window value. |
+| `server.security.allowlist` | `[]config.SecurityAllowlistEntry` | `[]` | No | Controls the configured server security allowlist value. |
+| `server.security.allowlist[].cidr` | `string` | `""` | No | Controls the configured server security allowlist entries cidr value. |
+| `server.security.allowlist[].description` | `string` | `""` | No | Controls the configured server security allowlist entries description value. |
+| `server.security.blocklist` | `[]string` | `[]` | No | Controls the configured server security blocklist value. |
+| `server.security.blocklists.action` | `string` | `"reject"` | No | Controls the configured server security blocklists action value. |
+| `server.security.blocklists.auto_update` | `bool` | `true` | No | Controls the configured server security blocklists auto update value. |
+| `server.security.blocklists.enabled` | `bool` | `true` | No | Controls the configured server security blocklists enabled value. |
+| `server.security.blocklists.extra_sources` | `[]config.BlocklistSource` | `[]` | No | Controls the configured server security blocklists extra sources value. |
+| `server.security.blocklists.extra_sources[].enabled` | `bool` | `false` | No | Controls the configured server security blocklists extra sources entries enabled value. |
+| `server.security.blocklists.extra_sources[].format` | `string` | `""` | No | Controls the configured server security blocklists extra sources entries format value. |
+| `server.security.blocklists.extra_sources[].id` | `string` | `""` | No | Controls the configured server security blocklists extra sources entries id value. |
+| `server.security.blocklists.extra_sources[].type` | `string` | `""` | No | Controls the configured server security blocklists extra sources entries type value. |
+| `server.security.blocklists.extra_sources[].url` | `string` | `""` | No | Controls the configured server security blocklists extra sources entries url value. |
+| `server.security.blocklists.log_blocked` | `bool` | `true` | No | Controls the configured server security blocklists log blocked value. |
+| `server.security.blocklists.reject_message` | `string` | `""` | No | Controls the configured server security blocklists reject message value. |
+| `server.security.ip_blocks.enabled` | `bool` | `true` | No | Controls the configured server security ip blocks enabled value. |
+| `server.security.ip_blocks.escalation` | `bool` | `true` | No | Controls the configured server security ip blocks escalation value. |
+| `server.security.ip_blocks.first_duration` | `string` | `"1h"` | No | Controls the configured server security ip blocks first duration value. |
+| `server.security.ip_blocks.history_retention_days` | `int` | `90` | No | Controls the configured server security ip blocks history retention days value. |
+| `server.security.ip_blocks.max_duration` | `string` | `"168h"` | No | Controls the configured server security ip blocks max duration value. |
+| `server.security.password.history_count` | `int` | `0` | No | Controls the configured server security password history count value. |
+| `server.security.password.max_age_days` | `int` | `0` | No | Controls the configured server security password max age days value. |
+| `server.security.password.min_length` | `int` | `8` | No | Controls the configured server security password min length value. |
+| `server.security.password.require_lowercase` | `bool` | `false` | No | Controls the configured server security password require lowercase value. |
+| `server.security.password.require_number` | `bool` | `false` | No | Controls the configured server security password require number value. |
+| `server.security.password.require_special` | `bool` | `false` | No | Controls the configured server security password require special value. |
+| `server.security.password.require_uppercase` | `bool` | `false` | No | Controls the configured server security password require uppercase value. |
+| `server.security.reports.retention_days` | `int` | `365` | No | Controls the configured server security reports retention days value. |
+
+### `server.seo`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.seo.author` | `string` | `""` | No | Controls the configured server seo author value. |
+| `server.seo.canonical` | `string` | `""` | No | Controls the configured server seo canonical value. |
+| `server.seo.keywords` | `[]string` | `[]` | No | Controls the configured server seo keywords value. |
+| `server.seo.meta_tags` | `map[string]string` | `null` | No | Controls the configured server seo meta tags value. |
+| `server.seo.noindex` | `bool` | `false` | No | Controls the configured server seo noindex value. |
+| `server.seo.og_image` | `string` | `""` | No | Controls the configured server seo og image value. |
+| `server.seo.opengraph.enabled` | `bool` | `true` | No | Controls the configured server seo opengraph enabled value. |
+| `server.seo.opengraph.site_name` | `string` | `""` | No | Controls the configured server seo opengraph site name value. |
+| `server.seo.opengraph.type` | `string` | `"website"` | No | Controls the configured server seo opengraph type value. |
+| `server.seo.title_separator` | `string` | `" - "` | No | Controls the configured server seo title separator value. |
+| `server.seo.twitter.card` | `string` | `"summary_large_image"` | No | Controls the configured server seo twitter card value. |
+| `server.seo.twitter.creator` | `string` | `""` | No | Controls the configured server seo twitter creator value. |
+| `server.seo.twitter.enabled` | `bool` | `true` | No | Controls the configured server seo twitter enabled value. |
+| `server.seo.twitter_handle` | `string` | `""` | No | Controls the configured server seo twitter handle value. |
+
+### `server.session`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.session.admin.cookie_name` | `string` | `"admin_session"` | No | Controls the configured server session admin cookie name value. |
+| `server.session.admin.idle_timeout` | `string` | `"24h"` | No | Controls the configured server session admin idle timeout value. |
+| `server.session.admin.max_age` | `string` | `"30d"` | No | Controls the configured server session admin max age value. |
+| `server.session.extend_on_activity` | `bool` | `true` | No | Controls the configured server session extend on activity value. |
+| `server.session.http_only` | `bool` | `true` | No | Controls the configured server session http only value. |
+| `server.session.same_site` | `string` | `"strict"` | No | Controls the configured server session same site value. |
+| `server.session.secure` | `string` | `"auto"` | No | Controls the configured server session secure value. |
+| `server.session.user.cookie_name` | `string` | `"user_session"` | No | Controls the configured server session user cookie name value. |
+| `server.session.user.idle_timeout` | `string` | `"24h"` | No | Controls the configured server session user idle timeout value. |
+| `server.session.user.max_age` | `string` | `"7d"` | No | Controls the configured server session user max age value. |
+
+### `server.ssl`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.ssl.cert` | `string` | `""` | Yes | Certificate file used by the HTTPS listener. |
+| `server.ssl.enabled` | `bool` | `false` | Yes | Enables the HTTPS listener. |
+| `server.ssl.key` | `string` | `""` | Yes | Private key file used by the HTTPS listener. |
+| `server.ssl.letsencrypt.challenge` | `string` | `"http-01"` | No | Challenge accepts http-01, tls-alpn-01, or dns-01. |
+| `server.ssl.letsencrypt.dns_credentials` | `map[string]string` | `{}` | No | Controls the configured server ssl letsencrypt dns credentials value. |
+| `server.ssl.letsencrypt.dns_provider` | `string` | `""` | No | Controls the configured server ssl letsencrypt dns provider value. |
+| `server.ssl.letsencrypt.domains` | `[]string` | `null` | No | Controls the configured server ssl letsencrypt domains value. |
+| `server.ssl.letsencrypt.email` | `string` | `"admin@9bcbefb03c6a"` | No | Controls the configured server ssl letsencrypt email value. |
+| `server.ssl.letsencrypt.enabled` | `bool` | `false` | No | Controls the configured server ssl letsencrypt enabled value. |
+| `server.ssl.letsencrypt.staging` | `bool` | `false` | No | Controls the configured server ssl letsencrypt staging value. |
+| `server.ssl.min_version` | `string` | `"TLS1.2"` | Yes | Minimum TLS protocol version accepted by the HTTPS listener. |
+
+### `server.tor`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.tor.allow_user_preference` | `bool` | `true` | No | Controls the configured server tor allow user preference value. |
+| `server.tor.bandwidth_burst` | `string` | `"2 MB"` | No | Controls the configured server tor bandwidth burst value. |
+| `server.tor.bandwidth_rate` | `string` | `"1 MB"` | No | Controls the configured server tor bandwidth rate value. |
+| `server.tor.binary` | `string` | `""` | No | Controls the configured server tor binary value. |
+| `server.tor.bootstrap_timeout` | `int` | `180` | No | Controls the configured server tor bootstrap timeout value. |
+| `server.tor.circuit_timeout` | `int` | `60` | No | Controls the configured server tor circuit timeout value. |
+| `server.tor.close_circuit_on_stream_limit` | `bool` | `true` | No | Controls the configured server tor close circuit on stream limit value. |
+| `server.tor.contact_email` | `string` | `""` | No | Controls the configured server tor contact email value. |
+| `server.tor.expose` | `bool` | `false` | No | Controls the configured server tor expose value. |
+| `server.tor.max_circuits` | `int` | `32` | No | Controls the configured server tor max circuits value. |
+| `server.tor.max_monthly_bandwidth` | `string` | `"100 GB"` | No | Controls the configured server tor max monthly bandwidth value. |
+| `server.tor.max_streams_per_circuit` | `int` | `100` | No | Controls the configured server tor max streams per circuit value. |
+| `server.tor.num_intro_points` | `int` | `3` | No | Controls the configured server tor num intro points value. |
+| `server.tor.safe_logging` | `bool` | `true` | No | Controls the configured server tor safe logging value. |
+| `server.tor.startup_timeout` | `int` | `60` | No | Controls the configured server tor startup timeout value. |
+| `server.tor.use_network` | `bool` | `false` | No | Controls the configured server tor use network value. |
+| `server.tor.virtual_port` | `int` | `80` | No | Controls the configured server tor virtual port value. |
+
+### `server.tracking`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.tracking.id` | `string` | `""` | No | Controls the configured server tracking id value. |
+| `server.tracking.type` | `string` | `"none"` | No | Controls the configured server tracking type value. |
+| `server.tracking.url` | `string` | `""` | No | Controls the configured server tracking url value. |
+
+### `server.trusted_proxies`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.trusted_proxies.additional` | `[]string` | `null` | No | Controls the configured server trusted proxies additional value. |
+| `server.trusted_proxies.client_ip_header` | `string` | `"auto"` | No | Controls the configured server trusted proxies client ip header value. |
+
+### `server.update`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.update.agent_min_version` | `string` | `""` | No | Controls the configured server update agent min version value. |
+| `server.update.auto_install` | `bool` | `false` | No | Controls the configured server update auto install value. |
+| `server.update.branch` | `string` | `"stable"` | No | Controls the configured server update branch value. |
+| `server.update.cli_min_version` | `string` | `""` | No | Controls the configured server update cli min version value. |
+| `server.update.defer_days` | `int` | `0` | No | Controls the configured server update defer days value. |
+
+### `server.user`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.user` | `string` | `"auto"` | No | Controls the configured server user value. |
+
+### `server.users`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.users.auth.allow_2fa` | `bool` | `true` | No | Controls the configured server users auth allow 2fa value. |
+| `server.users.auth.password_min_length` | `int` | `[configured; value redacted]` | No | Controls the configured server users auth password min length value. |
+| `server.users.auth.password_require_number` | `bool` | `false` | No | Controls the configured server users auth password require number value. |
+| `server.users.auth.password_require_special` | `bool` | `false` | No | Controls the configured server users auth password require special value. |
+| `server.users.auth.password_require_uppercase` | `bool` | `false` | No | Controls the configured server users auth password require uppercase value. |
+| `server.users.auth.require_2fa` | `bool` | `false` | No | Controls the configured server users auth require 2fa value. |
+| `server.users.enabled` | `bool` | `true` | No | Controls the configured server users enabled value. |
+| `server.users.registration.allowed_domains` | `[]string` | `null` | No | Controls the configured server users registration allowed domains value. |
+| `server.users.registration.blocked_domains` | `[]string` | `null` | No | Controls the configured server users registration blocked domains value. |
+| `server.users.registration.invite_expiration` | `string` | `"7d"` | No | Controls the configured server users registration invite expiration value. |
+| `server.users.registration.mode` | `string` | `"open"` | No | Controls the configured server users registration mode value. |
+| `server.users.registration.require_email_verification` | `bool` | `true` | No | Controls the configured server users registration require email verification value. |
+| `server.users.roles.available` | `[]string` | `["admin","moderator","user"]` | No | Controls the configured server users roles available value. |
+| `server.users.roles.default` | `string` | `"user"` | No | Controls the configured server users roles default value. |
+| `server.users.roles.permissions` | `map[string][]string` | `{}` | No | Controls the configured server users roles permissions value. |
+
+### `test`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `test.chunk_size` | `int` | `524288` | No | Data chunk size in bytes |
+| `test.default_duration` | `int` | `10` | No | Default test duration in seconds |
+| `test.max_concurrent` | `int` | `3` | No | Max concurrent tests per IP |
+| `test.max_threads` | `int` | `16` | No | Max threads for multi-threaded tests |
+| `test.min_interval` | `int` | `5` | No | Minimum seconds between tests |
+| `test.results_retention` | `int` | `30` | No | Days to keep test results (0=unlimited) |
+| `test.timeout` | `int` | `60` | No | Test timeout in seconds |
+
+### `web`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `web.announcements.enabled` | `bool` | `true` | No | Controls the configured web announcements enabled value. |
+| `web.announcements.messages` | `[]config.WebAnnouncement` | `[]` | No | Controls the configured web announcements messages value. |
+| `web.announcements.messages[].dismissible` | `bool` | `false` | No | Controls the configured web announcements messages entries dismissible value. |
+| `web.announcements.messages[].end` | `string` | `""` | No | Controls the configured web announcements messages entries end value. |
+| `web.announcements.messages[].id` | `string` | `""` | No | Controls the configured web announcements messages entries id value. |
+| `web.announcements.messages[].message` | `string` | `""` | No | Controls the configured web announcements messages entries message value. |
+| `web.announcements.messages[].start` | `string` | `""` | No | Controls the configured web announcements messages entries start value. |
+| `web.announcements.messages[].title` | `string` | `""` | No | Controls the configured web announcements messages entries title value. |
+| `web.announcements.messages[].type` | `string` | `""` | No | Controls the configured web announcements messages entries type value. |
+| `web.cors` | `string` | `"*"` | No | Controls the configured web cors value. |
+| `web.csp.reports_sample_rate` | `int` | `100` | No | Controls the configured web csp reports sample rate value. |
+| `web.llms.custom_sections` | `[]config.LLMSCustomSection` | `[]` | No | Controls the configured web llms custom sections value. |
+| `web.llms.custom_sections[].content` | `string` | `""` | No | Controls the configured web llms custom sections entries content value. |
+| `web.llms.custom_sections[].title` | `string` | `""` | No | Controls the configured web llms custom sections entries title value. |
+| `web.llms.include_endpoints` | `bool` | `true` | No | Controls the configured web llms include endpoints value. |
+| `web.llms.include_schemas` | `bool` | `false` | No | Controls the configured web llms include schemas value. |
+| `web.reports.rate_limit_per_ip_burst` | `int` | `10` | No | Controls the configured web reports rate limit per ip burst value. |
+| `web.reports.rate_limit_per_minute` | `int` | `60` | No | Controls the configured web reports rate limit per minute value. |
+| `web.robots.allow` | `[]string` | `null` | No | Controls the configured web robots allow value. |
+| `web.robots.deny` | `[]string` | `null` | No | Controls the configured web robots deny value. |
+| `web.security.expires` | `string` | `"1y"` | No | Controls the configured web security expires value. |
+| `web.security.keyservers` | `[]string` | `null` | No | Controls the configured web security keyservers value. |
+| `web.security.policy` | `string` | `""` | No | Controls the configured web security policy value. |
+| `web.security.report_url` | `string` | `"https://github.com/webappsgo/casspeed/security/advisories/new"` | No | Controls the configured web security report url value. |
+| `web.ui.accent` | `string` | `""` | No | Controls the configured web ui accent value. |
+| `web.ui.theme` | `string` | `"dark"` | No | Controls the configured web ui theme value. |
 
 ## Paths and listener
 
@@ -68,7 +894,7 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 
 App-owned directories and files may be symlinks to operator-selected targets. Startup follows and logs those paths, applies the required permissions to directory and file targets, and writes files through links without replacing them. A dangling directory link is created at its target. Recursive permission repair does not follow symlinks found inside an app tree; individual configuration drop-in links are read-only, and linked assets cannot be replaced or deleted through the admin panel. SQLite database paths are resolved before opening so WAL files stay beside the target database.
 
-## Environment variables
+## Environment-variable details
 
 | Variable | When it applies | Description |
 |---|---|---|
@@ -429,7 +1255,7 @@ Remote debug forwarding is disabled because the current schema has no debug
 opt-in. TLS syslog certificate files resolve under `{config_dir}/ssl/` and
 client private keys must be mode `0600`.
 
-## Configuration sections
+## Configuration section overview
 
 Configuration is merged from built-in defaults, `server.yml`, `server.d/*.yml` in filename order, `server.d/cluster.yml` in Cluster Mode, and then `secrets.yml`. Operators choose how to organize drop-ins; credentials belong in `secrets.yml`. The main key groups are:
 
