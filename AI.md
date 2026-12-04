@@ -8785,7 +8785,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | Variable | Field | Values |
 |----------|-------|--------|
 | `CACHE_TYPE` | `type` | `valkey` or `redis` (case-insensitive; `memory` and `none` need no connection) |
-| `CACHE_HOST` | `host` | A host name or IP (`mycache`), or a Unix socket as `unix:///run/valkey/valkey.sock` (saved as the `unix://` URL) |
+| `CACHE_HOST` | `host` | A host name or IP (`mycache`), or a Unix socket as `unix:///run/valkey/valkey.sock`, saved as `host` like a `DB_HOST` socket (never as `url`), so `CACHE_USER`, `CACHE_PASSWORD` and `CACHE_DB` apply beside it; `CACHE_PORT` is unused for a socket |
 | `CACHE_PORT` | `port` | The port; `6379` when unset |
 | `CACHE_DB` | `db` | The numeric database index; `0` when unset |
 | `CACHE_USER` | `username` | The ACL user name (Redis 6+ and Valkey); empty for the default user |
@@ -13211,7 +13211,8 @@ See **PART 10: DATABASE & CLUSTER** for full cluster configuration.
 | Feature | SQLite | PostgreSQL/MySQL |
 |---------|--------|------------------|
 | Files | `server.db`, `users.db` | Single DB, prefixed tables (`srv_*`, `usr_*`) |
-| Timestamps | `strftime('%s','now')` | `EXTRACT(EPOCH FROM NOW())` / `UNIX_TIMESTAMP()` |
+| Timestamps | `strftime('%s','now')` | `EXTRACT(EPOCH FROM NOW())::bigint` / `UNIX_TIMESTAMP()` (MySQL 8.0.28+ or MariaDB 11.5+, which return values past 2038; on older servers the application writes the time itself) |
+| Unix-seconds and integer columns | `INTEGER` (always 64-bit) | `BIGINT` on every remote driver, never `INT`: a 32-bit column overflows on 2038-01-19 |
 | Auto-increment | `AUTOINCREMENT` | `SERIAL` / `AUTO_INCREMENT` |
 | Upsert | `ON CONFLICT DO UPDATE` | `ON CONFLICT DO UPDATE` / `ON DUPLICATE KEY` |
 | Boolean | `INTEGER (0/1)` | `BOOLEAN` / `TINYINT(1)` |
@@ -68262,11 +68263,13 @@ When using remote database, the same tables are created but with appropriate typ
 | SQLite Type | PostgreSQL Type | MySQL Type | MSSQL Type |
 |-------------|-----------------|------------|------------|
 | TEXT | TEXT | VARCHAR(255) / TEXT | NVARCHAR(255) for keys and indexed columns, otherwise NVARCHAR(MAX) |
-| INTEGER | INTEGER / BIGINT | INT / BIGINT | INT / BIGINT |
+| INTEGER | BIGINT | BIGINT | BIGINT |
 | BOOLEAN | BOOLEAN | TINYINT(1) | BIT |
-| TIMESTAMP | TIMESTAMPTZ | DATETIME | DATETIME2 |
+| TIMESTAMP | TIMESTAMPTZ | DATETIME (never MySQL `TIMESTAMP`, which ends on 2038-01-19) | DATETIME2 |
 | UUID | UUID | CHAR(36) | UNIQUEIDENTIFIER |
 | JSON | JSONB | JSON | NVARCHAR(MAX) with a `CHECK (ISJSON(col) = 1)` |
+
+**Year 2038.** Every time value is either a 64-bit Unix-seconds integer or a date-time column from the row above, on every driver; no column, variable or wire field holds seconds in 32 bits. The migration test writes and reads back `2040-01-01T00:00:00Z` and `9999-12-31T23:59:59Z` in an epoch column and a `TIMESTAMP` column on every supported driver and asserts both round-trip unchanged.
 
 ## Database Schema
 
