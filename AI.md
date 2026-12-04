@@ -21047,7 +21047,7 @@ server:
 | `data.sold` | Behavior AND page: picks the banner message variant (`message` or `message_if_sold`), the CCPA opt-out and the Data Usage text |
 | `data.stored_on_server`, `data.sharing`, `retention.*`, `cookies.*.description`, `third_party.services` | Page content only: they fill the Data Storage, Data Retention, Cookie Policy and Third Parties sections of `/server/privacy` |
 
-**Privacy settings schema contract.** The YAML tree above is the one complete `server.privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others, plus the single scalar `server.privacy.hash_report_ips` (boolean, default `true`): when `true`, the client IP written to the entry of a browser-report log event (`security.csp_violation` and `security.browser_report`, PART 11) is replaced by a hash made with a daily-rotating salt, so one address correlates only within a day; `false` writes the raw address; the raw address otherwise lives only in the memory-only rate-limit state and is never persisted. Persistence: the tree lives in the merged configuration (`server.yml` or a `server.d/` drop-in), a save written to the file that supplies each key (PART 5 → "Configuration Files"), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy.text` at most 80; `consent.policy.version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy.url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case ("Invalid → default"): that key falls through to the next lower layer (finally its default) with ONE warning naming the key, at start and on a hot reload alike; only a file that cannot be parsed, or a key of the wrong container type (a list where a mapping is required), is rejected as a whole on a reload, and the last-known-good configuration stays active (`config.reload_rejected`). A bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
+**Privacy settings schema contract.** The YAML tree above is the one complete `server.privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others. Client IP addresses (IPv4 and IPv6) are never hashed, truncated or anonymized anywhere: access logs, security and audit events, rate-limit state and abuse blocking record the real address, because a log that cannot name the address cannot be used to investigate or block it; privacy is served by log retention and access control, not by altering the address. Persistence: the tree lives in the merged configuration (`server.yml` or a `server.d/` drop-in), a save written to the file that supplies each key (PART 5 → "Configuration Files"), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy.text` at most 80; `consent.policy.version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy.url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case ("Invalid → default"): that key falls through to the next lower layer (finally its default) with ONE warning naming the key, at start and on a hot reload alike; only a file that cannot be parsed, or a key of the wrong container type (a list where a mapping is required), is rejected as a whole on a reload, and the last-known-good configuration stays active (`config.reload_rejected`). A bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
 
 ### Built-in privacy text (not configurable)
 
@@ -34292,7 +34292,7 @@ Unauthenticated and non-admin requests both fall through the same admin-auth mid
 /server/{admin_path}/users/             # User management (if multi-user)
 /server/{admin_path}/orgs/              # Org management (if orgs enabled)
 /server/{admin_path}/cluster/           # Cluster management (if clustering)
-/server/{admin_path}/agents/            # Agent management (if agents)
+/server/{admin_path}/agents             # Agent management (if agents)
 ```
 
 ### Route Hierarchy Rules
@@ -36904,11 +36904,11 @@ Agents can belong to admin, user, or org scope. Same API pattern, different rout
 
 | Scope | Base Route | Account Token | Agent Token |
 |-------|------------|-------------|-------------|
-| Admin | `/api/{api_version}/server/{admin_path}/agents/` | `adm_` | `adm_` with scope `agent` |
-| User | `/api/{api_version}/users/agents/` | `usr_` | `usr_` with scope `agent` |
-| Org | `/api/{api_version}/orgs/{slug}/agents/` | `org_` | `org_` with scope `agent` |
+| Admin | `/api/{api_version}/server/{admin_path}/agents` | `adm_` | `adm_` with scope `agent` |
+| User | `/api/{api_version}/users/agents` | `usr_` | `usr_` with scope `agent` |
+| Org | `/api/{api_version}/orgs/{slug}/agents` | `org_` | `org_` with scope `agent` |
 
-**Same endpoints for all scopes (replace `{base}` with scope route above):**
+**Same endpoints for all scopes (replace `{base}` with scope route above; the routes are canonical without a trailing slash, as every route is, and `{base}/` redirects `301` to `{base}`):**
 
 | Endpoint | Method | Token | Description |
 |----------|--------|-------|-------------|
@@ -66868,7 +66868,7 @@ Organizations - only for projects with multi-user collaboration.
 | `script-sample`, `error.message`, `body.message`, any free-text field | Truncate to 200 chars after PART 11 sanitization. |
 | `error.stack`, any stack-trace field | Strip absolute filesystem paths (regex `/[^\s:]+/`); keep only the basename. Truncate to 2 KB. |
 | User-Agent | Keep verbatim — already public information the browser sends to every site. |
-| Source IP | Hash with a daily-rotating salt before storage IF `server.privacy.hash_report_ips: true` is set (`server.privacy.hash_report_ips`, a boolean in the merged configuration (`server.yml` or a `server.d/` drop-in); `true` when the key is absent; set `false` to keep raw IPs; no deployment region is detected or configured). Raw IP retained only in the rate-limit ring buffer (memory only, never persisted). |
+| Source IP | The real client address (IPv4 or IPv6), never hashed or truncated, like every other log entry |
 | Any field NOT in the allow-list per the report-type schema | Dropped. (Defense in depth — browser vendors add fields over time; we don't auto-trust new ones.) |
 
 **Cross-report rules:**
