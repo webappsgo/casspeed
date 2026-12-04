@@ -8260,7 +8260,7 @@ server:
 | **Priority** | In Cluster Mode, the database is authoritative for every shared key at startup. The first-node seed into an empty database is the only file-to-database step; after initialization, startup and periodic reconciliation always regenerate `server.d/cluster.yml` from the database |
 | **Database unavailable** | The node serves on its last generated `server.d/cluster.yml` in read-only/degraded mode. Changes to shared settings are refused until the database is back; the database then stays authoritative and every node regenerates its file |
 | **Old layout** | A node of an earlier version kept the shared settings in area files in `yaml.d/`. After the `yaml.d/` → `server.d/` rename (PART 5 → "Configuration Files"), those files are shadowed by `server.d/cluster.yml` like any other local value and can be deleted by the operator; the server never deletes them |
-| **Not synced** | `server.yml`, the hand-written drop-ins, `secrets.yml` (shared secrets travel by the join payload and by rotation) and per-node state such as the onion address |
+| **Not synced** | `server.yml`, the hand-written drop-ins and per-node state such as the onion address. `secrets.yml` is synced separately and encrypted ("Secrets File" → Cluster Mode), never through `srv_config` |
 
 ### What Goes Where
 
@@ -8583,7 +8583,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | Variable | Description |
 |----------|-------------|
 | `NO_COLOR` | Disable ANSI color output when set and non-empty (see PART 8) |
-| `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=yes` restores ANSI color; it never enables emojis or other terminal features |
+| `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=on` restores ANSI color (never under a non-empty `NO_COLOR`); it never enables emojis or other terminal features |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution; a comma-separated list names every domain, the first being the primary) |
 | `PORT` | Listen port (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form |
 | `LISTEN` | Listen address: precedence is the `--address` flag, then `LISTEN`, then the early config peek of `server.address`, then `[::]` |
@@ -8633,7 +8633,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 |----------|-------|
 | `APPLICATION_NAME` | `server.branding.title` |
 | `APPLICATION_TAGLINE` | `server.branding.tagline` |
-| `DATABASE_DRIVER` | The database driver when `DATABASE_URL` is not set (`sqlite` (+ `sqlite2`, `sqlite3`), `libsql` (+ `turso`), `postgres` (+ `pgsql`, `postgresql`), `mysql` (+ `mariadb`), `mssql`; only `sqlite` can run without `DATABASE_URL`, and MongoDB is never the primary database: it is project-specific and configured only through the separate `mongodb:` block) |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | The separate database settings (`driver`, `host`, `port`, `name`, `username`, and the password, saved to `secrets.yml`) when `DATABASE_URL` is not set ("Connection Strings" → "Separate settings"). `DATABASE_DRIVER` is a deprecated alias of `DB_TYPE` |
 | `DATABASE_URL` | The full database connection string, saved to `secrets.yml` when it carries a credential, otherwise to `server.yml` ("Connection Strings") |
 | `CACHE_URL` | The full cache connection string (`valkey://`, `redis://`), saved the same way |
 | `CLUSTER_API_KEY` | NOT RECOMMENDED, automation only: the global cluster key (64-512 printable characters). The node that initializes the cluster stores its hash in the shared database; a joining node uses it to join and reads it on every start until it has joined (PART 34 → "Automated Join") |
@@ -8676,7 +8676,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 
 | Rule | Behavior |
 |------|----------|
-| **Files** | `{config_dir}/server.yml` is the base: any setting may live in it, and the first run creates it. `{config_dir}/server.d/*.yml` are optional overrides, named and split however the operator likes (`10-tls.yml`, `20-mail.yml`); only `*.yml` and `*.yaml` regular files count (a symlink is followed only when its target stays inside `server.d/`), and hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored. `{config_dir}/secrets.yml` is the ONE credentials file ("Secrets File") |
+| **Files** | `{config_dir}/server.yml` is the base: any setting may live in it, and the first run creates it. `{config_dir}/server.d/*.yml` are optional overrides, named and split however the operator likes (`10-tls.yml`, `20-mail.yml`); only `*.yml` and `*.yaml` files count (a symlinked drop-in is read through its link, read-only, and `server.d/` itself may be a symlink; "Symlinked App Paths"), and hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored. `{config_dir}/secrets.yml` is the ONE credentials file ("Secrets File") |
 | **Order** | Lowest to highest: built-in defaults, `server.yml`, each `server.d/` drop-in in byte-wise filename order, `server.d/cluster.yml` (Cluster Mode only, "Config Sync": generated, and always applied after every other drop-in whatever its name sorts as), `secrets.yml`, the every-start environment variables ("Environment Variables"), then command-line flags. A higher layer overrides a lower one key by key, so `secrets.yml` outranks every drop-in and a drop-in outranks `server.yml`; written highest first (the form of "Config priority"), the same order is flags > every-start environment variables > `secrets.yml` > drop-ins > `server.yml` > defaults. `secrets.yml` holds only credential keys ("Secrets File"), so for every other key the effective order is drop-ins over `server.yml` |
 | **Merge** | Maps merge key by key and recursively. A scalar or a list in a higher layer REPLACES the lower value whole; lists are never appended, except `server.auth.ldap.providers`, `server.auth.oidc.providers` and `server.auth.saml.providers`, whose entries are matched by `name` (a higher layer's fields overwrite the matching entry's fields, so `secrets.yml` adds `bind_password`, `client_secret` or `sp_private_key_pem` without repeating the provider, and an entry with a new `name` is appended) |
 | **Unset, empty and invalid values** | A layer sets a key only when it gives that key a usable value; otherwise the next LOWER layer's value applies, down to the built-in default. **Missing or `null`:** the layer does not set the key. **Empty** (`""`, `[]`, `{}`): the same as missing, except for a key whose definition in this specification states what empty means for it (for example `web.cors: ""` disables CORS, and an empty keyserver list publishes nowhere); for those keys empty is a real value and wins like any other. **Invalid** (the wrong type, out of range, failing the key's validation, or a scalar key duplicated inside one file): ignored with ONE warning naming the file, line and key, and the lower layer applies. **Shadowed:** a key whose value comes from an every-start environment variable or a flag is not validated in the files at all, so a missing, `0` or invalid value for it in `server.yml` or a drop-in logs nothing (for example `PORT=80` with `server.port: 0` runs on port 80 without a warning); it is checked again only when that variable or flag is removed. A file that cannot be parsed contributes nothing: while running, its last good copy stays active; at start, it is skipped; the error is logged either way. A value never stops startup (PART 12 → "Invalid → default"); the only configuration errors that do are a malformed `server.token` ("Secrets File") and an unusable `server.yml` or `secrets.yml` ("Permissions" below) |
@@ -8728,7 +8728,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | `server.ssl.dns01.provider`, `server.ssl.letsencrypt.provider` | `server.ssl.letsencrypt.dns_provider` (canonical provider ID); if both aliases are present and differ while the canonical key is absent, preserve both and skip their migration with degraded configuration health; equal aliases migrate once. An existing canonical value wins and both aliases are removed. |
 | `server.ssl.dns01.credentials_encrypted`, `server.ssl.letsencrypt.credentials_encrypted` | decrypt `enc:v1:` using the existing `server.security.encryption_key`, parse a JSON object whose keys are lego environment-variable names and values are strings, then merge them into the single flat `server.ssl.letsencrypt.dns_credentials` map. Store the provider separately in `dns_provider`; never nest credentials under a provider key. Reject collisions with existing credential names. Never write plaintext to disk or logs. If provider, decryption, JSON validation, or merge validation fails, preserve the legacy value in the original source file and its `.bak`, leave that path unmigrated, log an error, and mark configuration health degraded; never write plaintext or silently delete the value. |
 | `server.security.installation_secret`, `.installation_secret_previous`, `.installation_secret_previous_expires`, `.encryption_key_previous`, `.encryption_key_previous_expires` | imported into the database `app_secrets` row of the same name when that row is missing (the legacy `..._previous_expires` keys become the canonical `{name}_previous_until` rows), then removed from the file (PART 11 → "Rotation contract") |
-| Settings that no longer exist | removed: `web.llms.enabled`, `server.privacy.content.*`, `server.mcp`, `server.rate_limit.enabled`, `server.rate_limit.requests`, `server.rate_limit.window`, `server.scheduler.enabled`, `server.maintenance_mode`, `server.i18n.auto_detect`, `.rtl_languages`, `.show_selector`, `.translations_dir`, `server.geoip.enabled`, `.dir`, `.databases`, `.country_mode`, `server.database.sqlite`, `server.database.cache.enabled`, `server.database.cache.offline_mode` (the mirror is always on with a remote primary), `server.metrics.endpoint`, `server.notifications.email_enabled`, `.webhook_enabled`, `server.secret_key`, `web.permissions_policy`, `web.honor_dnt`, `web.robots.ai_bots` |
+| Settings that no longer exist | removed: `web.llms.enabled`, `server.privacy.content.*`, `server.mcp`, `server.rate_limit.enabled` and the old flat `server.rate_limit.requests` and `server.rate_limit.window` (directly under `rate_limit`; the per-class `server.rate_limit.{class}.requests` and `.window` are current keys and stay), `server.scheduler.enabled`, `server.maintenance_mode`, `server.i18n.auto_detect`, `.rtl_languages`, `.show_selector`, `.translations_dir`, `server.geoip.enabled`, `.dir`, `.databases`, `.country_mode`, `server.database.sqlite`, `server.database.cache.enabled`, `server.database.cache.offline_mode` (the mirror is always on with a remote primary), `server.metrics.endpoint`, `server.notifications.email_enabled`, `.webhook_enabled`, `server.secret_key`, `web.permissions_policy`, `web.honor_dnt`, `web.robots.ai_bots` |
 
 **Database part (legacy secrets).** The legacy secret keys that the table imports into `app_secrets` are handled after the database is open and its schema is applied, before any listener starts: for each such key the server inserts the row when it is missing, in one transaction, and only after that commit removes the key from the file it was found in (the same `.bak` copy and atomic rewrite). A crash between the two leaves the key in the file and the row in the database; the next start finds the row present and only removes the file key, and a file value never overrides an existing row.
 
@@ -8742,9 +8742,9 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 
 | Rule | Behavior |
 |------|----------|
-| **Keys** | Only these, for every one the project has: `server.token`; `server.security.encryption_key` and `server.security.encryption_key_version`; `server.notifications.email.smtp.password`; `server.cache.password`; `server.builds.egress_proxy_token`; `server.database.password` and `server.database.token`; `server.database.url` and `server.cache.url` (each only while the URL carries a credential); `server.pages.contact.captcha_secret_key`; `server.ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `server.backup.encryption_password`; `server.metrics.auth.tokens.{prometheus,grafana,loki}`; `server.logs.remote.loki.auth.{bearer_token,username,password}`; every webhook URL and its `_secret` under `server.contact.{role}.webhooks`; `server.auth.ldap.providers[].bind_password`; `server.auth.saml.providers[].sp_private_key_pem` (the SAML SP private key, stored encrypted at rest as `enc:v1:` and included in backups); `server.auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`). `server.tokens.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
+| **Keys** | Only these, for every one the project has: `server.token`; `server.security.encryption_key` and `server.security.encryption_key_version`; `server.notifications.email.smtp.password`; `server.cache.password`; `server.builds.egress_proxy_token`; `server.database.password` and `server.database.token`; `server.database.url` and `server.cache.url` (each only while the URL carries a credential); `server.pages.contact.captcha_secret_key`; `server.ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `server.backup.encryption_password`; `server.metrics.auth.tokens.{prometheus,grafana,loki}`; `server.logs.remote.loki.auth.{bearer_token,username,password}`; every webhook URL and its `_secret` under `server.contact.{role}.webhooks`; `server.auth.ldap.providers[].bind_password`; `server.auth.saml.providers[].sp_private_key_pem` (the SAML SP private key, stored encrypted at rest as `enc:v1:` and included in backups); `server.auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `server.tokens.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
 | **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.token`; `server.security.encryption_key` (with `encryption_key_version: 1`); `server.metrics.auth.tokens.prometheus`, `.grafana`, and `.loki`; and a `server.contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `server.contact.{role}.webhooks.{transport}` is set. A nonempty `server.token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved and startup fails closed with a redacted configuration error; never replace it automatically. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.token` is an `adm_` token and each metrics service token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
-| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `server.notifications.email.smtp.password`, `server.cache.password`, `server.builds.egress_proxy_token`, `server.database.password` and `server.database.token`, `server.database.url` and `server.cache.url` with a credential in them, `server.pages.contact.captcha_secret_key`, `server.ssl.letsencrypt.dns_credentials`, `data.cve.api_key`, `server.backup.encryption_password`, the LDAP bind password, the OIDC client secret and the webhook URLs; remote Loki credentials (`server.logs.remote.loki.auth.bearer_token`, `.username` and `.password`) |
+| **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `server.notifications.email.smtp.password`, `server.cache.password`, `server.builds.egress_proxy_token`, `server.database.password` and `server.database.token`, `server.database.url` and `server.cache.url` with a credential in them, `server.pages.contact.captcha_secret_key`, `server.ssl.letsencrypt.dns_credentials`, `data.cve.api_key`, `server.backup.encryption_password`, the LDAP bind password, the OIDC client secret, the webhook URLs and every project-specific credential; remote Loki credentials (`server.logs.remote.loki.auth.bearer_token`, `.username` and `.password`) |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
 | **Written by** | The server writes the FILE-based secrets (every key of this list; PART 11 keeps three others in `app_secrets`) to `secrets.yml` and ONLY there, never to `server.yml` and never to a drop-in (this limits what the server writes; an operator may still hand-write a value elsewhere, see "Operator-set values"): the first-run `server.token`, `server.security.encryption_key` with its version, and its rotation (`--maintenance secret rotate encryption_key`). The `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) are written to `server.db` and nowhere else; a rotation of `installation_secret` (`--maintenance secret rotate installation_secret`) updates its row there |
 | **Operator-set values** | An operator MAY write a secret key in `server.yml` or a drop-in (for example from configuration management). At the next start the server moves it to `secrets.yml` (the ONE move between files the server ever makes, "Configuration Files"), where it wins over any other file; the source file is rewritten in place without that key, after a `.bak` copy. A value may also be an environment reference such as `${DB_PASSWORD}`, which is moved like any other value. A plaintext DNS credential is encrypted as `enc:v1:` in `secrets.yml` by that same write, so it is never left as plaintext in `server.yml` or a drop-in. So `secrets.yml` is where a secret lives at rest, and a secret in `server.yml` or a drop-in is a hand-off that ends at the next start |
@@ -8754,26 +8754,40 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | **Reload** | The file watcher watches it with `server.yml`, `server.d/` and `{data_dir}/assets/`; a change re-merges everything under the rules of "Configuration Files" |
 | **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `server.backup.encryption_password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (generated before serving and printed exactly once in the successful restore command output when it has none; subsequent output follows normal first-start redaction rules). Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
 | **Never exposed** | Secret values are never logged, never printed by `--config` (shown as `********`), and never returned by any API response (PART 11) |
-| **Cluster Mode** | `secrets.yml` is local to each node. Config sync (the remote `srv_config` table and `server.d/cluster.yml`) never carries a secret key. A value the cluster shares reaches a node by the mechanism the spec names for it (the join payload carries the database password, the encryption key and every generated shared secret: `server.token`, `server.metrics.auth.tokens.{prometheus,grafana,loki}` and the webhook `_secret` values, PART 34), and the receiving node writes it to ITS OWN `secrets.yml` (atomic, `0600`), never to `server.yml` and never to `_cache` |
+| **Cluster Mode** | EVERY key of `secrets.yml` is a server setting shared by the whole cluster, so all nodes hold the same secrets and any node can take over when the primary goes offline. The cluster database holds them in the table `srv_secrets` (`key` primary key, `value_enc`: the value encrypted with AES-256-GCM under `server.security.encryption_key` in the `enc:v1:` form, `version` increasing, `updated_at`, `updated_by` node id); a value is never stored there in plaintext. The ONE exception is `server.security.encryption_key` itself: it is never stored in the database and reaches a node only through the join payload (PART 34) and the encryption key rotation (PART 11). **Sync:** every node checks the `srv_secrets` version with the config version (every 5 seconds) and, on a change, decrypts the rows and rewrites ITS OWN `secrets.yml` (atomic, `0600`, comments kept), never `server.yml`, a drop-in or `_cache`. **Writes:** a change made through the admin panel, the CLI or the API is written to `srv_secrets` and so reaches every node's file; a HAND EDIT of one node's `secrets.yml` is picked up by that node's file watcher and written to `srv_secrets` as well, so it reaches every node. Each change is audited as `config.secret_changed` (key name and node, never the value); when two nodes change the same key, the higher `version` wins and the other change is logged. Config sync (`srv_config`, `server.d/cluster.yml`) never carries a secret. The node that initializes the cluster seeds `srv_secrets` from its `secrets.yml`; a joining node receives the encryption key in the join payload and reads every other secret from `srv_secrets` |
 ### Connection Strings (database and cache)
 
 **The database and the cache each accept ONE full connection string, so a container is configured with a single environment variable.** The URL form is complete on its own: scheme, credentials, host, port, name and TLS options.
 
 | Connection | Key | Environment variable |
 |------------|-----|----------------------|
-| Database | `server.database.url` | `DATABASE_URL` (first run only; the driver comes from the scheme, `DATABASE_DRIVER` is only needed for SQLite) |
+| Database | `server.database.url`, or the separate fields below | `DATABASE_URL` (first run only; the driver comes from the scheme), or the separate `DB_*` variables ("Separate settings" below) |
 | Cache | `server.cache.url` | `CACHE_URL` (first run only; the type comes from the scheme) |
+
+**Separate settings (`DB_*`).** Instead of one URL, the database may be given as separate values, in the files (the fields `driver`, `host`, `port`, `name`, `username`, `password`, `sslmode` under `server.database`) or as these INIT-ONLY variables, which seed those fields on the first run exactly like `DATABASE_URL` seeds the URL ("Precedence" below):
+
+| Variable | Field | Values |
+|----------|-------|--------|
+| `DB_TYPE` | `driver` | `sqlite` (`sqlite3`), `postgres` (`pgsql`, `postgresql`), `mysql` (`mariadb`), `mssql`, `libsql` (`turso`), case-insensitive. `DATABASE_DRIVER` is a deprecated alias: `DB_TYPE` wins when both are set and differ, with ONE warning |
+| `DB_HOST` | `host` | a host name or IP (`mydbserver`); a Unix socket as `unix:///run/postgresql` (PostgreSQL: the socket directory) or `unix:///run/mysqld/mysqld.sock` (MySQL/MariaDB: the socket file); or, for SQLite, the database file as `file:///{db_dir}/server.db` or an absolute path (`/{db_dir}/server.db`). A SQLite file is saved as the URL (`server.database.url`), not as `host` |
+| `DB_PORT` | `port` | The port; the driver's default when unset (PostgreSQL `5432`, MySQL/MariaDB `3306`, SQL Server `1433`) |
+| `DB_NAME` | `name` | The database name |
+| `DB_USER` | `username` | The user name |
+| `DB_PASSWORD` | `password` | `server.database.password`, saved to `secrets.yml` |
+
+`DATABASE_URL` wins over every `DB_*` variable; when both are set, the `DB_*` ones are ignored with ONE warning naming them. Without `DB_TYPE`, the type comes from `DB_HOST`: a `file:` URL or an absolute path means `sqlite`; a host name or a `unix://` socket needs `DB_TYPE`, and without it the server logs ONE error naming `DB_TYPE` and treats the connection like a rejected URL ("Not accepted" below: it starts, in maintenance with the database-connection reason). With neither a URL nor any `DB_*` value, the default is SQLite at `{db_dir}/server.db`.
 
 | Rule | Behavior |
 |------|----------|
 | **Precedence** | First run, with no saved connection: the environment variable seeds the saved connection (a URL that carries a credential goes to `secrets.yml`, any other to `server.yml`); after that the variable is IGNORED, and one warning (variable name only) is logged when it differs from the saved value. Every later change comes from the admin panel, the CLI, the files or the cluster join. At any time a saved `url` wins over the separate fields (`host`, `port`, `name`, `username`, `password`, `sslmode`, and the cache equivalents), which are then ignored |
-| **Driver** | The scheme selects the driver ("Accepted forms"). When `DATABASE_DRIVER` disagrees with the scheme, the scheme wins, with one warning |
-| **Not accepted** | ADO.NET or key-value strings (`Server=...;Password=...`, `host=... user=...`) and `jdbc:` URLs. The server reports one error that names the key and says "use the URL form", never the value. The "Invalid → default" rule does NOT apply to a connection URL: a rejected database URL is never replaced by another database (not even SQLite) and is reported exactly like an unreachable database: the process still starts, enters maintenance mode with the database-connection reason ("Maintenance Mode"), and serves the maintenance page and the health endpoint. Like every `server.database.*` setting, a corrected URL is restart-required ("Smart Config Reload"): it applies at the next start, which `--service restart` or the admin restart action triggers; the running process never swaps its active database. Self-healing ("Maintenance Mode") only reconnects to the connection the process started with, during an outage or otherwise; no recovery path applies a changed URL to a running server, so the restart rule has no exception. It is the one configuration value with no default substitute, and it never stops startup |
+| **Driver** | The scheme (or a native connection string's own form) selects the driver ("Accepted forms"). When `DB_TYPE` (or its deprecated alias `DATABASE_DRIVER`) disagrees with it, the connection string wins, with one warning |
+| **Native forms** | Besides URLs, each driver's OWN documented connection-string form is accepted and parsed into the same fields: SQL Server ADO.NET (`Server=myServerAddress;Database=myDataBase;User Id=myUsername;Password=myPassword;Encrypt=True;TrustServerCertificate=True`: `;`-separated `Key=Value` pairs, keys case-insensitive, `Server=host,port` for a port, a value holding `;` written in braces `{...}`; `Encrypt=True` turns TLS on, `TrustServerCertificate=True` leaves the certificate unverified ("require") and `False` verifies it ("verify-full")) and PostgreSQL libpq key-value (`host=mydbserver port=5432 dbname=mydb user=root password=secret sslmode=require`: space-separated, a value holding spaces in single quotes). A native string is stored as given and follows every rule of this table (a `Password`/`password` in it makes it a secret, and it is shown redacted) |
+| **Not accepted** | `jdbc:` URLs and a key-value form of any other driver. The server reports one error that names the key and says "use the URL form or the driver's native form", never the value. The "Invalid → default" rule does NOT apply to a connection URL: a rejected database URL is never replaced by another database (not even SQLite) and is reported exactly like an unreachable database: the process still starts, enters maintenance mode with the database-connection reason ("Maintenance Mode"), and serves the maintenance page and the health endpoint. Like every `server.database.*` setting, a corrected URL is restart-required ("Smart Config Reload"): it applies at the next start, which `--service restart` or the admin restart action triggers; the running process never swaps its active database. Self-healing ("Maintenance Mode") only reconnects to the connection the process started with, during an outage or otherwise; no recovery path applies a changed URL to a running server, so the restart rule has no exception. It is the one configuration value with no default substitute, and it never stops startup |
 | **Encoding** | The user does NOT have to encode a password. The userinfo ends at the LAST `@` before the host (a host name cannot contain `@`), and the user name is split from the password at the FIRST `:`, so a password may hold `@`, `:`, `/`, `?`, `#`, `[`, `]` and spaces as typed. A valid `%XX` is read as already encoded and decoded; a `%` that is not followed by two hex digits is a literal. A password that literally contains something like `%41` is ambiguous: put it in the separate `password` field (raw value) or write the percent sign as `%25`. Query values are left as written. The server never rewrites a URL it was given; a URL it builds itself (for example from the setup wizard fields) is percent-encoded per RFC 3986. In a Docker Compose file a `$` in the value must be written `$$` (Compose's own rule) |
 | **Password only** | A cache URL may carry only a password: `valkey://:{password}@host:6379/0` (empty user name), or `valkey://{password}@host:6379/0` (no colon: the whole userinfo is the password) |
 | **Query options** | Driver options in the query (`sslmode`, `database`, `encrypt`, `tls`, ...) are read and passed to the driver; the TLS ones are mapped as in "TLS" below. An option in the URL wins over the matching separate field. Exception, libSQL: its driver accepts NO query option in the URL (it refuses `tls`, the token names and every parameter it does not know), so a libSQL URL is used without a query: a token in it (`authToken`, `auth_token`, `jwt`) is moved to the `token` key ("libSQL token in a URL"), and any other parameter is removed from the saved URL with one warning that names it |
-| **Credentials** | A URL that carries a password or a token (in the userinfo, or as a `password`, `pwd`, `token` or `authToken` query value) is a secret: it lives in `secrets.yml` under the same key (`server.database.url`, `server.cache.url`) and the server moves it there from `server.yml` or a drop-in at the next start ("Secrets File"). A URL with no credential (`valkey://cache:6379`) stays in `server.yml` |
-| **Never shown** | Logs, `--config` output, the admin panel and error messages show only the redacted form `scheme://user:********@host:port/name?authToken=********`. The full URL is never logged, never returned by an API and never part of a health response (PART 11) |
+| **Credentials** | A URL that carries a password or a token (in the userinfo, or as a `password`, `pwd`, `token` or `authToken` query value), or a native string with a `Password`/`password` key, is a secret: it lives in `secrets.yml` under the same key (`server.database.url`, `server.cache.url`) and the server moves it there from `server.yml` or a drop-in at the next start ("Secrets File"). A URL with no credential (`valkey://cache:6379`) stays in `server.yml` |
+| **Never shown** | Logs, `--config` output, the admin panel and error messages show only the redacted form `scheme://user:********@host:port/name?authToken=********` (a native string: its `Password=********`/`password=********`). The full URL is never logged, never returned by an API and never part of a health response (PART 11) |
 | **Backup** | A backup holds the URL (and so its credential) through `secrets.yml` and `server.yml`, and the TLS files named by the six file keys, even without `--include-ssl` (PART 22 → "Backup Contents"). The seeded connection is saved at first run, so it is part of every later backup |
 | **References** | `${NAME}` and `${NAME:-default}` inside any string value are replaced from the environment after the files are merged and are never written back. `url: ${DATABASE_URL}` therefore keeps the URL tied to the environment on every start, which `DATABASE_URL` alone does not do (it is init-only, read on the first run only). An unset name without a default becomes an empty string. A reference is read at every load, so it keeps a value tied to the environment; a cluster join replaces the saved value with the payload's literal one |
 
@@ -8783,9 +8797,9 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 |---------------------------|-------------|---------|
 | `sqlite` (`sqlite2`, `sqlite3`) | a file path, or `file:` | `{data_dir}/db/server.db` (no credentials, no TLS) |
 | `libsql` (`turso`) | `libsql://`, `https://`, `http://` (a loopback or private-network host only) | `libsql://{database}-{org}.turso.io` (the token is the separate `token` key; a URL that arrives with `authToken` is normalized, "libSQL token in a URL") |
-| `postgres` (`pgsql`, `postgresql`) | `postgres://`, `postgresql://` | `postgresql://{user}:{password}@host:5432/{database}?sslmode=require` |
-| `mysql` (`mariadb`) | `mysql://`, `mariadb://` | `mariadb://{user}:{password}@host:3306/{database}` |
-| `mssql` | `sqlserver://`, `mssql://` | `sqlserver://{user}:{password}@host:1433?database={database}&encrypt=true` |
+| `postgres` (`pgsql`, `postgresql`) | `postgres://`, `postgresql://`, or libpq key-value ("Native forms") | `postgresql://{user}:{password}@host:5432/{database}?connect_timeout=20`, or `host=host port=5432 dbname={database} user={user} password={password}` |
+| `mysql` (`mariadb`) | `mysql://`, `mariadb://` | `mariadb://{user}:{password}@host:3306/{database}?ssl=optional` |
+| `mssql` | `sqlserver://`, `mssql://`, or ADO.NET ("Native forms") | `sqlserver://{user}:{password}@host:1433?database={database}&encrypt=true`, or `Server=host;Database={database};User Id={user};Password={password};Encrypt=True;TrustServerCertificate=True` |
 | `mongodb` (`mongo`) | `mongodb://`, `mongodb+srv://` | `mongodb://{user}:{password}@host:27017/{database}?tls=true` (only in the project-specific `mongodb:` block, never `server.database.url`) |
 | cache `valkey` | `valkey://`, `valkeys://` (TLS) | `valkey://:{password}@host:6379/0` |
 | cache `redis` | `redis://`, `rediss://` (TLS) | `rediss://{user}:{password}@host:6379/0` |
@@ -8796,6 +8810,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | Mode | Meaning | Cache keys |
 |------|---------|------------|
 | `disable` | No TLS | `tls: false` |
+| `prefer` | TLS when the server offers it, plain otherwise; the certificate is NOT verified. Only asked for explicitly (PostgreSQL `sslmode=prefer`, MySQL/MariaDB `ssl=optional` or `tls=preferred`); it is never chosen by default | (not for the cache) |
 | `require` | TLS, certificate NOT verified. This is what any TLS request in a connection string means, unless verification is asked for below | `tls: true`, `tls_skip_verify: true` (the default whenever `tls` is on) |
 | `verify-full` | TLS, certificate chain and host name verified. Chosen explicitly: `sslmode: verify-full`, the PostgreSQL URL option `sslmode=verify-full` or `verify-ca`, `tls_skip_verify: false`, or by setting `ssl_ca` (cache: `tls_ca`) when no mode is stated (a private CA only makes sense when it is checked); an explicit `sslmode` stays as written, and `disable` together with `ssl_ca` (cache: `tls: false` with `tls_ca`) is a configuration error that stops startup | `tls: true`, `tls_skip_verify: false` |
 
@@ -8803,8 +8818,8 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 
 | Driver | URL option that sets the mode |
 |--------|-------------------------------|
-| PostgreSQL | `sslmode=disable\|require\|verify-ca\|verify-full`, `sslrootcert`, `sslcert`, `sslkey` |
-| MySQL, MariaDB | `tls=false` (disable), `tls=skip-verify` or `tls=true` (require); verification only through the keys above |
+| PostgreSQL | `sslmode=disable\|prefer\|require\|verify-ca\|verify-full` (`allow` is read as `prefer`), `sslrootcert`, `sslcert`, `sslkey` |
+| MySQL, MariaDB | `tls=false` or `ssl=false`/`ssl=disabled` (disable), `tls=preferred` or `ssl=optional`/`ssl=preferred` (prefer), `tls=skip-verify`, `tls=true` or `ssl=true`/`ssl=required` (require); verification only through the keys above |
 | SQL Server | `encrypt=disable` (disable), `encrypt=true` (require, the server certificate is trusted); verification only through the keys above |
 | MongoDB | `tls=false` (disable), `tls=true` (require, `tlsInsecure` is implied); verification only through the keys above, `tlsCAFile` |
 | libsql | always TLS |
@@ -10740,7 +10755,7 @@ func (e DisplayEnv) IsAutoDetectDisplayModeHeadless() bool { return e.Mode == Di
 
 | Feature | Normal Terminal | TERM=dumb |
 |---------|-----------------|-----------|
-| ANSI colors | ✅ Yes | ❌ No (only an explicit `--color=yes` forces color sequences) |
+| ANSI colors | ✅ Yes | ❌ No (only an explicit `--color=on` forces color sequences) |
 | Emojis | ✅ Yes | ❌ No |
 | Cursor movement | ✅ Yes | ❌ No |
 | Clear screen | ✅ Yes | ❌ No |
@@ -10752,7 +10767,7 @@ func (e DisplayEnv) IsAutoDetectDisplayModeHeadless() bool { return e.Mode == Di
 **Behaviors when `TERM=dumb`:**
 
 1. **Force CLI mode** - Never launch TUI, even if interactive
-2. **No terminal-control or animation escapes** - No cursor control, clearing, or spinner sequences. Colors are off unless an explicit `--color=yes` enables color sequences on a terminal; it never enables cursor control, clearing, emojis, spinners or the TUI
+2. **No terminal-control or animation escapes** - No cursor control, clearing, or spinner sequences. Colors are off unless an explicit `--color=on` enables color sequences on a terminal; it never enables cursor control, clearing, emojis, spinners or the TUI
 3. **No emojis** - Use text equivalents (`[OK]`, `[ERROR]`, `[WARN]`)
 4. **Simple output** - Plain text, line-by-line
 5. **No spinners** - Use `Processing...` / `Done.` instead
@@ -11273,7 +11288,7 @@ The client binary applies the same pre-scan to its own command flags (PART 33). 
 | **Clean machine output** | With `--output json` (or any non-text format) stdout holds ONLY the document; errors stay on stderr, so `command \| jq` never reads a diagnostic |
 | **A non-zero exit has a reason** | Every non-zero exit is preceded by one line on stderr saying what failed (`Error: {what failed}` for the CLI, `{program}: {what failed}` for the server binary, `ERROR: {what failed}` for a script). User-facing binaries localize it (i18n); a script prints English |
 | **Help and usage** | `--help` and `--version` asked for explicitly: stdout, exit `0`. A usage error (bad flag, missing argument, or unknown child command after a recognized parent command) prints the one-line problem and a usage hint to stderr and exits `2`. In a CLI that supports bare search terms, a recognized command takes precedence; an unmatched first word is search input, and `-- <term>` explicitly searches for a term that matches a command name |
-| **Color and emoji output** | stdout must be a TTY for ANSI color or emojis; CLI/config cannot enable either for pipes or files. `--color=no` always disables color. On a TTY, only CLI `--color=yes` overrides `NO_COLOR` and `TERM=dumb` for ANSI; it never enables emoji or other terminal features. On a non-dumb TTY, explicit `output.color` and `output.emoji` may override `NO_COLOR` for their own output only Where these preferences live: every binary reads them from its own configuration (`output.color` and `output.emoji` in `server.yml` for the server, `agent.yml` for the agent and `cli.yml` for the CLI; the server's are held in `ServerConfig.Output`), and the environment variables `{PROJECT_NAME}_OUTPUT_COLOR` and `{PROJECT_NAME}_OUTPUT_EMOJI` apply to all of them. |
+| **Color and emoji output** | stdout must be a TTY for ANSI color or emojis; CLI/config cannot enable either for pipes or files. `--color=off` always disables color. A non-empty `NO_COLOR` disables all color and emojis and nothing overrides it. On a TTY, only CLI `--color=on` overrides `TERM=dumb` for ANSI; it never enables emoji or other terminal features. On a non-dumb TTY with `NO_COLOR` unset, explicit `output.color` and `output.emoji` decide for their own output. Where these preferences live: every binary reads them from its own configuration (`output.color` and `output.emoji` in `server.yml` for the server, `agent.yml` for the agent and `cli.yml` for the CLI; the server's are held in `ServerConfig.Output`), and the environment variables `{PROJECT_NAME}_OUTPUT_COLOR` and `{PROJECT_NAME}_OUTPUT_EMOJI` apply to all of them. |
 | **Logging is separate** | Log files, console log lines and their levels follow the logging PART; this section governs what a command prints as its own output. A fatal startup failure is printed to stderr before the process exits AND logged |
 | **`--status`** | Healthy: the result on stdout, exit `0`. Unhealthy: the reason on stderr, exit `1`. The update field follows “Persisted Update Check Result” and never makes a release-service request (`--status` itself only queries the local health endpoint, and on Windows the Service Control Manager) |
 
@@ -11308,25 +11323,26 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 
 **All binaries (server, client, agent) MUST respect the [NO_COLOR](https://no-color.org/) standard.**
 
-All output policy applies to stdout. ANSI color and emoji output are allowed only when stdout is a TTY; no CLI flag or config setting enables either for a pipe or file. `--color=no` always disables ANSI color. On a TTY, `--color=yes` is the only ANSI override for non-empty `NO_COLOR` and `TERM=dumb`; it does not enable emojis, TUI, cursor control, or other terminal features. `TERM=dumb` blocks configured color and all emojis. On a non-dumb TTY, explicit `output.color` may override `NO_COLOR`; explicit `output.emoji` may override `NO_COLOR` for emojis only. Otherwise non-empty `NO_COLOR` disables automatic color and emojis; with no override, both are enabled on a capable TTY.
+All output policy applies to stdout. ANSI color and emoji output are allowed only when stdout is a TTY; no CLI flag or config setting enables either for a pipe or file. **A non-empty `NO_COLOR` turns off ALL color and ALL emojis, and the output is plain text: nothing overrides it, not `--color`, not `output.color` or `output.emoji`, not `{PROJECT_NAME}_OUTPUT_*`.** This is stricter than the NO_COLOR spec's per-invocation override, on purpose. `NO_COLOR` unset or empty means automatic: on a capable TTY color and emojis are on. `TERM=dumb` blocks configured color and all emojis; while `NO_COLOR` is not set, `--color=on` is the only way to restore ANSI color under `TERM=dumb`, and it never enables emojis, TUI, cursor control or other terminal features.
+
+**`--color` values:** `auto` (the default) or any truthy or falsey value of "Boolean Handling" (`on`/`off`, `yes`/`no`, `1`/`0`, `true`/`false`, ...), written `--color=value` or `--color value`; help and completions show `auto|on|off`.
 
 | Condition on stdout | Colors | Emojis |
 |-----------|--------|--------|
 | Not a TTY (pipe or file), regardless of CLI/config | **Disabled** | **Disabled** |
-| TTY, `TERM=dumb` | Disabled unless CLI `--color=yes` | **Disabled** |
-| TTY, non-dumb TERM, `NO_COLOR` unset or empty | Enabled unless explicitly disabled | Enabled unless explicitly disabled |
-| TTY, non-dumb TERM, `NO_COLOR` non-empty, automatic settings | **Disabled** | **Disabled** |
-| TTY, non-dumb TERM, `NO_COLOR` non-empty, explicit config setting | `output.color` value | `output.emoji` value |
+| TTY, `NO_COLOR` non-empty, regardless of CLI/config | **Disabled** | **Disabled** |
+| TTY, `TERM=dumb`, `NO_COLOR` unset or empty | Disabled unless CLI `--color=on` | **Disabled** |
+| TTY, non-dumb TERM, `NO_COLOR` unset or empty | Enabled unless explicitly disabled (`--color=off`, `output.color: false`) | Enabled unless explicitly disabled (`output.emoji: false`) |
 
 **Priority order (highest to lowest):**
 
 | Priority | Source | Example |
 |----------|--------|---------|
 | 0 | stdout capability gate | Non-TTY stdout disables ANSI and emojis; no explicit setting can override it |
-| 1 | CLI color flag on a TTY | `--color=no` disables ANSI; `--color=yes` enables ANSI even with `NO_COLOR` or `TERM=dumb`, but does not enable emojis |
-| 2 | `TERM=dumb` guard | Blocks configured color and all emojis; only CLI `--color=yes` may override it for ANSI color |
-| 3 | Project environment variable / config | `{PROJECT_NAME}_OUTPUT_COLOR` is loaded as `output.color`; explicit `output.color` may override `NO_COLOR` only on a non-dumb TTY |
-| 4 | `NO_COLOR` env var | Any non-empty value disables automatic ANSI and emoji output |
+| 1 | `NO_COLOR` env var | Any non-empty value disables ANSI and emojis; nothing below overrides it |
+| 2 | CLI color flag on a TTY | `--color=off` disables ANSI; `--color=on` enables ANSI, also under `TERM=dumb`, but never emojis |
+| 3 | `TERM=dumb` guard | Blocks configured color and all emojis |
+| 4 | Project environment variable / config | `{PROJECT_NAME}_OUTPUT_COLOR` and `{PROJECT_NAME}_OUTPUT_EMOJI` are loaded as `output.color` and `output.emoji` |
 | 5 | Auto-detect | On a capable TTY, ANSI and emojis default to enabled; otherwise they are disabled |
 
 **Implementation (ALL binaries):**
@@ -11338,8 +11354,11 @@ func ColorEnabled(forceColor *bool) bool {
     if !term.IsTerminal(int(os.Stdout.Fd())) {
         return false
     }
-
-    // An explicit CLI no always disables color; CLI yes is the sole override for NO_COLOR and TERM=dumb.
+    // A non-empty NO_COLOR disables all color; nothing overrides it.
+    if os.Getenv("NO_COLOR") != "" {
+        return false
+    }
+    // An explicit --color decides next; --color=on is the only override for TERM=dumb.
     if forceColor != nil {
         return *forceColor
     }
@@ -11349,23 +11368,17 @@ func ColorEnabled(forceColor *bool) bool {
     if cfg := GetConfig(); cfg != nil && cfg.Output.ColorSet {
         return cfg.Output.Color
     }
-    if os.Getenv("NO_COLOR") != "" {
-        return false
-    }
     return true
 }
 
 // EmojiEnabled checks if emoji output should be used.
 func EmojiEnabled() bool {
-    // Emojis are never enabled for a pipe, file, or TERM=dumb.
-    if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
+    // Emojis are never enabled for a pipe, a file, TERM=dumb or a non-empty NO_COLOR.
+    if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" || os.Getenv("NO_COLOR") != "" {
         return false
     }
     if cfg := GetConfig(); cfg != nil && cfg.Output.EmojiSet {
         return cfg.Output.Emoji
-    }
-    if os.Getenv("NO_COLOR") != "" {
-        return false
     }
     return true
 }
@@ -11380,32 +11393,31 @@ func EmojiEnabled() bool {
 - Unicode box drawing characters (tables)
 - Output structure or formatting
 
-**Config override:** an explicit `output.emoji` wins over `NO_COLOR` (never over `TERM=dumb`): `true` keeps emojis enabled even when NO_COLOR is set, `false` disables them even when it is not; unset leaves the automatic rules. To keep emojis enabled even when NO_COLOR is set:
+**Config:** `output.color` and `output.emoji` (or `{PROJECT_NAME}_OUTPUT_COLOR` and `{PROJECT_NAME}_OUTPUT_EMOJI`) turn color or emojis off, or force them on, only while `NO_COLOR` is unset; for example, to keep emojis out of a capable terminal:
 ```yaml
 output:
-  # Force emojis on (overrides NO_COLOR for emojis only)
-  emoji: true
+  # Disable emojis (NO_COLOR already disables them; this works without it)
+  emoji: false
 ```
 
-**Note:** For disabling ANSI color and terminal-control sequences, use `TERM=dumb`; only `--color=yes` may restore color on a terminal. See PART 7 "TERM=dumb Handling".
+**Note:** For disabling ANSI color and terminal-control sequences, use `NO_COLOR` or `TERM=dumb`; only `--color=on` may restore color under `TERM=dumb`, and nothing restores it under `NO_COLOR`. See PART 7 "TERM=dumb Handling".
 
 **Testing:**
 ```bash
 # Colors and emojis enabled (default)
 {project_name} --status
 
-# Colors and emojis disabled via NO_COLOR
+# NO_COLOR: plain text, and nothing overrides it
 NO_COLOR=1 {project_name} --status
+NO_COLOR=1 {project_name} --status --color=on
 
-# Colors forced on (TTY only; TERM=dumb requires CLI --color=yes)
-NO_COLOR=1 {project_name} --status --color=yes
-
-# Colors forced off (explicit)
-{project_name} --status --color=no
+# Colors forced off (explicit; any falsey value, either syntax)
+{project_name} --status --color=off
+{project_name} --status --color 0
 
 # Verify no escape codes or emojis in output
 # No ^[ sequences
-NO_COLOR=1 {project_name} --status | cat -v
+NO_COLOR=1 {project_name} --status --color=on | cat -v
 # Should find nothing
 NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 ```
@@ -11454,7 +11466,7 @@ NO_COLOR=1 {project_name} --status | grep -E '✅|❌|⚠️|🚀'
 # Enable the I2P eepsite (opt-in outside application containers, on by default in an application container, PART 32.2)
 --i2p
 # Color output (default: auto, respects NO_COLOR)
---color {auto|yes|no}
+--color {auto|on|off}
 # Language for output (default: auto, from LANG env)
 --lang {code}
 --maintenance {backup,restore,update,mode,setup,setup-token,pgp,security,secret,token,data,compliance,scheduler,email,tor,--help} [optional-file-or-setting-or-action]
@@ -11497,7 +11509,7 @@ Server Configuration:
 --daemon                               - Run as daemon (detach from terminal)
 --debug                                - Enable debug mode
 --i2p                                  - Enable the I2P eepsite (default on in an application container, opt-in elsewhere)
---color {auto|yes|no}                  - Color output (default: auto)
+--color {auto|on|off}                  - Color output (default: auto)
 --lang CODE                            - Language for output (default: auto)
 
 Service Management:
@@ -11542,6 +11554,19 @@ Run '{project_name} <flag> --help' (for example `--service --help`) for detailed
 | **Log on create** | Log directory creation at INFO level |
 | **Every start** | Creation, ownership and modes are checked and repaired on EVERY start (PART 8 startup steps 8a-8d, or step 9 in user mode), recursively on every app path except `{backup_dir}`, whose directory alone is handled; only an entry whose owner or mode differs is changed, and each repair is logged at INFO with the path and the old and new values |
 | **Never world-writable** | The only modes the app uses are `0700`/`0600` (private and user mode), `0755`/`0644` (general paths in system mode) and `2750`/`0640` (the audit log group, PART 8 step 8d3). No path the app owns is ever group- or world-writable (`0777`, `0666`, `0775`, `0664`, sticky `1777` included); such a bit is removed at the next start |
+
+### Symlinked App Paths
+
+**Any path the app owns may be a symlink to a place the operator chooses**, for example `{config_dir}/server.d` -> `/my_external_dir`, `{data_dir}/assets` -> `/srv/{some_dir}/assets`, or the SQLite file `{db_dir}/server.db` -> `/opt/databases/{project_name}/server.db`. The app uses the link as if the target were at that path.
+
+| Rule | Behavior |
+|------|----------|
+| **Which paths** | Every app directory (`{config_dir}`, `{data_dir}`, `{cache_dir}`, `{log_dir}`, `{backup_dir}`, `{db_dir}`, and every directory below them such as `server.d/`, `assets/`, `ssl/`, `tor/`) and every app file (`server.yml`, `secrets.yml`, the database files) may be a symlink; the target may be anywhere |
+| **Resolution** | Resolved once per start (the real path, all link levels), before the root phase uses it, and logged at INFO as `{path} -> {target}`. A dangling link to a missing DIRECTORY gets that directory created at the target (with its parents); a dangling link to a missing file is treated as the missing file (created at the target when the app creates that file). A link loop, or a link whose target cannot be resolved, is an error naming the path; for a required path it is a startup error, for an optional one a WARN and the feature stays off |
+| **Ownership and modes** | The every-start repair (PART 8 startup steps 8c and 8d, or step 9 in user mode) applies to the TARGET exactly as it would to the original path: the same owner and the same modes (`{backup_dir}`: the directory itself only). A target the service cannot change (an NFS root-squash mount, a read-only mount, a file the process does not own) is used as it is with ONE warning per start naming the path, under the same read-only rules as "Configuration Files" → Permissions |
+| **Nested links** | The recursive repair never follows a symlink it finds INSIDE an app tree: only the app paths above are resolved. A symlink inside an app tree (an individual drop-in in `server.d/`, an image in `assets/`) may point anywhere and is READ through the link, but the app never writes, chowns or chmods it; a change to a key that such a drop-in supplies is refused like any read-only file ("Where a change is written"), and an asset behind such a link cannot be replaced or deleted from the admin panel |
+| **SQLite** | The database is opened at its RESOLVED path, so SQLite's `-wal`, `-shm` and `-journal` files sit beside the real file, on the same filesystem; the target directory must be writable by the service user (it is repaired like the file). A backup copies the content of the target, and a restore writes through to the target, never replacing the link with a file |
+| **Never replaced** | The app never replaces a symlink with a real file or directory: an atomic write (temporary file, fsync, rename) happens in the TARGET's directory, and the old-layout rename of `yaml.d/` to `server.d/` renames the link, not its target |
 
 ### Implementation
 
@@ -11890,7 +11915,7 @@ PHASE 5: Server startup (actual server start)
       ├─ {db_dir}/ (when it is not already under {data_dir})
       ├─ /var/run/{internal_org}/{internal_name}/ (the per-service PID directory, owned by {internal_name}:{internal_name})
       └─ Service definition: only when one was installed (`--service --install`), regenerate it and rewrite it only when it differs from what this binary generates, then reload the service manager's configuration (never a restart); a missing one is never installed here. Operator customizations belong in the service manager's override mechanism (a systemd drop-in, for example), which is never touched
-   c. Set ownership (every start, recursive; only an entry whose owner differs is changed, so a repeated start is cheap): chown -R {internal_name}:{internal_name} on every dir above EXCEPT {backup_dir}. {backup_dir} gets only the directory itself chowned, never recursively: it is often a NAS or another mount holding many archives, where a recursive chown is slow and fails under root squash. A chown refused on {backup_dir} is a WARN, not a startup failure; step 8j decides whether the service user can use it
+   c. Set ownership (every start, recursive; only an entry whose owner differs is changed, so a repeated start is cheap; a symlinked app path is repaired at its target and a symlink found inside a tree is never followed, "Symlinked App Paths"): chown -R {internal_name}:{internal_name} on every dir above EXCEPT {backup_dir}. {backup_dir} gets only the directory itself chowned, never recursively: it is often a NAS or another mount holding many archives, where a recursive chown is slow and fails under root squash. A chown refused on {backup_dir} is a WARN, not a startup failure; step 8j decides whether the service user can use it
    d. Set permissions (every start, recursive with the same {backup_dir} exception as 8c; only an entry whose mode differs is changed): 0755 general dirs and 0644 general files; 0700 dirs and 0600 files on every private path with everything below it (PART 8 → "Directory Validation Rules": security/, ssl/, tor/ INCLUDING tor/site/, i2p/, server.yml, server.d/). Nothing the app owns is ever group- or world-writable: such a bit is removed ("Never world-writable")
    d2. For system-mode audit permissions only, read just `server.logs.audit.group` and `server.logs.audit.filename` from the merged `server.yml`/`server.d/` configuration while still root. This is a narrow early-peek exception; do not parse or validate any other logging or configuration key. `filename` is accepted only as a plain file name (1-64 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit, never a path); any other value is treated as the default `audit.log` and reported by the normal full load. A missing or malformed group is treated as unset and reported by the normal full load; an unknown group logs one warning and is treated as unset.
    d3. When the group is valid, set `{log_dir}` to group ownership and mode `2750` before dropping privileges. Create the audit file (`audit.log` unless `filename` names another) with that group and mode `0640` (the setgid directory supplies the group); do not recursively change unrelated log files. With no valid group in system mode, keep `{log_dir}` at general-directory mode `0755` and create the audit file at `0600`. In user mode, ignore a nonempty group setting, log one warning, and keep `{log_dir}` at `0700` and the audit file at `0600`.
@@ -14022,7 +14047,7 @@ func saveConfigToDB(db *sql.DB, cfg *Config, updatedBy string) error {
 // flattenConfig converts nested struct to flat key-value pairs
 func flattenConfig(cfg *Config) []ConfigPair {
     // Uses reflection to walk struct and build dot-notation keys
-    // cors.allowed_origins, rate_limit.read.requests, etc.
+    // web.cors, rate_limit.read.requests, etc.
     return flattenStruct(reflect.ValueOf(cfg), "")
 }
 ```
@@ -17738,7 +17763,7 @@ web:
 
 **`custom_sections` shape and rendering.** Each item is `{ title, content }`: `title` is 1–80 characters, `content` is Markdown of at most 4096 characters. The sections follow the generated ones in list order, each as `## {title}` followed by its content. Content is rendered as Markdown text only: HTML tags are escaped, never interpreted, and links are limited to `https://` and relative paths. At most 10 sections; an item that breaks a limit is skipped with one warning.
 
-**Examples are illustrations.** Every `Authentication:` and endpoint line is generated from the project's actual routes and auth contract: the login and user-token lines above appear only when the project has accounts (PART 34); an API project names its owner-token route, and a product with no accounts or no authenticated routes names none (`Authentication: none` when every route is public).
+**Examples are illustrations.** Every `Authentication:` and endpoint line is generated from the project's actual routes and auth contract: the login and user-token lines above appear only when the project has accounts (PART 34); an API project names its owner-token route, and a product with no accounts or no authenticated routes names none (`Authentication: none` when every route is public). The `MCP:` line is never `none`: MCP always requires a Bearer token ("MCP Endpoint"), so it always names the token a client uses: with user accounts the user token (`usr_`, or an `org_` token), without them a Server Admin token (`adm_`: the operator token `server.token` or an admin API token created in the admin panel).
 
 **Auto-Generation Rules:**
 - Project name and description from `IDEA.md` or config
@@ -17791,11 +17816,11 @@ web:
 
 | Rule | Detail |
 |------|--------|
-| Credential | The existing `Authorization: Bearer ...` header, exactly as for every other API route. **There is no MCP token, no MCP-specific scope and no MCP-specific setting that grants access; the Bearer token's own `read`, `read-write` or `global` scope still filters which tools it may call. A client uses whichever token the project already issues (an owner token in an API project, a user or system token where the project has accounts); no project issues anything extra for MCP** |
+| Credential | The existing `Authorization: Bearer ...` header, exactly as for every other API route. **There is no MCP token, no MCP-specific scope and no MCP-specific setting that grants access; the Bearer token's own `read`, `read-write` or `global` scope still filters which tools it may call. A client uses whichever token the project already issues (an owner token `own_` in an API project, a user `usr_` or organization `org_` token where the project has accounts, and a Server Admin token `adm_` in a project without accounts); no project issues anything extra for MCP** |
 | Validation | Run through the SAME token validation function and middleware as the API — one code path, not a copy |
 | Cookies | Ignored. Like every `/api/...` route, the MCP endpoint accepts the `Authorization` header only — no ambient authority |
 | No token | **Rejected.** Every MCP request carries `Authorization: Bearer ...`; without a valid token the endpoint answers `401` (with `WWW-Authenticate: Bearer`, PART 8 → "Auth Token Presentation") and a JSON-RPC error, and `tools/list` is never served. The public REST API is different: its ordinary operations work without a token (a route marked Bearer-protected still needs its token), and a token only links what the caller creates to its owner and unlocks MCP |
-| OAuth | Not implemented by this template: MCP authenticates with the static Bearer tokens above, and although the MCP specification makes authorization optional, this template requires a valid Bearer token on every MCP request (`401` otherwise): the specification's option never overrides that rule; `adm_` is for the operator-only tools, and a general client uses the owner, user or system token the project already issues. If a project implements or enables OAuth, its MCP endpoint MUST then support OAuth as the specification defines it (protected resource metadata at `https://{fqdn}/.well-known/oauth-protected-resource`, built per request with `BuildURL` and served as an optional allowlisted well-known entry that exists only while OAuth is enabled, a `resource_metadata` parameter in the `401` challenge carrying that URL, audience-bound tokens), alongside the static tokens |
+| OAuth | Not implemented by this template: MCP authenticates with the static Bearer tokens above, and although the MCP specification makes authorization optional, this template requires a valid Bearer token on every MCP request (`401` otherwise): the specification's option never overrides that rule; `adm_` is for the operator-only tools, and a general client uses the owner, user or organization token the project already issues; in a project without user accounts the only tokens are Server Admin tokens (`adm_`), which then also reach the general tools. If a project implements or enables OAuth, its MCP endpoint MUST then support OAuth as the specification defines it (protected resource metadata at `https://{fqdn}/.well-known/oauth-protected-resource`, built per request with `BuildURL` and served as an optional allowlisted well-known entry that exists only while OAuth is enabled, a `resource_metadata` parameter in the `401` challenge carrying that URL, audience-bound tokens), alongside the static tokens |
 | Authorization | Per tool call, with the caller's token, by the same checks as the matching API endpoint. A token that cannot call an endpoint over REST cannot call its tool |
 | Rate limiting, audit | The same limiters and audit events as the API; the audit entry's top-level `source` field (PART 11 → "Audit Log Format") is `mcp` so MCP traffic is distinguishable |
 | Operator-only endpoints | Exposed as tools only to a caller whose token is already operator/admin-scoped; for any other caller they are absent from `tools/list` AND rejected on `tools/call` |
@@ -18484,6 +18509,8 @@ server:
 | Event | Description | Logged Data |
 |-------|-------------|-------------|
 | `config.updated` | Configuration changed | Changed keys (NOT sensitive values), changed by |
+| `config.secret_generated` | A missing secret was generated at start ("Secrets File" → Generated) | Key name only |
+| `config.secret_changed` | A secret changed and was synced to every node ("Secrets File" → Cluster Mode) | Key name, node, changed by (never the value) |
 | `config.file_changed` | A watched configuration file changed and passed validation/reload | Changed keys (NOT values), source `config_file`; actor is system because the process cannot identify the local editor |
 | `config.headers_auto_tightened` | First-run setup tightened a header default from the IDEA.md `## Header profile` declarations ("IDEA.md → Header Tightening Auto-Map") | Header key, new value, the declaration that caused it; actor `system` |
 | `server.restart_requested` | A Server Admin requested a restart from the admin panel or `POST .../restart` | Changed by (admin, IP); recorded before the process exits |
@@ -24932,7 +24959,7 @@ func isDevTLD(host, projectName string) bool {
 
 | Terminal Size | Banner Style | Example |
 |---------------|--------------|---------|
-| **NO_COLOR / TERM=dumb** | Use plain text by default. On a non-dumb TTY only, explicit `output.emoji: true` may override `NO_COLOR`; explicit CLI `--color=yes` may override either `NO_COLOR` or `TERM=dumb` for ANSI color only. Non-TTY output stays plain | `AppName v1.0.0` |
+| **NO_COLOR / TERM=dumb** | Use plain text. Nothing overrides a non-empty `NO_COLOR`; under `TERM=dumb` only explicit CLI `--color=on` adds ANSI color. Non-TTY output stays plain | `AppName v1.0.0` |
 | **≥80 cols** | Full ASCII art + icons + URLs | Full branded banner |
 | **60-79 cols** | Icons + text only, no ASCII art | `🚀 AppName v1.0.0` |
 | **40-59 cols** | Minimal text, no icons | `AppName 1.0.0` then each URL on its own line (`https://app.example.com`) |
@@ -24986,7 +25013,7 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
     useEmojis := output.EmojiEnabled()
     useColors := output.ColorEnabled(forceColor)
 
-    // Plain mode: EmojiEnabled() is false (TERM=dumb, NO_COLOR without an explicit output.emoji: true, or output.emoji: false); --color=no alone disables ANSI only
+    // Plain mode: EmojiEnabled() is false (TERM=dumb, a non-empty NO_COLOR, or output.emoji: false); --color=off alone disables ANSI only
     if !useEmojis {
         printServerBannerPlain(info, lang)
         return
@@ -25443,7 +25470,7 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 {PROJECT_NAME} :{port} [SETUP]
 ```
 
-**NO_COLOR / TERM=dumb (plain by default; on a TTY, explicit `--color=yes` may add ANSI color only):**
+**NO_COLOR / TERM=dumb (plain; under `TERM=dumb` only, an explicit `--color=on` may add ANSI color):**
 ```
 {PROJECT_NAME} v{project_version}
 Mode: {app_mode}
@@ -25464,11 +25491,11 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 
 **--color flag overrides (applies to all sizes):**
 ```bash
-# Force colors on (TTY only; overrides NO_COLOR, and TERM=dumb only with CLI --color=yes)
-{project_name} --color=yes
+# Force colors on (TTY only; also under TERM=dumb; never under a non-empty NO_COLOR)
+{project_name} --color=on
 
 # Force colors off
-{project_name} --color=no
+{project_name} --color=off
 
 # Auto-detect (default) - respects NO_COLOR, TERM, TTY
 {project_name} --color=auto
@@ -32120,7 +32147,7 @@ web:
 | `cors: ""` | No CORS headers (same-origin only) |
 | Preflight (OPTIONS) | Return CORS headers, 204 No Content |
 
-**One policy for every route:** API routes follow this same policy (there is no separate API policy). `allow_credentials` takes effect only for a request whose `Origin` matches an explicitly listed origin; with `*` the `Access-Control-Allow-Credentials` header is never sent, whatever `allow_credentials` says. A browser client that needs cookies or credentialed requests therefore needs its origin in `allowed_origins`.
+**One policy for every route:** API routes follow this same policy (there is no separate API policy). There is no separate credentials switch: `Access-Control-Allow-Credentials: true` is sent only for a request whose `Origin` matches an explicitly listed origin, and never with `*`. A browser client that needs cookies or credentialed requests therefore needs its origin listed in `web.cors`.
 
 ### CORS Allow-list Resolution Order
 
@@ -44996,8 +45023,13 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      # Init-only: seeds the database connection on the first run (the same DB_PASSWORD secret as the db service)
-      DATABASE_URL: postgresql://{project_name}:${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}@{project_name}-db:5432/{project_name}?sslmode=disable
+      # Init-only: seed the database connection on the first run (DB_PASSWORD is the same secret as the db service's)
+      DB_TYPE: postgres
+      DB_HOST: {project_name}-db
+      DB_PORT: 5432
+      DB_NAME: {project_name}
+      DB_USER: {project_name}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}
       CACHE_URL: valkey://{project_name}-cache:6379
     volumes:
       - ./volumes/config:/config:z
@@ -45472,7 +45504,7 @@ exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
 | `DB_PASSWORD` | generated at first init unless supplied | Optional bootstrap password; stored in `/data/db/postgres/app-password` with mode `0600`, reused on every restart, and never logged. Changing this environment variable after initialization has no effect. |
 | `I2P_ENABLED` | (unset) | I2P eepsite (default ON in an application container; `false` on the first run seeds `server.i2p.enabled: false`, init-only; prefers i2pd binary, falls back to SAM) |
 
-**How the AIO variables are classified.** `DB_NAME`, `DB_USER` and `DB_PASSWORD` are read ONLY by the AIO image's entrypoint script, never by the binary, so they are outside the binary's variable catalogue (PART 5 → "Environment Variables"). They take effect only when the entrypoint initializes the bundled PostgreSQL; later changes have no effect, because the database, its user and the password file already exist. The entrypoint exports `DATABASE_URL` on every start, but the binary treats it as init-only: it seeds the connection on the first run and uses the saved connection afterwards; the password file is authoritative and never changes, so the exported URL always equals the saved one.
+**How the AIO variables are classified.** `DB_NAME`, `DB_USER` and `DB_PASSWORD` are the binary's own init-only `DB_*` variables (PART 5 → "Connection Strings" → "Separate settings"), and in the AIO image the entrypoint ALSO reads them to initialize the bundled PostgreSQL; later changes have no effect, because the database, its user and the password file already exist. The entrypoint exports `DATABASE_URL` on every start, which wins over the `DB_*` variables, and the binary treats it as init-only: it seeds the connection on the first run and uses the saved connection afterwards; the password file is authoritative and never changes, so the exported URL always equals the saved one.
 
 **App Connection Strings (internal):**
 
@@ -45928,8 +45960,13 @@ services:
       # DOMAIN (optional - containers behind reverse proxy auto-detect from headers)
       # Only set if NOT behind reverse proxy, comma-separated list supported
       # DOMAIN: myapp.com,www.myapp.com,api.myapp.com
-      # Init-only: seeds the database connection on the first run (the same DB_PASSWORD secret as the db service)
-      DATABASE_URL: postgresql://{project_name}:${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}@{project_name}-db:5432/{project_name}?sslmode=disable
+      # Init-only: seed the database connection on the first run (DB_PASSWORD is the same secret as the db service's)
+      DB_TYPE: postgres
+      DB_HOST: {project_name}-db
+      DB_PORT: 5432
+      DB_NAME: {project_name}
+      DB_USER: {project_name}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}
     ports:
       # Production: bound to Docker bridge only (reverse proxy handles external)
       - "172.17.0.1:{port}:80"
@@ -54009,7 +54046,7 @@ A missing, `null`, empty or invalid value falls through to the next lower layer.
 ## Environment Variables
 
 Every start: `PORT`, `LISTEN`, `DOMAIN`, `MODE`, `DEBUG`, `PID_FILE`, `TZ`, the directory variables, `NO_COLOR`, `TERM`.
-First run only (init-only): `APPLICATION_NAME`, `APPLICATION_TAGLINE`, `DATABASE_DRIVER`, `DATABASE_URL`, `CACHE_URL`, `I2P_ENABLED`, `SMTP_*`; until the node has joined a cluster: `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` (not recommended, automation only).
+First run only (init-only): `APPLICATION_NAME`, `APPLICATION_TAGLINE`, `DATABASE_URL`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `CACHE_URL`, `I2P_ENABLED`, `SMTP_*`; until the node has joined a cluster: `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` (not recommended, automation only).
 
 ```bash
 PORT=8080 DOMAIN=example.com {project_name}
@@ -61756,7 +61793,7 @@ server:
 --expire=24h    OR  --expire 24h
 --limit=10      OR  --limit 10
 --output=json   OR  --output json
---color=yes  OR  --color yes
+--color=on  OR  --color on
 ```
 
 ### Project-Specific Flags (by service type)
@@ -62025,7 +62062,7 @@ Flags:
 --user NAME                            - Target user or org (auto-detect, @user, +org)
 --config NAME                          - Config profile name (default: cli.yml)
 --debug                                - Debug output
---color {auto|yes|no}                  - Color output (default: auto)
+--color {auto|on|off}                  - Color output (default: auto)
 --lang CODE                            - Language for output (default: auto)
 
 Administration (requires admin token):
@@ -63266,7 +63303,7 @@ Tags: production, web-tier
 # Enable debug logging (implies development features)
 --debug
 # Color output (default: auto, respects NO_COLOR)
---color {auto|yes|no}
+--color {auto|on|off}
 # Language for output (default: auto, from LANG env)
 --lang {code}
 
@@ -63317,7 +63354,7 @@ Flags:
 --mode {production|development|debug}  - Application mode
 --debug                                - Enable debug mode
 --i2p                                  - Enable the I2P eepsite (default on in an application container, opt-in elsewhere)
---color {auto|yes|no}                  - Color output (default: auto)
+--color {auto|on|off}                  - Color output (default: auto)
 --lang CODE                            - Language for output (default: auto)
 --status                               - Show agent health
 
@@ -71575,10 +71612,10 @@ make docker
 ### NO_COLOR / --color Compliance (ALL Binaries)
 
 - [ ] ANSI color and emojis require stdout to be a TTY; no explicit setting enables either for a pipe or file
-- [ ] `--color=no` disables ANSI; on TTY only, `--color=yes` is the only override for `NO_COLOR` and `TERM=dumb`; it does not enable emojis
-- [ ] `TERM=dumb` blocks configured color and all emojis; on a TTY, only CLI `--color=yes` may force ANSI color
-- [ ] `--color=no` disables ANSI; emoji behavior is controlled by `output.emoji` and the plain-output gates
-- [ ] `output.emoji` requires a non-dumb TTY; explicit true/false overrides `NO_COLOR` only there, and does not override the TTY or TERM gates
+- [ ] A non-empty `NO_COLOR` disables all color and emojis and nothing overrides it; `--color=off` disables ANSI; on a TTY, `--color=on` is the only override for `TERM=dumb`; it does not enable emojis
+- [ ] `TERM=dumb` blocks configured color and all emojis; on a TTY, only CLI `--color=on` may force ANSI color
+- [ ] `--color=off` disables ANSI; emoji behavior is controlled by `output.emoji` and the plain-output gates
+- [ ] `output.emoji` requires a non-dumb TTY with `NO_COLOR` unset; it never overrides `NO_COLOR` or the TTY or TERM gates
 - [ ] Priority follows PART 8 and uses shared `ColorEnabled()` and `EmojiEnabled()` functions
 - [ ] Plain mode: no emojis, no box drawing (╭╮╰╯│─), no ANSI colors
 
@@ -71597,7 +71634,7 @@ make docker
 - [ ] Both `--flag=value` and `--flag value` syntax accepted
 - [ ] `-h` (help) and `-v` (version) are the ONLY short flags
 - [ ] All other flags are long-form only (`--config`, `--port`, etc.)
-- [ ] `--color {auto|yes|no}` available on all binaries
+- [ ] `--color` available on all binaries: `auto` or any truthy/falsey value, `--color=value` and `--color value`
 - [ ] `--lang CODE` available on all binaries
 - [ ] `--debug` available on all binaries
 - [ ] Flag parsing consistent across server, client, agent

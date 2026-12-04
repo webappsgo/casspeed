@@ -39,7 +39,7 @@ Command-line path flags take precedence over their matching environment variable
 | `--i2p` | `I2P_ENABLED` |
 | `--color` | `CASSPEED_OUTPUT_COLOR` (configuration fallback) |
 
-`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` accepts `production`, `development`, or `debug`; debug mode never bypasses authentication or authorization.
+`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `CASSPEED_OUTPUT_EMOJI` overrides `output.emoji` with the application's boolean values. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. An explicit emoji setting takes precedence over `NO_COLOR`, while `TERM=dumb` always disables emojis. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` accepts `production`, `development`, or `debug`; debug mode never bypasses authentication or authorization.
 
 ## Application modes and debug diagnostics
 
@@ -70,6 +70,7 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 |---|---|---|
 | `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR`, `PID_FILE` | Every startup | Override the matching directory or PID file path; the matching CLI flag takes precedence |
 | `DATABASE_DIR` | Every startup | SQLite database directory |
+| `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI` | Every startup | Terminal output preferences; explicit settings override automatic `NO_COLOR` handling on non-dumb TTYs |
 | `PORT`, `LISTEN`, `MODE` | Every startup | Listener port, listener address, and runtime mode; CLI flags take precedence |
 | `DEBUG` | Every startup | Non-empty boolean override for debug diagnostics; takes precedence over the `debug` mode default, while `--debug` takes precedence over `DEBUG`; an empty value is treated as unset |
 | `DOMAIN` | Every startup | Comma-separated public hostnames for URL and origin resolution |
@@ -85,21 +86,17 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 | `CACHE_URL` | First run | Seed `server.cache.url`; the URL scheme selects the cache type and saved settings win on later starts |
 | `CASSPEED_BACKUP_PASSWORD` | Restore command | Optional one-command password for an encrypted archive; the server's scheduled backup password is stored in `secrets.yml` |
 | `CASSPEED_BACKUP_PASSWORD_NEW` | Encrypted restore command | Required non-interactive value for the new scheduled-backup password; it is stored encrypted in `secrets.yml` after restoring |
-| `CASSPEED_RESTORE_CONFIRM` | Non-interactive restore command | Must equal `RESTORE` to authorize replacement of the restored config, data, and database roots |
 | `CASSPEED_TOKEN` | CLI | Fallback API token after `--token` and `--token-file`, before the saved user token |
-| `CASSPEED_SERVER_PRIMARY`, `CASSPEED_SERVER_API_VERSION` | CLI | Server URL and versioned API prefix; command-line server selection overrides the environment URL, and environment API version overrides `server.api_version` |
-| `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_QUIET`, `CASSPEED_OUTPUT_VERBOSE`, `CASSPEED_OUTPUT_EMOJI` | CLI | Output format and display preferences; explicit output/color flags take precedence |
+| `CASSPEED_SERVER_PRIMARY` | CLI | Server URL; `--server` takes precedence |
+| `CASSPEED_SERVER_TIMEOUT` | CLI | Request timeout; overrides `server.timeout` |
+| `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI` | CLI | Output format, color, and emoji policy; explicit flags take precedence where available |
 | `CASSPEED_DEBUG` | CLI | Boolean diagnostics override; `--debug` takes precedence, and an unset or empty value uses `debug` in `cli.yml` |
-| `CASSPEED_LANG` | CLI | Output language override before `defaults.lang`, `LC_ALL`, and `LANG`; `--lang` takes precedence |
-| `CASSPEED_TUI_ENABLED`, `CASSPEED_TUI_THEME`, `CASSPEED_TUI_MOUSE`, `CASSPEED_TUI_UNICODE` | CLI | TUI enablement, theme, mouse, and Unicode preferences; each overrides its `tui.*` setting |
-| `CASSPEED_DISPLAY_MODE` | CLI | Select `auto`, `tui`, or `gui`; overrides `display.mode` |
-| `CASSPEED_SERVER_TIMEOUT`, `CASSPEED_SERVER_RETRY`, `CASSPEED_SERVER_RETRY_DELAY`, `CASSPEED_CACHE_ENABLED`, `CASSPEED_CACHE_TTL`, `CASSPEED_CACHE_MAX_SIZE` | CLI | Request timeout/retries and response-cache settings; environment overrides the selected `cli.yml` values |
-| `CASSPEED_LOGGING_LEVEL`, `CASSPEED_LOGGING_FILE`, `CASSPEED_LOGGING_ROTATE`, `CASSPEED_LOGGING_KEEP` | CLI | Local client log settings; environment overrides `logging.*` in `cli.yml` |
-| `CASSPEED_OUTPUT_PAGER` | CLI | Pager policy (`auto`, `always`, or `never`); environment overrides `output.pager` |
+
+These are the complete application-specific environment variables read by the client. Other client preferences, including language, TUI, display mode, pager, cache, retries, and logging, come from `cli.yml` or command-line flags. The CLI reads standard `LC_ALL` and `LANG` values for locale detection.
 
 `HOSTNAME` is a fallback input when resolving the server's public hostname. The service also reads platform-provided values such as `ProgramData`, `AppData`, and `LocalAppData` to select Windows paths. `container` and `KUBERNETES_SERVICE_HOST` identify application containers; `RC_SVCNAME` and `INVOCATION_ID` identify supervised service contexts. These values affect runtime detection only and are not application configuration keys.
 
-CLI boolean preferences use the same case-insensitive truthy and falsy words as server configuration. Invalid boolean environment values emit a warning and use the selected `cli.yml` default; `none` is not a boolean value.
+`CASSPEED_DEBUG` accepts the same case-insensitive truthy and falsy words as server configuration. An invalid value emits a warning and uses `debug` from the selected `cli.yml`; `none` is not a boolean value.
 
 ## Overlay networks
 
@@ -448,7 +445,7 @@ External identity settings live in `server.auth.oidc`, `server.auth.ldap`, and `
 
 `server.database.driver` accepts `sqlite` (`sqlite2` and `sqlite3` aliases), `libsql` (`turso`), `postgres` (`pgsql` and `postgresql`), `mysql` (`mariadb`), and `mssql` (`sqlserver`). Remote stores use the configured database URL or individual connection fields and apply driver-specific schema migrations. The application and scheduler share the remote database. PostgreSQL, MySQL/MariaDB, and MSSQL are the database choices for cluster mode; libSQL is a remote-only standalone connection. `DATABASE_URL` and `DATABASE_DRIVER` seed configuration on first run only. MongoDB is not a primary database and is configured only in a project-specific `mongodb:` block.
 
-Cache type can be `none`, `memory`, `valkey`, or `redis`. The `valkey://` and `redis://` schemes use plaintext transport; `valkeys://` and `rediss://` enable TLS. Cache connection options include a URL or separate server address, port, database number, user/password, TLS and certificate settings, pool sizing, connection timeouts, key prefix, and expiry. `CACHE_URL` seeds the connection on first run and is ignored afterward. A URL containing a password or token is stored in `secrets.yml`; it is redacted in the admin interface and never returned by an API.
+Cache type can be `none`, `memory`, `valkey`, or `redis`. The `valkey://` and `redis://` schemes use plaintext transport; `valkeys://` and `rediss://` enable TLS. `unix://` connects to a local Valkey or Redis socket and cannot be used for cluster cache. Cache connection options include a URL or separate server address, port, database number, user/password, TLS and certificate settings, pool sizing, connection timeouts, key prefix, and expiry. `CACHE_URL` seeds the connection on first run and is ignored afterward. A URL containing a password or token is stored in `secrets.yml`; it is redacted in the admin interface and never returned by an API.
 
 The following URL forms are accepted by the database and cache configuration. A URL takes precedence over the separate connection fields. `DATABASE_URL` is read only during first-run configuration; later changes must be made in the saved configuration.
 
@@ -461,6 +458,7 @@ The following URL forms are accepted by the database and cache configuration. A 
 | Microsoft SQL Server | `sqlserver://`, `mssql://` | `sqlserver://{user}:{password}@{host}:1433?database={database}&encrypt=true` |
 | Valkey cache | `valkey://`, `valkeys://` | `valkey://:{password}@{host}:6379/0` |
 | Redis cache | `redis://`, `rediss://` | `rediss://{user}:{password}@{host}:6379/0` |
+| Valkey or Redis over a local Unix socket | `unix://` | `unix:///run/valkey/valkey.sock?db=0` or `unix://:{password}@/run/valkey/valkey.sock` |
 
 A rejected database URL is never replaced with SQLite or another configured database. The server reports `server.database.url` with guidance to use the URL form, without logging the value, then starts in read-only maintenance mode and retries the saved URL. Correcting `server.database.url` in the saved configuration is picked up by the configuration watcher without a restart.
 
