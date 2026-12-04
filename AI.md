@@ -8623,8 +8623,8 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 |----------|---------|-------------|
 | `{PROJECT_NAME}_BACKUP_PASSWORD` | `--maintenance restore` and `--maintenance backup test` | The archive password, for non-interactive use ("Restore Password Handling"); never logged |
 | `{PROJECT_NAME}_BACKUP_PASSWORD_NEW` | `--maintenance restore` | The new scheduled-backup password a restore of an encrypted archive requires ("Restore Password Handling"); never logged |
-| `{PROJECT_NAME}_OUTPUT_COLOR` | The binary's own terminal output | Loaded as `output.color` (PART 8 output policy) |
-| `{PROJECT_NAME}_OUTPUT_EMOJI` | The binary's own terminal output | Loaded as `output.emoji` (PART 8 output policy) |
+| `{PROJECT_NAME}_OUTPUT_COLOR` | Every binary (server, CLI client, agent), for its own terminal output | Loaded as `output.color` (PART 8 output policy) |
+| `{PROJECT_NAME}_OUTPUT_EMOJI` | Every binary (server, CLI client, agent), for its own terminal output | Loaded as `output.emoji` (PART 8 output policy) |
 | `{PROJECT_NAME}_UPDATE_ATTEMPT` | The re-executed update candidate only | INTERNAL marker, never an operator setting: set only by the elevated updater for the new binary it starts during a self-update, so that one attempt skips pending-update recovery ("Rollback After an Unhealthy Update"); any other value is ignored |
 
 ### Init-Only Variables (First Run Only)
@@ -8789,6 +8789,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 | `mongodb` (`mongo`) | `mongodb://`, `mongodb+srv://` | `mongodb://{user}:{password}@host:27017/{database}?tls=true` (only in the project-specific `mongodb:` block, never `server.database.url`) |
 | cache `valkey` | `valkey://`, `valkeys://` (TLS) | `valkey://:{password}@host:6379/0` |
 | cache `redis` | `redis://`, `rediss://` (TLS) | `rediss://{user}:{password}@host:6379/0` |
+| cache over a Unix socket (type `valkey`; the protocol is the same for Redis) | `unix://` | `unix:///run/valkey/valkey.sock?db=0` (a local socket: no TLS, optional password as `unix://:{password}@/path`) |
 
 **TLS ("the ssl equivalents").** There is NO default mode and no separate switch: TLS is on only when the connection string (or the fields) asks for it, and then it is enabled automatically and the certificate is NOT verified, so a self-signed certificate just works. Verification is opt-in. One meaning for every driver, written as the `sslmode` key (database) or the `tls` and `tls_skip_verify` keys (cache), or as the URL option in the table:
 
@@ -44893,7 +44894,6 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
       CACHE_URL: valkey://{project_name}-cache:6379
     volumes:
       - ./volumes/config:/config:z
@@ -44996,10 +44996,8 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
-      DB_HOST: {project_name}-db
-      DB_NAME: {project_name}
-      DB_USER: {project_name}
+      # Init-only: seeds the database connection on the first run (the same DB_PASSWORD secret as the db service)
+      DATABASE_URL: postgresql://{project_name}:${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}@{project_name}-db:5432/{project_name}?sslmode=disable
       CACHE_URL: valkey://{project_name}-cache:6379
     volumes:
       - ./volumes/config:/config:z
@@ -45132,7 +45130,6 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
     volumes:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z
@@ -45262,10 +45259,9 @@ ENV PORT=80 \
     DEBUG=false \
     TZ=America/New_York \
     PGDATA=/data/db/postgres \
-    DB_HOST=/run/postgresql \
     DB_NAME={project_name} \
     DB_USER={project_name} \
-    VALKEY_SOCKET=/run/valkey/valkey.sock
+    CACHE_URL=unix:///run/valkey/valkey.sock
 
 # Only expose app port - db/cache are internal
 EXPOSE 80
@@ -45481,11 +45477,11 @@ exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
 **App Connection Strings (internal):**
 
 ```go
-// The entrypoint exports DATABASE_URL with the persisted password and socket path.
-dbURL := os.Getenv("DATABASE_URL")
+// The entrypoint exports DATABASE_URL with the persisted password and socket path; like every init-only variable the
+// binary reads it on the first run only and then uses the saved server.database.url (PART 5 "Connection Strings").
 
-// Valkey via unix socket
-valkeyURL := "unix:///run/valkey/valkey.sock"
+// The cache is NOT hardcoded: the image sets CACHE_URL=unix:///run/valkey/valkey.sock (init-only), the first run
+// saves it as server.cache.url, and the app connects through its normal cache configuration (PART 5 "Connection Strings")
 ```
 
 **Build Commands:**
@@ -45754,7 +45750,6 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {project_name}-app
       CACHE_URL: valkey://{project_name}-cache:6379
       # DOMAIN (optional - auto-detects from reverse proxy headers)
       # DOMAIN: myapp.com,www.myapp.com
@@ -45933,11 +45928,8 @@ services:
       # DOMAIN (optional - containers behind reverse proxy auto-detect from headers)
       # Only set if NOT behind reverse proxy, comma-separated list supported
       # DOMAIN: myapp.com,www.myapp.com,api.myapp.com
-      DB_HOST: {project_name}-db
-      DB_PORT: 5432
-      DB_NAME: {project_name}
-      DB_USER: {project_name}
-      DB_PASSWORD: {project_name}
+      # Init-only: seeds the database connection on the first run (the same DB_PASSWORD secret as the db service)
+      DATABASE_URL: postgresql://{project_name}:${DB_PASSWORD:?set DB_PASSWORD to a random secret, e.g. openssl rand -hex 24}@{project_name}-db:5432/{project_name}?sslmode=disable
     ports:
       # Production: bound to Docker bridge only (reverse proxy handles external)
       - "172.17.0.1:{port}:80"
@@ -56039,7 +56031,7 @@ server:
 | **WCAG 2.1 AA** | Mandatory | Full compliance required |
 | **Keyboard navigation** | Mandatory | All functionality via keyboard |
 | **Screen readers** | Mandatory | Full support for NVDA, JAWS, VoiceOver on the WebUI and on the CLI output (plain, line-oriented text in reading order). The full-screen TUI redraws the screen and is not the screen-reader path; there is no separate accessible TUI mode or setting. The desktop GUI mode of the client is covered by the interim rule in the next row |
-| **Screen readers, GUI mode (interim rule)** | Mandatory while the GUI toolkit has no native accessibility bridge | A GUI toolkit that has no platform accessibility adapter (UI Automation, AT-SPI2, NSAccessibility) cannot expose its widgets to a screen reader, so the GUI mode is never the only way to do anything: every GUI and TUI function also exists as a CLI command, the client's help says that the CLI commands are the screen-reader path, and the GUI is never forced on a user (`display.mode: tui` in `cli.yml` avoids it). When the toolkit ships its adapters, the GUI meets the full requirement of the previous row and this row is removed |
+| **Screen readers, GUI mode (interim rule)** | Mandatory while the GUI toolkit has no native accessibility bridge | A GUI toolkit that has no platform accessibility adapter (UI Automation, AT-SPI2, NSAccessibility) cannot expose its widgets to a screen reader, so the GUI mode is never the only way to do anything: every GUI and TUI function also exists as a CLI command, the client's help says that the CLI commands are the screen-reader path, and the GUI is never forced on a user: a command always runs in CLI mode ("Automatic Mode Detection"), and for the launch without a command `display.mode: tui` in `cli.yml` opens the TUI instead of the GUI. That setting only avoids the GUI; the TUI is still not the screen-reader path, and there is no CLI or headless value for it because the CLI path is simply running a command. When the toolkit ships its adapters, the GUI meets the full requirement of the previous row and this row is removed |
 | **Color contrast** | 4.5:1 minimum | Text against background |
 | **Focus indicators** | Visible | Clear focus styles on all interactive elements |
 | **Touch targets** | 44x44px minimum | Mobile accessibility |
@@ -61527,6 +61519,8 @@ output:
   format: table
   # auto, yes, no (match terminal detection)
   color: auto
+  # true or false forces emojis (overriding NO_COLOR, never TERM=dumb); leave unset for automatic
+  # emoji: true
   # auto, always, never (use less/more for long output)
   pager: auto
   # Suppress non-essential output
@@ -61596,6 +61590,7 @@ defaults:
 | `{PROJECT_NAME}_TOKEN` | `auth.token` (never saved to `cli.yml`) |
 | `{PROJECT_NAME}_OUTPUT_FORMAT` | `output.format` |
 | `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
+| `{PROJECT_NAME}_OUTPUT_EMOJI` | `output.emoji` |
 | `{PROJECT_NAME}_DEBUG` | `debug` |
 
 ### CLI Cluster Failover
@@ -63580,6 +63575,13 @@ update:
   # How often to check /api/autodiscover for a newer agent_versions entry (also checked on every reconnect)
   check_interval: 6h
 
+# Terminal output when run in the foreground (PART 8 output policy)
+output:
+  # auto, yes, no (match terminal detection)
+  color: auto
+  # true or false forces emojis (overriding NO_COLOR, never TERM=dumb); leave unset for automatic
+  # emoji: true
+
 # Debug
 # Enable debug mode (same as --debug)
 debug: false
@@ -63606,6 +63608,8 @@ mode: ""
 | `{PROJECT_NAME}_AGENT_TOKEN` | `auth.token` |
 | `{PROJECT_NAME}_AGENT_HOSTNAME` | `identity.hostname` |
 | `{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL` | `collection.interval` |
+| `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
+| `{PROJECT_NAME}_OUTPUT_EMOJI` | `output.emoji` |
 | `{PROJECT_NAME}_DEBUG` | `debug` |
 
 ### Agent Binary Distribution
