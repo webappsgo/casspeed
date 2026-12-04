@@ -14,6 +14,20 @@ docker compose -f docker/docker-compose.yml ps
 
 Compose volume paths are relative to `docker/`. Keep `docker/volumes/config` and `docker/volumes/data` persistent and protected; the data volume also contains the Valkey store. Back up the config and data volumes together. For development, use `docker/docker-compose.dev.yml`; it runs the `:devel` image in development mode. The test Compose file is reserved for automated tests.
 
+## All-in-One Docker image
+
+The All-in-One image runs CasSpeed, PostgreSQL, and Valkey in one Debian container. PostgreSQL and Valkey communicate over Unix sockets and are not exposed as network ports. The Compose file publishes the web server on `172.17.0.1:64580` for a local reverse proxy.
+
+```sh
+docker compose -f docker/all-in-one.yml pull
+docker compose -f docker/all-in-one.yml up -d
+docker compose -f docker/all-in-one.yml ps
+```
+
+The Compose file's relative volumes resolve beside the file under `docker/volumes/`. Keep both config and data persistent and protected, and back them up together. On first initialization, the container creates a random PostgreSQL password unless `DB_PASSWORD` is provided. It stores the active password in `docker/volumes/data/db/postgres/app-password` with mode `0600`; later changes to `DB_PASSWORD` do not rotate the initialized database credential. To rotate it, change the PostgreSQL role and the stored password together using an authenticated database session.
+
+Build the image locally from the repository root with `docker build -t ghcr.io/casapps/casspeed:latest-aio -f docker/Dockerfile.aio .`.
+
 ## Server and CLI binaries
 
 Download the matching server asset and, optionally, the CLI asset from [GitHub Releases](https://github.com/webappsgo/casspeed/releases). Names include the operating system and architecture:

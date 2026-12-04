@@ -39,7 +39,7 @@ Command-line path flags take precedence over their matching environment variable
 | `--i2p` | `I2P_ENABLED` |
 | `--color` | `CASSPEED_OUTPUT_COLOR` (configuration fallback) |
 
-`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority. `CASSPEED_OUTPUT_EMOJI` overrides `output.emoji` with the application's boolean values. `output.color` accepts `auto`, `yes`, or `no`, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, `NO_COLOR` disables them and `TERM=dumb` always disables them. An explicit emoji setting takes precedence over `NO_COLOR`, while `TERM=dumb` always disables emojis. `NO_COLOR` disables automatic ANSI color and emoji output. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` accepts `production`, `development`, or `debug`; debug mode never bypasses authentication or authorization.
+`DATABASE_DIR` selects the SQLite database directory. `CASSPEED_OUTPUT_COLOR` overrides `output.color`; `--color` has the highest priority unless `NO_COLOR` is non-empty, which disables color and emojis unconditionally. `CASSPEED_OUTPUT_EMOJI` overrides `output.emoji` with the application's boolean values when `NO_COLOR` is unset. `output.color` accepts `auto` or the application's truthy/falsy values, defaulting to `auto`. `output.emoji` can explicitly enable or disable terminal emojis; when omitted, emojis are enabled on a capable TTY. `TERM=dumb` always disables emojis and configured color; `--color=on` can restore ANSI color under `TERM=dumb` only when `NO_COLOR` is unset. Pipes and files remain uncolored and emoji-free. The default listener is `[::]`; the port is chosen from the 64xxx range. The Docker entrypoint supplies its container listener address and port. `server.mode` accepts `production`, `development`, or `debug`; debug mode never bypasses authentication or authorization.
 
 ## Application modes and debug diagnostics
 
@@ -70,7 +70,7 @@ In the Docker image, `CONFIG_DIR` defaults to `/config/casspeed` and `DATA_DIR` 
 |---|---|---|
 | `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR`, `PID_FILE` | Every startup | Override the matching directory or PID file path; the matching CLI flag takes precedence |
 | `DATABASE_DIR` | Every startup | SQLite database directory |
-| `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI` | Every startup | Terminal output preferences; explicit settings override automatic `NO_COLOR` handling on non-dumb TTYs |
+| `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI` | Every startup | Terminal output preferences; ignored when `NO_COLOR` is non-empty |
 | `PORT`, `LISTEN`, `MODE` | Every startup | Listener port, listener address, and runtime mode; CLI flags take precedence |
 | `DEBUG` | Every startup | Non-empty boolean override for debug diagnostics; takes precedence over the `debug` mode default, while `--debug` takes precedence over `DEBUG`; an empty value is treated as unset |
 | `DOMAIN` | Every startup | Comma-separated public hostnames for URL and origin resolution |
@@ -107,6 +107,12 @@ I2P is opt-in outside containers and defaults on inside containers. Set `server.
 The I2P settings are `server.i2p.binary` (empty for auto-detection), `sam_address` (default `127.0.0.1:7656`), `virtual_port` (default `80`), `inbound_length` and `outbound_length` (default `3`, range `0–7`), `inbound_quantity` and `outbound_quantity` (default `5`, range `1–16`), `signature_type` (default `7`, accepted values `0` or `7`), and `bootstrap_timeout` (default `300` seconds, range `30–600`). `server.i2p.expose` defaults to false; set it true to include a healthy `.b32.i2p` address in `/api/autodiscover`. The admin page at `/server/{admin_path}/network/i2p` displays status and provides the configuration controls; the authenticated API mirror provides status, validation, restart, and address regeneration.
 
 The initial `--config`, `--data`, `--cache`, `--log`, and `--backup` paths use OS-specific defaults. Settings are merged from `server.yml`, ordered files under `server.d/`, `server.d/cluster.yml` in Cluster Mode, `secrets.yml`, every-start variables, and flags. Init-only variables seed configuration on the first run and are ignored later. The generated secrets file is private and credential-bearing connection strings must not be copied into public configuration examples.
+
+## Automated cluster joining
+
+`CLUSTER_API_KEY` and `CLUSTER_API_SERVER` support unattended cluster setup. The key is a global, non-expiring Server Admin credential; generate a printable ASCII key of 64–512 characters and remove it as soon as automation no longer needs it. On first cluster initialization, the primary stores only its SHA-256 hash in shared cluster state. A joining node reads the key from its environment until it has joined and never persists it. Changing the environment after initialization does not rotate the stored key; use the Nodes administration page or `PUT`/`DELETE /api/{api_version}/server/{admin_path}/nodes/api-key` to set or remove it.
+
+Set `CLUSTER_API_SERVER` on an unjoined node to the primary's HTTP(S) origin, without a path. HTTPS is required except for loopback, private, or single-label hosts on local networks. The server checks its identity, follows member nodes to the current primary, then uses the same version, hostname, and encrypted bootstrap checks as a one-use token join. Until a reachable primary is found, it retries with exponential backoff. The key grants full operator access and should be treated like `server.token`.
 
 ## YAML settings
 
