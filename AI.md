@@ -7030,7 +7030,7 @@ require modernc.org/sqlite {version}
 | **Turso Cloud** | Managed service at turso.tech |
 | **Self-hosted sqld** | Run your own libSQL server |
 
-**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 -> `server.database.cache`) is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on `cache.path`, and the remote database stays the only source of truth. Restore seeding uses two handles the same way: the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the libSQL driver.
+**libSQL requires a server URL - it does NOT support embedded/local mode with CGO_ENABLED=0.** The driver has no embedded replica and no local file mode, so the local mirror (PART 8 -> `server.database.cache`) is not a libSQL feature: it is a second, separate handle opened with the SQLite driver on `cache.path`, and the remote database is the source of truth: in normal operation and for every conflict (remote wins). The one exception is an outage, when the writes the mirror has acknowledged are authoritative locally until the replay delivers them (PART 8 → "Local SQLite Mirror"). Restore seeding uses two handles the same way: the restored `server.db` is read with the SQLite driver and its rows are written to the empty remote database through the libSQL driver.
 
 **Upstream status:** `libsql-client-go` is marked deprecated upstream. Its suggested replacement `go-libsql` needs `CGO_ENABLED=1` and ships native libraries for linux and darwin on amd64 and arm64 only, and `turso-go` is archived and targets the new Turso Database engine, not libSQL servers. This specification requires `CGO_ENABLED=0` and every supported platform, so `libsql-client-go` stays the required remote driver and `go-libsql` is forbidden. A project may replace `libsql-client-go` only with a pure-Go driver that works on every platform and passes the `govulncheck` gate.
 
@@ -7931,7 +7931,7 @@ Every node regenerates its server.d/cluster.yml from the database
 All nodes see changes immediately
 ```
 
-- The database is the source of truth for every SHARED setting; `server.yml`, the hand-written drop-ins and `secrets.yml` are node-local
+- The database is the source of truth for every SHARED setting; `server.yml` and the hand-written drop-ins are node-local, and every key of `secrets.yml` is shared through the encrypted `srv_secrets` table ("Secrets File" → Cluster Mode)
 - `server.d/cluster.yml` is the generated, local copy of the shared settings AND their backup ("Config Sync")
 - If the database is unavailable → read-only mode on the last generated `server.d/cluster.yml`
 
@@ -13191,7 +13191,7 @@ server:
 
 **No application failover:**
 - The primary is the only source of truth; a replica never becomes the primary and the application never promotes one
-- When the primary is unreachable the server follows "Startup Never Fails" and the maintenance rules: it keeps retrying the primary and never switches to a replica
+- When the primary is unreachable the server follows "Startup Never Fails" and the maintenance rules: it keeps retrying the primary while the local mirror serves reads and writes (PART 8 → "Local SQLite Mirror"), and never switches to a replica
 - Database failover and promotion (PostgreSQL replication, Galera) is the infrastructure's job and is outside the application's scope; after the infrastructure repoints the primary URL, the server reconnects
 
 **Automatic Sync:**
@@ -13234,7 +13234,7 @@ func OpenDatabase(cfg *Config) (*Database, error) {
 -- ============================================================================
 
 -- Single-instance SQLite server.db has NO config table: configuration lives only in server.yml (PART 5).
--- Cluster Mode ONLY (remote PostgreSQL, MySQL/MariaDB or MSSQL): the remote database is the configuration source of truth (PART 5), so these two tables exist there (srv_ prefix) and each node's generated `server.d/cluster.yml` is its local copy (`server.yml`, the hand-written drop-ins and `secrets.yml` are node-local).
+-- Cluster Mode ONLY (remote PostgreSQL, MySQL/MariaDB or MSSQL): the remote database is the configuration source of truth (PART 5), so these two tables exist there (srv_ prefix) and each node's generated `server.d/cluster.yml` is its local copy (`server.yml` and the hand-written drop-ins are node-local; secrets are shared through `srv_secrets`, "Secrets File" → Cluster Mode).
 CREATE TABLE IF NOT EXISTS srv_config (
     key        VARCHAR(255) PRIMARY KEY,
     value      TEXT NOT NULL,
@@ -14000,7 +14000,7 @@ CREATE INDEX IF NOT EXISTS idx_trusted_devices_expires ON trusted_devices(expire
 **`audit_log` is a queryable mirror, `audit.log` is the authoritative record ("Audit Logging"):** every event is appended to the append-only `audit.log` FIRST (ULID `id`, hash chain, fsync), then inserted into `audit_log` on a best-effort basis; the entry's ULID is kept inside `details` as `audit_id` and the table `id` is only a local row number. A failed insert is logged (`audit.mirror_failed`) and never blocks or drops the event. Rotation of the file deletes no rows, rows are removed only by the retention cleanup, and the file is never edited from the table. When the two disagree the file wins; the table may be dropped at any time and refills from new events.
 
 
-**Example Config Data (Cluster Mode only: the `srv_config` table of the remote database; values are JSON text; only the SHARED keys live here, because the node-local keys and `secrets.yml` stay on each node, PART 5 "Config Sync"):**
+**Example Config Data (Cluster Mode only: the `srv_config` table of the remote database; values are JSON text; only the SHARED keys live here: the node-local keys stay on each node, and secrets live encrypted in `srv_secrets`, never here, PART 5 "Config Sync"):**
 
 ```sql
 -- One row per leaf setting; the key is its FULL canonical YAML path from the root (server. included), so the mapping is
@@ -14072,9 +14072,9 @@ func flattenConfig(cfg *Config) []ConfigPair {
 **Config priority (highest to lowest):**
 
 - **Single Instance:** CLI flags > every-start environment variables > `secrets.yml` > ordered `server.d/*` drop-ins > `server.yml` > compiled defaults (PART 5 → "Configuration Files"). The admin panel and CLI write each change to the file that supplies the key.
-- **Cluster Mode:** CLI flags and environment variables override only explicitly supported process-local/bootstrap values. Shared settings load from the remote database, which each node writes to `server.d/cluster.yml`; that file outranks the node's own `server.yml` and drop-ins, so a local edit of a shared key has no effect. `server.yml`, the hand-written drop-ins and `secrets.yml` remain node-local and supply the node-local keys and secrets. The first-node seed into an empty database is the only file-to-database step.
+- **Cluster Mode:** CLI flags and environment variables override only explicitly supported process-local/bootstrap values. Shared settings load from the remote database, which each node writes to `server.d/cluster.yml`; that file outranks the node's own `server.yml` and drop-ins, so a local edit of a shared key has no effect. `server.yml` and the hand-written drop-ins remain node-local and supply the node-local keys; `secrets.yml` holds the cluster-wide secrets, which every node writes from `srv_secrets` ("Secrets File" → Cluster Mode). The first-node seed into an empty database is the only file-to-database step.
 
-ConfigManager watches `server.yml`, `server.d/` and `secrets.yml` for local changes and applies them locally; in Cluster Mode a local change never reaches the database, and shared keys always come from `server.d/cluster.yml`.
+ConfigManager watches `server.yml`, `server.d/` and `secrets.yml` for local changes and applies them locally; in Cluster Mode a local change to `server.yml` or a drop-in never reaches the database, and shared keys always come from `server.d/cluster.yml`; a hand edit of `secrets.yml` is the one local change that is written to the database (to `srv_secrets`, "Secrets File" → Cluster Mode).
 
 ```go
 // Settings that require restart — prefix-matched, so trailing-dot
@@ -21903,7 +21903,7 @@ type StatsInfo struct {
 | Field Type | HTML Element | Copy Button? | Example |
 |------------|--------------|--------------|---------|
 | Project name | `<h1>` | No | `<h1>📦 My App</h1>` |
-| Project tagline | `<p class="tagline">` | No | `<p class="tagline">The best app ever</p>` |
+| Project tagline | `<p class="page-lead">` | No | `<p class="page-lead">The best app ever</p>` |
 | Project description | `<p>` | No | `<p>A brief description</p>` |
 | Status | `.status-banner` | No | `<div class="status-banner status-ok">✅ Healthy</div>` |
 | Version | `<code>` | No | `<code>1.0.0</code>` |
@@ -21985,12 +21985,13 @@ type StatsInfo struct {
   <!-- Standard meta, CSS, theme support -->
 </head>
 <body>
-  <header><!-- Standard header --></header>
-  <main class="container">
+  <!-- Standard skip links, banner dock and site header -->
+  <main id="main-content" class="site-main">
+  <div class="container">
     <!-- 1. Project Info -->
-    <header class="health-header">
-      <h1>📦 {project.name}</h1>
-      <p class="tagline">{project.tagline}</p>
+    <header class="page-header">
+      <h1 class="page-title">📦 {project.name}</h1>
+      <p class="page-lead">{project.tagline}</p>
       <p>{project.description}</p>
     </header>
 
@@ -22052,7 +22053,7 @@ type StatsInfo struct {
               <span class="copy-icon">📋</span>
             </button>
           </div>
-          <span class="badge badge-primary">👑 Primary</span>
+          <span class="badge badge-info">👑 Primary</span>
         </li>
         <li>
           <div class="code-block">
@@ -22138,12 +22139,13 @@ type StatsInfo struct {
     </section>
 
     <!-- Last Updated -->
-    <footer class="health-footer">
+    <div class="text-muted">
       <p>Last checked: <time datetime="2024-01-15T10:30:00Z">January 15, 2024 at 10:30:00 UTC</time></p>
       <p class="auto-refresh">Auto-refreshing in <span id="countdown">30</span>s</p>
-    </footer>
+    </div>
+  </div>
   </main>
-  <footer><!-- Standard footer --></footer>
+  <!-- Standard site footer -->
 </body>
 </html>
 ```
@@ -22389,6 +22391,9 @@ cluster.role: member
 features.tor: healthy abc123xyz456abcdef789xyz456abcdef789xyz456abcdef789xyz.onion
 features.i2p: healthy abc123def456ghi789jkl012mno345pqr678stu901vwx234yz.b32.i2p provider=i2pd state=running
 features.geoip: active
+# features.database.fallback appears only with a remote primary database
+features.cache.fallback: false
+features.database.fallback: false
 # PROJECT-SPECIFIC: If using optional PARTS, show actual status
 # features.multi_user: true       (or false if admin disabled)
 # features.organizations: false   (disabled by admin)
@@ -26478,7 +26483,7 @@ code {
 }
 
 .copy-btn:active,
-.copy-btn.copied {
+.copy-btn.is-copied {
   background: var(--color-success-bg);
   border-color: var(--color-success);
 }
@@ -26489,7 +26494,7 @@ code {
 }
 
 /* The "Copied!" feedback is always visible, even on mobile */
-.copy-btn.copied .copy-text {
+.copy-btn.is-copied .copy-text {
   display: inline;
 }
 
@@ -26529,13 +26534,13 @@ document.addEventListener('click', function(e) {
       restore.push([btn, btn.textContent]);
       btn.textContent = '✓ ' + copied;
     }
-    btn.classList.add('copied');
+    btn.classList.add('is-copied');
 
     setTimeout(() => {
       restore.forEach(([el, t]) => {
         el.textContent = t;
       });
-      btn.classList.remove('copied');
+      btn.classList.remove('is-copied');
     }, 2000);
   });
 });
@@ -26631,12 +26636,12 @@ document.addEventListener('click', function(e) {
 <span class="status status-warning">⚠️ Degraded</span>
 
 <!-- Feature badges -->
-<span class="badge badge-enabled">Enabled</span>
-<span class="badge badge-disabled">Disabled</span>
+<span class="badge badge-ok">Enabled</span>
+<span class="badge badge-neutral">Disabled</span>
 
 <!-- Role badges -->
-<span class="badge badge-primary">Primary</span>
-<span class="badge badge-member">Member</span>
+<span class="badge badge-info">Primary</span>
+<span class="badge badge-neutral">Member</span>
 ```
 
 ```css
@@ -26901,7 +26906,7 @@ document.addEventListener('click', function(e) {
       <code class="code-content">https://node1.example.com</code>
       <button class="copy-btn" data-js-copy data-copy="https://node1.example.com">📋</button>
     </div>
-    <span class="badge badge-primary">👑 Primary</span>
+    <span class="badge badge-info">👑 Primary</span>
   </li>
   <li>
     <div class="code-block">
@@ -27031,7 +27036,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | `.cluster` | Inline group that wraps (button rows, chips, badges) | `--cluster-gap` (default `var(--space-3)`) |
 | `.grid` | Responsive columns, no media query: `repeat(auto-fit, minmax(min(var(--grid-min), 100%), 1fr))` | `--grid-min` (default `16rem`) |
 | `.section-card` | Card surface (`--color-bg-card`), `--radius-lg`, padding `--space-6`, declares `container-type: inline-size` | `.section-card--flush` removes padding for tables |
-| `.page-header` | The `<h1>` block with the optional back link | none |
+| `.page-header` | The `<h1>` block with the optional back link: its `<h1>` carries `.page-title` and the optional lead paragraph `.page-lead` | none |
 | `.breadcrumb` | The back link of a sub-page: one link to its hub, above the `<h1>` | none |
 | `.form-actions` | The action row of a form: a `.cluster` that is followed by `--space-6` | none |
 | `.table-wrapper` | Horizontal scroll container for a table | none |
@@ -27050,10 +27055,11 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 | Utility | Effect |
 |---------|--------|
-| `.sr-only` | Hidden visually, available to assistive technology; `.sr-only-focusable` becomes visible on focus |
+| `.visually-hidden` | Hidden visually, available to assistive technology (the `clip` pattern); an element that appears on focus is the `.skip-link` component, never a utility |
 | `.text-start`, `.text-center`, `.text-end` | `text-align: start`, `center`, `end` (logical, never `left` or `right`) |
 | `.text-muted` | `color: var(--color-muted)` |
 | `.text-mono` | Monospace font family and `font-size: 0.875rem` (two declarations) |
+| `.no-print`, `.print-include` | Hidden when printing; the exception that keeps a button in print (both used only by the `@media print` block) |
 | `.nowrap`, `.break-anywhere`, `.truncate` | `white-space: nowrap`; `overflow-wrap: anywhere`; one line with an ellipsis |
 | `.mt-{0,1,2,3,4,6,8}`, `.mb-{0,1,2,3,4,6,8}` | `margin-block-start` / `margin-block-end` of `--space-{n}` (the number is the scale step, never a size name) |
 | `.gap-{1,2,3,4,6}` | `gap` of `--space-{n}` on a flex or grid parent |
@@ -27081,7 +27087,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Info list | `.info-list`, `.info-label`, `.info-value` | none | none | none |
 | Empty state | `.empty-state`, `.empty-state-icon`, `.empty-state-title`, `.empty-state-message` | none | `lg`, `xl` | none |
 | Site banner | `.site-banner`, `.site-banner-icon`, `.site-banner-text`, `.site-banner-dismiss`, `.site-banner-close` | `-info`, `-warning`, `-error`, `-success` | none | none |
-| Icon | `.icon` | none | `sm`, `lg`, `xl` | none |
+| Icon | `.icon` | `--mirror` (flipped horizontally in right-to-left pages: arrows, chevrons) | `sm`, `lg`, `xl` | none |
 
 ### Feature components and exempt CSS
 
@@ -27090,12 +27096,13 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Feature component | Classes (block and elements) | Defined in |
 |-------------------|------------------------------|------------|
 | Banner dock | `.banner-dock` (the ONE bottom banner region: fixed at the bottom edge with `inset-inline: 0`, `inset-block-end: 0`, `z-index: var(--z-banner)`; one of the allowed fixed elements; holds the consent banner and the update banner, stacked in flow, never overlapping) | Cookie banner section |
-| Cookie banner | `.cookie-banner` (in flow inside `.banner-dock`, never `position: fixed` itself), `.cookie-banner-content`, `.cookie-message`, `.cookie-buttons`, `.policy-link`, `.btn-accept`, `.btn-decline` | Cookie banner section |
-| Navigation drawer | `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox` | Navigation section |
-| Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner` | Status and health sections |
-| Code and copy | `.code-block`, `.copy-btn`, `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.api-token`, `.hash` | Code block section |
+| Cookie banner | `.cookie-banner` (in flow inside `.banner-dock`, never `position: fixed` itself), `.cookie-banner-content`, `.cookie-message`, `.cookie-buttons`, `.policy-link` (both links of the message: the policy and Manage Preferences; links, never buttons); the decline and accept buttons are the catalog `.btn btn-secondary btn-sm` and `.btn btn-primary btn-sm` | Cookie banner section |
+| Navigation drawer | `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox`, and `.nav-collapsed` (the state class `app.js` sets on the header when the links overflow a wide viewport) | Navigation section |
+| Menus | `.menu` (the `<details>` overflow menu of per-item actions), `.dropdown`, `.dropdown-content` | Per-item actions and CSS-First Patterns |
+| Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner`, `.auto-refresh` | Status and health sections |
+| Code and copy | `.code-block`, `.code-content`, `.code-block-multi`, `.code-header`, `.code-lang`, `.copy-btn` (state `.is-copied`), `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.uuid`, `.api-token`, `.hash` | Code Elements, Long Strings and URL Lists sections |
 | Stats and lists | `.stats-grid`, `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list` | Landing and cluster sections |
-| Admin shell | `.topbar`, `.sidebar`, `.admin-footer`, `.dropdown-item`, `.notification-bell`, `.profile-menu`, `.avatar` | Admin panel section |
+| Admin shell | `.topbar`, `.sidebar`, `.admin-footer`, `.dropdown-item`, `.notification-bell`, `.profile-menu`, `.avatar`, `.admin-footer-content`, `.admin-footer-separator`, `.bell-button`, `.notification-dropdown`, `.profile-button`, `.profile-dropdown`, `.dropdown-divider`, `.status-indicator` | Admin panel section |
 | Theme toggle | `.theme-toggle-form`, `.theme-button` | Header and Preferences sections |
 | Skip link | `.skip-link` | Accessibility section |
 
@@ -27327,7 +27334,7 @@ html.theme-light {
 | `base` | Bare element selectors (`body`, `a`, `h1`..`h6`, `label`, `input`) | Typography, color and spacing of plain elements, plus the one page-shell rule (`body` as a column flex container with `min-height: 100dvh`; the `<main>` flex rule is the `.site-main` primitive, never a bare `main` selector); never the layout or internals of a component |
 | `components` | Every shared component (`.btn`, `.section-card`, `.form-group`, `.toggle`, `.hub-list`, `.badge`, `.table-wrapper`) | Class selectors only, specificity at most `(0,4,1)` (a state selector such as `.toggle input:checked + .toggle-track` is allowed), self-contained: a component sets its own `display`, size and alignment and never relies on its parent for them. A descendant selector is allowed only when its parent is the component's OWN block class and its subject is an element that component owns (`.info-list dt`, `.data-table th`, `.toggle input`); one whose parent is a generic or foreign component (`.form-group label`, `.section-card h2`) is forbidden: write `.form-group-label` or `label:not(.toggle)` |
 | `pages` | Page-specific placement | Grid placement and spacing of shared components through their documented custom properties (`--toggle-size`); a page never restyles a component's internals and never invents a styled class (see "Classes" in the page shell rules) |
-| `utilities` | Single-purpose helpers (`.sr-only`, `.sr-only-focusable`, `.text-start`, `.stack-4`) | Win over every other layer; one rule each, with multiple declarations only where the utility catalog requires them |
+| `utilities` | Single-purpose helpers (`.visually-hidden`, `.text-start`, `.mt-4`) | Win over every other layer; one rule each, with multiple declarations only where the utility catalog requires them |
 
 | Rule | Detail |
 |------|--------|
@@ -27335,7 +27342,7 @@ html.theme-light {
 | **Customize through properties** | A component exposes custom properties for what may vary; overriding its selectors from another file is a defect |
 | **No `!important`, no ID selectors** | The `!important` of the print block and of the reduced-motion block is the only exception; both live in `utilities` |
 | **Examples are unwrapped** | The CSS examples in this document are shown without their `@layer` wrapper to stay readable; in a project every rule sits inside its layer |
-| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant selector whose subject is a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `input` and `label`), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes); the two lists together are the complete gate |
+| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant selector whose subject is a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `input` and `label`), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class; the two lists together are the complete gate |
 
 ## Reuse Before Creating
 
@@ -28111,6 +28118,7 @@ No JS required — the button is a real form submit whose target is the server-c
 ```css
 .site-header-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 1rem;
 }
@@ -28231,7 +28239,7 @@ No JS required — the button is a real form submit whose target is the server-c
 
 **Error Message Style:**
 ```html
-<div class="form-group error">
+<div class="form-group form-group--error">
   <label for="email">Email</label>
   <input type="email" id="email" name="email"
          aria-describedby="email-error" aria-invalid="true">
@@ -30053,22 +30061,22 @@ html { scroll-behavior: smooth; }
 }
 ```
 
-Operations that genuinely need JS (history, print, text selection) are bound in `static/js/app.js` by `data-action` attribute:
+Operations that genuinely need JS (history, print, text selection) are bound in `static/js/app.js` by `data-js-action` attribute:
 
 ```html
-<button data-action="back">Go Back</button>
-<button data-action="forward">Go Forward</button>
-<button data-action="reload">Refresh</button>
-<button data-action="print">Print</button>
-<button data-action="select-all" data-target="field">Select All</button>
+<button data-js-action="back">Go Back</button>
+<button data-js-action="forward">Go Forward</button>
+<button data-js-action="reload">Refresh</button>
+<button data-js-action="print">Print</button>
+<button data-js-action="select-all" data-target="field">Select All</button>
 ```
 
 ```javascript
 // static/js/app.js - one delegated listener, no inline handlers
 document.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-action]');
+  const btn = e.target.closest('[data-js-action]');
   if (!btn) return;
-  switch (btn.dataset.action) {
+  switch (btn.dataset.jsAction) {
     case 'back': history.back(); break;
     case 'forward': history.forward(); break;
     case 'reload': location.reload(); break;
@@ -30090,17 +30098,17 @@ See **JavaScript Rules** section below for `app.js` structure.
   <p>Hidden content revealed when clicked.</p>
 </details>
 
-<!-- Toggle menu - use checkbox hack NOT JS -->
-<label for="menu-toggle" class="menu-btn">☰ Menu</label>
-<input type="checkbox" id="menu-toggle" hidden>
-<nav class="menu">
+<!-- Toggle menu - use checkbox hack NOT JS; the names are the drawer's ("Navigation"), never a synonym -->
+<input type="checkbox" id="nav-toggle" class="nav-checkbox" hidden>
+<label for="nav-toggle" class="nav-toggle" aria-label="Toggle menu">☰</label>
+<div class="nav-panel" id="nav-panel">
   <a href="/">Home</a>
   <a href="/server/login">Login</a>
-</nav>
+</div>
 
-<!-- The CSS lives in static/css/common.css, never in a <style> block:
-.menu { display: none; }
-#menu-toggle:checked ~ .menu { display: block; }
+<!-- The CSS lives in static/css/components.css, never in a <style> block, and selects by class, never by ID:
+.nav-panel { display: none; }
+.nav-checkbox:checked ~ .nav-panel { display: block; }
 -->
 
 <!-- Dropdown - use :focus-within NOT JS -->
@@ -30546,10 +30554,10 @@ function copyToClipboard(text, btn) {
   navigator.clipboard.writeText(text).then(() => {
     const original = btn.textContent;
     btn.textContent = btn.dataset.copiedLabel || 'Copied!';
-    btn.classList.add('copied');
+    btn.classList.add('is-copied');
     setTimeout(() => {
       btn.textContent = original;
-      btn.classList.remove('copied');
+      btn.classList.remove('is-copied');
     }, 2000);
   });
 }
@@ -30589,7 +30597,7 @@ function confirmDelete(form, dialogId = 'confirm-modal') {
 - Form validation (complex only)
 - Dynamic content loading (AJAX)
 - WebSocket connections
-- `data-action` bindings for history/print/select helpers (see "Simple Operations" above)
+- `data-js-action` bindings for history/print/select helpers (see "Simple Operations" above)
 
 **What never needs JS at all (native HTML/CSS):**
 - Closing a dialog: `<form method="dialog"><button>Cancel</button></form>`
@@ -30816,6 +30824,7 @@ Mobile:
 
 .site-header-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 1rem;
   /* Actions stay right-aligned without pushing nav-links off-center */
@@ -32749,19 +32758,20 @@ message := cfg.Privacy.GetConsentMessage()
 <div id="cookie-consent" class="cookie-banner" data-sold="{data_sold}">
   <div class="cookie-banner-content">
     <span class="cookie-message">
-      {message} - <a href="{policy_url}" class="policy-link">{policy_text}</a>
+      {message} <a href="{policy_url}" class="policy-link">{policy_text}</a>
+      {{ if .ShowPreferences }}· <a href="/server/privacy#cookie-preferences" class="policy-link" data-js-cookie-preferences>{preferences_text}</a>{{ end }}
     </span>
     <div class="cookie-buttons">
       <!-- Plain POST forms - the server sets the cookie_consent cookie and redirects back -->
       <form method="post" action="/server/consent">
         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
         <input type="hidden" name="choice" value="decline">
-        <button class="btn-decline" type="submit">{decline_text}</button>
+        <button type="submit" class="btn btn-secondary btn-sm">{decline_text}</button>
       </form>
       <form method="post" action="/server/consent">
         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
         <input type="hidden" name="choice" value="accept">
-        <button class="btn-accept" type="submit">{accept_text}</button>
+        <button type="submit" class="btn btn-primary btn-sm">{accept_text}</button>
       </form>
     </div>
   </div>
@@ -32816,9 +32826,13 @@ document.querySelectorAll('#cookie-consent form').forEach((form) => {
 // Manage Preferences opens a native <dialog> (focus trap, Esc, backdrop built in);
 // its Save button is a normal POST to /server/consent with choice=save.
 // The no-JS fallback is the /server/privacy page, which renders the same form inline.
-document.querySelectorAll('[data-action="cookie-preferences"]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.getElementById('cookie-preferences-modal').showModal();
+document.querySelectorAll('[data-js-cookie-preferences]').forEach((link) => {
+  link.addEventListener('click', (e) => {
+    const dialog = document.getElementById('cookie-preferences-modal');
+    // Without the dialog on this page the link simply navigates to the inline form
+    if (!dialog) return;
+    e.preventDefault();
+    dialog.showModal();
   });
 });
 ```
@@ -32843,11 +32857,13 @@ The opt-out is a POST form on the privacy page to `/server/ccpa`; the server set
   padding-block-end: env(safe-area-inset-bottom);
 }
 
-/* Cookie Consent Banner: in flow inside the dock */
+/* Cookie Consent Banner: in flow inside the dock; a card surface, never a page-sized color block */
 .cookie-banner {
   width: 100%;
-  background: var(--color-primary);
-  color: white;
+  background: var(--color-bg-card);
+  color: var(--color-text);
+  border-block-start: var(--border-width) solid var(--color-border-strong);
+  box-shadow: var(--shadow-lg);
 }
 
 /* Base: Mobile styles - stacked, centered */
@@ -32855,73 +32871,41 @@ The opt-out is a POST form on the privacy page to `/server/ccpa`; the server set
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 1.25rem 1rem;
-  max-width: 100%;
-  gap: 1rem;
+  gap: var(--space-3);
+  max-width: var(--container-xl);
+  margin-inline: auto;
+  padding: var(--space-3) var(--space-4);
 }
 
 .cookie-message {
   text-align: center;
-  font-size: 0.9rem;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
+/* The policy and preferences links are links, never buttons */
 .cookie-banner .policy-link {
-  color: white;
+  color: var(--color-primary);
   text-decoration: underline;
 }
 
-.cookie-banner .policy-link:hover {
-  opacity: 0.9;
-}
-
+/* The decline and accept buttons are the catalog .btn at size sm, on one row that never wraps into a column */
 .cookie-buttons {
   display: flex;
-  gap: 0.75rem;
   flex-shrink: 0;
-  justify-content: center;
+  gap: var(--space-2);
 }
 
-.cookie-banner .btn-decline {
-  background: transparent;
-  border: none;
-  color: white;
-  padding: 0.625rem 1.5rem;
-  cursor: pointer;
-  font-size: 0.9rem;
-}
-
-.cookie-banner .btn-decline:hover {
-  text-decoration: underline;
-}
-
-.cookie-banner .btn-accept {
-  background: white;
-  border: none;
-  color: var(--color-primary);
-  padding: 0.625rem 1.5rem;
-  cursor: pointer;
-  font-size: 0.9rem;
-  border-radius: 2px;
-}
-
-.cookie-banner .btn-accept:hover {
-  opacity: 0.95;
-}
-
-/* Desktop: side-by-side layout */
-/* sm */
+/* sm: one row, message first, buttons at the end; the banner is never taller than its message */
 @media (min-width: 640px) {
   .cookie-banner-content {
     flex-direction: row;
-    padding: 0.875rem 1.5rem;
-    gap: 2rem;
+    justify-content: space-between;
+    gap: var(--space-6);
   }
 
-  .cookie-banner .btn-decline,
-  .cookie-banner .btn-accept {
-    padding: 0.5rem 1.25rem;
+  .cookie-message {
+    text-align: start;
   }
 }
 ```
@@ -33016,7 +33000,7 @@ func trackingScript(r *http.Request) template.HTML {
 {{ if not preferencesAllowed }}
   <div class="embed-blocked">
     <p>External content blocked due to cookie preferences.</p>
-    <a href="/server/privacy#cookie-preferences" data-action="cookie-preferences">Manage Preferences</a>
+    <a href="/server/privacy#cookie-preferences" data-js-cookie-preferences>Manage Preferences</a>
   </div>
 {{ else }}
   <!-- Actual embed -->
@@ -33217,6 +33201,7 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 | 13 | **The theme toggle form** posts to exactly `/server/preferences` with exactly the fields `csrf_token` and `theme` (the server-computed next mode); no other route (`/theme`), no extra hidden field and no `redirect` field |
 | 14 | **No element selectors for chrome.** Stylesheets never select the bare elements `header`, `footer`, `nav` or `main`, and never scope a rule as `#some-dialog header` or `#some-dialog main`: the site header and footer are styled by `.site-header` and `.site-footer`, and dialogs, modals and popovers are built from `<div>` parts (`.dialog-header`, `.dialog-body`, `.dialog-actions`), never from `<header>`, `<main>` or `<footer>` elements. The one nested `<header>` allowed is the `.page-header` of the page shell |
 | 15 | **One site header, first.** Exactly one `<header class="site-header">`, a direct child of `<body>` and the first `<header>` of the document. A dialog or modal never sits between the skip links and the header; only the announcement banner and `.banner-dock` may, in that order |
+| 16 | **One row at every width.** `.site-header` and `.site-header-actions` are `display: flex` with `flex-wrap: nowrap` and `align-items: center`; every header child sits on one row and the header is never taller than one control row plus its padding. A project link that seems to belong near the top ("Manage my paste", a dashboard link, a second Preferences link) goes in the page or the footer, never in `.site-header-actions`, and the preferences link is the icon-only `.site-header-link` with `aria-label`, never a text link. The conformance test renders every page at 320, 768 and 1280 px, with and without a session and with every cookie the site can set (preferences, consent, owner tokens), and asserts that the vertical extents of all header children overlap and that `.site-header-actions` holds exactly the elements of rule 1 |
 
 ### Body and Page-Chrome Conformance
 
@@ -33953,7 +33938,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
     <li>Copy the onion address above and paste it into the Tor Browser address bar</li>
   </ol>
 
-  <p class="note">Using Tor provides additional privacy by hiding your IP address and encrypting your connection through the Tor network.</p>
+  <p class="text-muted">Using Tor provides additional privacy by hiding your IP address and encrypting your connection through the Tor network.</p>
 </section>
 {{ end }}
 ```
@@ -33981,7 +33966,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
     <li>Copy the <code>.b32.i2p</code> address above and paste it into your browser address bar</li>
   </ol>
 
-  <p class="note">Using I2P provides additional privacy by routing your connection through the I2P network. Eepsites are served over <code>http://</code> — the I2P tunnel provides the transport encryption, so no TLS certificate is used.</p>
+  <p class="text-muted">Using I2P provides additional privacy by routing your connection through the I2P network. Eepsites are served over <code>http://</code> — the I2P tunnel provides the transport encryption, so no TLS certificate is used.</p>
 </section>
 {{ end }}
 ```
@@ -38914,6 +38899,7 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 - `privacy_request_worker`
 - `privacy_request_cleanup`
 - `cve_update`
+- `cluster_prune` (removes nodes past `server.cluster.prune_after`; "Automatic Node Removal")
 - `update_check` (the check and notification run once; with `auto_install: true` the install is rolled out node-by-node — never all nodes at once, so the cluster stays available)
 
 **Local Tasks (run on each node):**
@@ -56060,7 +56046,7 @@ separate Makefile target is needed.
 }
 
 /* RTL-specific overrides */
-[dir="rtl"] .icon-arrow {
+[dir="rtl"] .icon--mirror {
   transform: scaleX(-1);
 }
 ```
@@ -56263,7 +56249,7 @@ server:
   <!-- Required field -->
   <label for="email">
     Email <span aria-hidden="true">*</span>
-    <span class="sr-only">(required)</span>
+    <span class="visually-hidden">(required)</span>
   </label>
   <input type="email" id="email" name="email"
          required
@@ -56319,7 +56305,7 @@ const announcer = document.createElement('div');
 announcer.setAttribute('role', 'status');
 announcer.setAttribute('aria-live', 'polite');
 announcer.setAttribute('aria-atomic', 'true');
-announcer.className = 'sr-only';
+announcer.className = 'visually-hidden';
 document.body.appendChild(announcer);
 
 // Announce messages
@@ -56371,8 +56357,10 @@ announce('Form has 2 errors');
 
 ### Screen Reader Only Text
 
+The `.visually-hidden` utility (see "Utilities"); a focusable element that appears on focus is the `.skip-link` component, never a second utility.
+
 ```css
-.sr-only {
+.visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -56384,16 +56372,6 @@ announce('Form has 2 errors');
   border: 0;
 }
 
-/* Allow focus for skip links */
-.sr-only-focusable:focus {
-  position: static;
-  width: auto;
-  height: auto;
-  margin: 0;
-  overflow: visible;
-  clip: auto;
-  white-space: normal;
-}
 ```
 
 ### Testing Requirements
