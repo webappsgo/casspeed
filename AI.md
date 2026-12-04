@@ -16951,6 +16951,7 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 | **Disclosed** | Every enabled service is listed in `server.privacy.third_party.services` automatically (name, purpose, `data_sent`, `policy_url`) and therefore on `/server/privacy`; the admin list cannot remove an entry for a service that is enabled. A service that gets the visitor's address from the browser says so in `data_sent` |
 | **Narrow CSP** | An enabled service that the browser contacts adds its host, by name, to the one directive it needs (`img-src` for tiles, `frame-src` for an embed) and only on the pages that use it (the default `img-src` already allows `https:`; an operator who tightens it keeps the named hosts): never `script-src` or `connect-src`, except the three defined exceptions above |
 | **Failure is quiet** | When a service is down, slow or refused, the feature degrades to a text fallback (coordinates and a link, the address as text) and the page still renders; a service never blocks the page and never fails a request that did not need it |
+| **Source URLs are verified** | Every remote URL the project puts in its code or defaults (a data set, a block or threat list, a feed, an API endpoint) is checked before it ships: a test in `make test` requests each one (`HEAD`, falling back to a ranged `GET` of the first bytes) and fails on `404` or `410`, naming the source and URL; with no network the test is skipped and says so, it never passes silently. At runtime a `404` or `410` is permanent, not transient: the source's health check reports `error` with the source id (a blocklist source keeps its fail-open `degraded` state), the last good copy stays in use, and ONE `WARN` is logged per source per day through the logger (`Data source {id} is gone: HTTP {status} for {url}`), never once per attempt and never as an ad-hoc `{app}: {package}: warning:` line. Any other failure (timeout, `5xx`, `429`) is transient and retried on the normal schedule |
 | **Tor and I2P** | A request that arrives over Tor or I2P never makes the browser contact a clearnet host ("Third-party clearnet embeds"): a map is shown only through the tile proxy below, otherwise the map is replaced by its text fallback |
 | **Terms of use** | The provider's usage policy is part of the contract: the attribution the license requires is always visible, bulk download and prefetching are never done, an identifying `User-Agent` and a `Referer` are sent where the policy asks for them, and a provider that forbids the use is not used. The public OpenStreetMap servers are for modest use; an application with real map traffic points `tile_url` at its own or a commercial tile server |
 
@@ -26952,7 +26953,7 @@ document.addEventListener('click', function(e) {
 |------|-------|----------|--------|
 | `common.css` | `reset`, `tokens`, `base`, `utilities` | The `@layer` order statement (first line of the first file read), the reset, every `:root` token, bare element styles, the utilities | First, on every page |
 | `components.css` | `components` | Every shared component and layout primitive (the catalog below) | Second, on every page |
-| `public.css` | `pages` | Placement and spacing of the public pages and the public header and footer | Third, on public pages |
+| `public.css` | `pages` | Placement and spacing of public page content only; shared header and footer component styles live in `components.css` | Third, on public pages |
 | `admin.css` | `pages` | The same for the admin panel (only where the admin panel exists) | Third, on admin pages instead of `public.css` |
 
 No other stylesheet is written by hand: a project never adds a file per page. The server also GENERATES stylesheets from its configuration and the tokens, each served as `/static/css/{name}.css` with an `ETag` from its inputs and never stored in the repository: `runtime.css` (layer `tokens`, linked right after `common.css` on every page and ALWAYS generated: it carries the toast durations `--toast-duration` and `--toast-duration-warning` rendered from `server.notifications.webui`, plus the accent variables when a valid `web.ui.accent` is set, "Accent") and, only where the Swagger and GraphQL pages exist, `swagger-theme.css` and `graphql-theme.css` (built by `src/swagger/theme.go` and `src/graphql/theme.go` from the same tokens and linked only on those pages). The HTML links the files in this order and the service worker precaches the hand-written files (`PRECACHE_ASSETS`); the generated stylesheets are never precached because their content follows the configuration: they are fetched network-first and cached at runtime under their `?v=` stamp (for `runtime.css` the stamp includes the configuration hash); the layer order, not the file order, decides the cascade.
@@ -30444,7 +30445,7 @@ func nextTheme(current string) string {
 
 **Theme switching (shared):**
 
-**Note:** Per "HTML5 & CSS Over JavaScript" rules - the SERVER reads the theme preference (cookie or DB) and renders the `theme-*` class on `<html>`, so every page loads with the correct theme and zero JS. `auto` renders `theme-auto`, which is pure CSS via `prefers-color-scheme` - no `matchMedia` detection needed. The toggle itself is a small POST form whose hidden value is always the server-computed `nextTheme()` result; external JS only enhances it with an instant visual preview on click, it does not intercept or replace the submit, since logged-in users' preference must reach the server to persist in the DB.
+**Note:** Per "HTML5 & CSS Over JavaScript" rules - the SERVER reads the theme preference (cookie or DB) and renders the `theme-*` class on `<html>`, so every page loads with the correct theme and zero JS. `auto` renders `theme-auto`, which is pure CSS via `prefers-color-scheme` - no `matchMedia` detection needed. The toggle itself is a small POST form whose hidden value is always the server-computed `nextTheme()` result; without JS it submits and the page reloads; external JS sends the SAME POST in the background and switches the class in place with no reload, so the preference still reaches the server (and the DB for a signed-in user) on every click.
 
 ```css
 /* theme-auto follows the OS preference - pure CSS, no JS detection */
@@ -30457,17 +30458,30 @@ func nextTheme(current string) string {
 ```
 
 ```javascript
-// Instant-preview enhancement only (a block of the external static/js/app.js) - the real POST still happens on submit.
-// The form's hidden `theme` value is the server-computed next mode (nextTheme()), so the preview applies exactly the
-// value the server is about to store and never recomputes a cycle of its own. The submit reloads the page, so the
-// value is never stale. `auto` = the `theme-auto` class, whose CSS follows prefers-color-scheme.
+// Progressive enhancement (a block of the external static/js/app.js). Without JS the form submits, the server sets the
+// `theme` cookie and answers 303, and the page reloads. With JS the SAME POST (same fields, CSRF token included) is
+// sent in the background and the theme switches in place, with no reload. The next mode is recomputed from the LIVE
+// <html> class on every click, so repeated clicks keep cycling. `auto` = the `theme-auto` class (prefers-color-scheme).
 const THEMES = ['dark', 'light', 'auto'];
+const nextTheme = (current) => THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
 
 document.querySelectorAll('.theme-toggle-form').forEach((form) => {
-  form.addEventListener('submit', () => {
-    // Does NOT call preventDefault() - the form still submits normally so the server persists the value and re-renders.
-    const next = form.elements.theme.value;
-    if (THEMES.includes(next)) document.documentElement.className = `theme-${next}`;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const live = (document.documentElement.className.match(/\btheme-(dark|light|auto)\b/) || [])[1] || 'dark';
+    const next = nextTheme(live);
+    form.elements.theme.value = next;
+    try {
+      // The 303 is not followed: an opaque redirect means the server stored the value
+      const response = await fetch(form.action, { method: 'POST', body: new FormData(form), credentials: 'same-origin', redirect: 'manual' });
+      if (!response.ok && response.type !== 'opaqueredirect') throw new Error(String(response.status));
+      document.documentElement.classList.remove(...THEMES.map((t) => `theme-${t}`));
+      document.documentElement.classList.add(`theme-${next}`);
+      form.elements.theme.value = nextTheme(next);
+    } catch (e) {
+      // Any failure falls back to the plain form POST and its reload
+      form.submit();
+    }
   });
 });
 ```
