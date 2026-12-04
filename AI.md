@@ -30540,7 +30540,7 @@ src/server/static/
 
 ### JavaScript Rules
 
-A Copy control may, only after a direct user gesture, read the value already rendered as visible DOM text and pass it directly to the clipboard API. This does not permit storing, logging, transmitting, or placing a credential in attributes, URLs, Web Storage, IndexedDB, or network requests; manual selection and copy remains available without JavaScript.
+A Copy control may, only after a direct user gesture, read the value already rendered as visible DOM text and pass it directly to the clipboard API. One rule for every Copy control ("Copyable value"): a non-credential value (a URL, an onion address, a command) may also carry the same text in `data-copy`, which the control reads first; a credential (token, key, password, secret) never does, and its Copy control reads only the visible text of its paired `.copy-value`. This does not permit storing, logging, transmitting, or placing a credential in attributes, URLs, Web Storage, IndexedDB, or network requests; manual selection and copy remains available without JavaScript.
 
 | Rule | Description |
 |------|-------------|
@@ -33122,7 +33122,7 @@ func trackingScript(r *http.Request) template.HTML {
 |------|-----------|
 | Actions | `.btn` with one of `.btn-primary`, `.btn-secondary`, `.btn-danger`, `.btn-ghost`; at most ONE `.btn-primary` per card; the same action has the same label and translation key on every page (Save, Cancel, Copy, Reveal, Rotate, Revoke) |
 | Form fields | `.form-group` wrapping a visible `<label>`, the control (`.input`) and optional help text; a placeholder is never the label; one column on phones |
-| Copyable value | `.copy-value` or `.code-block` showing the value (CSS `user-select: all`) with ONE `.copy-btn[data-copy]`; the Copy feedback text is announced through `aria-live="polite"`; never a control that submits a form |
+| Copyable value | `.copy-value` or `.code-block` showing the value (CSS `user-select: all`) with ONE `.copy-btn` (`data-js-copy`; `data-copy` holds the same text only for a non-credential value, and a credential's button has no `data-copy` and copies the visible text of its `.copy-value`, "JavaScript Rules"); the Copy feedback text is announced through `aria-live="polite"`; never a control that submits a form |
 | Token field | A page that needs the visitor's token never shows an empty "paste your token" box: a saved token is shown masked with its last 4 characters, a missing one is created by the action and shown on the page that action ends on ("Token Fields") |
 | Commands and config | `.code-block` with a `<pre><code>` body and a Copy control; the real, resolved URL and project name, never a generic placeholder |
 | Tables | `.table-wrapper` containing `table.data-table` with a `<thead>`, `<th scope="col">` headers and a caption or heading; horizontal scroll happens inside the wrapper only; never a table for layout |
