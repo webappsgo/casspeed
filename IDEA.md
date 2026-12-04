@@ -34,6 +34,19 @@ Component: agent
 - Speed testing has no required external API dependency.
 - Organizations and custom domains are not part of the product scope.
 
+### Homepage
+
+- **Title:** `app_name`
+- **Description:** The configured branding tagline, falling back to the localized speed-test description.
+- **Sections:**
+  - **ID:** `speed-test`
+  - **Title:** Localized internet speed-test title.
+  - **Component:** `Speed test`
+
+### UI components
+
+- **Speed test:** The functional internet speed-test experience, including live latency, download and upload measurements, progress, results, explicit sharing, and the no-JavaScript upload fallback.
+
 ### Roles & permissions
 
 - **Anonymous visitor:** run tests and view their immediate results in the originating browser session; may explicitly create a share link; cannot retain account history.

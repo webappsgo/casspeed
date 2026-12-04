@@ -28417,7 +28417,7 @@ if ('serviceWorker' in navigator) {
 > - **Offline copies are for public pages only** — the server adds the internal header `X-Offline-Cache: public` to a navigation response ONLY when the page is identical for every visitor: the request carries no session or owner cookie, and the body holds no signed-in state, owner token or per-visitor value. The CSRF value of the shared header theme form and the consent forms does not count against eligibility: it is only used online, a form submitted from an offline copy fails, and nothing is queued. Theme, language and consent are rendering inputs. Every eligible response MUST include `Vary: Cookie, Accept-Language` (for HTTP caches) and the internal header `X-Offline-Variant: {theme}.{lang}.{consent}`, an opaque key built only from the theme, language and consent values the page was rendered with (never a credential or an identifier); the page also carries it as `<meta name="offline-variant" content="…">`. A service worker cannot see the browser-added `Cookie` header, so the Cache API `Vary` match cannot tell the cookie variants apart and is not relied on (`ignoreVary` is not used either): the worker stores each eligible response under the synthetic cache key `/__offline/{variant}{path}{query}` (never requested over the network) and, offline, looks a navigation up under the variant key that the page's script last posted to the worker (it reads the meta tag and posts `{ type: 'OFFLINE_VARIANT', variant }` on every online load). A variant miss falls through to the synthesized offline page. `Cache-Control` stays `no-store`; the header is only a signal to the worker. The worker puts a navigation response in the cache only when it also has that header; any other navigation response is not cached, and the worker deletes an existing entry for that URL, so a page that becomes private leaves no old copy. Authenticated pages, token pages, the admin area and every page with a form of its own (the shared header theme and consent forms do not count) never carry the header, and on offline they show the synthesized offline page.
 > - **Every `respondWith()` branch ends in a guaranteed `Response`** — a terminal `.catch()` returning a real `Response` (a synthesized 503 offline page for navigations, a 504 for subresources). Never end a chain on `cached || caches.match('/offline…')`: that link can itself miss and resolve `undefined`.
 > - **Only intercept same-origin GET.** Let API calls, cross-origin requests, and non-GET methods fall through untouched — never call `respondWith()` for them.
-> - **A failure is retried once, and only real offline is called offline** — a navigation that fails is fetched again ONCE before any fallback (a restart or a dropped connection usually clears at once), and both attempts share the one network budget below, so the fallback appears within that budget, never twice it; the synthesized page says "You are offline" only when `navigator.onLine` is `false`, and otherwise says the site did not respond; it carries `color-scheme: dark light`, a link back to the page, and a `<meta http-equiv="refresh" content="10">` so it retries by itself until the page loads.
+> - **A failure is retried once, and only real offline is called offline** — a navigation that FAILS (a refused or reset connection, which a restart causes) is fetched again ONCE with the time left of the one network budget below; a navigation that TIMES OUT has used that budget and goes straight to the fallback, so the fallback appears within the budget, never later; the synthesized page says "You are offline" only when `navigator.onLine` is `false`, and otherwise says the site did not respond; it carries `color-scheme: dark light`, a link back to the page, and a `<meta http-equiv="refresh" content="10">` so it retries by itself until the page loads.
 > - **The wait for the network is bounded** — a navigation `fetch` races an 8 s timer (`NAV_TIMEOUT_MS`); on timeout the worker falls back to the cached public page, then the synthesized offline page. A server that is restarting, updating or hung never leaves a tab on a blank page with a stuck load bar.
 > - **Never cache or replay a redirect or an error** — only `response.ok && !response.redirected` (and, for a page, `X-Offline-Cache: public`) is put in the cache, and a URL that redirects (the age gate, a login redirect, `/` behind a redirect) is never precached. A live redirect from the network is returned to the navigation unchanged and the browser follows it; a cached or rebuilt `redirected` response handed to a navigation is a network error (blank page), which is why none is ever cached.
 > - **A user never has to clear cache, cookies or local storage to recover.** Every state the worker or the page can reach after an update must self-heal: bounded waits, a build-stamped cache name, old caches deleted in `activate`, and the update prompt below that always ends in a reload. Telling a user to clear site data is a defect in the template or the app, never a fix.
@@ -28488,8 +28488,9 @@ function withTimeout(promise, ms) {
   });
 }
 
-// A failed navigation is retried ONCE right away: a server restart or a dropped connection usually clears
-// within a moment. Both attempts share ONE NAV_TIMEOUT_MS budget, so the fallback never waits longer than that
+// A navigation that FAILS (a refused or reset connection, typical of a restart) is retried ONCE right away with
+// the time left of the ONE NAV_TIMEOUT_MS budget. A timeout has used that budget, so it goes straight to the
+// fallback: the visitor never waits longer than NAV_TIMEOUT_MS
 async function fetchNavigation(request) {
   const deadline = Date.now() + NAV_TIMEOUT_MS;
   try {
@@ -31531,7 +31532,7 @@ web:
 | `header` | **Extends** | Inserted as the last child of `<header>` of every public page, after `.site-header-actions` (the built-in brand, navigation and actions). It replaces nothing, and it is the one operator-supplied exception to the "Header and Navigation Conformance" allowlist |
 | `about` | **Extends** | Appended after the built-in About content |
 | `privacy` | **Extends** | Appended after the built-in privacy sections (after "Your Rights" and the consent controls) and before the Contact section. The built-in sections are never replaced, because they must stay in step with `server.privacy.*` |
-| `footer` | **Overrides** | Replaces the custom branding block above the Application Footer ("Footer Customization"). No entry: the built-in branding. An entry whose body is empty or whitespace-only: no branding. The Default Application Footer is always shown |
+| `footer` | **Extends** | The custom branding block above the Application Footer ("Footer Customization"), rendered ONLY when the entry has content; no entry, or a body that is empty or whitespace-only, renders no block. The built-in branding is the "Application branding" row INSIDE the Default Application Footer ("Made with" ❤️, the version), which is always shown and never repeated in this block |
 | `terms` | **Overrides** | Replaces the built-in terms of service entirely. No entry: the built-in terms |
 
 ```yaml
@@ -32358,9 +32359,8 @@ server:
 
 **The custom branding block above the Application Footer is `server.branding.content.footer`** ("Page Content"):
 
-- No entry: use the default branding (built-in)
-- An entry whose body is empty or whitespace-only: disable branding, show only the Application Footer
-- Custom HTML: use your own branding (SANITIZED, no scripts)
+- No entry, or a body that is empty or whitespace-only: no block is rendered; the Application Footer, with its built-in "Application branding" row, is all that shows
+- Custom HTML: rendered as the block, above the Application Footer (SANITIZED, no scripts); it adds to the footer and never replaces or repeats the built-in branding row
 
 ### Custom HTML Validation
 
