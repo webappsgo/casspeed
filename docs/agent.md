@@ -69,6 +69,21 @@ The speed-test session uses its own HTTP cookie jar for the originating
 anonymous test session. The agent bearer credential is not sent to the
 speed-test start, transfer, or status endpoints.
 
+## Machine history and alerts
+
+The account's Agents page summarizes online, offline, and pending machines.
+Each machine page shows connection details, the latest CPU, memory, disk,
+network, and load measurements, plus a chronological speed chart and the
+underlying measurement table. Users can edit the machine name and tags,
+regenerate its credential, or remove it with its history.
+
+The owner receives a WebUI notification when a machine first registers, comes
+back after being offline, or transitions to offline. Server administrators
+also receive connection and disconnection notifications for managed agents;
+user-agent alerts identify the owning account. Agent status is derived from
+server-side heartbeat and report timestamps, so the agent cannot claim to be
+online or offline itself.
+
 ## Configuration and operations
 
 The agent reads `agent.yml` from the platform agent configuration directory.
