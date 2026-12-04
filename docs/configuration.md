@@ -119,7 +119,7 @@ The initial `--config`, `--data`, `--cache`, `--log`, and `--backup` paths use O
 
 Set `CLUSTER_API_SERVER` on an unjoined node to the primary's HTTP(S) origin, without a path. HTTPS is required except for loopback, private, or single-label hosts on local networks. The server checks its identity, follows member nodes to the current primary, then uses the same version, hostname, and encrypted bootstrap checks as a one-use token join. Until a reachable primary is found, it retries with exponential backoff. The key grants full operator access and should be treated like `server.token`.
 
-Cluster membership pruning uses `server.cluster.prune_after` (default `1h`). The primary's scheduled task removes nodes that have missed heartbeats beyond the threshold and records the secrets those nodes held. Set it to `0` to disable pruning; supported units are `m`, `h`, and `d`, and bare numbers mean hours. Values below one hour are rejected and use the default.
+Cluster membership pruning uses shared setting `server.cluster.prune_after` (default `1h`). The primary's task runs every minute, removes nodes that have missed heartbeats beyond the threshold, and records the secrets those nodes held. Set it to `0` to disable pruning; supported units are `m`, `h`, and `d`, and bare numbers mean hours. Values below one minute are rejected and use the default. Short thresholds can remove nodes after only a brief network interruption; a pruned node must clear its stale cluster secrets and join again.
 
 ## YAML settings
 

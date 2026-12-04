@@ -16,11 +16,16 @@ api_version: v1
 
 ### Product scope & non-goals
 
+Component: agent
+
 - Measure download and upload throughput, latency, jitter, and packet loss.
 - Use parallel connections for representative throughput measurements and show live progress through ping, download, and upload phases.
 - Test duration is configurable, with a default of 10 seconds per phase.
 - Let anonymous visitors run tests. Anonymous results are retained for a configurable period, 30 days by default; anonymous visitors cannot keep account history.
 - Let registered users keep test history, associate tests with named devices, and use API tokens for automation.
+- Let registered users install the CasSpeed agent on their own machines, authorize each agent with a scoped token, run CasSpeed measurements from each machine, and report those results over time. Users can review each machine's historical measurements in their account dashboard and revoke an agent independently.
+- `/users/agents` — **My Machines:** list the signed-in user's agents, latest measurement and connection status; explains agent setup and creates a new agent credential.
+- `/users/agents/{name}` — **Machine History:** show one agent's identity, connection status, and measurement history; lets its owner edit its display name or tags, regenerate its credential, or remove it and its history.
 - Let registered users protect their accounts with TOTP or passkeys, use one-time recovery codes, export their personal data, and request account deletion with a 24-hour cooling-off period and an authenticated cancellation window.
 - Let a test owner, including an anonymous visitor for the active session's result, explicitly create a shareable result page and export it as PNG or SVG. Shared pages provide social preview metadata.
 - PNG and SVG exports use the same styling as the shared result page.
@@ -33,12 +38,14 @@ api_version: v1
 
 - **Anonymous visitor:** run tests and view their immediate results in the originating browser session; may explicitly create a share link; cannot retain account history.
 - **Regular user:** manage their own profile, account security, devices, API tokens, test history, and personal-data export or deletion; create and manage shares for tests they own.
+- **Agent:** a user-authorized installation on a user's machine that reports its own speed-test measurements; it cannot access another user's data or perform server administration.
 - **Server admin:** configure and administer the service using the mandatory server administration features in AI.md.
 - Users cannot read or change another user's private account data, devices, tokens, or history.
 
 ### Data model & sensitivity
 
 - **Speed test:** identifier, optional user and device association, timestamp, download/upload Mbps, ping/jitter milliseconds, packet loss, hashed client IP, user agent, server identifier, optional share code, and share-view count. Results may be anonymous or associated with an account. Unshared results are visible only to the originating anonymous session or owning account; shared results expose only fields allowed by the owner's preference.
+- **Agent measurement:** an agent belongs to one user and represents one of that user's machines. It reports machine identity and periodic system measurements plus download/upload throughput, latency, jitter, and packet loss, which the owner can view as history for that machine. Agent credentials and measurements are private to the owning user; removing or revoking an agent prevents further reporting and removes its history.
 - **User:** identifier, username, email address, public-profile visibility, and whether the username may appear on shared results. Account email and non-public profile fields are private. Passwords, TOTP secrets, passkey credentials, and recovery codes are protected authentication data. Public profile fields follow the profile visibility controls required by AI.md PART 34; the PART 34 default is public, and a user may make their profile private.
 - **Device:** identifier, owning user, user-defined name, and last-seen time. Device records are private to their owner.
 - **API token:** identifier, owning user, name, hashed user token, and last-used time. The raw token is a secret and is never stored or shown again after creation. Tokens follow the format required by AI.md PART 11.
@@ -51,6 +58,7 @@ api_version: v1
 - The service operator controls the host, configuration, database, and server-admin account. Regular users control only their own account data.
 - The speed-test service does not depend on external APIs or remote test servers; measurement traffic is handled by the CasSpeed server itself.
 - Users may submit API tokens from automation clients. Tokens grant access only to the owning user's permitted resources and must be revocable.
+- Agent installations are untrusted clients. Their credentials grant access only to registering and reporting measurements for the owning user's agent records; users can revoke those credentials without changing their account credentials.
 
 ### Threat model & abuse cases
 
@@ -83,5 +91,16 @@ The API version is `v1`. There is no external-service compatibility API.
 | `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | - Binary | Linked from `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | - Binary | Linked from `GET /shares/{code}` |
 | `POST /api/v1/server/administration/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | - Write | `POST /server/administration/network/tor/restart` |
+| `GET /api/v1/users/agents/` | Authenticated user account token | List the current user's machines and latest agent status | Paginated agent summaries; never returns token material | - Authenticated | `GET /users/agents` |
+| `POST /api/v1/users/agents/` | Authenticated user account token | Create an agent credential and connection instructions | Agent name and registration-window choice; returns the token once | - Write | Add-agent form on `GET /users/agents` |
+| `GET /api/v1/users/agents/{name}` | Authenticated user account token | Retrieve one of the user's machine details and latest measurement | Machine details and latest reported values | - Authenticated | `GET /users/agents/{name}` |
+| `PATCH /api/v1/users/agents/{name}` | Authenticated user account token | Update a machine's display name or tags | Updated agent fields | - Write | Edit controls on `GET /users/agents/{name}` |
+| `DELETE /api/v1/users/agents/{name}` | Authenticated user account token | Revoke and remove a machine and its measurement history | Empty request; returns deletion status | - Write | Remove confirmation on `GET /users/agents/{name}` |
+| `POST /api/v1/users/agents/{name}/token` | Authenticated user account token | Replace a machine's credential | Returns the new token once; prior credential is revoked | - Write | Regenerate-token control on `GET /users/agents/{name}` |
+| `GET /api/v1/users/agents/{name}/metrics` | Authenticated user account token | Retrieve the machine's measurement history | Paginated time series of speed-test and machine measurements | `agentMetrics` | Charts and history on `GET /users/agents/{name}` |
+| `POST /api/v1/users/agents/register` | Agent's `usr_` token with scope `agent` | Register the machine using its one-time registration credential | Machine identity and collection interval; returns assigned agent identity | - Write | Machine-only agent operation |
+| `POST /api/v1/users/agents/heartbeat` | Registered agent's `usr_` token with scope `agent` | Update machine liveness and health | Uptime, interval, version, and update status | - Write | Machine-only agent operation |
+| `POST /api/v1/users/agents/report` | Registered agent's `usr_` token with scope `agent` | Submit buffered speed-test and machine measurements | Bounded batch of timestamped samples | - Write | Machine-only agent operation |
+| `GET /api/v1/users/agents/agent/binaries/casspeed-agent-{os}-{arch}` | Agent bearer token | Download the matching agent binary for self-update | OS and architecture; streams the binary when available | - Binary | Machine-only agent operation |
 
-The authentication, profile, device, token, and remaining server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists the CasSpeed-specific routes and the Tor restart API exposed by this product.
+The authentication, profile, device, token, and remaining server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists the CasSpeed-specific speed-test, agent, and Tor restart APIs exposed by this product.

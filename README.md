@@ -20,6 +20,7 @@ Run the server on your own infrastructure and test against that server. Anonymou
 - Personal-data export and account deletion controls
 - Explicitly shared results with PNG and SVG exports
 - A command-line client with an interactive terminal interface
+- A system-installed agent that records speed measurements from user machines over time
 - Optional Tor v3 onion services and I2P eepsite support
 - A self-hosted measurement service with no required external test API
 
@@ -43,12 +44,12 @@ The repository also provides `docker/docker-compose.yml`. Review its environment
 
 Download the matching `casspeed-{os}-{arch}` release asset and run it in the foreground under your service supervisor. Windows binaries use the `.exe` suffix.
 
-| Platform | Architectures | Server asset | CLI asset |
-|---|---|---|---|
-| Linux | `amd64`, `arm64` | `casspeed-linux-{arch}` | `casspeed-cli-linux-{arch}` |
-| macOS | `amd64` (Intel), `arm64` (Apple Silicon) | `casspeed-darwin-{arch}` | `casspeed-cli-darwin-{arch}` |
-| Windows | `amd64`, `arm64` | `casspeed-windows-{arch}.exe` | `casspeed-cli-windows-{arch}.exe` |
-| FreeBSD | `amd64`, `arm64` | `casspeed-freebsd-{arch}` | `casspeed-cli-freebsd-{arch}` |
+| Platform | Architectures | Server asset | CLI asset | Agent asset |
+|---|---|---|---|---|
+| Linux | `amd64`, `arm64` | `casspeed-linux-{arch}` | `casspeed-cli-linux-{arch}` | `casspeed-agent-linux-{arch}` |
+| macOS | `amd64` (Intel), `arm64` (Apple Silicon) | `casspeed-darwin-{arch}` | `casspeed-cli-darwin-{arch}` | `casspeed-agent-darwin-{arch}` |
+| Windows | `amd64`, `arm64` | `casspeed-windows-{arch}.exe` | `casspeed-cli-windows-{arch}.exe` | `casspeed-agent-windows-{arch}.exe` |
+| FreeBSD | `amd64`, `arm64` | `casspeed-freebsd-{arch}` | `casspeed-cli-freebsd-{arch}` | `casspeed-agent-freebsd-{arch}` |
 
 For example, install the Linux `amd64` server binary:
 
@@ -97,9 +98,15 @@ casspeed-cli --server https://YOUR_SERVER api GET /api/v1/server/about
 
 The `api METHOD PATH [JSON]` command sends authenticated JSON API requests to the configured server for operations without a dedicated CLI command. See the [CLI guide](https://casapps-casspeed.readthedocs.io/en/latest/cli/) for available commands and options.
 
+## Agent
+
+Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](https://casapps-casspeed.readthedocs.io/en/latest/agent/) for enrollment, configuration, and service commands.
+
 ## Configuration
 
 The server creates its configuration in the operating system's configuration directory. On first run, the one-time administrator setup credential is displayed only on an interactive operator terminal. If no terminal is available, root can rotate the pending credential with `casspeed --maintenance setup-token` from an interactive terminal. Runtime configuration is managed through the server settings and administration interface. See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/).
+
+Cluster deployments can use `CLUSTER_API_KEY` and `CLUSTER_API_SERVER` for unattended node joins. Stopped nodes are pruned by the primary every minute according to the shared `server.cluster.prune_after` setting (default `1h`; set `0` to disable). See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/) for key handling and pruning details.
 
 ## API
 
@@ -119,7 +126,7 @@ Unshared results require their originating anonymous browser session or owning a
 
 ## Other
 
-Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](https://casapps-casspeed.readthedocs.io/en/latest/integrations/).
+Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, per-machine agent history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](https://casapps-casspeed.readthedocs.io/en/latest/integrations/).
 
 See the [translation guide](https://casapps-casspeed.readthedocs.io/en/latest/translating/) to contribute interface translations.
 

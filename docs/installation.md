@@ -32,12 +32,12 @@ Build the image locally from the repository root with `docker build -t ghcr.io/c
 
 Download the matching server asset and, optionally, the CLI asset from [GitHub Releases](https://github.com/webappsgo/casspeed/releases). Names include the operating system and architecture:
 
-| Platform | Architectures | Server asset | CLI asset |
-|---|---|---|---|
-| Linux | `amd64`, `arm64` | `casspeed-linux-{arch}` | `casspeed-cli-linux-{arch}` |
-| macOS | `amd64`, `arm64` | `casspeed-darwin-{arch}` | `casspeed-cli-darwin-{arch}` |
-| Windows | `amd64`, `arm64` | `casspeed-windows-{arch}.exe` | `casspeed-cli-windows-{arch}.exe` |
-| FreeBSD | `amd64`, `arm64` | `casspeed-freebsd-{arch}` | `casspeed-cli-freebsd-{arch}` |
+| Platform | Architectures | Server asset | CLI asset | Agent asset |
+|---|---|---|---|---|
+| Linux | `amd64`, `arm64` | `casspeed-linux-{arch}` | `casspeed-cli-linux-{arch}` | `casspeed-agent-linux-{arch}` |
+| macOS | `amd64`, `arm64` | `casspeed-darwin-{arch}` | `casspeed-cli-darwin-{arch}` | `casspeed-agent-darwin-{arch}` |
+| Windows | `amd64`, `arm64` | `casspeed-windows-{arch}.exe` | `casspeed-cli-windows-{arch}.exe` | `casspeed-agent-windows-{arch}.exe` |
+| FreeBSD | `amd64`, `arm64` | `casspeed-freebsd-{arch}` | `casspeed-cli-freebsd-{arch}` | `casspeed-agent-freebsd-{arch}` |
 
 On Linux or FreeBSD, install the server binary and install it as a service:
 
@@ -60,6 +60,10 @@ casspeed-cli --help
 ```
 
 The CLI can connect to a self-hosted server and run tests, inspect health, and access authenticated history. See the [CLI reference](cli.md).
+
+### Agent
+
+Install `casspeed-agent` directly on a machine from the matching release asset. Create an agent in the signed-in user's Agents page, then use its one-time enrollment command on that machine. The agent runs periodic speed tests and submits private, per-machine history to the server. See the [Agent guide](agent.md) for enrollment, credentials, service installation, and supported commands.
 
 ## First-run setup
 
