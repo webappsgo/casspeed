@@ -8576,7 +8576,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 
 ## Environment Variables
 
-**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener, names the host, selects the run mode or shapes terminal output: values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel and in `--config` with the variable named as its source. No other variable is read (there is no generic `{PROJECT_NAME}_*` override), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file.
+**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener, names the host, selects the run mode or shapes terminal output: values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel and in `--config` with the variable named as its source. No other variable is read (there is no generic `{PROJECT_NAME}_*` override, and the client binaries follow the same rule with their own closed lists), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file.
 
 ### Every-Start Variables
 
@@ -8617,7 +8617,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 
 ### Command-Scoped Variables
 
-**Read only by the command named, never by the running server and never written to any file.** They are the complete set besides the tables above; there is still no generic `{PROJECT_NAME}_*` override.
+**Read only by the command named, never by the running server and never written to any file.** They are the complete set besides the tables above, plus one internal marker, `{PROJECT_NAME}_UPDATE_ATTEMPT`, which only the self-updater sets and only the update candidate reads at its start; there is still no generic `{PROJECT_NAME}_*` override.
 
 | Variable | Read by | Description |
 |----------|---------|-------------|
@@ -8625,6 +8625,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `{PROJECT_NAME}_BACKUP_PASSWORD_NEW` | `--maintenance restore` | The new scheduled-backup password a restore of an encrypted archive requires ("Restore Password Handling"); never logged |
 | `{PROJECT_NAME}_OUTPUT_COLOR` | The binary's own terminal output | Loaded as `output.color` (PART 8 output policy) |
 | `{PROJECT_NAME}_OUTPUT_EMOJI` | The binary's own terminal output | Loaded as `output.emoji` (PART 8 output policy) |
+| `{PROJECT_NAME}_UPDATE_ATTEMPT` | The re-executed update candidate only | INTERNAL marker, never an operator setting: set only by the elevated updater for the new binary it starts during a self-update, so that one attempt skips pending-update recovery ("Rollback After an Unhealthy Update"); any other value is ignored |
 
 ### Init-Only Variables (First Run Only)
 
@@ -61586,16 +61587,16 @@ defaults:
 | 3 | Config file | `output.format: json` |
 | 4 | Compiled default | `table` |
 
-**Environment variable mapping:**
-```bash
-# Pattern: {PROJECT_NAME}_{SECTION}_{KEY} or {PROJECT_NAME}_{KEY}
-{PROJECT_NAME}_SERVER_PRIMARY="https://example.com"
-{PROJECT_NAME}_SERVER_TIMEOUT=60
-{PROJECT_NAME}_TOKEN="usr_abc123..."
-{PROJECT_NAME}_OUTPUT_FORMAT="json"
-{PROJECT_NAME}_OUTPUT_COLOR="auto"
-{PROJECT_NAME}_DEBUG=true
-```
+**Environment variables (the complete list).** The client reads exactly these names and no others; there is no generic `{PROJECT_NAME}_*` mapping, so a config key without a row here has no environment variable.
+
+| Variable | Config key |
+|----------|------------|
+| `{PROJECT_NAME}_SERVER_PRIMARY` | `server.primary` |
+| `{PROJECT_NAME}_SERVER_TIMEOUT` | `server.timeout` |
+| `{PROJECT_NAME}_TOKEN` | `auth.token` (never saved to `cli.yml`) |
+| `{PROJECT_NAME}_OUTPUT_FORMAT` | `output.format` |
+| `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
+| `{PROJECT_NAME}_DEBUG` | `debug` |
 
 ### CLI Cluster Failover
 
@@ -61828,9 +61829,10 @@ defaults:
 
 **Precedence (highest to lowest):**
 1. Command-line flag (`--public yes`)
-2. Environment variable (`{PROJECT_NAME}_PUBLIC=yes`)
-3. Config file (`defaults.public: yes`)
-4. Hardcoded default
+2. Config file (`defaults.public: yes`)
+3. Hardcoded default
+
+A project default has no environment variable unless the project adds an exact row for it to the client's environment table; there is no generic `{PROJECT_NAME}_*` mapping.
 
 ### Flag Guidelines
 
@@ -63592,19 +63594,19 @@ mode: ""
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | CLI flag | `--server https://...` |
-| 2 | Environment variable | `{PROJECT_NAME}_AGENT_SERVER=https://...` |
+| 2 | Environment variable | `{PROJECT_NAME}_AGENT_SERVER_PRIMARY=https://...` |
 | 3 | Config file | `server.primary: https://...` |
 | 4 | Compiled default | (none for server, must be configured) |
 
-**Environment variable mapping:**
-```bash
-# Pattern: {PROJECT_NAME}_AGENT_{KEY} or {PROJECT_NAME}_{KEY}
-{PROJECT_NAME}_AGENT_SERVER_PRIMARY="https://example.com"
-{PROJECT_NAME}_AGENT_TOKEN="adm_abc123..."
-{PROJECT_NAME}_AGENT_HOSTNAME="web-server-01"
-{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL=30
-{PROJECT_NAME}_DEBUG=true
-```
+**Environment variables (the complete list).** The agent reads exactly these names and no others; there is no generic `{PROJECT_NAME}_*` or `{PROJECT_NAME}_AGENT_*` mapping, so a config key without a row here has no environment variable.
+
+| Variable | Config key |
+|----------|------------|
+| `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` | `server.primary` |
+| `{PROJECT_NAME}_AGENT_TOKEN` | `auth.token` |
+| `{PROJECT_NAME}_AGENT_HOSTNAME` | `identity.hostname` |
+| `{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL` | `collection.interval` |
+| `{PROJECT_NAME}_DEBUG` | `debug` |
 
 ### Agent Binary Distribution
 
