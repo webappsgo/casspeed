@@ -22880,7 +22880,7 @@ Before adding ANY route, verify:
 | `/api/{api_version}/users` | PATCH | Update current user's profile. It never changes the account email: an `email` field answers `422`, because that change needs the proof flow (`POST /users/settings/email/account`: current password, the 2FA code when enabled, and a verification link) |
 | `/api/{api_version}/users/tokens` | GET | Current user's API tokens |
 | `/api/{api_version}/users/security` | GET | Current user's security settings |
-| `/api/{api_version}/users/settings` | GET | Current user's preferences |
+| `/api/{api_version}/users/settings` | GET | Current user's account settings ("Account settings contract") |
 
 **Admin routes for managing OTHER users use `/server/{admin_path}/moderation/users/{id}`.** `/server/{admin_path}/users` is limited to listing and creating accounts; detail, disable, enable, session revoke, role assignment and delete use the moderation route family below (a moderated user is never edited).
 
@@ -31480,7 +31480,7 @@ server:
 | Value | Rule |
 |-------|------|
 | `https://` URL | Fetched and cached locally (see "Remote URL Fetching"); the cache is derived data and is not synced |
-| `data:` URI | At most 256 KiB, type `image/png`, `image/jpeg`, `image/webp`, `image/x-icon` or `image/svg+xml` |
+| `data:` URI | At most 256 KiB decoded, in the configuration and through the branding API alike, type `image/png`, `image/jpeg`, `image/webp`, `image/x-icon` or `image/svg+xml` |
 | File name | A file in `{config_dir}/assets/` (`.svg`, `.png`, `.ico`, `.webp`, `.jpg`, at most 2 MiB each). A name with a path, or a file that is missing, is ignored and the embedded default is used |
 
 SVG is rendered only through `<img>`, never inline. `assets/` is optional, `0700` with `0600` files (PART 8 → "Directory Validation Rules": private paths), watched like `yaml.d/`, and included in backups whenever it exists (PART 22 → "Backup Contents"). In Cluster Mode, `assets/` is mirrored through the database like `branding.yml` itself (ConfigManager writes an added, changed or removed file to the `srv_config` table as `assets.{name}`, a removal is a tombstone row, and every other node writes the content to its own `assets/` atomically); concurrent updates use the database revision and reject stale writes, never cross-node wall-clock timestamps.
@@ -36386,7 +36386,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/branding` | GET | Get branding settings |
-| `/api/{api_version}/server/{admin_path}/branding` | PATCH | Update branding: a partial JSON body in the shape of `yaml.d/branding.yml` (`{ "branding": { "title", "tagline", "description", "favicon", "logo" }, "seo": { ... } }`, the same keys as "Branding File"; an omitted key is unchanged, an unknown key `400`, an invalid value `422`). The API takes no multipart upload: `favicon` and `logo` are an https URL, a `data:` URI (the image bytes, at most 1 MiB decoded; larger answers `413`) or the name of a file already in `{config_dir}/assets/`, which the web form's multipart upload writes; a `data:` value is stored to `{config_dir}/assets/` and the key then holds the file name. Returns the updated object |
+| `/api/{api_version}/server/{admin_path}/branding` | PATCH | Update branding: a partial JSON body in the shape of `yaml.d/branding.yml` (`{ "branding": { "title", "tagline", "description", "favicon", "logo" }, "seo": { ... } }`, the same keys as "Branding File"; an omitted key is unchanged, an unknown key `400`, an invalid value `422`). The API takes no multipart upload: `favicon` and `logo` are an https URL, a `data:` URI (the image bytes, at most 256 KiB decoded, the same limit as the configuration, "Image Sources"; larger answers `413`) or the name of a file already in `{config_dir}/assets/`, which the web form's multipart upload writes; a `data:` value is stored to `{config_dir}/assets/` and the key then holds the file name. Returns the updated object |
 
 ### Admin - SSL (`/api/{api_version}/server/{admin_path}/ssl/`)
 
@@ -65363,6 +65363,10 @@ server:
             name: "urn:oid:2.16.840.1.113730.3.1.241"
             # Attribute carrying group memberships
             groups: "groups"
+            # Stable attribute used as external_id. Empty (default) = the NameID, which must then be persistent;
+            # REQUIRED when the IdP sends a transient (or email) NameID: a login whose NameID is transient and whose
+            # external_id attribute is unset or missing from the assertion is refused (saml.login_failed, reason external_id_unavailable)
+            external_id: ""
           username_resolution:
             # prompt_on_first_login | reject_if_conflict (the confirmation step runs for every new external account in both modes)
             # prompt_on_first_login suggests a free numeric suffix for a taken name; reject_if_conflict rejects it and asks for another
@@ -65558,7 +65562,7 @@ server:
 |--------|-----|-----------------------|
 | **Persistent** (default) | `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent` | Stable per SP; use directly as `external_id` |
 | **Email address** | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | Stable but mutable; prefer a persistent attribute for `external_id` |
-| **Transient** | `urn:oasis:names:tc:SAML:2.0:nameid-format:transient` | NOT stable; MUST map `external_id` to a documented persistent attribute |
+| **Transient** | `urn:oasis:names:tc:SAML:2.0:nameid-format:transient` | NOT stable; MUST map `external_id` to a documented persistent attribute with `attribute_mapping.external_id` (a login without it is refused) |
 | **Unspecified** | `urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified` | IdP-dependent; document the resolved value |
 
 **SAML preset rules:**
@@ -65980,6 +65984,10 @@ Settings are organized into categories. Each setting has a default value and can
 | `location` | String | null | Location |
 | `website` | URL | null | Personal website |
 | `timezone` | Select | Auto-detect | Timezone for dates/times |
+| `date_format` | Select | `auto` | Date display format (stored in `user_preferences`) |
+| `time_format` | Select | `auto` | Time display format (stored in `user_preferences`) |
+
+**Account settings contract (the page, its `POST` form and `GET`/`PATCH /api/{api_version}/users/settings`).** Exactly the fields of the table above, no others. `display_name`, `bio` (at most 500 characters), `location`, `website` (an `https://` URL or empty) and `timezone` are stored on the `users` row; `date_format` and `time_format` in `user_preferences`. `timezone` is an IANA name or "Auto-detect", which is stored as NULL (the form posts an empty value, the API `null`) and means the account has no zone, so "Time zone for formatting" falls through to the server timezone; nothing defaults it to `UTC`, and the browser's zone is never applied implicitly. `GET` returns `{ "display_name", "bio", "location", "website", "timezone", "date_format", "time_format" }` (`timezone` is the IANA name or `null`); `PATCH` takes a partial object of those keys (an unknown key `400`, an invalid value `422`) and returns the full object; the web form posts the same keys with CSRF and answers `303` back to the page. Email, password, 2FA and notification settings have their own pages and routes.
 
 There is no account language field and no language selector here: the interface language is the visitor preference of `/server/preferences` (Language section, the `lang` cookie), the same for signed-in users ("Language Selection").
 
@@ -66845,8 +66853,8 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/users/tokens/{token_id}` | GET | Get token details |
 | `/api/{api_version}/users/tokens/{token_id}` | DELETE | Revoke API token |
 | `/api/{api_version}/users/tokens/{token_id}/rotate` | POST | Rotate the token in place: the same row and `id` get a new value; name, scope and expiry are kept, the old value stops working immediately, and the new value is returned once as `{ "ok": true, "data": { "id": "…", "token": "…" } }` with `200` (it is never retrievable again); `404` for a token that is not the caller's; audit `token.rotated`. The web form `POST /users/tokens/{token_id}/rotate` (CSRF, no fields, behind a confirmation popover) answers `303` to `/users/tokens` and shows the new value once through the one-use view cookie (`Cache-Control: no-store`) |
-| `/api/{api_version}/users/settings` | GET | Get user preferences |
-| `/api/{api_version}/users/settings` | PATCH | Update user preferences |
+| `/api/{api_version}/users/settings` | GET | Get the account settings ("Account settings contract") |
+| `/api/{api_version}/users/settings` | PATCH | Update the account settings: a partial object of the contract's keys ("Account settings contract") |
 | `/api/{api_version}/users/security/password` | POST | Change password |
 | `/api/{api_version}/users/security/sessions` | GET | List active sessions |
 | `/api/{api_version}/users/security/sessions/{session_id}` | DELETE | Revoke session |
@@ -67038,7 +67046,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/branding` | GET | Get branding settings |
-| `/api/{api_version}/server/{admin_path}/branding` | PATCH | Update branding: a partial JSON body in the shape of `yaml.d/branding.yml` (`{ "branding": { "title", "tagline", "description", "favicon", "logo" }, "seo": { ... } }`, the same keys as "Branding File"; an omitted key is unchanged, an unknown key `400`, an invalid value `422`). The API takes no multipart upload: `favicon` and `logo` are an https URL, a `data:` URI (the image bytes, at most 1 MiB decoded; larger answers `413`) or the name of a file already in `{config_dir}/assets/`, which the web form's multipart upload writes; a `data:` value is stored to `{config_dir}/assets/` and the key then holds the file name. Returns the updated object |
+| `/api/{api_version}/server/{admin_path}/branding` | PATCH | Update branding: a partial JSON body in the shape of `yaml.d/branding.yml` (`{ "branding": { "title", "tagline", "description", "favicon", "logo" }, "seo": { ... } }`, the same keys as "Branding File"; an omitted key is unchanged, an unknown key `400`, an invalid value `422`). The API takes no multipart upload: `favicon` and `logo` are an https URL, a `data:` URI (the image bytes, at most 256 KiB decoded, the same limit as the configuration, "Image Sources"; larger answers `413`) or the name of a file already in `{config_dir}/assets/`, which the web form's multipart upload writes; a `data:` value is stored to `{config_dir}/assets/` and the key then holds the file name. Returns the updated object |
 
 ### Admin - SSL (`/api/{api_version}/server/{admin_path}/ssl/`)
 
