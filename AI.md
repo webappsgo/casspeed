@@ -5351,7 +5351,7 @@ By using this software, you acknowledge that you have read and understood this d
 
 #### URL Standards (PROJECT-WIDE)
 
-`official_site` is public project metadata and may be a GitHub repository URL. When it is a website URL (`https://` or `http://`) whose host is not a code host (`github.com`, `gitlab.com`, `codeberg.org`, `bitbucket.org` or a Gitea/Forgejo instance's repository path), it is also the DEFAULT server of the CLI client and the agent ("OfficialSite usage"); documentation still never builds API example URLs from it.
+`official_site` is public project metadata and may be a GitHub repository URL. When it is a URL whose `GET /api/autodiscover` answers with this project's discovery document ("Server Address Resolution"), it is also the DEFAULT server of the CLI client and the agent ("OfficialSite usage"); documentation still never builds API example URLs from it.
 
 | Context | URL format | Rule |
 |---------|------------|------|
@@ -33180,9 +33180,9 @@ func trackingScript(r *http.Request) template.HTML {
   <h2 id="more-preferences">More preferences</h2>
   <ul class="hub-list">
     <li class="hub-item">
-      <a class="hub-link" href="/server/preferences/tokens">
-        <span class="hub-title">API tokens</span>
-        <span class="hub-desc">Create, reveal, rotate and revoke the tokens that let tools act for you.</span>
+      <a class="hub-link" href="/server/preferences/sync">
+        <span class="hub-title">Sync</span>
+        <span class="hub-desc">Move your preferences to another device.</span>
       </a>
     </li>
   </ul>
@@ -33192,7 +33192,7 @@ func trackingScript(r *http.Request) template.HTML {
 | Rule | Detail |
 |------|--------|
 | **Affordance** | `.hub-link` is a block link and the whole row is the click target (at least 44 px tall): the title uses the link color and is underlined or ends with a chevron, hover and `:focus-visible` states exist, and `.hub-desc` uses `--color-muted` at 4.5:1 or better on the card. A hub entry that looks like plain text is a defect |
-| **Complete** | The hub links every registered page of its tree, exactly once, in `order`. `/server/help` links `/server/help/mcp` and every other registered help page; `/server/preferences` links `/server/preferences/tokens`, `/server/preferences/sync` and every project page |
+| **Complete** | The hub links every registered page of its tree, exactly once, in `order`. `/server/help` links `/server/help/mcp` and every other registered help page; `/server/preferences` links `/server/preferences/sync` and every project page |
 | **Registry is the source** | The same registry drives the hub, the sitemap exclusions, the footer links (Help, Preferences point at the hubs) and the `pages` list in the help JSON. Nothing else lists these pages |
 | **Action routes are not pages** | Routes that only change state (`GET /server/preferences/sync/import`; a project that defines owner tokens adds its token action routes, each listed with its method in its IDEA.md `### Page routes`) are registered as routes but are not pages: they are not in the page registry and are never linked from navigation (the import link is a shared URL that a visitor opens). Only the retired standalone export and import pages answer `404` like any unknown route |
 | **Project pages** | A project adds pages as further direct children (`/server/preferences/engines`, `/server/preferences/bangs`, `/server/help/engines`, `/server/help/bangs`), declared in IDEA.md `## Business logic` → `### Product scope & non-goals` with path, title, one-line description and the data the page edits or explains. They follow the page shell, the component standard and the conformance test; they never appear as new rows in this specification |
@@ -33203,13 +33203,13 @@ func trackingScript(r *http.Request) template.HTML {
 
 | Page | API | SERVER | HYBRID | Notes |
 |------|-----|--------|--------|-------|
-| `/server/preferences/tokens` | yes | when the project defines owner tokens | when the project defines owner tokens | Registered only where owner and linked tokens exist (always in API projects) |
+| `/server/preferences/tokens` | no | no | no | API and HYBRID only (the `own_` owner-token model). A SERVER project never registers it: its tokens are account tokens, managed on the account pages |
 | `/server/preferences/sync` | yes | yes | yes | Cross-device preference sync (see "Client-Side Preferences (cookies)") |
 | `/server/help/mcp` | yes | yes | yes | Always registered (the MCP endpoint is always on) |
 
 Project pages (engines, bangs, tools, saved items …) are registered by the project in the same way in every template. The API-specific examples above apply to SERVER and HYBRID unchanged.
 
-**Conformance of existing pages.** `/server/preferences/tokens` already follows the page shell and is the model for the others. `/server/help/mcp` follows the shell exactly: `<h1 class="page-title">`, one `.section-card` per section (`#overview`, `#endpoint`, `#authentication`, `#connect`, `#tools`, `#limits`, `#troubleshooting`, then `#project`), every command and URL in a `.code-block` with a Copy control, the tool list as a `.table-wrapper` table with a `<thead>` (Tool, Description) whose descriptions are rendered Markdown, and the status table in the same table component. `/server/help` follows the shell, keeps its sections as cards and ends with the `More help` card.
+**Conformance of existing pages.** In API and HYBRID projects `/server/preferences/tokens` already follows the page shell and is the model for the others; SERVER has no such page. `/server/help/mcp` follows the shell exactly: `<h1 class="page-title">`, one `.section-card` per section (`#overview`, `#endpoint`, `#authentication`, `#connect`, `#tools`, `#limits`, `#troubleshooting`, then `#project`), every command and URL in a `.code-block` with a Copy control, the tool list as a `.table-wrapper` table with a `<thead>` (Tool, Description) whose descriptions are rendered Markdown, and the status table in the same table component. `/server/help` follows the shell, keeps its sections as cards and ends with the `More help` card.
 
 ### Header and Navigation Conformance
 
@@ -43785,9 +43785,9 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 - **NEVER guess or assume** - must be explicitly created by the user, and never written by AI
 - Canonical single-line official site source when present
 - If `site.txt` exists, it is a user-supplied public-site metadata value, embedded as `OfficialSite`; it is the CLI and agent default server when no other source names one ("OfficialSite usage").
-- `site.txt` may provide public-site metadata and may differ from IDEA.md `official_site`; neither value supplies a CLI or Agent server URL.
-- If no CLI connection URL is configured, interactive CLI users are prompted; noninteractive users must supply an explicit connection URL
-- Public-site metadata sources are user-provided IDEA.md `official_site` and optional `site.txt`; neither is a CLI connection source.
+- `site.txt` may provide public-site metadata and may differ from IDEA.md `official_site`; the embedded `OfficialSite` (from `site.txt` or `OFFICIAL_SITE`) is the CLI and agent default server only when its `/api/autodiscover` answers as this project.
+- If no candidate of "Server Address Resolution" passes the `/api/autodiscover` check, interactive CLI users get the setup wizard; noninteractive users must supply an explicit connection URL
+- Public-site metadata sources are user-provided IDEA.md `official_site` and optional `site.txt`; through the embedded `OfficialSite` they are the last connection candidate ("OfficialSite usage").
 - **Unset means unset:** when the user has supplied no public-site metadata, omit `official_site`, leave `site.txt` absent and keep embedded `OfficialSite` empty. With `OfficialSite` empty there is no default server: interactive use prompts when no URL resolves, and noninteractive use requires an explicit configured URL.
 
 **Illustration only** (`example.com` is a reserved documentation domain; never write it into a project as a value. The one exception is a reserved-name BLOCKLIST, such as the custom-domain `reserved:` list with `*.example`, `*.test`, `*.invalid`, which contains these names precisely to refuse them):
@@ -44235,7 +44235,7 @@ func init() {
 
 **Build date format:** RFC 3339 UTC, derived from `BuildEpoch` at process start — not build-system timezone dependent.
 
-**OfficialSite usage:** public-site metadata, and the DEFAULT server of the CLI client and the agent. Their server is resolved in this order: (1) `--server`; (2) the server environment variable (`SERVER_PRIMARY` for the CLI, the agent's own); (3) `server.primary` in `cli.yml` (the agent's config for the agent); (4) the embedded `OfficialSite`, only when it is a website URL (`https://` or `http://`) whose host is not a code host (`github.com`, `gitlab.com`, `codeberg.org`, `bitbucket.org` or a Gitea/Forgejo instance's repository path); (5) otherwise an interactive CLI prompts, and noninteractive use or the agent stops with ONE error naming `--server`. A server found in step 4 is used, never written to `cli.yml` by itself (the setup wizard may offer to save it). `--help` shows it as the default when it is set.
+**OfficialSite usage:** public-site metadata, and the DEFAULT server of the CLI client and the agent. Their server is resolved in the order of "Server Address Resolution" (`--server`, the server environment variable, `DOMAIN` with `PORT`, the config's `server.primary`, the discovered cluster nodes, then the embedded `OfficialSite`); every candidate must pass the `/api/autodiscover` check, and when none does an interactive CLI opens the setup wizard while noninteractive use and the agent stop with ONE error naming `--server`. A server found in step 4 is used, never written to `cli.yml` by itself (the setup wizard may offer to save it). `--help` shows it as the default when it is set.
 
 ## Go Module Caching
 
@@ -61641,7 +61641,7 @@ func resolveYamlExtension(path string) string {
 
 # Server connection
 server:
-  # Empty: the embedded OfficialSite when it is a website URL ("OfficialSite usage"); with that empty too, an interactive CLI prompts and noninteractive use requires --server, SERVER_PRIMARY or server.primary
+  # Empty: the embedded OfficialSite when its /api/autodiscover answers as this project ("Server Address Resolution"); with that empty too, an interactive CLI prompts and noninteractive use requires --server, SERVER_PRIMARY or server.primary
   primary: ""
   # Auto-discovered cluster nodes
   cluster: []
@@ -61740,6 +61740,9 @@ defaults:
 | `{PROJECT_NAME}_SERVER_PRIMARY` | `server.primary` |
 | `{PROJECT_NAME}_SERVER_TIMEOUT` | `server.timeout` |
 | `{PROJECT_NAME}_TOKEN` | `auth.token` (never saved to `cli.yml`) |
+| `DOMAIN` | The server host, or a full URL, when `{PROJECT_NAME}_SERVER_PRIMARY` is unset: a host becomes `https://{DOMAIN}`, or `https://{DOMAIN}:{PORT}` with `PORT` (`http://` when `PORT` is `80`); never saved. The same names the server's own container uses, so a CLI in the same compose project or CI job reaches it with no extra variable |
+| `PORT` | The port for `DOMAIN` (ignored without `DOMAIN` or when `DOMAIN` is a full URL) |
+| `TOKEN` | `auth.token` when `{PROJECT_NAME}_TOKEN` is unset (never saved to `cli.yml`) |
 | `{PROJECT_NAME}_OUTPUT_FORMAT` | `output.format` |
 | `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
 | `{PROJECT_NAME}_OUTPUT_EMOJI` | `output.emoji` |
@@ -61781,10 +61784,14 @@ On every CLI command:
 **Priority order (highest to lowest):**
 
 1. `--server` flag (if provided)
-2. `{PROJECT_NAME}_SERVER_PRIMARY` environment variable (if set)
-3. `server.primary` in `cli.yml` (if set)
-4. `server.cluster` nodes (only if the primary fails)
-5. Prompt only in interactive CLI; fail with setup instructions in noninteractive use
+2. `{PROJECT_NAME}_SERVER_PRIMARY` environment variable (if set; nothing is saved)
+3. `DOMAIN`, with `PORT` when set (the container and CI/CD variables, "Environment variables"; nothing is saved)
+4. `server.primary` in `cli.yml` (if set)
+5. `server.cluster` nodes (only if the primary fails)
+6. The embedded `OfficialSite` ("OfficialSite usage")
+7. Interactive CLI: the setup wizard; noninteractive use: fail with setup instructions
+
+**Every candidate is checked with `GET {url}/api/autodiscover`** (the endpoint exists for exactly this: CLI, agents and joining nodes). The URL is this project's server only when the answer is this project's discovery document (`ok: true` and its `name` is `{project_name}`); a repository page, another site, an HTML error or no answer means it is not the server. An explicit source (`--server`, a variable) that fails the check is an error naming it; a configured or default source that fails is skipped and the next one is tried; when none is left, an interactive CLI opens the setup wizard and noninteractive use fails naming every URL tried. A URL is saved only after it passed the check.
 
 **Behavior:**
 
@@ -61794,8 +61801,10 @@ On every CLI command:
 | `{PROJECT_NAME}_SERVER_PRIMARY` set (and no `--server`) | Use that server; nothing is saved |
 | `server.primary` in cli.yml | Use configured primary server |
 | Primary fails, cluster exists | Silently try cluster nodes |
-| No server URL resolves and CLI has an interactive TTY | Prompt for a URL, validate it, then save to `server.primary` only if that value is empty or invalid |
-| No server URL resolves in noninteractive use | Fail with setup instructions; require `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `server.primary`, or a configured `server.cluster` node; never prompt or infer from public-site metadata |
+| `DOMAIN` (and `PORT`) set | Use that server; nothing is saved |
+| Only the embedded `OfficialSite` is left and it passes the check | Use it; nothing is saved (the setup wizard may offer to) |
+| No server URL resolves and CLI has an interactive TTY | The setup wizard: ask for a URL, check it with `/api/autodiscover`, then save to `server.primary` only if that value is empty or invalid |
+| No server URL resolves in noninteractive use | Fail with setup instructions; require `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `DOMAIN`, `server.primary`, a configured `server.cluster` node or an `OfficialSite` that passes the check |
 
 **Config save rule: Validate everything, only save valid, never clear valid.**
 
@@ -61825,9 +61834,9 @@ func saveIfUnset(current, newValue string, validate func(string) bool) (string, 
 
 **No server URL resolves:** The interactive CLI prompts for a URL and saves a validated answer only when `server.primary` is empty or invalid. Noninteractive use fails with setup instructions; it never prompts or derives a server URL from IDEA.md `official_site`.
 
-**Help behavior:** `--server` has no compiled default. Never derive a connection URL from `site.txt`, `OFFICIAL_SITE`, IDEA.md `official_site`, or `{project_name}`.
+**Help behavior:** `--help` shows the embedded `OfficialSite` as the `--server` default when it is set (it is still checked with `/api/autodiscover` before use, "Server Address Resolution"), and no default when it is empty. Never derive a connection URL from `{project_name}`, the org, an FQDN guess or a git remote.
 
-**Public-site metadata and server connections are separate.** `site.txt`, `OFFICIAL_SITE`, and IDEA.md `official_site` provide public-site/build metadata; none is a CLI or Agent server address. Connection URLs come only from `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `server.primary`, or configured `server.cluster` nodes when that feature exists. If none resolves, the interactive CLI prompts and saves a validated URL only when `server.primary` is empty or invalid; noninteractive use fails with setup instructions. Never derive a connection URL from public-site metadata.
+**Public-site metadata as the default server.** `site.txt`, `OFFICIAL_SITE` and IDEA.md `official_site` are public-site metadata; embedded as `OfficialSite`, the value is also the LAST candidate of "Server Address Resolution", used only when its `/api/autodiscover` answers as this project. Connection URLs otherwise come from `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `DOMAIN`/`PORT` and `server.primary`. If none passes the check, the interactive CLI opens the setup wizard and saves a checked URL only when `server.primary` is empty or invalid; noninteractive use fails with setup instructions.
 
 **Public project URL metadata:** If IDEA.md `official_site` is unset, ask whether to include the exact source-repository URL or public project homepage. It may be a repository URL; allow the user to leave it unset. Never invent a URL. This value does not configure the CLI server connection.
 
@@ -63748,6 +63757,9 @@ mode: ""
 |----------|------------|
 | `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` | `server.primary` |
 | `{PROJECT_NAME}_AGENT_TOKEN` | `auth.token` |
+| `DOMAIN` | The server host, or a full URL, when `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` is unset (`https://{DOMAIN}`, with `:{PORT}` when `PORT` is set, `http://` for port `80`); checked with `/api/autodiscover` like every candidate |
+| `PORT` | The port for `DOMAIN` |
+| `TOKEN` | `auth.token` when `{PROJECT_NAME}_AGENT_TOKEN` is unset |
 | `{PROJECT_NAME}_AGENT_HOSTNAME` | `identity.hostname` |
 | `{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL` | `collection.interval` |
 | `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
