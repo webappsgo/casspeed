@@ -418,6 +418,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
 - Rate limiting (DDoS/abuse protection) - see PART 1
 - Request size limits (prevent memory exhaustion)
 - Timeouts (prevent resource hogging)
+- Resource-safety caps an operator sets for their own server (for example custom domains per user or per org: each domain costs a certificate, DNS checks and routing state), always configurable, `0` meaning unlimited, never tied to a plan, a payment or an edition; reaching one answers the defined error (such as `DOMAIN_LIMIT`), never an upsell
 
 **The distinction:** Rate limits protect the server. Usage limits extract money. We do the former, NEVER the latter.
 
@@ -1371,7 +1372,7 @@ Claude Code creates `.claude/rules/` on first session (see PART 0: Session Initi
 | `testing-rules.md` | 29, 30, 31 | Testing & Development, ReadTheDocs Documentation, I18N & A11Y |
 | `optional-rules.md` | 34-36 | Multi-User, Organizations, Custom Domains (all OPTIONAL) |
 
-**Note:** PART 37 (IDEA.md Reference) and FINAL (Compliance Checklist) are reference-only, not rule files. Only PARTs 34-36 are truly optional (marked "OPTIONAL - NON-NEGOTIABLE WHEN IMPLEMENTED" in spec, and activated only by a declaration in SPEC.md). PART 32.1 (Tor Hidden Service) is REQUIRED - auto-enabled when Tor binary is found. PART 32.2 (I2P Eepsite) is REQUIRED in every server project's code, image and test matrix, and only its RUNTIME activation is opt-in - off by default on bare metal and in a VM, ON by default in an application container (computed from container detection); set explicitly with `--i2p`, `I2P_ENABLED` or `server.i2p.enabled`.
+**Note:** PART 37 (IDEA.md Reference) and FINAL (Compliance Checklist) are reference-only, not rule files. Only PARTs 34-36 are truly optional (marked "OPTIONAL - NON-NEGOTIABLE WHEN IMPLEMENTED" in spec, and activated only by a declaration in SPEC.md). PART 32.1 (Tor Hidden Service) is REQUIRED - auto-enabled when Tor binary is found. PART 32.2 (I2P Eepsite) is REQUIRED in every server project's code, image and test matrix, and only its RUNTIME activation is opt-in - off by default on bare metal and in a VM, ON by default in an application container (computed from container detection); set explicitly with `--i2p` (every start), `server.i2p.enabled`, or `I2P_ENABLED`, which only seeds `server.i2p.enabled` on the first run.
 
 **Rules File Features:**
 - All `.md` files in `rules/` are automatically discovered recursively
@@ -8383,7 +8384,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | `password_resets` / `usr_password_resets` | Password reset tokens |
 | `password_history` / `usr_password_history` | Recent password hashes, isolated by `account_kind` and `account_id` |
 | `email_verifications` / `usr_email_verifications` | Email verification tokens |
-| `totp_secrets` / `usr_totp_secrets` | TOTP 2FA secrets: the ONE TOTP store (no `totp_*` column exists on `admins` or `users`), with the enrollment state; recovery keys are in `recovery_keys` |
+| `totp_secrets` / `usr_totp_secrets` | TOTP 2FA secrets: the ONE TOTP store (a fresh install has no `totp_*` column on `admins` or `users`; an upgraded install keeps its legacy columns, emptied and never read or written, "Moving Data Between Tables"), with the enrollment state; recovery keys are in `recovery_keys` |
 | `webauthn_challenges` / `usr_webauthn_challenges` | Single-use WebAuthn challenges (register, login, reauth) |
 | `reauth_proofs` / `usr_reauth_proofs` | Session-bound reauthentication proofs (15 minutes, single use) |
 | `recovery_keys` / `usr_recovery_keys` | Hashed recovery keys, one set per account, for TOTP and passkey accounts alike |
@@ -8594,6 +8595,8 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `DEBUG` | Truthy value turns the debug flag on (`--debug` wins; precedence and the `/debug/*` endpoints are defined in PART 6 → Debug Flag). Independent of `MODE`: `MODE=debug` only defaults the flag on |
 | `PID_FILE` | PID file path (`--pid`; precedence: the flag, then `PID_FILE`, then the platform default; PART 8) |
 | `TZ` | The server timezone (default `America/New_York`; PART 31 → "Time zone for formatting"); a process setting, never stored |
+| `{PROJECT_NAME}_OUTPUT_COLOR` | Every binary (server, CLI client, agent) reads it at every start for its own terminal output: loaded as `output.color` (PART 8 output policy) |
+| `{PROJECT_NAME}_OUTPUT_EMOJI` | Every binary (server, CLI client, agent) reads it at every start for its own terminal output: loaded as `output.emoji` (PART 8 output policy) |
 
 **URL Variable Resolution (Reverse Proxy Preferred):**
 - `{fqdn}`: Reverse Proxy Headers (trusted proxy peer only) → request `Host` (valid hostname, and in the `DOMAIN` list when `DOMAIN` is set) → `DOMAIN` → `os.Hostname()` → `$HOSTNAME` → Global IP; when nothing resolves it stays EMPTY (one startup WARN), never `localhost`
@@ -8626,8 +8629,6 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 |----------|---------|-------------|
 | `{PROJECT_NAME}_BACKUP_PASSWORD` | `--maintenance restore` and `--maintenance backup test` | The archive password, for non-interactive use ("Restore Password Handling"); never logged |
 | `{PROJECT_NAME}_BACKUP_PASSWORD_NEW` | `--maintenance restore` | The new scheduled-backup password a restore of an encrypted archive requires ("Restore Password Handling"); never logged |
-| `{PROJECT_NAME}_OUTPUT_COLOR` | Every binary (server, CLI client, agent), for its own terminal output | Loaded as `output.color` (PART 8 output policy) |
-| `{PROJECT_NAME}_OUTPUT_EMOJI` | Every binary (server, CLI client, agent), for its own terminal output | Loaded as `output.emoji` (PART 8 output policy) |
 | `{PROJECT_NAME}_UPDATE_ATTEMPT` | The re-executed update candidate only | INTERNAL marker, never an operator setting: set only by the elevated updater for the new binary it starts during a self-update, so that one attempt skips pending-update recovery ("Rollback After an Unhealthy Update"); any other value is ignored |
 
 ### Init-Only Variables (First Run Only)
@@ -8647,7 +8648,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `SMTP_PASSWORD` | `server.notifications.email.smtp.password`, in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | `server.notifications.email.from.name`, `.from.email` |
 
-**Init-only variables are used ONCE, on the first run and only when set, to seed `server.yml` (and `secrets.yml` for a credential), then ignored.** The one variation is `CLUSTER_API_KEY` and `CLUSTER_API_SERVER`: on a node that has not joined a cluster yet they are read on every start until the join succeeds (an automated join may have to wait for the primary), and they are ignored once it has. A first run without them writes only the generated values. The database and cache connection variables are init-only also because the saved connections belong to the node's setup: a node added to a cluster receives the cluster's database and cache connections, not its environment's, and a database migrated from the admin panel must not be reverted by an environment variable at the next start.
+**Init-only variables are used ONCE, on the first run and only when set, to seed `server.yml` (and `secrets.yml` for a credential), then ignored.** The one variation is `CLUSTER_API_KEY` and `CLUSTER_API_SERVER`, which are CONDITIONAL every-start variables listed here because they belong to the node's setup: on a node that has not joined a cluster yet they are read on every start until the join succeeds (an automated join may have to wait for the primary), and they are ignored once it has. A first run without them writes only the generated values. The database and cache connection variables are init-only also because the saved connections belong to the node's setup: a node added to a cluster receives the cluster's database and cache connections, not its environment's, and a database migrated from the admin panel must not be reverted by an environment variable at the next start.
 
 ---
 
@@ -8683,7 +8684,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | **Files** | `{config_dir}/server.yml` is the base: any setting may live in it, and the first run creates it. `{config_dir}/server.d/*.yml` are optional overrides, named and split however the operator likes (`10-tls.yml`, `20-mail.yml`); only `*.yml` and `*.yaml` files count (a symlinked drop-in is read through its link, read-only, and `server.d/` itself may be a symlink; "Symlinked App Paths"), and hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored. `{config_dir}/secrets.yml` is the ONE credentials file ("Secrets File") |
 | **Order** | Lowest to highest: built-in defaults, `server.yml`, each `server.d/` drop-in in byte-wise filename order, `server.d/cluster.yml` (Cluster Mode only, "Config Sync": generated, and always applied after every other drop-in whatever its name sorts as), `secrets.yml`, the every-start environment variables ("Environment Variables"), then command-line flags. A higher layer overrides a lower one key by key, so `secrets.yml` outranks every drop-in and a drop-in outranks `server.yml`; written highest first (the form of "Config priority"), the same order is flags > every-start environment variables > `secrets.yml` > drop-ins > `server.yml` > defaults. `secrets.yml` holds only credential keys ("Secrets File"), so for every other key the effective order is drop-ins over `server.yml` |
 | **Merge** | Maps merge key by key and recursively. A scalar or a list in a higher layer REPLACES the lower value whole; lists are never appended, except `server.auth.ldap.providers`, `server.auth.oidc.providers` and `server.auth.saml.providers`, whose entries are matched by `name` (a higher layer's fields overwrite the matching entry's fields, so `secrets.yml` adds `bind_password`, `client_secret` or `sp_private_key_pem` without repeating the provider, and an entry with a new `name` is appended) |
-| **Unset, empty and invalid values** | A layer sets a key only when it gives that key a usable value; otherwise the next LOWER layer's value applies, down to the built-in default. **Missing or `null`:** the layer does not set the key. **Empty** (`""`, `[]`, `{}`): the same as missing, except for a key whose definition in this specification states what empty means for it (for example `web.cors: ""` disables CORS, and an empty keyserver list publishes nowhere); for those keys empty is a real value and wins like any other. **Invalid** (the wrong type, out of range, failing the key's validation, or a scalar key duplicated inside one file): ignored with ONE warning naming the file, line and key, and the lower layer applies. **Shadowed:** a key whose value comes from an every-start environment variable or a flag is not validated in the files at all, so a missing, `0` or invalid value for it in `server.yml` or a drop-in logs nothing (for example `PORT=80` with `server.port: 0` runs on port 80 without a warning); it is checked again only when that variable or flag is removed. A file that cannot be parsed contributes nothing: while running, its last good copy stays active; at start, it is skipped; the error is logged either way. A value never stops startup (PART 12 → "Invalid → default"); the only configuration errors that do are a malformed `server.token` ("Secrets File") and an unusable `server.yml` or `secrets.yml` ("Permissions" below) |
+| **Unset, empty and invalid values** | A layer sets a key only when it gives that key a usable value; otherwise the next LOWER layer's value applies, down to the built-in default. **Missing or `null`:** the layer does not set the key. **Empty** (`""`, `[]`, `{}`): the same as missing, except for a key whose definition in this specification states what empty means for it (for example `web.cors: ""` disables CORS, and an empty keyserver list publishes nowhere); for those keys empty is a real value and wins like any other. **Invalid** (the wrong type, out of range, failing the key's validation, or a scalar key duplicated inside one file): ignored with ONE warning naming the file, line and key, and the lower layer applies. **Shadowed:** a key whose value comes from an every-start environment variable or a flag is not validated in the files at all, so a missing, `0` or invalid value for it in `server.yml` or a drop-in logs nothing (for example `PORT=80` with `server.port: 0` runs on port 80 without a warning); it is checked again only when that variable or flag is removed. A file that cannot be parsed contributes nothing: while running, its last good copy stays active; at start, it is skipped; the error is logged either way. A value never stops startup (PART 12 → "Invalid → default"); the only configuration errors that do are an unusable `server.yml` or `secrets.yml` ("Permissions" below); a malformed `server.token` does NOT stop startup: the server starts with operator authentication failing closed and health `degraded` (`server_token_invalid`, "Operator Token") |
 | **Where a change is written** | A change the server makes for someone (the admin panel, the CLI, the setup flow, the API) is written to the file that CURRENTLY SUPPLIES the key's effective value, so an operator finds a setting where they put it: the drop-in that sets it, `server.yml` when `server.yml` sets it, and `server.yml` when only the built-in default applies. A credential is always written to `secrets.yml`. In Cluster Mode a shared key is written to the database and reaches every node through `server.d/cluster.yml` ("Config Sync"). The write changes only that key: the rest of the file, its key order and its comments stay exactly as they were, and the file is replaced atomically (temporary file, fsync, rename) with its `0600` mode. A value that comes from an environment variable or a flag is shown read-only, naming that source. When the file that supplies the value cannot be written (a read-only mount), the change is refused with an error naming that file; the server never writes the value somewhere else instead |
 | **Generated values** | The first run writes `server.yml` with the values it generates or seeds (the saved random port, the init-only environment variables) and `secrets.yml` with the generated credentials. The server never creates a file in `server.d/` except `server.d/cluster.yml` |
 | **No migration between files** | The server never splits `server.yml`, never moves a key from `server.yml` into `server.d/` or back, and never merges drop-ins together. A renamed key of an older version is renamed IN PLACE in the file where it is found ("Legacy Keys") |
@@ -11198,8 +11199,17 @@ func Render(b Banner) string {
         // Plain
         lines(false)
     case width < 40:
-        // small
-        out.WriteString(b.Micro + "\n")
+        // small: one line when it fits, otherwise the name and the URL on two lines
+        if lipgloss.Width(b.Micro) > width {
+            // the URL has no spaces, so the last space separates it from a name that may have some
+            if i := strings.LastIndex(b.Micro, " "); i > 0 {
+                out.WriteString(b.Micro[:i] + "\n" + b.Micro[i+1:] + "\n")
+            } else {
+                out.WriteString(b.Micro + "\n")
+            }
+        } else {
+            out.WriteString(b.Micro + "\n")
+        }
     case width < 60:
         // medium
         lines(false)
@@ -13200,7 +13210,9 @@ mongodb:
 - High write concurrency (SQLite locks on write)
 - Large datasets (> 10GB, consider PostgreSQL)
 
-**Local SQLite Mirror (with a remote DB):**
+### Local SQLite Mirror
+
+**With a remote DB:**
 
 ```yaml
 server:
@@ -15897,7 +15909,7 @@ func (u *User) SetDisplayName(name string) {
 
 ### Moving Data Between Tables (the TOTP example)
 
-**When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then set the legacy columns to `NULL`. A repeated start finds nothing left to copy. The legacy columns stay in the schema, always `NULL`, and no code reads or writes them ("Never drop a column"); a fresh install never creates them. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
+**When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: `NULL` for a nullable column, the column's empty value (`''`, `0`) for a `NOT NULL` one, so no constraint changes and no table is rebuilt. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
 
 ### Canonical Column Renames (names this specification defines)
 
@@ -16744,7 +16756,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | Rotation | Regenerate in the admin WebUI, or blank `server.token` in `secrets.yml` and restart (a new value is generated and printed once). Rotation revokes sessions authenticated with the old operator token; password-authenticated admin sessions remain valid. Cluster Mode: a rotated value reaches every node and each node writes it to its own `secrets.yml`, never to `server.yml` |
 | Scope | Never implied by `--debug` or development mode: debug only turns endpoints on, it never replaces authentication |
 
-**First-start disclosure (the one exception to redaction):** when the server generates `server.token` it prints the raw value ONCE, to the console (stdout), as the `Admin token (shown once): adm_...` line right after the startup banner in the same write ("Responsive Startup Banner"); in a container that is the container's stdout. It is never written to a log file, an audit entry, an API or health response, `--config` output, an error message or a debug dump (the audit record `config.secret_generated` holds the key name only). Every later start prints no token line at all; the masked form (`adm_` plus the last 4 characters) appears only where the token is listed (the admin panel, `--maintenance token`). An operator who lost it reads it from `secrets.yml` (mode `0600`) or blanks the key and restarts, which generates a new one and invalidates the old one. The SETUP token is a different credential with its own TTY-only rule ("Setup-token delivery is separate from the startup banner").
+**First-start disclosure (the one exception to redaction):** when the server generates `server.token` it prints the raw value ONCE, to the console (stdout), as the `Admin token (shown once): adm_...` line right after the startup banner in the same write ("Responsive Startup Banner"); in a container that is the container's stdout. It is never written to a log file, an audit entry, an API or health response, `--config` output, an error message or a debug dump (the audit record `config.secret_generated` holds the key name only). A start that REUSES an existing `server.token` prints no token line at all (only the process that generates a value, at first start or after the key was blanked, discloses it once); the masked form (`adm_` plus the last 4 characters) appears only where the token is listed (the admin panel, `--maintenance token`). An operator who lost it reads it from `secrets.yml` (mode `0600`) or blanks the key and restarts, which generates a new one and invalidates the old one. The SETUP token is a different credential with its own TTY-only rule ("Setup-token delivery is separate from the startup banner").
 
 ## Cryptographic Keys
 
@@ -18534,6 +18546,7 @@ server:
 | `user.password_changed` | User changed password | User ID, IP, method (direct, reset link) |
 | `user.password_reset_requested` | Password reset requested | IP (NOT email/username) |
 | `user.password_reset_completed` | Password reset completed | User ID, IP |
+| `user.password_reset_sent` | Server Admin sent a password reset link | Actor, target user ID, reason |
 | `user.email_verified` | Email address verified | User ID, email (masked) |
 | `user.mfa_enabled` | User enabled 2FA | User ID, method |
 | `user.mfa_disabled` | User disabled 2FA | User ID, method, disabled by (self/admin) |
@@ -19633,7 +19646,7 @@ server:
 
 **Password Policy Auto-Upgrade (Compliance):**
 
-**Password lifecycle.** `max_age_days` above 0: a password expires that many days after it was set (`password_changed_at`); at the next login after expiry the account is in a forced-change state (a new password must be set before any other action, with no grace period). A password set by an admin reset or an invite is temporary: it is forced-change at first login. `history_count` above 0: the last N Argon2id hashes are kept in `password_history(account_kind, account_id, hash, created_at)` and pruned to N separately for each account kind (`admin` or `user`) and account id; a new password that verifies against any of them is rejected with `Password was used recently`.
+**Password lifecycle.** `max_age_days` above 0: a password expires that many days after it was set (`password_changed_at`); at the next login after expiry the account is in a forced-change state (a new password must be set before any other action, with no grace period). An admin never sets a password for another account: an admin reset only sends the user a reset link ("Admin Password Reset Flow") and an invite collects the invitee's own password, so a password set through either is an ordinary password (full policy and history check), never a temporary or forced-change one. `history_count` above 0: the last N Argon2id hashes are kept in `password_history(account_kind, account_id, hash, created_at)` and pruned to N separately for each account kind (`admin` or `user`) and account id; a new password that verifies against any of them is rejected with `Password was used recently`.
 
 
 **Forced-change flow:** login verifies the password and creates a restricted session marked `must_change_password`; only logout, CSRF refresh, `GET /server/auth/password/change-required` (the form) and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
@@ -21737,6 +21750,8 @@ type HealthResponse struct {
     PendingRestart bool     `json:"pending_restart,omitempty"`
     // settings that changed
     RestartReason  []string `json:"restart_reason,omitempty"`
+    // why status is "degraded" when no component check explains it: server_token_invalid, secrets_unreadable
+    DegradedReasons []string `json:"degraded_reasons,omitempty"`
     // present only while status is "maintenance"
     Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
 
@@ -21932,6 +21947,7 @@ type StatsInfo struct {
 | `status` | `getOverallStatus()` | - |
 | `pending_restart` | `configManager.PendingRestart()` | - |
 | `restart_reason` | `configManager.RestartSettings()` | - |
+| `degraded_reasons` | the credential checks of "Secrets File" | - |
 | `version` | `version.Version` (build var) | 7 |
 | `go_version` | `runtime.Version()` | 7 |
 | `build.commit` | `version.Commit` (build var) | 7 |
@@ -22598,6 +22614,7 @@ When not in cluster mode:
 | `status` | healthy, degraded, unhealthy, restart_required, maintenance, shutting_down (see Health Status Values & HTTP Codes) |
 | `pending_restart` | Present (`true`) only when a config change requires a restart |
 | `restart_reason` | Settings that changed (only with `pending_restart`) |
+| `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`); plain text prints it as `degraded_reasons: a, b` after `status` |
 | `maintenance` | Present only while `status` is `maintenance`, right after the restart fields: `reason`, `message`, `since` (RFC 3339 UTC) and `self_healing` (`enabled`, `exhausted`, `attempts`, and `last_attempt` / `next_attempt`, always present and `null` before the first attempt and once the attempts are exhausted); the shape of the maintenance example in PART 5 |
 | `version` | The version `--version` reports: SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build (`devel` only for a local build outside git that has no release, beta or commit identity, "Health Output Invariants") |
 | `mode` | production, development, debug |
@@ -23035,7 +23052,7 @@ Before adding ANY route, verify:
 | `/api/{api_version}/users/settings/appearance` | GET | Current user's appearance settings |
 | `/api/{api_version}/users/settings/appearance` | PATCH | Update the appearance settings |
 
-**Admin routes for managing OTHER users use `/server/{admin_path}/moderation/users/{id}`.** `/server/{admin_path}/users` is limited to listing and creating accounts; detail, disable, enable, session revoke, role assignment and delete use the moderation route family below (a moderated user is never edited).
+**Admin routes for managing OTHER users use `/server/{admin_path}/moderation/users/{id}`.** `/server/{admin_path}/users` is limited to listing and creating accounts; detail, disable, enable, session revoke, role assignment, password reset link and delete use the moderation route family below (a moderated user is never edited).
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -23949,7 +23966,7 @@ func renderNoJSHTML(w http.ResponseWriter, data interface{}) {
 | **Optional routes** | The embedded build-time spec is the full SUPERSET of routes, and every route that depends on a flag or a setting (the root aliases, optional well-known files, optional features) carries `x-mounted-when` naming its condition (for example the setting that enables the feature); INTERNAL routes (metrics, `/debug/*`, Tor control) are never in the OpenAPI document, embedded or served. At startup the server derives the SERVED spec from the embedded one by removing every operation whose condition is false for this run, so the spec a client reads always matches the routes that are actually mounted. The drift test compares the superset with the route table |
 | **JSON only** | OpenAPI spec uses JSON format only (NO YAML) |
 | **Source of truth** | AI.md defines the TEMPLATE routes and the `### API routes` inventory in IDEA.md defines EVERY project-defined route, including any native or compatibility API of the project; together they are the API CONTRACT: routes, methods, auth and shapes. AI.md never enumerates project routes. The code and its annotations implement that contract, and the specs are GENERATED from the code, so they are artifacts, never edited by hand. Drift is detected by a test with three legs: the generated OpenAPI route and method list, the router's registered routes, and the union of the AI.md template routes and the IDEA.md `### API routes` inventory. A route present in one leg and missing from another fails the build, naming the route and the missing place; a project whose IDEA.md has no `### API routes` subsection fails with that message instead of passing vacuously. A deliberate change is made in AI.md or IDEA.md first, then the code, then the specs are regenerated **Pages and form actions** are inventoried the same way: the project's own server-rendered pages and actions (unversioned paths such as `/devices` or `/shares/{code}`, and the admin pages and actions of a project-defined feature under `/server/{admin_path}/`, such as billing plans or federation) are listed in the IDEA.md `### Page routes` subsection, a Markdown table with `Path`, `Method` and `Description` columns that follows the parse rules of the template route inventory (an explicit method on every row; a page row is `GET`, each form action is its own `POST` row with its paired API route). The PAGE leg of the drift test compares the router's registered page and action routes with the union of the AI.md template page and action tables and that subsection, and a project that has pages but no `### Page routes` subsection fails with that message. **User and project credential pages** (an API feature that manages credentials) follow the `/users/tokens` pattern: a list showing metadata only (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`), a create form that shows the secret ONCE, and a revoke form per row; the secret is never shown again and never listed. Every template and project inventory row carries an explicit method, and a route that a feature section describes is inventoried by that section's own table, which the drift test reads like any other. |
-| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path`, `Route` or `API Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more HTTP methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) separated by `/` or `,` and nothing else (each method of the path is its own route; a restriction such as "GET for queries only" belongs in the description cell, never in the method cell), and the method is always explicit (a row without one is not a route). A table with a path column but no method column, such as the Unversioned API Exceptions table or a monitoring-endpoint summary, is descriptive and declares no route, even when a cell names several paths; every route such a table mentions has its own one-path, methoded row in a route table (the aliases, `/mcp`, every metrics path and the preferences and sync routes with their API mirrors do), and that row is what the drift test reads. The same holds for prose, response-shape tables, web-to-API pairing tables and page lists: they are descriptive, and the page-registry leg reads the methoded `GET` rows of PAGE-class routes, never a page list. A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with all three legs (an INTERNAL path, below, is compared with the router and the inventory only, never with the OpenAPI leg); every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the Swagger and GraphiQL pages, the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry), and expected in NONE of the OpenAPI document. INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes, the Tor control routes; the INTERNAL rows of the PART 1 endpoint-pattern table) counts as a template route when it has a row, and the drift test expects it in the route table and in NONE of the OpenAPI document, llms.txt, GraphQL and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is not a separate route (`/api/{api_version}/server/healthz.txt` is the `.txt` form of the inventoried `GET /api/{api_version}/server/healthz`), a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with PART 34, org with PART 35), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `x-mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; both are excluded from OpenAPI, and their mount condition is the `x-mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when server.healthz.root.enabled is true`) is optional in the same way and carries that condition as its `x-mounted-when`. A table without a method column (frontend page lists and static-file lists) is not an explicit-method inventory: each row implies `GET` and `HEAD`, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the well-known support matrix follows the fixed method rule above. A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry and never in OpenAPI), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
+| **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path`, `Route` or `API Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more HTTP methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) separated by `/` or `,` and nothing else (each method of the path is its own route; a restriction such as "GET for queries only" belongs in the description cell, never in the method cell), and the method is always explicit (a row without one is not a route). A table with a path column but no method column, such as the Unversioned API Exceptions table or a monitoring-endpoint summary, is descriptive and declares no route, even when a cell names several paths; every route such a table mentions has its own one-path, methoded row in a route table (the aliases, `/mcp`, every metrics path and the preferences and sync routes with their API mirrors do), and that row is what the drift test reads. The same holds for prose, response-shape tables, web-to-API pairing tables and page lists: they are descriptive, and the page-registry leg reads the methoded `GET` rows of PAGE-class routes, never a page list. A methodless row (the Web Routes overview, an access table) never implies `GET` or any other method, and it may name a non-page endpoint (logout and the SAML ACS are `POST`-only): the methods are those of the route's methoded row. The admin Metrics dashboard `GET /server/{admin_path}/metrics` is a PAGE of the admin panel, not an INTERNAL metrics route: INTERNAL covers only the scrape routes (`/server/metrics[/{service}]`, `/metrics[/{service}]` and their API forms). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with all three legs (an INTERNAL path, below, is compared with the router and the inventory only, never with the OpenAPI leg); every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the Swagger and GraphiQL pages, the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry), and expected in NONE of the OpenAPI document. INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes, the Tor control routes; the INTERNAL rows of the PART 1 endpoint-pattern table) counts as a template route when it has a row, and the drift test expects it in the route table and in NONE of the OpenAPI document, llms.txt, GraphQL and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is not a separate route (`/api/{api_version}/server/healthz.txt` is the `.txt` form of the inventoried `GET /api/{api_version}/server/healthz`), a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with PART 34, org with PART 35), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `x-mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; both are excluded from OpenAPI, and their mount condition is the `x-mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when server.healthz.root.enabled is true`) is optional in the same way and carries that condition as its `x-mounted-when`. A table without a method column (frontend page lists and static-file lists) is not an explicit-method inventory: each row implies `GET` and `HEAD`, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry; the well-known support matrix follows the fixed method rule above. A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry and never in OpenAPI), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
 | **Match site theme** | Both UIs styled to match site theme (light/dark/auto) |
 | **Standardized locations** | ALWAYS `src/swagger/` and `src/graphql/` (NEVER in root `.`) |
 
@@ -24479,6 +24496,7 @@ Need additional compatible endpoints?"
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
 | `/` | GET | None | Web interface (HTML) |
+| `/locales/{lang}.json` | GET | None | The WebUI's translation strings for one shipped language, served from the embedded locale files (HEAD implicit, like every GET; an unknown `{lang}` answers `404`); a static asset class route, not a page |
 | `/server/healthz` | GET | None | Health check (HTML/JSON/text via content negotiation) |
 | `/server/help/mcp` | GET | None | MCP help page (HTML); always registered, the MCP endpoint is always on (JSON at `/api/{api_version}/server/help/mcp`) |
 | `/healthz` | GET | None | Optional direct alias to `/server/healthz` when `server.healthz.root.enabled` is `true` |
@@ -25113,14 +25131,14 @@ func isDevTLD(host, projectName string) bool {
 | 6 | `Listening on {url}` | One line per clearnet URL: the resolved `{fqdn}` (an IPv6 literal in brackets), never the raw bind address and never shortened to `:port` |
 | 7 | `Server started on {startup_datetime}` | Always, in the one user-facing timestamp format (`%B %d, %Y at %H:%M:%S %Z`, `December 04, 2026 at 18:19:15 EST`), never another layout |
 
-After the banner, in the same single write: when this start generated `server.token`, ONE line `Admin token (shown once): adm_...` (`cli.banner_admin_token_label`, "First-start disclosure"), then, on first run, ONE line `Setup URL: {proto}://{fqdn}/server/{admin_path}/setup` (`cli.banner_setup_url_label`); the setup token itself is never part of this output and is disclosed only on an interactive operator TTY ("Setup-token delivery is separate from the startup banner"). Labels come from the i18n keys `cli.running_in_mode_label`, `cli.banner_onion_label`, `cli.banner_i2p_label`, `cli.banner_smtp_label`, `cli.banner_listening_label`, `cli.banner_started_label`, `cli.banner_admin_token_label`, `cli.banner_setup_url_label`; the strings above are the `en` values.
+After the banner, in the same single write: when this start generated `server.token`, ONE line `Admin token (shown once): adm_...` (`cli.banner_admin_token_label`, "First-start disclosure"), then, on first run, ONE line `Setup URL: {url}/server/{admin_path}/setup` (`cli.banner_setup_url_label`; `{url}` is the first resolved listening URL, so it carries `:{port}` whenever the port is not the protocol default and the link always reaches the server); the setup token itself is never part of this output and is disclosed only on an interactive operator TTY ("Setup-token delivery is separate from the startup banner"). Labels come from the i18n keys `cli.running_in_mode_label`, `cli.banner_onion_label`, `cli.banner_i2p_label`, `cli.banner_smtp_label`, `cli.banner_listening_label`, `cli.banner_started_label`, `cli.banner_admin_token_label`, `cli.banner_setup_url_label`; the strings above are the `en` values.
 
 **Layouts: the four console widths (the same boundaries as the `SizeMode` of "Terminal Size Detection": small = Micro, medium = Minimal, large = Compact, x-large = Standard and wider), checked in this order:**
 
 | Condition | Layout |
 |-----------|--------|
 | stdout is not a TTY (`docker logs`, a container log driver, journald or another service manager, a pipe, a file), a non-empty `NO_COLOR`, `TERM=dumb`, or `output.emoji: false` | **Plain:** the lines, no icons, no box. ANSI color follows `ColorEnabled()` like every other output: never off a TTY and never under a non-empty `NO_COLOR`, and under `TERM=dumb` only with `--color=on` on a TTY, which colors the same Plain lines and never adds icons or the box |
-| **small**: under 40 columns | One line: `{app_name} {first URL}` |
+| **small**: under 40 columns | `{app_name} {first URL}` on one line when it fits; otherwise the name on one line and the URL on the next, and a URL longer than the terminal wraps (never cut, never overflowing) |
 | **medium**: 40-59 columns | The lines, no icons, no box |
 | **large**: 60-79 columns | The lines with icons, no box |
 | **x-large**: 80 columns or more | **Boxed:** the "Banner Examples": icons, a rounded box sized to its widest line, a divider between the groups (line 1 / line 2 / lines 3-5 / lines 6-7); when the box does not fit (a long URL), the large layout |
@@ -25495,7 +25513,7 @@ formatURL(host, 8443, true)
 ╰───────────────────────────────────────────────────────────╯
 
 [setup token disclosed separately on an interactive operator TTY only]
-Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
+Setup URL: {url}/server/{admin_path}/setup
 (This token is shown once; enter it at the setup URL.)
 ```
 
@@ -25537,7 +25555,7 @@ Server started on {startup_datetime}
 **First run, any layout (the lines after the banner, in the same write):**
 ```
 Admin token (shown once): adm_...
-Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
+Setup URL: {url}/server/{admin_path}/setup
 ```
 
 **--color flag (ANSI color only; the layout never changes):**
@@ -34789,7 +34807,7 @@ func RegisterAdminRoutes(r *mux.Router) {
 | `/server/{admin_path}/*` | Full access |
 | `/users/*` | NO - treated as guest (redirect to `/server/{admin_path}`) |
 | `/server/auth/login` | Login page |
-| `/server/auth/logout` | Logout |
+| `/server/auth/logout` | Logout (POST only; a GET answers `405`) |
 | Public routes (`/`, `/server/*`, etc.) | Guest view (no user-specific content) |
 
 **Admin credentials are stored in `users.db` (`admins` table), NOT in config file.**
@@ -34823,7 +34841,7 @@ func RegisterAdminRoutes(r *mux.Router) {
 ╰───────────────────────────────────────────────────────────╯
 
 [setup token disclosed separately on an interactive operator TTY only]
-Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
+Setup URL: {url}/server/{admin_path}/setup
 (This token is shown once; enter it at the setup URL.)
 
 [INFO] Server started successfully
@@ -38382,7 +38400,7 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 | 2FA disabled | ✓ | | ✓ | Security warning |
 | Login from new IP | | | ✓ | Security notice |
 | Login from new device | | | ✓ | Security notice |
-| Session expired | ✓ | | | Re-login required |
+| Session expired | | | | Blocking modal, never a toast ("Toast vs Modal"): re-login required |
 | API token created | ✓ | | ✓ | Token generated |
 | API token revoked | ✓ | | ✓ | Token deleted |
 | Account suspended | | ✓ | | Admin action notice |
@@ -38757,6 +38775,7 @@ Every project MUST include these scheduled tasks:
 | `i2p_health` | Every 10 minutes | Check I2P provider, restart if needed | No (only when I2P is enabled: the resolved `server.i2p.enabled`) |
 | `cluster_heartbeat` | Every 30 seconds | Cluster node heartbeat (cluster mode only) | No |
 | `cluster_prune` | Every minute | Remove nodes with no heartbeat for `server.cluster.prune_after` (cluster mode only, primary only; "Automatic Node Removal") | No |
+| `saml_cert_rotation` | Daily at 03:30 | Rotate each auto-generated SAML SP certificate 30 days before it expires, publishing both certificates for 7 days first (only when a SAML provider exists; "SAML SP Certificate Management" rules) | No |
 
 Task activity is logged to log files only — the scheduler NEVER prints to the console (see Console vs Logs → Runtime Console Silence).
 
@@ -38937,6 +38956,7 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 
 **Global Tasks (run once per cluster):**
 - `ssl_renewal`
+- `saml_cert_rotation` (the SP certificates live in the shared database, so one pass per cluster)
 - `geoip_update`
 - `blocklist_update`
 - `ip_block_cleanup`
@@ -45019,7 +45039,7 @@ exec $APP_BIN --address "${LISTEN:-[::]}" $FLAGS "$@"
 | `image:` tag | `:latest` in `docker-compose.yml` (production) · `:devel` in `docker-compose.dev.yml` and `docker-compose.test.yml` |
 | `version:` | **NEVER include** |
 | `name:` | `{project_name}` (top-level) |
-| `container_name:` | **Always set**, one fixed name per service, the same in production, dev, and test: `{project_name}-app`, `{project_name}-db`, `{project_name}-cache` (only the services that file includes). Dev and test never run on a production host, so a clash fails `docker compose up` instead of replacing production; their compose `name:` and network stay identical to production (no `-dev` / `-test` suffix); the fixed container names are what make a clash fail |
+| `container_name:` | **Always set**, one fixed name per service, the same in production and dev: `{project_name}-app`, `{project_name}-db`, `{project_name}-cache` (only the services that file includes). Dev never runs on a production host, so a clash fails `docker compose up` instead of replacing production; its compose `name:` and network stay identical to production (no `-dev` suffix); the fixed container names are what make a clash fail. Test is the exception, because concurrent test runs must not collide: the test script exports `TEST_RUN_NAME={project_name}-XXXXXXXX` (8 random characters, the disposable-resource convention), and `docker-compose.test.yml` uses it for the compose `name:`, the network name and each container name (`${TEST_RUN_NAME}-app`, `${TEST_RUN_NAME}-cache`); `docker compose down -v --remove-orphans` from the run directory removes exactly that run's containers, network and volumes |
 | Main service name | `{project_name}` (matches project name) |
 | `pull_policy:` | `always` |
 | `restart:` | `always` in the production and dev compose files. Exception: `docker-compose.test.yml` uses `restart: "no"`, because a test stack runs once and exits |
@@ -45100,7 +45120,7 @@ networks:
 | Field | Value | Description |
 |-------|-------|-------------|
 | `name:` | `{project_name}` | Top-level compose project name |
-| `container_name:` | `{project_name}-app`, `{project_name}-db`, `{project_name}-cache` in every file (production, dev, test) | e.g., `jokes-app`, `jokes-db`, `jokes-cache`; dev and test reuse production's names on purpose, so running them on a production host fails loudly |
+| `container_name:` | `{project_name}-app`, `{project_name}-db`, `{project_name}-cache` in production and dev; `${TEST_RUN_NAME}-app`, `${TEST_RUN_NAME}-cache` in test | e.g., `jokes-app`, `jokes-db`, `jokes-cache`; dev reuses production's names on purpose, so running it on a production host fails loudly; each test run gets its own `jokes-XXXXXXXX` names so concurrent runs never collide |
 | Main service | `{project_name}` | Service name matches project name |
 | Database service | `{project_name}-db` | Database service name |
 | Cache service | `{project_name}-cache` | Valkey cache service name (production and test compose only) |
@@ -45975,7 +45995,7 @@ cd "$TEMP_DIR" && docker compose up -d
 **✅ FOR AI AND AUTOMATED TESTING.** `:devel` image, `DEBUG: true`/`MODE: development`, `172.17.0.1:` bind, valkey cache included with ephemeral `tmpfs` storage (no persistent volume). **The project's `tests/` scripts are AI's preferred interface** — prefer `tests/run_tests.sh` / `tests/docker.sh` over invoking this file directly. Direct invocation (copy to temp dir, run from there) is only a fallback when no `tests/` script exists yet.
 
 ```yaml
-name: {project_name}
+name: ${TEST_RUN_NAME:?set by the test script}
 
 x-logging: &default-logging
   driver: json-file
@@ -45986,7 +46006,7 @@ x-logging: &default-logging
 services:
   {project_name}:
     image: {PLATFORM_CONTAINER_REGISTRY}/{project_org}/{internal_name}:devel
-    container_name: {project_name}-app
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: {project_name}
     restart: "no"
     pull_policy: always
@@ -46019,7 +46039,7 @@ services:
 
   {project_name}-cache:
     image: valkey/valkey:alpine
-    container_name: {project_name}-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -46037,8 +46057,8 @@ services:
 networks:
   {project_name}:
     driver: bridge
-    # explicit name for reliable cleanup
-    name: {project_name}
+    # per-run name, removed by docker compose down
+    name: ${TEST_RUN_NAME:?}
 ```
 
 **AI/Automated Testing Workflow — prefer `tests/` scripts:**
@@ -46055,8 +46075,10 @@ mkdir -p "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs"
 TEMP_DIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX")
 mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
+export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 cd "$TEMP_DIR" && docker compose up --abort-on-container-exit
-# Cleanup after tests
+# Cleanup after tests: this run's containers, network and volumes only
+docker compose down -v --remove-orphans
 rm -rf "$TEMP_DIR"
 ```
 
@@ -46454,7 +46476,7 @@ jobs:
 | **Documentation examples** | `AI.md`, `IDEA.md`, `README.md` and `docs/` never contain a credential-shaped string (the one identifier allowed to look random is the `owner_token` cookie-name suffix: 8 lowercase letters, PART 8). Connection strings use `{user}:{password}` placeholders; a flagged example is rewritten, not allowlisted, because a copied spec file is read-only in the projects that receive it |
 | **Excluded paths** | `.github/trufflehog-exclude.txt` (the same path on every provider), passed as `--exclude-paths=.github/trufflehog-exclude.txt`. One regex per line, no comments (it is a data file). It lists ONLY files that are not production code: `^go\.sum$` (dependency hashes), `(^|/)testdata/` (test fixtures) and `^AI\.md$` (the read-only copy of this specification, which carries example values; the template repository scans the original itself). Source, test code, docs, configuration and the exclude file itself are never listed. Adding a path needs a reason in the commit message. Everything else is handled by the placeholder rule or the allowlist below |
 | **Test fixtures** | Fixtures live ONLY in `testdata/` (the one directory the exclude file lists). Their values are obviously fake (`EXAMPLE`, `xxxx`, `{placeholder}`) and never a real credential, because that directory is not scanned. A test that needs a credential-shaped string builds it at run time in the test code, which IS scanned |
-| **Allowlist** | Only a reviewed true false positive in project code or a test fixture, with truffleHog's inline `trufflehog:ignore` comment on that line. There is no root config file for it |
+| **Allowlist** | Only a reviewed true false positive. In project code or a test fixture: truffleHog's inline `trufflehog:ignore` comment on that line. In content that cannot carry a comment without changing it (a binary such as an embedded SQLite database, generated output, imported upstream text, vendored files): its exact path in `.github/trufflehog-exclude.txt` (truffleHog `--exclude-paths`), one path or anchored regex per line with a `#` comment above naming the source and why it is safe; the generator's or importer's own inputs stay scanned. Hand-written project source is never path-excluded, and no root config file exists for this |
 | **Other providers** | GitLab and Jenkins run the same contract in Docker: `trufflehog git file://. --since-commit HEAD~1 --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail` for a range, `trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail` for the full history. A GitLab merge-request pipeline is a range scan from `$CI_MERGE_REQUEST_DIFF_BASE_SHA` (`--since-commit`, `verified,unknown`), because GitLab sets `CI_COMMIT_BEFORE_SHA` to all zeros in every merge-request pipeline; only scheduled and new-branch pipelines fall back to the full-history scan |
 
 ## Release Workflow — Stable (GitHub Actions)
@@ -51071,6 +51093,7 @@ mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 
 # 2. Copy ONLY docker-compose.test.yml to temp dir
 cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
+export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
 # 3. Run from temp dir (./volumes resolves to $TEMP_DIR/volumes)
 cd "$TEMP_DIR" && docker compose up -d
@@ -51078,7 +51101,7 @@ cd "$TEMP_DIR" && docker compose up -d
 # 4. Run tests...
 
 # 5. Cleanup
-cd - && docker compose -f "$TEMP_DIR/docker-compose.yml" down
+cd - && docker compose -f "$TEMP_DIR/docker-compose.yml" down -v --remove-orphans
 rm -rf "$TEMP_DIR"
 ```
 
@@ -53756,8 +53779,8 @@ extra:
 version: 2
 
 build:
-  # Use latest Ubuntu LTS
-  os: ubuntu-24.04
+  # Always the newest Ubuntu LTS Read the Docs offers (its alias; never a pinned release that goes stale)
+  os: ubuntu-lts-latest
   tools:
     # Python 3.14 is currently listed by Read the Docs; change this pin only after verifying the replacement is supported and compatible with MkDocs dependencies.
     python: "3.14"
@@ -54178,7 +54201,7 @@ A missing, `null`, empty or invalid value falls through to the next lower layer.
 
 ## Environment Variables
 
-Every start: `PORT`, `LISTEN`, `DOMAIN`, `MODE`, `DEBUG`, `PID_FILE`, `TZ`, the directory variables, `NO_COLOR`, `TERM`.
+Every start: `PORT`, `LISTEN`, `DOMAIN`, `HOSTNAME` (read only as the hostname fallback), `MODE`, `DEBUG`, `PID_FILE`, `TZ`, `{PROJECT_NAME}_OUTPUT_COLOR`, `{PROJECT_NAME}_OUTPUT_EMOJI`, the directory variables, `NO_COLOR`, `TERM`.
 First run only (init-only): `APPLICATION_NAME`, `APPLICATION_TAGLINE`, `DATABASE_URL`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN`, `CACHE_URL`, `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD`, `I2P_ENABLED`, `SMTP_*`; until the node has joined a cluster: `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` (not recommended, automation only).
 
 ```bash
@@ -58499,7 +58522,7 @@ Tor Hidden Service: Connected
 
 ### Overview
 
-**I2P support is always built in (code, image and tests); it is its ACTIVATION that is opt-in. On bare metal and in a VM it is off by default; in an application container it is ON by default.** A container image is isolated and always ships `i2pd` (the image contract), so there is nothing to protect by asking; a host may already run its own router or SAM bridge, so the operator opts in there. This is the difference from Tor (PART 32.1), which is auto-enabled whenever the `tor` binary is found. The eepsite is created **only** when I2P is enabled (`server.i2p.enabled: true` / `I2P_ENABLED=true` / `--i2p`, or the computed default of `true` inside a container) **and** a provider is available.
+**I2P support is always built in (code, image and tests); it is its ACTIVATION that is opt-in. On bare metal and in a VM it is off by default; in an application container it is ON by default.** A container image is isolated and always ships `i2pd` (the image contract), so there is nothing to protect by asking; a host may already run its own router or SAM bridge, so the operator opts in there. This is the difference from Tor (PART 32.1), which is auto-enabled whenever the `tor` binary is found. The eepsite is created **only** when I2P is enabled (`server.i2p.enabled: true` / `--i2p` / a first-run `I2P_ENABLED=true`, which only seeds `server.i2p.enabled`, or the computed default of `true` inside a container) **and** a provider is available.
 
 **I2P provides one capability here:**
 1. **Eepsite** — server-side `.b32.i2p` hosting over the I2P network.
@@ -60443,7 +60466,7 @@ Why CLI needs a setup wizard:
 | **Keyboard navigation** | Tab, Enter, Escape | Full keyboard support |
 | **Real-time validation** | Input validation | Input validation |
 | **Error handling** | Clear error dialogs | Clear error messages |
-| **Accessibility** | Platform a11y support | Screen reader compatible |
+| **Accessibility** | Platform a11y support | Every TUI action also exists as a plain CLI command, which is the screen-reader path; the full-screen TUI is not required to work with screen readers (PART 31 → "Screen readers") |
 | **Theming** | Follow system theme | Follow terminal colors |
 
 **What "100% of server functionality" means:** the feature inventory is the CLI command tree (`{project_name}-cli --help`). Every CLI command and subcommand that talks to the server has exactly one screen in the GUI and one view in the TUI, reached from the main menu in the same order as the help output. Machine-only endpoints (the token check, MCP, autodiscover) and server-binary actions (`--service`, `--maintenance`) are not client features in the CLI, the GUI or the TUI. A CLI command that lacks either its GUI screen or its TUI view is a defect, and the test suite lists the screen and the view for every CLI command.
@@ -64450,7 +64473,7 @@ Admin clicks "Invite New User"
 | `/server/{admin_path}/*` | NO - a Regular User is redirected to their own `/users` dashboard (PART 17), whatever their role: Server Admin is only a row in `admins` |
 | `/users/*` | Full access to own profile, settings, tokens |
 | `/server/auth/login` | Login page |
-| `/server/auth/logout` | Logout |
+| `/server/auth/logout` | Logout (POST only; a GET answers `405`) |
 | Public routes | Authenticated view (may show user-specific content) |
 
 **Regular User Accounts:**
@@ -65694,7 +65717,7 @@ server:
 
 ### SAML SP Certificate Management
 
-- **Default (zero-config):** on first enable of a provider, the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The server rotates before `cert_expiry_days` expiry and re-publishes metadata.
+- **Default (zero-config):** on first enable of a provider, the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The daily scheduler task `saml_cert_rotation` checks every provider with `auto_generate_cert: true`; when the certificate expires within 30 days (or within 10% of `cert_expiry_days` when that is shorter), it generates the new keypair, publishes BOTH certificates in SP metadata for 7 days so the IdP picks up the new one, then switches signing to it and drops the old one. A failure logs ONE ERROR, raises an admin notice and is retried at the next daily run.
 - **Admin-supplied:** `auto_generate_cert: false` uses operator PEM `sp_cert_path`/`sp_key_path` (e.g. a cert already trusted by the IdP). Rotation is the operator's responsibility.
 - **Key and certificate files (`sp_cert_path`, `sp_key_path`):** a relative path resolves under `{config_dir}/ssl/` (an absolute path is used as given); each must be a regular file: a symlink, a directory or a device is refused. The private-key file is a private path ("Directory Validation Rules": mode `0600`, owned by the service user, repaired at every start like the other private paths); the certificate may be `0644`. A missing or unreadable file, or a certificate that does not match the key, disables THAT provider with ONE ERROR naming the provider and the path and an admin-panel notice; the server still starts and every other sign-in method keeps working ("Startup Never Fails").
 - Because most IdPs pin the SP cert from uploaded metadata, rotating the SP cert requires re-handing metadata (or the new cert) to the IdP; the admin UI surfaces the current cert fingerprint + expiry.
@@ -66450,7 +66473,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | Activity | Login history, API usage |
 | Actions | Disable, enable, delete; each state change targets this user ID and disabling revokes active sessions |
 
-**Moderation actions (HTML and API pairs).** There is no `PATCH` on a moderated user: a Server Admin never edits a profile field, email, password or avatar. The role is not a profile field: it is an authorization setting, and the role action below is the one explicit exception to the read-only detail page. The only permitted changes are the state and role actions below. Every row requires the admin session plus CSRF (web) or the admin token (API), targets the user by `{id}` (the integer `users.id`; for an upgraded database whose keys are `TEXT`, the stored key value, which is never converted), and appends an audit event.
+**Moderation actions (HTML and API pairs).** There is no `PATCH` on a moderated user: a Server Admin never edits a profile field, email, password or avatar. The role is not a profile field: it is an authorization setting, and the role action below is the one explicit exception to the read-only detail page. The only permitted changes are the state, role and password-reset-link actions below; the reset action sends a link and never sets or reveals a password. Every row requires the admin session plus CSRF (web) or the admin token (API), targets the user by `{id}` (the integer `users.id`; for an upgraded database whose keys are `TEXT`, the stored key value, which is never converted), and appends an audit event.
 
 | Web action (form `POST`, then `303` to the detail page) | Form fields | Paired API route | Audit event |
 |-----|-----|-----|-----|
@@ -66459,6 +66482,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": true, "username": "{confirm}", "reason": "{reason}" }`: a soft delete (status `deleted`, login disabled, every session revoked) answering `202` with `purge_after` 30 days later, when the daily cleanup task purges the account. Like the user's own deletion ("Data Request Lifecycle and Subject Inventory"), it never auto-transfers or deletes an organization: when the user owns one, it answers `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` with the owned org slugs and changes nothing, until each of those organizations has been transferred by its owner (`POST /api/{api_version}/orgs/{slug}/transfer`) or deliberately deleted by the admin through org moderation; a soft-deleted account therefore never owns an organization when the purge runs | `user.deleted` |
 | `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke`: `200` with `{ "revoked": 3 }` (the number of sessions ended; `0` is a success) | `user.sessions_revoked` |
 | `POST /server/{admin_path}/moderation/users/{id}/role` | `role` (an existing role name) | `PUT /api/{api_version}/server/{admin_path}/moderation/users/{id}/role` with `{ "role": "name" }` | `user.role_changed` (old role, new role, changed by) |
+| `POST /server/{admin_path}/moderation/users/{id}/password-reset` | `reason` (10–500 characters, for the audit log) | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/password-reset` with `{ "reason": "…" }`: `202` with `{ "sent": true }`; sends the `password_reset_admin` email with a single-use 1-hour link ("Admin Password Reset Flow") and returns neither the link nor a password; a user without a verified email answers `409 EMAIL_NOT_VERIFIED` | `user.password_reset_sent` (actor, reason) |
 
 
 ### /server/{admin_path}/users/roles (Role Management)
@@ -66736,7 +66760,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | Path | Description |
 |------|-------------|
 | `/server/auth/login` | Login form (username/email + password) |
-| `/server/auth/logout` | Logout |
+| `/server/auth/logout` | Logout (POST only; a GET answers `405`) |
 | `/server/auth/register` | Registration form |
 | `/server/auth/2fa` | 2FA verification step (after password, before session) |
 | `/server/auth/passkey` | Passkey authentication (WebAuthn) |
@@ -67173,6 +67197,7 @@ User registration invite codes (multi-user apps only).
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | POST | Enable the identified user; no request body; idempotently set status to `active` unless email verification is pending, and return `{ "id": "…", "status": "active|pending_verification" }` |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke` | POST | End every session of the identified user; `200` with `{ "revoked": n }` |
 | `/api/{api_version}/server/{admin_path}/moderation/users/{id}/role` | PUT | Assign an existing role: `{ "role": "name" }`; audit `user.role_changed` |
+| `/api/{api_version}/server/{admin_path}/moderation/users/{id}/password-reset` | POST | Send the user a password reset link: `{ "reason": "…" }` (10–500 characters); `202 { "sent": true }`; never returns the link or a password; audit `user.password_reset_sent` ("Moderation actions") |
 
 Moderation detail includes assigned role, the last 20 successful/failed login timestamps, and daily aggregate API request counts for 30 days. Store `user_activity` events with user ID, event type, timestamp, and coarse result; never store credentials, request content, or full IPs. Retain login events for 90 days and daily aggregates for 13 months. The no-JavaScript session-revoke action is `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke`, CSRF-protected and bodyless; revoke sessions in one transaction, audit actor/count, and return `303` to the detail page. API equivalent returns `200 { "revoked": <count> }`. User DELETE requires `{ "confirm": true, "username": "…", "reason": "…" }`, exact username confirmation, and a 10–500 character reason; disable login and revoke sessions immediately, return `202` with `purge_after` 30 days later, then apply normal deletion/retention policy. This moderator action has no 24-hour self-service cancellation window.
 
@@ -70786,6 +70811,7 @@ RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")
 trap 'rm -rf "$RUN_DIR"' EXIT INT TERM
 mkdir -p "$RUN_DIR/volumes/config" "$RUN_DIR/volumes/data"
 cp docker/docker-compose.test.yml "$RUN_DIR/docker-compose.yml"
+export TEST_RUN_NAME="{project_name}-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 cd "$RUN_DIR" && docker compose up -d
 ```
 
@@ -71221,7 +71247,7 @@ make docker
   - [ ] `features.tor.hostname` ({onion_address})
 
 **PART 32.2: I2P Eepsite (REQUIRED in the build — opt-in at runtime outside application containers)**
-- [ ] Off by default on bare metal and in a VM (opt-in via `server.i2p.enabled` / `I2P_ENABLED=true` / `--i2p`); ON by default in an application container (computed default; the image sets no `I2P_ENABLED`)
+- [ ] Off by default on bare metal and in a VM (opt-in via `server.i2p.enabled` / `--i2p` / a first-run `I2P_ENABLED=true`, which only seeds the key); ON by default in an application container (computed default; the image sets no `I2P_ENABLED`)
 - [ ] Provider resolution: i2pd binary preferred, external SAM bridge fallback
 - [ ] Dedicated i2pd process (Model A, not a system router) when i2pd found
 - [ ] `.b32.i2p` address generation from persisted destination key
@@ -71765,7 +71791,7 @@ make docker
 - [ ] x-large (≥80 cols): the box with icons, sized to its widest line; the large layout when it does not fit
 - [ ] large (60-79 cols): the lines with icons, no box
 - [ ] medium (40-59 cols): the lines without icons, no box
-- [ ] small (<40 cols): one line, app name and the first full URL (never `:port`)
+- [ ] small (<40 cols): app name and the first full URL (never `:port`) on one line when it fits, otherwise on two lines; a long URL wraps, never overflows
 - [ ] stdout not a TTY (`docker logs`, journald, a pipe or a file), a non-empty `NO_COLOR` or `TERM=dumb`: Plain, no box, no icons
 - [ ] Width read when the banner prints, kept current by the resize watcher (SIGWINCH on Unix, polling on Windows); the banner is never redrawn after it
 - [ ] Banner never wider than the terminal (no wrapped border, no horizontal scroll)
@@ -71788,7 +71814,7 @@ make docker
 - [ ] Stored as SHA-256 hash in `{config_dir}/setup_token.txt`
 - [ ] Plaintext token disclosed once on an interactive operator TTY outside the banner and logs; if unavailable, root can rotate it with `--maintenance setup-token` from an interactive TTY (never retrieve a token from its hash)
 - [ ] File deleted after successful setup completion
-- [ ] Setup URL displayed: `{proto}://{fqdn}/server/{admin_path}/setup`
+- [ ] Setup URL displayed: `{url}/server/{admin_path}/setup` (`{url}` = the first resolved listening URL, with `:{port}` when it is not the protocol default)
 - [ ] Token section only appears on first run (never again after setup)
 
 ### CLI Flag Syntax (ALL Binaries)
