@@ -10985,8 +10985,7 @@ src/
 │   │   ├── resize.go                # SIGWINCH handling
 │   │   └── symbols.go               # Unicode/ASCII symbols
 │   ├── banner/                      # Startup banner
-│   │   ├── banner.go                # Responsive banner printing
-│   │   └── ascii.go                 # ASCII art generation
+│   │   └── banner.go                # The one startup-banner renderer for every binary ("Banner Package")
 │   └── version/                     # Version info
 │       └── version.go               # Build info, version strings
 ├── server/                          # Server binary
@@ -11100,7 +11099,6 @@ func calculateMode(cols, rows int) SizeMode {
     }
 }
 
-func (s SizeMode) ShowASCIIArt() bool    { return s >= SizeModeStandard }
 func (s SizeMode) ShowBorders() bool     { return s >= SizeModeCompact }
 func (s SizeMode) ShowSidebar() bool     { return s >= SizeModeWide }
 func (s SizeMode) ShowIcons() bool       { return s >= SizeModeMinimal }
@@ -11130,39 +11128,129 @@ func GetThemePalette(themeMode string) ThemePalette {
 
 ### Banner Package
 
-**This package serves the client, TUI and GUI binaries. The SERVER binary prints its banner with `src/server/banner.PrintServerStartupBanner(info ServerBannerInfo)` ("Responsive Startup Banner"), a separate package that is not built on `common/banner`.**
+**One renderer for every binary's startup banner (server, CLI client and agent).** `src/common/banner` draws the layouts of "Responsive Startup Banner": small, medium, large and x-large by console width; Plain when stdout is not a TTY (`docker logs`, journald, a service manager, a pipe or a file), under a non-empty `NO_COLOR`, under `TERM=dumb`, or with `output.emoji: false`; the box only at x-large and only when it fits. It never draws ASCII art or a logo, writes the whole banner with ONE write while holding the console lock, and reads the width when it prints (the resize watcher keeps it current: SIGWINCH on Unix, polling on Windows). A binary supplies only its lines; it never prints a banner of its own. `{binary_name}` is the ACTUAL executable name (a renamed binary shows its new name).
+
+| Binary | Lines, in order (`/` separates the groups the box divides) | Small layout |
+|--------|---------------------------------------------------------------|--------------|
+| Server (`{project_name}`) | "Responsive Startup Banner" lines 1-7, then the first-run line | `{app_name} {first URL}` |
+| CLI client (`{project_name}-cli`) | 🚀 `{binary_name} · 📦 {project_version}` / 📡 `Server: {server_url}` and, only where the project has accounts and one is signed in, 👤 `Signed in as: {username}`. Printed only when the TUI or GUI starts; a one-shot command prints no banner, only its result. The TUI header shows these same lines and never ASCII art | `{binary_name} {server_url}` |
+| Agent (`{project_name}-agent`, only where PART 33 enables it) | 🚀 `{binary_name} · 📦 {project_version}` / 🔒 or 🔧 `Running in mode: {app_mode}` / 📡 `Server: {server_url}`, 🏷️ `Hostname: {hostname}`, 🏷️ `Tags: {tags}` (only when tags are set) / ✅ `Connected to server` or ⏳ `Waiting for server (retrying)` (the state when the banner prints; the banner never waits for the connection), ✅ `Agent started on {startup_datetime}` | `{binary_name} {hostname} → {server_url}` |
 
 ```go
 // src/common/banner/banner.go
 package banner
 
 import (
-    "fmt"
-    "github.com/{project_org}/{internal_name}/src/common/terminal"
+    "os"
+    "strings"
+
+    "github.com/charmbracelet/lipgloss"
+    "golang.org/x/term"
 )
 
-type BannerConfig struct {
-    AppName    string
-    Version    string
-    // production/development
-    AppMode    string
-    Debug      bool
-    URLs       []string
+// Line is one banner line. Plain is printed in the Plain, small and medium layouts; Fancy (or Icon + " " + Plain
+// when Fancy is empty) in the large and x-large layouts.
+type Line struct {
+    Icon  string
+    Plain string
+    Fancy string
 }
 
-func PrintStartupBanner(cfg BannerConfig) {
-    size := terminal.GetTerminalSize()
-
+func (l Line) fancy() string {
     switch {
-    case size.Mode >= terminal.SizeModeStandard:
-        printStartupBannerFull(cfg, size)
-    case size.Mode >= terminal.SizeModeCompact:
-        printStartupBannerCompact(cfg)
-    case size.Mode >= terminal.SizeModeMinimal:
-        printStartupBannerMinimal(cfg)
-    default:
-        printStartupBannerMicro(cfg)
+    case l.Fancy != "":
+        return l.Fancy
+    case l.Icon != "":
+        return l.Icon + " " + l.Plain
     }
+    return l.Plain
+}
+
+// Banner is the startup banner of ANY binary: Groups in order (the box draws a divider between groups),
+// Micro for the small layout, After for the lines printed after the banner in EVERY layout, never boxed
+type Banner struct {
+    Groups [][]Line
+    Micro  string
+    After  []string
+}
+
+// Render builds the whole banner as ONE string in the layout the console width selects
+func Render(b Banner) string {
+    fd := int(os.Stdout.Fd())
+    width, _, err := term.GetSize(fd)
+    var out strings.Builder
+    lines := func(fancy bool) {
+        for _, g := range b.Groups {
+            for _, l := range g {
+                if fancy {
+                    out.WriteString(l.fancy() + "\n")
+                } else {
+                    out.WriteString(l.Plain + "\n")
+                }
+            }
+        }
+    }
+    switch {
+    case err != nil || !term.IsTerminal(fd) || !output.EmojiEnabled():
+        // Plain
+        lines(false)
+    case width < 40:
+        // small
+        out.WriteString(b.Micro + "\n")
+    case width < 60:
+        // medium
+        lines(false)
+    case width < 80:
+        // large
+        lines(true)
+    default:
+        // x-large: the box when it fits, otherwise the large layout
+        if box, ok := renderBox(b.Groups, width); ok {
+            out.WriteString(box)
+        } else {
+            lines(true)
+        }
+    }
+    for _, a := range b.After {
+        out.WriteString(a + "\n")
+    }
+    return out.String()
+}
+
+// renderBox draws the rounded box sized to its widest line (display width: an emoji counts as two columns);
+// ok is false when the box does not fit, so its border never wraps
+func renderBox(groups [][]Line, width int) (string, bool) {
+    inner := 0
+    for _, g := range groups {
+        for _, l := range g {
+            inner = max(inner, lipgloss.Width(l.fancy()))
+        }
+    }
+    if inner+6 > width {
+        return "", false
+    }
+    bar := strings.Repeat("─", inner+4)
+    var b strings.Builder
+    b.WriteString("╭" + bar + "╮\n")
+    for i, g := range groups {
+        if i > 0 {
+            b.WriteString("├" + bar + "┤\n")
+        }
+        for _, l := range g {
+            f := l.fancy()
+            b.WriteString("│  " + f + strings.Repeat(" ", inner-lipgloss.Width(f)) + "  │\n")
+        }
+    }
+    b.WriteString("╰" + bar + "╯\n")
+    return b.String(), true
+}
+
+// Print writes the banner with ONE write while holding the console lock the logger uses, so no log line from
+// another goroutine lands inside it
+func Print(b Banner) {
+    logging.ConsoleMu.Lock()
+    defer logging.ConsoleMu.Unlock()
+    _, _ = os.Stdout.WriteString(Render(b))
 }
 ```
 
@@ -25022,29 +25110,30 @@ After the banner, in the same single write: on first run, ONE line `Setup URL: {
 
 | Condition | Layout |
 |-----------|--------|
-| stdout is not a TTY (`docker logs`, a container log driver, journald or another service manager, a pipe, a file), a non-empty `NO_COLOR`, `TERM=dumb`, or `output.emoji: false` | **Plain:** the lines, no icons, no box, no ANSI |
+| stdout is not a TTY (`docker logs`, a container log driver, journald or another service manager, a pipe, a file), a non-empty `NO_COLOR`, `TERM=dumb`, or `output.emoji: false` | **Plain:** the lines, no icons, no box. ANSI color follows `ColorEnabled()` like every other output: never off a TTY and never under a non-empty `NO_COLOR`, and under `TERM=dumb` only with `--color=on` on a TTY, which colors the same Plain lines and never adds icons or the box |
 | **small**: under 40 columns | One line: `{app_name} {first URL}` |
 | **medium**: 40-59 columns | The lines, no icons, no box |
 | **large**: 60-79 columns | The lines with icons, no box |
 | **x-large**: 80 columns or more | **Boxed:** the "Banner Examples": icons, a rounded box sized to its widest line, a divider between the groups (line 1 / line 2 / lines 3-5 / lines 6-7); when the box does not fit (a long URL), the large layout |
 
-The box is drawn only when it fits, so a border never wraps; a long URL in the other layouts wraps instead of being cut. **Resize (SIGWINCH):** the width is read at the moment the banner prints, the value the resize watcher keeps current ("Resize Handling": `SIGWINCH` on Unix, polling on Windows), so a resize before the banner takes effect; the banner is printed once and is never redrawn after a later resize. Icons: 🚀 and 📦 on line 1, 🔒 (production) or 🔧 (development) on line 2, 🧅 Tor, 🔗 I2P, 📧 SMTP, 📡 Listening on, ✅ Server started on. `--color` changes ANSI color only, never the layout.
+The box is drawn only when it fits, so a border never wraps; a long URL in the other layouts wraps instead of being cut. **Resize (SIGWINCH):** the width is read at the moment the banner prints, the value the resize watcher keeps current ("Resize Handling": `SIGWINCH` on Unix, polling on Windows), so a resize before the banner takes effect; the banner is printed once and is never redrawn after a later resize.
+
+**Every binary uses this contract.** The CLI client and the agent (where enabled) print their startup banners through the same renderer ("Banner Package"): the same four widths, the same Plain rule, the same box, the same single write and the same resize handling; only their lines differ, as listed there. No binary prints ASCII art or a logo anywhere: not in a banner, a TUI header, `--version` or `--help`. Icons: 🚀 and 📦 on line 1, 🔒 (production) or 🔧 (development) on line 2, 🧅 Tor, 🔗 I2P, 📧 SMTP, 📡 Listening on, ✅ Server started on. `--color` changes ANSI color only, never the layout.
 
 ```go
 // src/server/banner/banner.go
 package banner
 
 import (
-    "os"
     "strings"
 
-    "github.com/charmbracelet/lipgloss"
-    "golang.org/x/term"
+    common "github.com/{project_org}/{internal_name}/src/common/banner"
 )
 
 // ServerBannerInfo is everything the server banner shows; the startup flow fills it from the resolved placeholders
 // ("Banner Placeholders (Must Be Defined)") and nothing else is read by the banner.
 type ServerBannerInfo struct {
+    // the ACTUAL executable name, or app_name when the project sets one
     AppName         string
     Version         string
     // GetAppModeString(): "production" or "development", plus " [debugging]" when debugging is on
@@ -25062,125 +25151,49 @@ type ServerBannerInfo struct {
     Lang            string
 }
 
-// bannerLine is one line of the table above: plain for the Plain layout, fancy (with its icon) for the others
-type bannerLine struct{ plain, fancy string }
-
-func iconLine(icon, text string) bannerLine { return bannerLine{text, icon + " " + text} }
-
-// bannerGroups returns the lines in table order, grouped for the box dividers; an optional line that is empty is left out
-func bannerGroups(info ServerBannerInfo) [][]bannerLine {
+// serverBanner maps the info onto the shared banner ("Banner Package"): lines 1-7 of the table above in their groups
+func serverBanner(info ServerBannerInfo) common.Banner {
     t := func(key string) string { return i18n.T(info.Lang, key) }
     modeIcon := "🔒"
     if strings.HasPrefix(info.AppMode, "development") {
         modeIcon = "🔧"
     }
-    groups := [][]bannerLine{
-        {{info.AppName + " · " + info.Version, "🚀 " + info.AppName + " · 📦 " + info.Version}},
-        {iconLine(modeIcon, t("cli.running_in_mode_label")+": "+info.AppMode)},
-    }
-    var overlays []bannerLine
+    b := common.Banner{Micro: info.AppName}
+    b.Groups = append(b.Groups,
+        []common.Line{{Plain: info.AppName + " · " + info.Version, Fancy: "🚀 " + info.AppName + " · 📦 " + info.Version}},
+        []common.Line{{Icon: modeIcon, Plain: t("cli.running_in_mode_label") + ": " + info.AppMode}},
+    )
+    var overlays []common.Line
     for _, o := range []struct{ icon, key, value string }{
         {"🧅", "cli.banner_onion_label", info.OnionURL},
         {"🔗", "cli.banner_i2p_label", info.I2PURL},
         {"📧", "cli.banner_smtp_label", info.SMTPAddress},
     } {
         if o.value != "" {
-            overlays = append(overlays, iconLine(o.icon, t(o.key)+": "+o.value))
+            overlays = append(overlays, common.Line{Icon: o.icon, Plain: t(o.key) + ": " + o.value})
         }
     }
     if len(overlays) > 0 {
-        groups = append(groups, overlays)
+        b.Groups = append(b.Groups, overlays)
     }
-    var tail []bannerLine
+    var tail []common.Line
     for _, u := range info.URLs {
-        tail = append(tail, iconLine("📡", t("cli.banner_listening_label")+" "+u))
+        tail = append(tail, common.Line{Icon: "📡", Plain: t("cli.banner_listening_label") + " " + u})
     }
-    tail = append(tail, iconLine("✅", t("cli.banner_started_label")+" "+info.StartupDatetime))
-    return append(groups, tail)
-}
-
-// RenderServerStartupBanner builds the banner and the line after it as ONE string, in the layout the table above selects
-func RenderServerStartupBanner(info ServerBannerInfo) string {
-    groups := bannerGroups(info)
-    fd := int(os.Stdout.Fd())
-    width, _, err := term.GetSize(fd)
-    var b strings.Builder
-    switch {
-    case err != nil || !term.IsTerminal(fd) || !output.EmojiEnabled():
-        for _, g := range groups {
-            for _, l := range g {
-                b.WriteString(l.plain + "\n")
-            }
-        }
-    case width < 40:
-        // small
-        line := info.AppName
-        if len(info.URLs) > 0 {
-            line += " " + info.URLs[0]
-        }
-        b.WriteString(line + "\n")
-    case width < 60:
-        // medium: the lines without icons
-        for _, g := range groups {
-            for _, l := range g {
-                b.WriteString(l.plain + "\n")
-            }
-        }
-    default:
-        // x-large draws the box when it fits; large (and an x-large box that does not fit) prints the lines with icons
-        box, ok := "", false
-        if width >= 80 {
-            box, ok = renderBox(groups, width)
-        }
-        if ok {
-            b.WriteString(box)
-        } else {
-            for _, g := range groups {
-                for _, l := range g {
-                    b.WriteString(l.fancy + "\n")
-                }
-            }
-        }
+    tail = append(tail, common.Line{Icon: "✅", Plain: t("cli.banner_started_label") + " " + info.StartupDatetime})
+    b.Groups = append(b.Groups, tail)
+    if len(info.URLs) > 0 {
+        b.Micro += " " + info.URLs[0]
     }
     if info.SetupURL != "" {
-        b.WriteString(i18n.T(info.Lang, "cli.banner_setup_url_label") + ": " + info.SetupURL + "\n")
+        b.After = append(b.After, i18n.T(info.Lang, "cli.banner_setup_url_label")+": "+info.SetupURL)
     }
-    return b.String()
+    return b
 }
 
-// renderBox draws the rounded box sized to its widest line (display width: emoji count as two columns);
-// ok is false when the box does not fit the terminal, so its border never wraps
-func renderBox(groups [][]bannerLine, width int) (string, bool) {
-    inner := 0
-    for _, g := range groups {
-        for _, l := range g {
-            inner = max(inner, lipgloss.Width(l.fancy))
-        }
-    }
-    if inner+6 > width {
-        return "", false
-    }
-    bar := strings.Repeat("─", inner+4)
-    var b strings.Builder
-    b.WriteString("╭" + bar + "╮\n")
-    for i, g := range groups {
-        if i > 0 {
-            b.WriteString("├" + bar + "┤\n")
-        }
-        for _, l := range g {
-            b.WriteString("│  " + l.fancy + strings.Repeat(" ", inner-lipgloss.Width(l.fancy)) + "  │\n")
-        }
-    }
-    b.WriteString("╰" + bar + "╯\n")
-    return b.String(), true
-}
-
-// PrintServerStartupBanner writes the whole banner with ONE write while holding the console lock the logger uses,
-// so no log line from another goroutine lands inside it ("The banner is one write")
+// PrintServerStartupBanner prints the server banner through the shared renderer: one write, the layout by console width
 func PrintServerStartupBanner(info ServerBannerInfo) {
-    logging.ConsoleMu.Lock()
-    defer logging.ConsoleMu.Unlock()
-    _, _ = os.Stdout.WriteString(RenderServerStartupBanner(info))
+    common.Print(serverBanner(info))
 }
 ```
 
@@ -60352,7 +60365,7 @@ if env.IsAutoDetectDisplayModeGUI() {
 
 | Environment | Banner Type |
 |-------------|-------------|
-| **Terminal** | Console banner (ASCII art, URLs, status) |
+| **Terminal** | Console banner (the startup lines and URLs; never ASCII art) |
 | **DE (has display)** | Console banner (the server binary has no GUI mode, window or tray, PART 7; a desktop session changes nothing) |
 | **Remote (SSH/Mosh)** | Console banner |
 | **Container** | Log output only |
@@ -62734,11 +62747,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 | Breakpoint | Columns | Rows | SizeMode Constant | Behavior |
 |------------|---------|------|-------------------|----------|
-| **Massive** | ≥400 | ≥80 | `SizeModeMassive` | All features, full ASCII art, multiple sidebars |
-| **Ultrawide** | 200-399 | 60-79 | `SizeModeUltrawide` | All features, full ASCII art, sidebars |
-| **Wide** | 120-199 | 40-59 | `SizeModeWide` | All features, ASCII art, sidebar |
+| **Massive** | ≥400 | ≥80 | `SizeModeMassive` | All features, multiple sidebars |
+| **Ultrawide** | 200-399 | 60-79 | `SizeModeUltrawide` | All features, sidebars |
+| **Wide** | 120-199 | 40-59 | `SizeModeWide` | All features, sidebar |
 | **Standard** | 80-119 | 24-39 | `SizeModeStandard` | Standard layout, simplified art |
-| **Compact** | 60-79 | 16-23 | `SizeModeCompact` | No ASCII art, abbreviated headers |
+| **Compact** | 60-79 | 16-23 | `SizeModeCompact` | Abbreviated headers |
 | **Minimal** | 40-59 | 10-15 | `SizeModeMinimal` | Single column, no borders, text only |
 | **Micro** | <40 | <10 | `SizeModeMicro` | Critical info only, scrollable |
 
@@ -63311,52 +63324,41 @@ Answer these questions for your specific project:
 
 ### Agent Startup Banner
 
+**The agent prints its banner through the shared renderer ("Banner Package"), with the agent lines listed there: the same four widths, Plain under a service manager or `docker logs`, no ASCII art.** Examples (`{binary_name}` is the actual executable name):
+
+**x-large (80 columns or more), connected:**
 ```
-┌────────────────────────────────────────┐
-│  ███╗   ███╗ ██████╗ ███╗   ██╗        │
-│  ████╗ ████║██╔═══██╗████╗  ██║        │
-│  ██╔████╔██║██║   ██║██╔██╗ ██║        │
-│  ██║╚██╔╝██║██║   ██║██║╚██╗██║        │
-│  ██║ ╚═╝ ██║╚██████╔╝██║ ╚████║        │
-│  ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝        │
-│                                  AGENT │
-└────────────────────────────────────────┘
-
-🤖 monitor-agent v1.0.0
-🔒 Running in mode: production
-
-📡 Server: https://monitor.example.com
-🏷️  Hostname: web-server-01
-🏷️  Tags: production, web-tier
-
-✅ Connected to server
+╭──────────────────────────────────────────────────────────╮
+│  🚀 monitor-agent · 📦 1.0.0                             │
+├──────────────────────────────────────────────────────────┤
+│  🔒 Running in mode: production                          │
+├──────────────────────────────────────────────────────────┤
+│  📡 Server: https://monitor.example.com                  │
+│  🏷️ Hostname: web-server-01                              │
+│  🏷️ Tags: production, web-tier                           │
+├──────────────────────────────────────────────────────────┤
+│  ✅ Connected to server                                  │
+│  ✅ Agent started on December 04, 2026 at 18:19:15 EST   │
+╰──────────────────────────────────────────────────────────╯
 ```
 
-**Compact banner (60-79 cols):**
+**Plain (stdout not a TTY: systemd, launchd, a Windows service, `docker logs`), server not reachable yet:**
 ```
-🤖 monitor-agent v1.0.0
-🔒 Mode: production
-📡 https://monitor.example.com
-🏷️  web-server-01
-✅ Connected
-```
-
-**Minimal banner (<60 cols):**
-```
-monitor-agent 1.0.0
-web-server-01 → monitor.example.com
-Connected
-```
-
-**Plain banner (NO_COLOR / TERM=dumb):**
-```
-monitor-agent v1.0.0
-Mode: production
+monitor-agent · 1.0.0
+Running in mode: production
 Server: https://monitor.example.com
 Hostname: web-server-01
 Tags: production, web-tier
-[OK] Connected to server
+Waiting for server (retrying)
+Agent started on December 04, 2026 at 18:19:15 EST
 ```
+
+**small (under 40 columns):**
+```
+monitor-agent web-server-01 → monitor.example.com
+```
+
+The connection line is the state when the banner prints; a later connection or disconnection is a log line, never a second banner.
 
 ### Agent Flags
 
@@ -71706,7 +71708,7 @@ make docker
 
 ### Responsive Startup Banner (Server, Client, Agent)
 
-- [ ] Banner prints the seven lines of "Responsive Startup Banner" in that order, and nothing else (no logo, no ASCII art, no separate Debug line)
+- [ ] Every binary prints its banner through the one renderer ("Banner Package"): the server the seven lines of "Responsive Startup Banner", the client and agent their lines from "Banner Package", in that order and nothing else (no logo, no ASCII art anywhere, no separate Debug line)
 - [ ] x-large (≥80 cols): the box with icons, sized to its widest line; the large layout when it does not fit
 - [ ] large (60-79 cols): the lines with icons, no box
 - [ ] medium (40-59 cols): the lines without icons, no box
