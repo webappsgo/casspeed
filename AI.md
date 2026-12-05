@@ -61838,7 +61838,7 @@ func saveIfUnset(current, newValue string, validate func(string) bool) (string, 
 
 **Public-site metadata as the default server.** `site.txt`, `OFFICIAL_SITE` and IDEA.md `official_site` are public-site metadata; embedded as `OfficialSite`, the value is also the LAST candidate of "Server Address Resolution", used only when its `/api/autodiscover` answers as this project. Connection URLs otherwise come from `--server`, `{PROJECT_NAME}_SERVER_PRIMARY`, `DOMAIN`/`PORT` and `server.primary`. If none passes the check, the interactive CLI opens the setup wizard and saves a checked URL only when `server.primary` is empty or invalid; noninteractive use fails with setup instructions.
 
-**Public project URL metadata:** If IDEA.md `official_site` is unset, ask whether to include the exact source-repository URL or public project homepage. It may be a repository URL; allow the user to leave it unset. Never invent a URL. This value does not configure the CLI server connection.
+**Public project URL metadata:** If IDEA.md `official_site` is unset, ask whether to include the exact source-repository URL or public project homepage. It may be a repository URL; allow the user to leave it unset. Never invent a URL. This value configures the CLI and agent connection only as the conditional, last candidate of "Server Address Resolution", used when its `/api/autodiscover` answers as this project.
 
 ## Standard Flags
 
