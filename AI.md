@@ -31530,7 +31530,7 @@ web:
   ui:
     # Default theme for visitors without a theme cookie: dark, light or auto
     theme: dark
-    # Brand color as #RRGGBB for links, buttons and the focus ring; empty = built-in. An invalid or low-contrast value is ignored
+    # Brand color as #RRGGBB for links, buttons and the focus ring; empty = built-in. An invalid hex value is ignored (one warning); a valid one that lacks contrast is adjusted per theme until it reaches 4.5:1 ("Accent")
     accent: ""
 ```
 
