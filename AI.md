@@ -8745,7 +8745,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 
 | Rule | Behavior |
 |------|----------|
-| **Keys** | Only these, for every one the project has: `server.token`; `server.security.encryption_key` and `server.security.encryption_key_version`; `server.notifications.email.smtp.password`; `server.cache.password`; `server.builds.egress_proxy_token`; `server.database.password` and `server.database.token`; `server.database.url` and `server.cache.url` (each only while the URL carries a credential); `server.pages.contact.captcha_secret_key`; `server.ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `server.backup.encryption_password`; `server.metrics.auth.tokens.{prometheus,grafana,loki}`; `server.logs.remote.loki.auth.{bearer_token,username,password}`; every webhook URL and its `_secret` under `server.contact.{role}.webhooks`; `server.auth.ldap.providers[].bind_password`; `server.auth.saml.providers[].sp_private_key_pem` (the SAML SP private key, stored encrypted at rest as `enc:v1:` and included in backups); `server.auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `server.tokens.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
+| **Keys** | Only these, for every one the project has: `server.token`; `server.security.encryption_key` and `server.security.encryption_key_version`; `server.notifications.email.smtp.password`; `server.cache.password`; `server.builds.egress_proxy_token`; `server.database.password` and `server.database.token`; `server.database.url` and `server.cache.url` (each only while the URL carries a credential); `server.pages.contact.captcha_secret_key`; `server.ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `server.backup.encryption_password`; `server.metrics.auth.tokens.{prometheus,grafana,loki}`; `server.logs.remote.loki.auth.{bearer_token,username,password}`; every webhook URL and its `_secret` under `server.contact.{role}.webhooks`; `server.auth.ldap.providers[].bind_password`; `server.auth.saml.providers[].sp_private_key_pem` (the SAML SP private key the server GENERATES when the provider has `auto_generate_cert: true`, stored encrypted at rest as `enc:v1:` and included in backups; with `auto_generate_cert: false` the operator's key stays in the file named by `sp_key_path` and nothing is stored under this key); `server.auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). `server.tokens.*` is token policy, not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
 | **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything, writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.token`; `server.security.encryption_key` (with `encryption_key_version: 1`); `server.metrics.auth.tokens.prometheus`, `.grafana`, and `.loki`; and a `server.contact.{role}.webhooks.{transport}_secret` whenever its webhook URL `server.contact.{role}.webhooks.{transport}` is set. A nonempty `server.token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved and startup fails closed with a redacted configuration error; never replace it automatically. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.token` is an `adm_` token and each metrics service token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
 | **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `server.notifications.email.smtp.password`, `server.cache.password`, `server.builds.egress_proxy_token`, `server.database.password` and `server.database.token`, `server.database.url` and `server.cache.url` with a credential in them, `server.pages.contact.captcha_secret_key`, `server.ssl.letsencrypt.dns_credentials`, `data.cve.api_key`, `server.backup.encryption_password`, the LDAP bind password, the OIDC client secret, the webhook URLs and every project-specific credential; remote Loki credentials (`server.logs.remote.loki.auth.bearer_token`, `.username` and `.password`) |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
@@ -12250,7 +12250,7 @@ PHASE 5: Server startup (actual server start)
 | **No extra console lines** | Nothing but the banner (step 20) and log lines is written to the console at startup. "Ready", "Documentation" and "feature enabled" announcements are NOT separate lines: the banner carries the URLs, and a feature is logged once at INFO when it starts |
 | **The banner is one write** | The banner is built as ONE string and written with ONE write while holding the lock the logger uses (`logging.ConsoleMu`, the mutex the logger takes for every console line), so no log line from any goroutine (Tor, I2P, scheduler, file watcher) can land between two banner lines. Work that finishes after step 20 is logged after the banner |
 | **Banner header** | `{appName} · {version}` always shows the version. The first-run state is the line after the banner, never a replacement for the version |
-| **Banner order** | The banner (step 20) follows the startup log lines and nothing credential- or setup-related comes before it: the setup URL line follows the banner in the same write, and the setup token is never in console output except the TTY-only disclosure |
+| **Banner order** | The banner (step 20) follows the startup log lines and nothing credential- or setup-related comes before it: the `Admin token (shown once)` line (when this start generated `server.token`) and then the setup URL line follow the banner in the same write, and the setup token is never in console output except the TTY-only disclosure |
 | **Disabled is silent** | An optional feature that is not active logs nothing at INFO or above: I2P with `server.i2p.enabled: false` (step 17b: "skip entirely"), or a feature the project does not have. A missing Tor binary logs only the one INFO line of step 17 |
 | **Failure wording** | `Failed to start {feature}: {reason}` is only for an enabled feature that failed, logged ONCE at WARN (step 17: "log WARN, continue") |
 | **Tests** | A startup test captures the console and asserts: no emoji outside the banner, every log message appears once, the banner lines are contiguous, and a default start (I2P off) has no I2P line. A banner test renders every layout (Plain with stdout not a TTY, Boxed, Lines, Micro) and asserts the lines and their order from "Responsive Startup Banner", the `Server started on` timestamp format, no box and no emoji in Plain, no box line wider than the terminal, and the setup URL line right after the banner |
@@ -16730,13 +16730,15 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 |--------|------|
 | Key | `server.token` in `secrets.yml` (PART 5) |
 | Format | `adm_` prefix + 32 URL-safe random base62 chars: the operator token is an ADMIN token ("Token Catalogue") |
-| Generated | First start, when the key is absent or empty; written to `secrets.yml` (mode `0600`) and printed once in the startup banner |
+| Generated | First start, when the key is absent or empty; written to `secrets.yml` (mode `0600`) and printed once, as the line right after the startup banner ("First-start disclosure") |
 | Storage | Never stored in the database or in any API token table. Only `SHA-256(server.token)` is cached in memory at startup; inbound tokens are hashed and compared with a constant-time compare |
-| Logging | The raw value is never logged after the first-start banner, never returned by any API response, never included in a backup export (the backup copy of `secrets.yml` has `server.token` and `server.backup.encryption_password` blanked) or a support bundle |
+| Logging | The raw value is never logged, and is printed only by the first-start disclosure, never returned by any API response, never included in a backup export (the backup copy of `secrets.yml` has `server.token` and `server.backup.encryption_password` blanked) or a support bundle |
 | Presented as | `Authorization: Bearer adm_...` |
 | Admin WebUI | Shown masked at `/server/{admin_path}/security` with a "Regenerate" action (sensitive operation per PART 5: require fresh authentication using the current session's method, log `security.operator_token_regenerated` to `audit.log`). The new value is displayed once on screen; the previous value stops working immediately |
 | Rotation | Regenerate in the admin WebUI, or blank `server.token` in `secrets.yml` and restart (a new value is generated and printed once). Rotation revokes sessions authenticated with the old operator token; password-authenticated admin sessions remain valid. Cluster Mode: a rotated value reaches every node and each node writes it to its own `secrets.yml`, never to `server.yml` |
 | Scope | Never implied by `--debug` or development mode: debug only turns endpoints on, it never replaces authentication |
+
+**First-start disclosure (the one exception to redaction):** when the server generates `server.token` it prints the raw value ONCE, to the console (stdout), as the `Admin token (shown once): adm_...` line right after the startup banner in the same write ("Responsive Startup Banner"); in a container that is the container's stdout. It is never written to a log file, an audit entry, an API or health response, `--config` output, an error message or a debug dump (the audit record `config.secret_generated` holds the key name only). Every later start shows only the masked form (`adm_` plus the last 4 characters). An operator who lost it reads it from `secrets.yml` (mode `0600`) or blanks the key and restarts, which generates a new one and invalidates the old one. The SETUP token is a different credential with its own TTY-only rule ("Setup-token delivery is separate from the startup banner").
 
 ## Cryptographic Keys
 
@@ -25105,7 +25107,7 @@ func isDevTLD(host, projectName string) bool {
 | 6 | `Listening on {url}` | One line per clearnet URL: the resolved `{fqdn}` (an IPv6 literal in brackets), never the raw bind address and never shortened to `:port` |
 | 7 | `Server started on {startup_datetime}` | Always, in the one user-facing timestamp format (`%B %d, %Y at %H:%M:%S %Z`, `December 04, 2026 at 18:19:15 EST`), never another layout |
 
-After the banner, in the same single write: on first run, ONE line `Setup URL: {proto}://{fqdn}/server/{admin_path}/setup` (`cli.banner_setup_url_label`); the setup token itself is never part of this output and is disclosed only on an interactive operator TTY ("Setup-token delivery is separate from the startup banner"). Labels come from the i18n keys `cli.running_in_mode_label`, `cli.banner_onion_label`, `cli.banner_i2p_label`, `cli.banner_smtp_label`, `cli.banner_listening_label`, `cli.banner_started_label`, `cli.banner_setup_url_label`; the strings above are the `en` values.
+After the banner, in the same single write: when this start generated `server.token`, ONE line `Admin token (shown once): adm_...` (`cli.banner_admin_token_label`, "First-start disclosure"), then, on first run, ONE line `Setup URL: {proto}://{fqdn}/server/{admin_path}/setup` (`cli.banner_setup_url_label`); the setup token itself is never part of this output and is disclosed only on an interactive operator TTY ("Setup-token delivery is separate from the startup banner"). Labels come from the i18n keys `cli.running_in_mode_label`, `cli.banner_onion_label`, `cli.banner_i2p_label`, `cli.banner_smtp_label`, `cli.banner_listening_label`, `cli.banner_started_label`, `cli.banner_admin_token_label`, `cli.banner_setup_url_label`; the strings above are the `en` values.
 
 **Layouts: the four console widths (the same boundaries as the `SizeMode` of "Terminal Size Detection": small = Micro, medium = Minimal, large = Compact, x-large = Standard and wider), checked in this order:**
 
@@ -25147,7 +25149,9 @@ type ServerBannerInfo struct {
     OnionURL        string
     I2PURL          string
     SMTPAddress     string
-    // first-run setup URL, empty after setup is complete; the banner never receives a credential
+    // the server.token generated by THIS start, empty otherwise ("First-start disclosure")
+    AdminToken      string
+    // first-run setup URL, empty after setup is complete; the setup token is never passed here
     SetupURL        string
     Lang            string
 }
@@ -25185,6 +25189,10 @@ func serverBanner(info ServerBannerInfo) common.Banner {
     b.Groups = append(b.Groups, tail)
     if len(info.URLs) > 0 {
         b.Micro += " " + info.URLs[0]
+    }
+    if info.AdminToken != "" {
+        // After the banner in EVERY layout, never boxed, wrapped or truncated ("First-start disclosure")
+        b.After = append(b.After, i18n.T(info.Lang, "cli.banner_admin_token_label")+": "+info.AdminToken)
     }
     if info.SetupURL != "" {
         b.After = append(b.After, i18n.T(info.Lang, "cli.banner_setup_url_label")+": "+info.SetupURL)
@@ -25487,7 +25495,7 @@ Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 
 **Note:** Setup token is displayed ONCE on first run. After setup wizard is completed, this section never appears again.
 
-**Setup-token delivery is separate from the startup banner.** On first run, the token is displayed once only when stdout is an interactive operator TTY. Never send it to loggers, files, journals, service-manager capture, or non-interactive stdout. If no secure TTY is available, keep only its SHA-256 hash pending; an authorized root must later rotate it through the TTY-only `--maintenance setup-token` command. The banner contains no token.
+**Setup-token delivery is separate from the startup banner.** On first run, the token is displayed once only when stdout is an interactive operator TTY. Never send it to loggers, files, journals, service-manager capture, or non-interactive stdout. If no secure TTY is available, keep only its SHA-256 hash pending; an authorized root must later rotate it through the TTY-only `--maintenance setup-token` command. The banner and the lines after it never contain the setup token (only the `server.token` line of "First-start disclosure").
 
 ---
 
@@ -25520,8 +25528,9 @@ Listening on {proto}://{fqdn}
 Server started on {startup_datetime}
 ```
 
-**First run, any layout (the line after the banner, in the same write):**
+**First run, any layout (the lines after the banner, in the same write):**
 ```
+Admin token (shown once): adm_...
 Setup URL: {proto}://{fqdn}/server/{admin_path}/setup
 ```
 
@@ -55587,6 +55596,7 @@ var localeFS embed.FS
     "banner_smtp_label": "SMTP",
     "banner_listening_label": "Escuchando en",
     "banner_started_label": "Servidor iniciado el",
+    "banner_admin_token_label": "Token de administrador (se muestra una vez)",
     "banner_setup_url_label": "URL de configuración"
   },
 
@@ -65575,7 +65585,8 @@ server:
           nameid_format: "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"
           # SP signing/encryption keypair. Leave sp_cert_path/sp_key_path empty
           # to auto-generate a self-signed keypair on provider creation
-          # (zero-config default); set both to supply your own certificate
+          # (zero-config default; its private key is kept encrypted in secrets.yml as
+          # sp_private_key_pem, never in this file); set both to supply your own certificate
           auto_generate_cert: true
           sp_cert_path: ""
           sp_key_path: ""
