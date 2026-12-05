@@ -247,6 +247,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
   - `### API routes`
 - `### API routes` MUST list every route the project defines beyond the template's own: method, path, auth requirement, purpose and a request/response summary, native and compatibility APIs included. A project with none writes `No project-defined routes.` The route drift test (PART 14) reads this inventory
 - `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws, and nothing else. Fields: `title` (default `app_name`), `description` (default the branding `tagline`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), and `sections` in order, each with a stable `id`, a `title`, an optional `description`, and EITHER `items` (each a stable `id`, `label`, `description` and `url`) OR one functional `component` (a block the visitor uses on `/`, such as a search box, named as it appears in `### UI components`). No features or benefits list, stats or badges ("Homepage Rendering" → "Nothing else")
+- `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
 - `### Threat model & abuse cases` MUST name:
   - the primary assets being protected
   - which inputs and integrations are trusted vs untrusted
@@ -63293,7 +63294,7 @@ Answer these questions for your specific project:
 
 ### Agent Runs Directly on the System, NOT Container
 
-**Agents MUST run directly on the target system, not in containers.**
+**An agent whose purpose is the host itself (metrics, inventory, service control) MUST run directly on the target system, not in a container; an agent whose purpose is a service it provides may also run in a container ("Agent Is a Small Server" → Placement).**
 
 | Deployment | Supported | Reason |
 |------------|-----------|--------|
@@ -63315,8 +63316,25 @@ Answer these questions for your specific project:
 | Config file | `{config_dir}/agent.yml` (same dir as server) |
 | Data directory | `{data_dir}/` (same as server) |
 | Database | `{data_dir}/db/agent.db` (if needed, same dir as server) |
-| Privileges | **Root/Admin required** (for full system access) |
+| Privileges | Declared per project: root/Admin when the agent's purpose needs full system access, otherwise the service user ("Agent Is a Small Server") |
 | Update mechanism | Same as client (self-update) |
+
+### Agent Is a Small Server (Same Rules)
+
+**An agent is a small server: every rule written for the server binary applies to it, unless this section names the difference.** Whichever direction it works in ("Agent Communication Patterns": Agent → Server, Server → Agent, Agent ↔ Server), it starts, runs and stops like the server.
+
+| Area | Rule for the agent |
+|------|--------------------|
+| **Start** | The "Start Checklist" in full: create the identity, directories and files, repair ownership and modes ("Directory Validation Rules", never world-writable, symlinked paths), bind privileged ports while root, then drop (or not, see **Privileges**) as the LAST root step, then verify |
+| **Listening** | An agent that receives (Server → Agent, Agent ↔ Server) or serves its own protocol (DNS, a proxy, a check endpoint) listens with the server's listener rules: port and address resolution, TLS, the privileged bind before the drop, the raw-protocol listener rules and the request limits. A send-only agent listens on nothing |
+| **Configuration** | `agent.yml` plus drop-ins and its own `secrets.yml` (mode `0600`), with the server's file, precedence, shadowing, hot-reload and secret rules; it never reads the server's `server.yml` |
+| **Console and logs** | The startup banner ("Banner Package", agent lines), console silence after it, plain log lines, the logger's format and rotation, NO_COLOR and `--color` |
+| **Lifecycle** | Signals, graceful shutdown, PID file, daemonization, `--service` install and management, `--status`, self-update ("Agent Auto-Update"), backups of its own data, i18n |
+| **Health** | `--status` always; an agent that listens also answers `/healthz` (and `/api/{api_version}/healthz`) for its own components |
+| **Data** | Its own SQLite store under `{data_dir}/db/agent.db` when it keeps state, with the "SQLite Concurrency Contract"; it never opens the server's database |
+| **Privileges** | Declared per project in IDEA.md (`### Agent`): `agent_privileges: service-user` (the default) drops to `{internal_name}:{internal_name}` exactly like the server; `agent_privileges: root` keeps root/Administrator after the start phase because the agent's purpose needs it (reading every process, package and service state, controlling services, writing firewall rules), and IDEA.md `### Security decisions & exceptions` records why. An agent never stays root "just in case" |
+| **Placement** | Declared per project in IDEA.md: an agent whose purpose is the HOST itself (host metrics, inventory, service control) runs directly on the host, never in a container; an agent whose purpose is a SERVICE (DNS, a proxy, a probe) may also run in a container, like the server |
+| **Differences from the server** | No setup token and no setup wizard (it enrolls with a server-issued agent token, "Agent Setup Process"), no WebUI, no admin panel, no cluster membership (it may follow the server's cluster for failover, "Agent Cluster Failover") |
 
 ### Agent Binary Structure (Same as Server)
 
@@ -63866,13 +63884,13 @@ mode: ""
 | Aspect | Client | Agent |
 |--------|------------|-------|
 | **Execution context** | User-scope context | System context |
-| **Runs as** | Invoking user account (may be root/admin, but still user-scope) | root/Administrator |
+| **Runs as** | Invoking user account (may be root/admin, but still user-scope) | root/Administrator for the start phase, then the identity the project declares ("Agent Is a Small Server" → Privileges) |
 | **Config base path** | `~/` (user home) | `/` (system root) |
 | **Config directory** | `~/.config/{internal_org}/{internal_name}/` | `/etc/{internal_org}/{internal_name}/` |
 | **Data directory** | `~/.local/share/{internal_org}/{internal_name}/` | `/var/lib/{internal_org}/{internal_name}/` |
 | **Log directory** | `~/.local/log/{internal_org}/{internal_name}/` | `/var/log/{internal_org}/{internal_name}/` |
 | **Cache directory** | `~/.cache/{internal_org}/{internal_name}/` | `/var/cache/{internal_org}/{internal_name}/` |
-| **Privilege requirement** | No escalation required | Elevated (root/admin) |
+| **Privilege requirement** | No escalation required | Elevated (root/admin) to start; kept only when the project declares `agent_privileges: root` |
 | **System access** | User-scope files/dirs only | Full system access |
 
 **Why Different Contexts?**
