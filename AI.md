@@ -27358,7 +27358,7 @@ html.theme-light {
 | **Customize through properties** | A component exposes custom properties for what may vary; overriding its selectors from another file is a defect |
 | **No `!important`, no ID selectors** | The `!important` of the print block and of the reduced-motion block is the only exception; both live in `utilities` |
 | **Examples are unwrapped** | The CSS examples in this document are shown without their `@layer` wrapper to stay readable; in a project every rule sits inside its layer |
-| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant selector whose subject is a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class; the two lists together are the complete gate |
+| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant selector whose subject is a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`, and `.site-footer` its `p` rows), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class; the two lists together are the complete gate |
 
 ## Reuse Before Creating
 
@@ -61749,6 +61749,8 @@ defaults:
 | `{PROJECT_NAME}_OUTPUT_EMOJI` | `output.emoji` |
 | `{PROJECT_NAME}_DEBUG` | `debug` |
 
+**`{PROJECT_NAME}_SERVER_PRIMARY` or `DOMAIN`?** Both name the server for ONE run and neither is ever saved. `{PROJECT_NAME}_SERVER_PRIMARY` is this project's own variable: a full URL, checked before `DOMAIN`, for choosing this project's server explicitly (a CI job that talks to several projects). `DOMAIN` (with `PORT`) is the generic name the SERVER reads for its own host: a host or a full URL, checked after `{PROJECT_NAME}_SERVER_PRIMARY`, so a CLI in the same container, compose project or CI job as the server finds it with no extra variable. Because `DOMAIN` is generic, a value set for another tool may point elsewhere: the `/api/autodiscover` check rejects a host that does not answer as this project and names it in the error. `TOKEN` is the same pair for the token: `{PROJECT_NAME}_TOKEN` first, `TOKEN` second.
+
 ### CLI Cluster Failover
 
 **client MUST support automatic cluster failover. Background node discovery keeps config current.**
@@ -63783,6 +63785,8 @@ mode: ""
 | `{PROJECT_NAME}_OUTPUT_COLOR` | `output.color` |
 | `{PROJECT_NAME}_OUTPUT_EMOJI` | `output.emoji` |
 | `{PROJECT_NAME}_DEBUG` | `debug` |
+
+**`{PROJECT_NAME}_AGENT_SERVER_PRIMARY` or `DOMAIN`?** The same rule as the client's: the prefixed variable is the agent's own full URL and is checked first; `DOMAIN` (with `PORT`) is the generic name the server reads for its own host, checked second, so an agent deployed next to the server needs no extra variable; both are checked with `/api/autodiscover`, neither is saved, and `{PROJECT_NAME}_AGENT_TOKEN` comes before `TOKEN`.
 
 ### Agent Binary Distribution
 
