@@ -16760,7 +16760,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 **The operator token is the built-in ADMIN token: the single global credential for `/debug/*`, `--maintenance` actions and operator-only API/admin operations, kept in `secrets.yml` so it works without the database. It is a server setting, not a user account, and every admin API accepts it exactly like a Server Admin API token.**
 
-**Always enabled:** `server.token` has no enable/disable switch. If missing or blank, generate and persist it before serving requests; blank configuration means generate a token, never disable operator authentication. A nonempty value that does not match exactly `adm_` plus 32 base62 characters is preserved and never silently replaced, and operator authentication fails closed: the process still starts (configuration never stops startup), every request that presents an operator token is refused as unauthenticated, health reports `degraded` with the reason `server_token_invalid`, and one ERROR log line names the key, never the value. To repair it, the operator removes only `server.token` from `secrets.yml` and restarts to generate a new token. **An unparseable `secrets.yml`** is the credential exception to "Invalid → default": it is never replaced by defaults and nothing is generated or written while it cannot be parsed, so no credential is silently regenerated over the operator's file. A running server keeps the last good secrets it loaded; a server that starts with no good copy starts with every secret of that file unavailable (operator authentication fails closed as above, `enc:v1:` values stay unreadable), health `degraded` with the reason `secrets_unreadable`, and one ERROR naming the file and line; the operator fixes the file and the next hot reload or restart loads it.
+**Always enabled:** `server.token` has no enable/disable switch. If missing or blank, generate and persist it before serving requests; blank configuration means generate a token, never disable operator authentication. A nonempty value that does not match exactly `adm_` plus 32 base62 characters is preserved and never silently replaced, and operator authentication fails closed: the process still starts (configuration never stops startup), every request that presents an operator token is refused as unauthenticated, health reports `degraded` with `server_token_invalid` in `degraded_reasons` (every health format), and one ERROR log line names the key, never the value. To repair it, the operator removes only `server.token` from `secrets.yml` and restarts to generate a new token. **An unparseable `secrets.yml`** is the credential exception to "Invalid → default": it is never replaced by defaults and nothing is generated or written while it cannot be parsed, so no credential is silently regenerated over the operator's file. A running server keeps the last good secrets it loaded; a server that starts with no good copy starts with every secret of that file unavailable (operator authentication fails closed as above, `enc:v1:` values stay unreadable), health `degraded` with `secrets_unreadable` in `degraded_reasons` (every health format), and one ERROR naming the file and line; the operator fixes the file and the next hot reload or restart loads it.
 
 **Stable credential:** generate `server.token` only at first startup when its configuration value is absent or empty, then persist that same value in `secrets.yml`. Every later request, frontend page load, and restart reuses it; none may silently mint, rotate, or replace it. It remains valid until an explicit operator rotation or configuration change. The backend accepts it as `Authorization: Bearer`; the shared web login form also accepts it as the operator credential and establishes a persistent `admin_session` for the primary Server Admin. Page loads reuse that session and never request or regenerate the token. The raw token is never stored in JavaScript-readable browser storage. Browser-session expiry does not expire or regenerate `server.token`.
 
@@ -22634,7 +22634,7 @@ When not in cluster mode:
 | `status` | healthy, degraded, unhealthy, restart_required, maintenance, shutting_down (see Health Status Values & HTTP Codes) |
 | `pending_restart` | Present (`true`) only when a config change requires a restart |
 | `restart_reason` | Settings that changed (only with `pending_restart`) |
-| `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`); plain text prints it as `degraded_reasons: a, b` after `status` |
+| `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`); JSON carries it as an array, plain text prints it as `degraded_reasons: a, b` after `status`, and the HTML page lists each reason under the status with its human label |
 | `maintenance` | Present only while `status` is `maintenance`, right after the restart fields: `reason`, `message`, `since` (RFC 3339 UTC) and `self_healing` (`enabled`, `exhausted`, `attempts`, and `last_attempt` / `next_attempt`, always present and `null` before the first attempt and once the attempts are exhausted); the shape of the maintenance example in PART 5 |
 | `version` | The version `--version` reports: SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build (`devel` only for a local build outside git that has no release, beta or commit identity, "Health Output Invariants") |
 | `mode` | production, development, debug |
@@ -27496,10 +27496,10 @@ This rule governs the entire spec — it is not restricted to buttons, not restr
 
 | Rule | Implementation |
 |------|----------------|
-| **Every submit button** | Applies to every `<button type="submit">` and `<input type="submit">` on every page, with no exceptions |
+| **Every submit button** | Applies to every `<button type="submit">` and `<input type="submit">` on every page, by the kind of form it submits. A state-changing `method="post"` form: every rule below, including `submit_id`. A `method="get"` form (search, filter, export): clickable once and the busy state, but no `submit_id`, because repeating a GET changes nothing. A `method="dialog"` form (a modal's Close and Cancel): exempt, it only closes the dialog. A submit button outside its form (a modal's Confirm) is linked with `form="{form-id}"` and follows the rules of the form it names |
 | **Single submit only** | Clickable once: from the first submit until the response, a second click, tap or Enter does nothing. With JavaScript, `app.js` blocks any repeat `submit` of that form and marks the button `aria-busy="true"` and `aria-disabled="true"`; it never sets `disabled` during submission, because a disabled button drops its own `name`/`value` from the submitted data |
 | **Show action state** | The button shows it is working: the `.btn[aria-busy="true"]` spinner plus the loading text from `data-loading-text` (Saving..., Searching..., Loading...); never a silent wait |
-| **Works without JavaScript** | Every submit button is inside a real `<form method="post" action="…">` that works with JavaScript off: the server processes it and answers with a redirect and a server-rendered result or flash message (Post/Redirect/Get), and the browser's own loading indicator is the progress state. The server enforces "once": every state-changing form carries a hidden single-use `submit_id` (random, issued when the form renders); the server records each processed `submit_id` with its result for 10 minutes, and a repeat answers with the same redirect without running the action again |
+| **Works without JavaScript** | Every state-changing action is a real `<form method="post" action="…">` (its submit button inside it or linked with `form="…"`) that works with JavaScript off: the server processes it and answers with a redirect and a server-rendered result or flash message (Post/Redirect/Get), and the browser's own loading indicator is the progress state. The server enforces "once": every state-changing form carries a hidden single-use `submit_id` (random, issued when the form renders); the server records each processed `submit_id` with its result for 10 minutes, and a repeat answers with the same redirect without running the action again |
 | **Re-enable on complete** | After an error response the button returns to its normal state so the user can retry; a page restored from the back/forward cache (`pageshow` with `persisted`) starts ready again |
 | **Preserve width** | Button width does not change when the text changes |
 
@@ -27530,7 +27530,8 @@ This rule governs the entire spec — it is not restricted to buttons, not restr
 ```javascript
 // app.js: every form submits once and shows it is working; without JS the plain POST still works
 function setBusy(form, busy) {
-  form.querySelectorAll('[type="submit"]').forEach((btn) => {
+  // form.elements also holds submit buttons linked from outside with form="…"
+  Array.from(form.elements).filter((el) => el.type === 'submit').forEach((btn) => {
     if (busy) {
       btn.dataset.idleText ??= btn.textContent;
       // hold the width so the loading text never resizes the button
@@ -27549,6 +27550,8 @@ function setBusy(form, busy) {
 }
 document.addEventListener('submit', (event) => {
   const form = event.target;
+  // a method="dialog" form only closes its dialog
+  if (form.method === 'dialog') return;
   // a repeat click, tap or Enter while the first submit is in flight does nothing
   if (form.dataset.submitting) { event.preventDefault(); return; }
   setBusy(form, true);
@@ -27725,8 +27728,11 @@ window.addEventListener('pageshow', (event) => {
   </header>
   <main>Modal content here</main>
   <footer>
-    <form method="dialog"><button>Cancel</button></form>
-    <button type="submit" autofocus>Confirm</button>
+    <form method="dialog">
+      <button>Cancel</button>
+    </form>
+    <!-- Confirm submits the real POST form it names, so it works without JS ("Submit Button Behavior") -->
+    <button type="submit" form="confirm-form" class="btn btn-primary" autofocus>Confirm</button>
   </footer>
 </dialog>
 ```
@@ -65789,11 +65795,12 @@ server:
 - If the IdP does not emit a groups attribute, group-based admin mapping is unavailable for that provider and this MUST be documented, exactly as for OIDC/LDAP
 - With a `persistent` NameID format, the NameID becomes the stable `external_id`; with a transient format the SP MUST fall back to a documented stable attribute for `external_id`; the `external_id` MUST NOT be a mutable email or display name
 - If the IdP does not emit email, the same optional/collected/unsupported documentation rule as OIDC applies
-- SP signing/encryption keys MUST be auto-generated (self-signed) on provider creation when `auto_generate_cert: true` (zero-config default), or supplied by the admin via `sp_cert_path`/`sp_key_path`; the private key MUST be stored encrypted and included in backups. See "SAML SP Certificate Management" below for rotation.
+- SP signing/encryption keys MUST be auto-generated (self-signed) once per provider when `auto_generate_cert: true` (zero-config default; when, and by whom: "SAML SP Certificate Management" → Lifecycle), or supplied by the admin via `sp_cert_path`/`sp_key_path`; the private key MUST be stored encrypted and included in backups. See "SAML SP Certificate Management" below for rotation.
 
 ### SAML SP Certificate Management
 
-- **Default (zero-config):** on first enable of a provider, the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The daily scheduler task `saml_cert_rotation` checks every provider with `auto_generate_cert: true`; when the certificate expires within 30 days (or within 10% of `cert_expiry_days` when that is shorter), it generates the new keypair, publishes BOTH certificates in SP metadata for 7 days so the IdP picks up the new one, then switches signing to it and drops the old one. A failure logs ONE ERROR, raises an admin notice and is retried at the next daily run.
+- **Lifecycle (one owner, idempotent):** the SAML provider service owns each provider's SP instance and keypair; nothing else creates either. The keypair is created at most once per provider: when the provider is first saved enabled (admin panel or API) or, for a provider defined in `server.yml`, at the first start that finds it enabled with no stored keypair. Creation runs in one database transaction keyed by the provider name, so a concurrent start, another cluster node or a repeated save finds the stored keypair and reuses it. At startup and on every provider change, the service builds the provider's one SP instance from the stored configuration and keypair, replacing the previous instance; disabling a provider keeps its keypair, deleting it removes the keypair
+- **Default (zero-config):** on first enable of a provider (the Lifecycle above), the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The daily scheduler task `saml_cert_rotation` checks every provider with `auto_generate_cert: true`; when the certificate expires within 30 days (or within 10% of `cert_expiry_days` when that is shorter), it generates the new keypair, publishes BOTH certificates in SP metadata for 7 days so the IdP picks up the new one, then switches signing to it and drops the old one. A failure logs ONE ERROR, raises an admin notice and is retried at the next daily run.
 - **Admin-supplied:** `auto_generate_cert: false` uses operator PEM `sp_cert_path`/`sp_key_path` (e.g. a cert already trusted by the IdP). Rotation is the operator's responsibility.
 - **Key and certificate files (`sp_cert_path`, `sp_key_path`):** a relative path resolves under `{config_dir}/ssl/` (an absolute path is used as given); each must be a regular file: a symlink, a directory or a device is refused. The private-key file is a private path ("Directory Validation Rules": mode `0600`, owned by the service user, repaired at every start like the other private paths); the certificate may be `0644`. A missing or unreadable file, or a certificate that does not match the key, disables THAT provider with ONE ERROR naming the provider and the path and an admin-panel notice; the server still starts and every other sign-in method keeps working ("Startup Never Fails").
 - Because most IdPs pin the SP cert from uploaded metadata, rotating the SP cert requires re-handing metadata (or the new cert) to the IdP; the admin UI surfaces the current cert fingerprint + expiry.
