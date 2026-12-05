@@ -8587,6 +8587,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `NO_COLOR` | Disable ANSI color output when set and non-empty (see PART 8) |
 | `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=on` restores ANSI color (never under a non-empty `NO_COLOR`); it never enables emojis or other terminal features |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution; a comma-separated list names every domain, the first being the primary) |
+| `HOSTNAME` | Set by the operating system or the container runtime, never by the operator for this app: read only as the hostname fallback after `os.Hostname()` ("URL Variable Resolution"), never stored |
 | `PORT` | Listen port (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form |
 | `LISTEN` | Listen address: precedence is the `--address` flag, then `LISTEN`, then the early config peek of `server.address`, then `[::]` |
 | `MODE` | `production` (default; shortcut `prod`) · `development` (shortcuts `dev`, `devel`) · `debug` (explicit opt-in only) |
@@ -8641,7 +8642,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | The separate cache settings (`type`, `host`, `port`, `db`, `username`, and the password, saved to `secrets.yml`) when `CACHE_URL` is not set ("Connection Strings" → "Separate settings (`CACHE_*`)") |
 | `CLUSTER_API_KEY` | NOT RECOMMENDED, automation only: the global cluster key (64-512 printable characters). The node that initializes the cluster stores its hash in the shared database; a joining node uses it to join and reads it on every start until it has joined (PART 34 → "Automated Join") |
 | `CLUSTER_API_SERVER` | Optional: the primary's base URL for an automated join; read on every start until the node has joined, ignored by the primary itself (PART 34 → "Automated Join") |
-| `I2P_ENABLED` | `server.i2p.enabled` (the `--i2p` flag still applies at every start, like every flag; PART 31.2) |
+| `I2P_ENABLED` | `server.i2p.enabled`, on the first run only like every variable in this table (it is not an every-start variable; the separate `--i2p` flag applies at every start, like every flag; PART 31.2) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | `server.notifications.email.smtp.host`, `.port`, `.username`, `.tls` (an unset `SMTP_HOST` leaves SMTP autodetection on) |
 | `SMTP_PASSWORD` | `server.notifications.email.smtp.password`, in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | `server.notifications.email.from.name`, `.from.email` |
@@ -9601,6 +9602,7 @@ server:
   # - Single number: Use that exact port
   # - Dual (HTTP,HTTPS): "8090,8443" format
   # - 0: not valid, replaced by a random port in 64000-64999 with a warning
+  # Illustration only: 64580 stands for the random port the first run picked and wrote here; it is not a default
   port: 64580
 ```
 
@@ -15893,6 +15895,10 @@ func (u *User) SetDisplayName(name string) {
 // Old column stays in DB (never drop), just unused
 ```
 
+### Moving Data Between Tables (the TOTP example)
+
+**When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then set the legacy columns to `NULL`. A repeated start finds nothing left to copy. The legacy columns stay in the schema, always `NULL`, and no code reads or writes them ("Never drop a column"); a fresh install never creates them. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
+
 ### Canonical Column Renames (names this specification defines)
 
 **When this specification renames one of its own columns to the canonical name (for example the scheduler tables: in `scheduler_tasks`, `task_id` becomes `id` and `task_name` becomes `name`; in `scheduler_history`, `ran_at` becomes `started_at` while its `task_id` stays, being the logical foreign key to `scheduler_tasks.id`), a database created with the old name is upgraded in place by the schema step.** The step runs `ALTER TABLE ... RENAME COLUMN old TO new` only when the table's column list shows the old name and not the new one, so it is idempotent. SQLite, libSQL, PostgreSQL and MySQL 8 / MariaDB 10.5 and later support `RENAME COLUMN` (SQL Server uses `sp_rename`); the column list comes from `PRAGMA table_info` on SQLite and libSQL and from `information_schema.columns` on the other databases. Data is kept, nothing is dropped and no alias or duplicate column remains, so "Canonical Terms Only" (PART 0) and "Never destructive" both hold. A column that is missing after the rename (for example `finished_at` on an old history table) is added with the plain `ADD COLUMN` rule. This exception covers only columns whose canonical name this specification defines; a project's own columns follow "Handling Column Renames".
@@ -16738,7 +16744,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | Rotation | Regenerate in the admin WebUI, or blank `server.token` in `secrets.yml` and restart (a new value is generated and printed once). Rotation revokes sessions authenticated with the old operator token; password-authenticated admin sessions remain valid. Cluster Mode: a rotated value reaches every node and each node writes it to its own `secrets.yml`, never to `server.yml` |
 | Scope | Never implied by `--debug` or development mode: debug only turns endpoints on, it never replaces authentication |
 
-**First-start disclosure (the one exception to redaction):** when the server generates `server.token` it prints the raw value ONCE, to the console (stdout), as the `Admin token (shown once): adm_...` line right after the startup banner in the same write ("Responsive Startup Banner"); in a container that is the container's stdout. It is never written to a log file, an audit entry, an API or health response, `--config` output, an error message or a debug dump (the audit record `config.secret_generated` holds the key name only). Every later start shows only the masked form (`adm_` plus the last 4 characters). An operator who lost it reads it from `secrets.yml` (mode `0600`) or blanks the key and restarts, which generates a new one and invalidates the old one. The SETUP token is a different credential with its own TTY-only rule ("Setup-token delivery is separate from the startup banner").
+**First-start disclosure (the one exception to redaction):** when the server generates `server.token` it prints the raw value ONCE, to the console (stdout), as the `Admin token (shown once): adm_...` line right after the startup banner in the same write ("Responsive Startup Banner"); in a container that is the container's stdout. It is never written to a log file, an audit entry, an API or health response, `--config` output, an error message or a debug dump (the audit record `config.secret_generated` holds the key name only). Every later start prints no token line at all; the masked form (`adm_` plus the last 4 characters) appears only where the token is listed (the admin panel, `--maintenance token`). An operator who lost it reads it from `secrets.yml` (mode `0600`) or blanks the key and restarts, which generates a new one and invalidates the old one. The SETUP token is a different credential with its own TTY-only rule ("Setup-token delivery is separate from the startup banner").
 
 ## Cryptographic Keys
 
@@ -65690,6 +65696,7 @@ server:
 
 - **Default (zero-config):** on first enable of a provider, the server generates a self-signed SP signing/encryption keypair (`auto_generate_cert: true`), persists the private key encrypted at rest (same store as 2FA secrets), and publishes the public cert in SP metadata. The server rotates before `cert_expiry_days` expiry and re-publishes metadata.
 - **Admin-supplied:** `auto_generate_cert: false` uses operator PEM `sp_cert_path`/`sp_key_path` (e.g. a cert already trusted by the IdP). Rotation is the operator's responsibility.
+- **Key and certificate files (`sp_cert_path`, `sp_key_path`):** a relative path resolves under `{config_dir}/ssl/` (an absolute path is used as given); each must be a regular file: a symlink, a directory or a device is refused. The private-key file is a private path ("Directory Validation Rules": mode `0600`, owned by the service user, repaired at every start like the other private paths); the certificate may be `0644`. A missing or unreadable file, or a certificate that does not match the key, disables THAT provider with ONE ERROR naming the provider and the path and an admin-panel notice; the server still starts and every other sign-in method keeps working ("Startup Never Fails").
 - Because most IdPs pin the SP cert from uploaded metadata, rotating the SP cert requires re-handing metadata (or the new cert) to the IdP; the admin UI surfaces the current cert fingerprint + expiry.
 
 ### Starter Group Mapping Presets
