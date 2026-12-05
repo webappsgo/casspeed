@@ -25090,7 +25090,7 @@ func isDevTLD(host, projectName string) bool {
 
 ### Responsive Startup Banner
 
-**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit; a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). It is the `src/server/banner` package, separate from `src/common/banner` (client, TUI and GUI), and it takes one `ServerBannerInfo`.
+**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit; a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). The server builds these lines in `src/server/banner` from one `ServerBannerInfo` and draws them with the ONE shared renderer, `src/common/banner` ("Banner Package"), which the client and agent use too.
 
 **The lines, in this order, in every layout:**
 
