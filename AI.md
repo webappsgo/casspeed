@@ -246,7 +246,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
   - `### Security decisions & exceptions`
   - `### API routes`
 - `### API routes` MUST list every route the project defines beyond the template's own: method, path, auth requirement, purpose and a request/response summary, native and compatibility APIs included. A project with none writes `No project-defined routes.` The route drift test (PART 14) reads this inventory
-- `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws, and nothing else. Fields: `title` (default `app_name`), `description` (default the branding `tagline`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), and `sections` in order, each with a stable `id`, a `title`, an optional `description`, and EITHER `items` (each a stable `id`, `label`, `description` and `url`) OR one functional `component` (a block the visitor uses on `/`, such as a search box, named as it appears in `### UI components`). No features or benefits list, stats or badges ("Homepage Rendering" → "Nothing else")
+- `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws. Fields: `title` (default `app_name`), `description` (default the branding `tagline`), optional `badge` (a label and a status of `ok`, `info`, `warning` or `neutral`, showing a real state), optional `lead_component` (the main functional block shown in the lead, such as a search box, named as it appears in `### UI components`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), optional `stats` (each a stable `id`, `label` and a real `value`), and `sections` in order, each with a stable `id`, a `title`, an optional `description`, and ONE of: `items` (feature or link cards: each a stable `id`, `label`, `description` and an optional `url`), `commands` (a Quick Start: each a stable `id`, a `lang` label such as `bash` and the `command` text) or one functional `component` (named as in `### UI components`)
 - `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
 - `### Threat model & abuse cases` MUST name:
   - the primary assets being protected
@@ -26235,7 +26235,7 @@ fi
 | `sm` | `--size-sm` (2 rem) | `--icon-sm` (1 rem) | Dense desktop contexts: table row actions, toolbars, filter chips |
 | `md` (default) | `--size-md` (2.75 rem, the 44 px touch target) | `--icon-md` (1.25 rem) | Everything else: forms, cards, dialogs, the preferences action row |
 | `lg` | `--size-lg` (3.25 rem) | `--icon-lg` (1.5 rem) | Prominent single actions (a page's main call to action) |
-| `xl` | `--size-xl` (3.75 rem) | `--icon-xl` (2 rem) | The brand logo and empty states (the homepage has no hero block, "Homepage Rendering") |
+| `xl` | `--size-xl` (3.75 rem) | `--icon-xl` (2 rem) | Hero and landing blocks, the brand logo, empty states |
 
 | Rule | Detail |
 |------|--------|
@@ -27087,7 +27087,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | `.site-main` | The page's ONE `<main id="main-content" class="site-main">`: the flex item that fills the page column between header and footer (`flex: 1 0 auto`); the page-shell rule of "Body and Page-Chrome Conformance" rule 3 | none |
 | `.container`, `.container-sm`, `.container-md`, `.container-lg` | Page column and its three width modifiers, backed by `--container-sm`, `--container-md` and `--container-lg` (see "Container") | none |
 | `.stack` | Vertical rhythm: children separated by `gap` | `--stack-gap` (default `var(--space-4)`; `.stack-6` sets `--space-6`) |
-| `.cluster` | Inline group that wraps (button rows, chips, badges) | `--cluster-gap` (default `var(--space-3)`) |
+| `.cluster` | Inline group that wraps (button rows, chips, badges); centered inside a `.text-center` block | `--cluster-gap` (default `var(--space-3)`), `--cluster-justify` (default `flex-start`) |
 | `.grid` | Responsive columns, no media query: `repeat(auto-fit, minmax(min(var(--grid-min), 100%), 1fr))` | `--grid-min` (default `16rem`) |
 | `.section-card` | Card surface (`--color-bg-card`), `--radius-lg`, padding `--space-6`, declares `container-type: inline-size` | `.section-card--flush` removes padding for tables |
 | `.page-header` | The `<h1>` block with the optional back link: its `<h1>` carries `.page-title` and the optional lead paragraph `.page-lead` | none |
@@ -27097,7 +27097,8 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 ```css
 .stack { display: flex; flex-direction: column; gap: var(--stack-gap, var(--space-4)); }
-.cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cluster-gap, var(--space-3)); }
+.cluster { display: flex; flex-wrap: wrap; align-items: center; justify-content: var(--cluster-justify, flex-start); gap: var(--cluster-gap, var(--space-3)); }
+.text-center > .cluster { --cluster-justify: center; }
 .grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(var(--grid-min, 16rem), 100%), 1fr)); }
 .section-card { container-type: inline-size; padding: var(--space-6); background: var(--color-bg-card); border-radius: var(--radius-lg); }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block-end: var(--space-6); }
@@ -27155,8 +27156,9 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Menus | `.menu` (the `<details>` overflow menu of per-item actions), `.dropdown`, `.dropdown-content` | Per-item actions and CSS-First Patterns |
 | Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner`, `.auto-refresh` | Status and health sections |
 | Code and copy | `.code-block`, `.code-content`, `.code-block-multi`, `.code-header`, `.code-lang`, `.copy-btn` (state `.is-copied`), `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.uuid`, `.api-token`, `.hash` | Code Elements, Long Strings and URL Lists sections |
-| Stats and lists | `.stats-grid`, `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list`, `.node-item` | Health page (`/server/healthz`) and cluster sections; never the homepage ("Homepage Rendering") |
+| Stats and lists | `.stats-grid`, `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list`, `.node-item` | Health page (`/server/healthz`) and cluster sections, and the homepage stats strip ("Homepage Rendering") |
 | Admin shell | `.topbar`, `.sidebar`, `.admin-footer`, `.dropdown-item`, `.notification-bell`, `.profile-menu`, `.avatar`, `.admin-footer-content`, `.admin-footer-separator`, `.bell-button`, `.notification-dropdown`, `.profile-button`, `.profile-dropdown`, `.dropdown-divider`, `.status-indicator` | Admin panel section |
+| Homepage search | `.home-search` (a search form whose `.input` grows and whose button stays beside it, wrapping under it on a narrow screen) | "Homepage Rendering" |
 | Theme toggle | `.theme-toggle-form`, `.theme-button` | Header and Preferences sections |
 | Skip link | `.skip-link` | Accessibility section |
 
@@ -33204,43 +33206,65 @@ func trackingScript(r *http.Request) template.HTML {
 
 ### Homepage Rendering (`/`)
 
-**The homepage is drawn ONLY with the shared components below; it has no page-specific look.** It renders the homepage content IDEA.md declares in `### Homepage` (PART 0 → "IDEA.md Required Layout": a title, the `tagline` or description, and sections of linked items), in this markup (class names exact, ids from the stable section and item ids):
+**The homepage is the project's front door: a lead block, then the sections IDEA.md declares, in order. Its layout is the project's choice; every visible block is drawn with catalog components or declared project components, never an unstyled block.** It renders the homepage content IDEA.md declares in `### Homepage` (PART 0 → "IDEA.md Required Layout"). Every block below is OPTIONAL except the lead's `<h1>`; a project uses the ones it needs, in this markup (class names exact, ids from the stable section and item ids):
 
 ```html
 <main id="main-content" class="site-main page-home">
   <div class="container stack">
-    <header class="page-header text-center">
+    <header class="page-header text-center stack">
+      <!-- optional status badge: real state only, never decoration -->
+      <p><span class="badge badge-ok">{badge}</span></p>
       <h1 class="page-title">{title}</h1>
       <p class="page-lead">{description}</p>
-      <!-- optional: calls to action, one .btn-primary at most -->
+      <!-- optional main functional block (a search box): the page's main action, in the lead, with no card and no extra heading -->
+      <form class="home-search" role="search" method="get" action="{url}">
+        <label class="visually-hidden" for="home-search-q">{label}</label>
+        <input class="input input-lg" id="home-search-q" name="q" type="search" placeholder="{placeholder}">
+        <button class="btn btn-primary btn-lg" type="submit">{label}</button>
+      </form>
+      <!-- optional calls to action, one .btn-primary at most; centered inside a .text-center header -->
       <div class="cluster">
         <a class="btn btn-primary btn-lg" href="{url}">{label}</a>
         <a class="btn btn-secondary btn-lg" href="{url}">{label}</a>
       </div>
     </header>
-    <!-- one per section, in order -->
-    <section class="section-card stack" id="homepage-section-{section_id}" aria-labelledby="homepage-section-title-{section_id}">
-      <h2 id="homepage-section-title-{section_id}">{section_title}</h2>
-      <p class="text-muted">{section_description}</p>
+    <!-- optional stats strip: real values the server knows (supported languages, API version), never invented numbers -->
+    <dl class="stats-grid grid text-center">
+      <div><dt>{label}</dt><dd>{value}</dd></div>
+    </dl>
+    <!-- sections, in order: items (feature cards, linked or not), commands (Quick Start) or one functional component -->
+    <section class="stack" id="homepage-section-{section_id}" aria-labelledby="homepage-section-title-{section_id}">
+      <h2 class="text-center" id="homepage-section-title-{section_id}">{section_title}</h2>
+      <p class="text-muted text-center">{section_description}</p>
       <ul class="hub-list grid">
         <li class="hub-item">
+          <!-- an item with a url is a link; an item without one is the same card as a <div class="hub-link"> -->
           <a class="hub-link" id="homepage-item-{section_id}-{item_id}" href="{url}">
             <span class="hub-title">{label}</span>
             <span class="hub-desc">{description}</span>
           </a>
         </li>
       </ul>
+      <!-- a commands section (Quick Start) holds one .code-block per command ("Code and copy") instead of the list -->
     </section>
   </div>
 </main>
 ```
 
+```css
+/* components.css: the homepage search; the input grows, the button stays beside it and wraps under it on a narrow screen */
+.home-search { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: center; inline-size: 100%; max-inline-size: var(--container-sm); margin-inline: auto; }
+.home-search > .input { flex: 1 1 16rem; min-inline-size: 0; }
+```
+
 | Rule | Detail |
 |------|--------|
-| **Look** | Every visible block carries the catalog class that gives it its look: the lead block is `.page-header`, a button row is a `.cluster` of `.btn`, a section is a `.section-card`, cards are `.hub-list` items in a `.grid`, a command example is a `.code-block` ("Code and copy"). The page wrapper `.page-home` may only set the documented custom properties of the primitives ("Page placement") |
-| **Nothing else** | Content outside the data above is not part of the homepage: no stats strip, no status badge such as "API v1.0 - Live", no marketing counters such as "15+ / REST / 100%", and no features or benefits list ("No Tracking", "Multiple Engines", "Tor Support"): what the project offers is described on `/server/about`, never on `/`. A homepage section is either the linked items above or a FUNCTIONAL block the visitor uses there ("Project sections"); only such a functional block may be a project component, declared in IDEA.md `### UI components`, styled in `components.css` and given a `/debug/components` entry, and it never ships an unstyled block |
-| **Project sections** | A project section (a "Quick Start" of command examples, a search box) is another `.section-card` built from catalog components (`.code-block`, `.form-group`, `.input`, `.btn`) |
-| **Tests** | The page test asserts this structure (`.page-header` with one `<h1 class="page-title">`, one `.section-card` per section, one `.hub-link` per item) and that every class on the page resolves to a rule in the stylesheets, except the hook-only names of "Classes" |
+| **Look** | Every visible block carries the catalog class that gives it its look: the lead is `.page-header` (with `.badge`, `.home-search` and a `.cluster` of `.btn`), the stats strip is `.stats-grid`, feature cards are `.hub-list` items in a `.grid`, a command example is a `.code-block` ("Code and copy"), a functional block is a declared project component. The page wrapper `.page-home` may only set the documented custom properties of the primitives ("Page placement") |
+| **Allowed blocks** | The lead (title, description, optional status badge, optional main functional block, optional calls to action), an optional stats strip, and sections of feature cards, of command examples (a Quick Start) or of one functional block. A features section that describes what the project does is welcome here; `/server/about` may describe it at length too |
+| **Honest content** | A status badge shows a real state (the API version the server serves, an "online" state it checks); a stat shows a real value (a count the server knows, or a fact such as "REST" or "Free" that IDEA.md states). A number that is not true for this deployment is never shown |
+| **Functional blocks** | The main functional block (a search box) sits in the lead as `.home-search`, never in a card with its own heading. Another functional block (recent searches, a paste form) is a section whose component IDEA.md declares in `### UI components`, styled in `components.css` and given a `/debug/components` entry |
+| **No unstyled block** | A block that is not one of the above is a project component declared the same way; markup with no rule behind it never ships |
+| **Tests** | The page test asserts one `.page-header` with one `<h1 class="page-title">`, the blocks IDEA.md declares (one `<section>` per section, one `.hub-link` per item, one `.code-block` per command, the declared component per functional block) and that every class on the page resolves to a rule in the stylesheets, except the hook-only names of "Classes" |
 
 ### Component Standard (use these, never page-specific lookalikes)
 
