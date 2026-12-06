@@ -25730,6 +25730,7 @@ Startup (for configured FQDN)
 | Layout, spacing, sizes, responsive behavior | "Layout primitives", "Mobile-First Responsive Design", "Layout Integrity & Polish Contract (REQUIRED)" |
 | A form | "Form Layout & Action Rows", "Form Validation", "Buttons" (Submit Button Behavior) |
 | Feedback, confirmation, loading and empty screens | "Toast vs Modal: When to Use Which", "Modals", "Empty States", "Component State Matrix (REQUIRED)" |
+| Search, filters, results, paging, tags, stats, progress | "Shared Patterns: Search, Results, Pagination, Stats, Tags, Progress" |
 | Showing data | "Data Display Patterns" (key-value lists, tables, cards), "Status & Badge Elements", "Code Elements", "Long Strings (IPv6, Tor, Tokens, Hashes)" |
 | Colors, icons, motion | "Themes (NON-NEGOTIABLE - PROJECT-WIDE)", "Themes, direction, motion and contrast", "Icons and SVG (every SVG has a size)" |
 | Wording, numbers, dates, sizes | "Human-Readable Values (Frontend)" and PART 31 (I18N & A11Y) |
@@ -27114,7 +27115,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | `.cluster` | Inline group that wraps (button rows, chips, badges); centered inside a `.text-center` block | `--cluster-gap` (default `var(--space-3)`), `--cluster-justify` (default `flex-start`) |
 | `.grid` | Responsive columns, no media query: `repeat(auto-fit, minmax(min(var(--grid-min), 100%), 1fr))` | `--grid-min` (default `16rem`) |
 | `.section-card` | Card surface (`--color-bg-card`), `--radius-lg`, padding `--space-6`, declares `container-type: inline-size` | `.section-card--flush` removes padding for tables |
-| `.page-header` | The `<h1>` block with the optional back link: its `<h1>` carries `.page-title` and the optional lead paragraph `.page-lead` | none |
+| `.page-header` | The `<h1>` block with the optional back link: its `<h1>` carries `.page-title` and the optional lead paragraph `.page-lead` | `.page-header--hero`: the homepage lead, with a larger title and more space ("Shared Patterns") |
 | `.breadcrumb` | The back link of a sub-page: one link to its hub, above the `<h1>` | none |
 | `.form-actions` | The action row of a form: a `.cluster` that is followed by `--space-6` | none |
 | `.table-wrapper` | Horizontal scroll container for a table | none |
@@ -27162,11 +27163,137 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Table | `.table-wrapper`, `.data-table` | none | `sm` | `[aria-sort]` |
 | Navigation | `.nav-links`, `.nav-link`, and the drawer: `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox`, `.nav-close` | none | none | `[aria-current]`, `[aria-expanded]` |
 | Header, footer | `.site-header`, `.site-brand`, `.site-header-actions`, `.site-header-link`, `.site-footer`, `.footer-onion`, `.footer-i2p` | none | none | none |
-| Hub list | `.hub-list`, `.hub-item`, `.hub-link`, `.hub-title`, `.hub-desc` | none | none | `:focus-visible` |
+| Hub list | `.hub-list`, `.hub-item`, `.hub-link`, `.hub-icon` (optional), `.hub-title`, `.hub-desc` (a card that links nowhere, such as a feature card, is the same `.hub-link` on a `<div>`) | none | none | `:focus-visible` |
+| Search form | `.search-form`, `.search-form-row` ("Shared Patterns") | `--lead` (centered in a page lead) | none (its controls keep their own sizes) | the submit states of "Submit Button Behavior" |
+| Filter bar | `.filter-bar`, `.filter-bar-field` | none | none | none |
+| Result list | `.result-list`, `.result-item`, `.result-title`, `.result-meta`, `.result-desc`, `.result-actions` | `--grid` | none | `:hover`, `:focus-visible` |
+| Pagination | `.pagination`, `.pagination-link`, `.pagination-info` | none | none | `[aria-current="page"]`, `[aria-disabled="true"]`, `:focus-visible` |
+| Stats | `.stats-grid`, `.stat`, `.stat-label`, `.stat-value` | none | none | none |
+| Tag | `.tag-list`, `.tag`, `.tag-meta`, `.tag-remove` | `--removable` | none | `:hover`, `:focus-visible` |
+| Progress | `.progress` on a native `<progress>` | none | `sm`, `lg` | determinate, indeterminate (no `value`) |
 | Info list | `.info-list`, `.info-label`, `.info-value` | none | none | none |
 | Empty state | `.empty-state`, `.empty-state-icon`, `.empty-state-title`, `.empty-state-message` | none | `lg`, `xl` | none |
 | Site banner | `.site-banner`, `.site-banner-icon`, `.site-banner-text`, `.site-banner-dismiss`, `.site-banner-close` | `-info`, `-warning`, `-error`, `-success` | none | none |
 | Icon | `.icon` | `--mirror` (flipped horizontally in right-to-left pages: arrows, chevrons) | `sm`, `lg`, `xl`, and `.icon-hero` (`--icon-hero`: the large mark of an empty state or a feature) | none |
+
+### Shared Patterns: Search, Results, Pagination, Stats, Tags, Progress
+
+**Search forms, result lists, pagination, stats, tags, filter bars and progress bars recur in most projects, so they are shared components: a project uses these, never its own lookalike.** Markup (class names exact):
+
+```html
+<!-- search form: a real GET form that works without JavaScript; filters, when any, are part of the same form -->
+<form class="search-form" role="search" method="get" action="/search">
+  <div class="search-form-row">
+    <label class="visually-hidden" for="search-q">{label}</label>
+    <input class="input" id="search-q" name="q" type="search" value="{q}" placeholder="{placeholder}">
+    <button class="btn btn-primary" type="submit" data-loading-text="{loading_label}">{label}</button>
+  </div>
+  <div class="filter-bar">
+    <div class="filter-bar-field">
+      <label class="form-group-label" for="search-sort">{label}</label>
+      <select class="input input-sm" id="search-sort" name="sort">…</select>
+    </div>
+    <a class="btn btn-ghost btn-sm" href="/search?q={q}">{reset_label}</a>
+  </div>
+</form>
+
+<!-- results: the count is announced, each result is one item -->
+<p class="text-muted" role="status">{count_text}</p>
+<ol class="result-list">
+  <li class="result-item">
+    <a class="result-title" href="{url}">{title}</a>
+    <p class="result-meta">{source} · <time datetime="{iso}">{date}</time></p>
+    <p class="result-desc">{snippet}</p>
+    <ul class="tag-list"><li class="tag">{tag}</li></ul>
+    <div class="result-actions"><a class="btn btn-secondary btn-sm" href="{url}">{action}</a></div>
+  </li>
+</ol>
+
+<!-- pagination: real links that keep the query; shown only when there is more than one page -->
+<nav class="pagination" aria-label="{pages_label}">
+  <a class="pagination-link" href="?q={q}&amp;page=1" rel="prev">{previous_label}</a>
+  <a class="pagination-link" href="?q={q}&amp;page=1">1</a>
+  <a class="pagination-link" href="?q={q}&amp;page=2" aria-current="page">2</a>
+  <span class="pagination-link" aria-disabled="true">{next_label}</span>
+  <p class="pagination-info text-muted">{page_of_label}</p>
+</nav>
+
+<!-- stats: label first in the source, value shown above it -->
+<dl class="stats-grid grid">
+  <div class="stat"><dt class="stat-label">{label}</dt><dd class="stat-value">{value}</dd></div>
+</dl>
+
+<!-- removable tags (recent searches): each remove is a POST form, so it works without JavaScript -->
+<ul class="tag-list">
+  <li class="tag tag--removable">
+    <a href="/search?q={q}">{q}</a> <span class="tag-meta">{age}</span>
+    <form method="post" action="/search/history/remove">
+      <input type="hidden" name="csrf_token" value="{csrf_token}">
+      <input type="hidden" name="submit_id" value="{submit_id}">
+      <input type="hidden" name="q" value="{q}">
+      <button class="tag-remove" type="submit" aria-label="{remove_label}">×</button>
+    </form>
+  </li>
+</ul>
+
+<!-- progress: native <progress>; without a value it is indeterminate -->
+<progress class="progress" value="40" max="100">40%</progress>
+```
+
+```css
+/* components.css (components layer) */
+.search-form { display: grid; gap: var(--space-3); inline-size: 100%; }
+.search-form-row { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.search-form-row > .input { flex: 1 1 16rem; min-inline-size: 0; }
+.search-form--lead { max-inline-size: var(--container-sm); margin-inline: auto; }
+.search-form--lead .search-form-row { justify-content: center; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
+.filter-bar-field { display: grid; gap: var(--space-1); }
+.result-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.result-list--grid { grid-template-columns: repeat(auto-fit, minmax(min(var(--grid-min, 16rem), 100%), 1fr)); }
+.result-item { display: grid; gap: var(--space-1); min-inline-size: 0; padding: var(--space-4); background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.result-item:hover { border-color: var(--color-border-hover); }
+.result-title { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.result-title:focus-visible { box-shadow: var(--focus-ring-offset); outline: none; }
+.result-meta, .result-desc { margin: 0; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.result-meta { color: var(--color-muted); }
+.result-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2); }
+.pagination-link { display: inline-flex; align-items: center; justify-content: center; min-inline-size: var(--size-md); min-block-size: var(--size-md); padding-inline: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); text-decoration: none; }
+.pagination-link:hover { border-color: var(--color-border-hover); background: var(--color-bg-hover); }
+.pagination-link:focus-visible { box-shadow: var(--focus-ring-offset); outline: none; }
+.pagination-link[aria-current="page"] { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
+.pagination-link[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+.pagination-info { flex-basis: 100%; margin: 0; text-align: center; font-size: var(--font-size-sm); }
+.stat { display: flex; flex-direction: column-reverse; align-items: center; gap: var(--space-1); min-inline-size: 0; text-align: center; }
+.stats-grid .stat-value { margin: 0; font-size: var(--font-size-3xl); font-weight: var(--font-weight-bold); overflow-wrap: anywhere; }
+.stat-label { color: var(--color-muted); font-size: var(--font-size-sm); }
+.tag-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.tag { display: inline-flex; align-items: center; gap: var(--space-1); max-inline-size: 100%; padding: var(--space-1) var(--space-3); background: var(--color-bg-secondary); border: 1px solid var(--color-border); border-radius: var(--radius-full); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.tag a { color: inherit; text-decoration: none; }
+.tag a:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.tag form { display: contents; }
+.tag-meta { color: var(--color-muted); font-size: var(--font-size-xs); }
+.tag--removable { padding-inline-end: var(--space-1); }
+.tag-remove { display: inline-flex; align-items: center; justify-content: center; inline-size: 1.5rem; block-size: 1.5rem; padding: 0; background: transparent; border: 0; border-radius: var(--radius-full); color: var(--color-muted); cursor: pointer; }
+.tag-remove:hover { background: var(--color-bg-hover); color: var(--color-text); }
+.tag-remove:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.progress { inline-size: 100%; block-size: 0.5rem; accent-color: var(--color-primary); }
+.progress-sm { block-size: 0.25rem; }
+.progress-lg { block-size: 0.75rem; }
+.page-header--hero { padding-block: var(--space-12) var(--space-8); }
+.page-header--hero .page-title { font-size: clamp(var(--font-size-2xl), 6vw, var(--font-size-4xl)); }
+.hub-icon { inline-size: var(--icon-xl); block-size: var(--icon-xl); color: var(--color-primary); }
+```
+
+| Rule | Detail |
+|------|--------|
+| **Works without JavaScript** | Search and its filters are one GET form; results render on the server; pagination is links that carry the query; removing a tag is a POST form. JavaScript may add live suggestions or in-place updates, never replace these |
+| **State in the URL** | The query, filters and page are URL parameters (`?q=`, `sort=`, `page=`), so a result page can be shared, bookmarked and reloaded |
+| **Empty and error** | No results: an `.empty-state` that repeats the query and offers a next step (clear a filter, try another term). A failed upstream: an `.alert-error` above the list; the form keeps the query |
+| **Pagination** | Shown only when there is more than one page; at most seven page links, with `…` as plain text for the gaps; Previous and Next are `aria-disabled` at the ends |
+| **Stats and tags** | A stat shows a real value ("Homepage Rendering" → "Honest content"). A tag is short text; a long one wraps and never widens the page |
+| **Tests** | The page test runs a search with JavaScript off and asserts the result items, the `aria-current` page link and the empty state; the gallery shows every state of "Component State Matrix" |
 
 ### Feature components and exempt CSS
 
@@ -27180,9 +27307,8 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Menus | `.menu` (the `<details>` overflow menu of per-item actions), `.dropdown`, `.dropdown-content` | Per-item actions and CSS-First Patterns |
 | Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner`, `.auto-refresh` | Status and health sections |
 | Code and copy | `.code-block`, `.code-content`, `.code-block-multi`, `.code-header`, `.code-lang`, `.copy-btn` (state `.is-copied`), `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.uuid`, `.api-token`, `.hash` | Code Elements, Long Strings and URL Lists sections |
-| Stats and lists | `.stats-grid`, `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list`, `.node-item` | Health page (`/server/healthz`) and cluster sections, and the homepage stats strip ("Homepage Rendering") |
+| Stats and lists | `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list`, `.node-item` | Health page (`/server/healthz`) and cluster sections |
 | Admin shell | `.topbar`, `.sidebar`, `.admin-footer`, `.dropdown-item`, `.notification-bell`, `.profile-menu`, `.avatar`, `.admin-footer-content`, `.admin-footer-separator`, `.bell-button`, `.notification-dropdown`, `.profile-button`, `.profile-dropdown`, `.dropdown-divider`, `.status-indicator` | Admin panel section |
-| Homepage search | `.home-search` (a search form whose `.input` grows and whose button stays beside it, wrapping under it on a narrow screen) | "Homepage Rendering" |
 | Theme toggle | `.theme-toggle-form`, `.theme-button` | Header and Preferences sections |
 | Skip link | `.skip-link` | Accessibility section |
 
@@ -27710,6 +27836,12 @@ window.addEventListener('pageshow', (event) => {
 | Table | empty, one row, many rows (scrolls inside `.table-wrapper`), sorted column |
 | Modal, popover | open, closing, focus trapped, backdrop |
 | Hub entry | default, hover, `:focus-visible` |
+| Search form, filter bar | default, the submit states of "Submit Button Behavior", invalid query (`aria-invalid` plus a message), no results (an `.empty-state` below) |
+| Result item | default, hover, `:focus-visible` on its link, a long title and a long URL (wrap, never overflow) |
+| Pagination | first page (Previous disabled), middle page, last page (Next disabled), one page (not shown), `:focus-visible` |
+| Tag | default, hover, `:focus-visible`, removable |
+| Stat | a short and a long value, wrapping at 320 px |
+| Progress | determinate, indeterminate |
 
 **Sizes:** every component that has a size ("Size Scale") is tested at each of its sizes in every state above; a component's size never changes its states.
 
@@ -33235,16 +33367,19 @@ func trackingScript(r *http.Request) template.HTML {
 ```html
 <main id="main-content" class="site-main page-home">
   <div class="container stack">
-    <header class="page-header text-center stack">
+    <!-- .page-header--hero gives the lead a larger title and more space -->
+    <header class="page-header page-header--hero text-center stack">
       <!-- optional status badge: real state only, never decoration -->
       <p><span class="badge badge-ok">{badge}</span></p>
       <h1 class="page-title">{title}</h1>
       <p class="page-lead">{description}</p>
       <!-- optional main functional block (a search box): the page's main action, in the lead, with no card and no extra heading -->
-      <form class="home-search" role="search" method="get" action="{url}">
-        <label class="visually-hidden" for="home-search-q">{label}</label>
-        <input class="input input-lg" id="home-search-q" name="q" type="search" placeholder="{placeholder}">
-        <button class="btn btn-primary btn-lg" type="submit">{label}</button>
+      <form class="search-form search-form--lead" role="search" method="get" action="{url}">
+        <div class="search-form-row">
+          <label class="visually-hidden" for="homepage-search-q">{label}</label>
+          <input class="input input-lg" id="homepage-search-q" name="q" type="search" placeholder="{placeholder}">
+          <button class="btn btn-primary btn-lg" type="submit">{label}</button>
+        </div>
       </form>
       <!-- optional calls to action, one .btn-primary at most; centered inside a .text-center header -->
       <div class="cluster">
@@ -33253,8 +33388,8 @@ func trackingScript(r *http.Request) template.HTML {
       </div>
     </header>
     <!-- optional stats strip: real values the server knows (supported languages, API version), never invented numbers -->
-    <dl class="stats-grid grid text-center">
-      <div><dt>{label}</dt><dd>{value}</dd></div>
+    <dl class="stats-grid grid">
+      <div class="stat"><dt class="stat-label">{label}</dt><dd class="stat-value">{value}</dd></div>
     </dl>
     <!-- sections, in order: items (feature cards, linked or not), commands (Quick Start) or one functional component -->
     <section class="stack" id="homepage-section-{section_id}" aria-labelledby="homepage-section-title-{section_id}">
@@ -33277,19 +33412,13 @@ func trackingScript(r *http.Request) template.HTML {
 </main>
 ```
 
-```css
-/* components.css: the homepage search; the input grows, the button stays beside it and wraps under it on a narrow screen */
-.home-search { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: center; inline-size: 100%; max-inline-size: var(--container-sm); margin-inline: auto; }
-.home-search > .input { flex: 1 1 16rem; min-inline-size: 0; }
-```
-
 | Rule | Detail |
 |------|--------|
-| **Look** | Every visible block carries the catalog class that gives it its look: the lead is `.page-header` (with `.badge`, `.home-search` and a `.cluster` of `.btn`), the stats strip is `.stats-grid`, feature cards are `.hub-list` items in a `.grid`, a command example is a `.code-block` ("Code and copy"), a functional block is a declared project component. The page wrapper `.page-home` may only set the documented custom properties of the primitives ("Page placement") |
+| **Look** | Every visible block carries the catalog class that gives it its look: the lead is `.page-header` (optionally `--hero`, with `.badge`, a `.search-form--lead` and a `.cluster` of `.btn`), the stats strip is `.stats-grid` of `.stat`, feature cards are `.hub-list` items in a `.grid`, a command example is a `.code-block` ("Code and copy"), a functional block is a declared project component. The page wrapper `.page-home` may only set the documented custom properties of the primitives ("Page placement") |
 | **Allowed blocks** | The lead (title, description, optional status badge, optional main functional block, optional calls to action), an optional stats strip, and sections of feature cards, of command examples (a Quick Start) or of one functional block. A features section that describes what the project does is welcome here; `/server/about` may describe it at length too |
 | **Honest content** | A status badge shows a real state (the API version the server serves, an "online" state it checks); a stat shows a real value (a count the server knows, or a fact such as "REST" or "Free" that IDEA.md states). A number that is not true for this deployment is never shown |
 | **Tool homepage** | When the project's main function runs on `/` (a weather lookup, an IP report, a search), the homepage IS that tool: the lead (its `<h1>` may name the current result, such as the location shown) and the main form, then the result blocks directly on the page (a details list, a current-conditions panel, a data table), each a declared project component in the order IDEA.md lists them. No `.section-card` wraps the tool or its results, no extra `<h2>` or `<h3>` labels each block, and no card sits inside another; a result's own labels are elements of its component (a `<dt>`, a table header, a panel caption). In IDEA.md these are sections with a `component` and no `title` |
-| **Functional blocks** | The main functional block (a search box) sits in the lead as `.home-search` or as the project's own declared search component, never in a card with its own heading. Another functional block (recent searches, a paste form) is a section whose component IDEA.md declares in `### UI components`, styled in `components.css` and given a `/debug/components` entry |
+| **Functional blocks** | The main functional block (a search box) sits in the lead as a `.search-form--lead` ("Shared Patterns"), never in a card with its own heading. Another functional block (recent searches, a paste form) is a section whose component IDEA.md declares in `### UI components`, styled in `components.css` and given a `/debug/components` entry |
 | **No unstyled block** | A block that is not one of the above is a project component declared the same way; markup with no rule behind it never ships |
 | **Tests** | The page test asserts one `.page-header` with one `<h1 class="page-title">`, the blocks IDEA.md declares (one `<section>` per titled section, one `.hub-link` per item, one `.code-block` per command, the declared component per component section, with no `.section-card` or heading around an untitled one) and that every class on the page resolves to a rule in the stylesheets, except the hook-only names of "Classes" |
 
