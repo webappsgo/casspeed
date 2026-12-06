@@ -11,7 +11,7 @@ make docker      # build and load the local-platform image; does not push
 make release     # release artifacts for supported platforms
 ```
 
-`make test` runs Go vet, Staticcheck, govulncheck, shell checks, Go tests with coverage, and the isolated basic smoke suite. Temporary coverage output is removed when the suite exits. `make docker` uses Buildx to build and load the current local platform as `ghcr.io/casapps/casspeed:latest`, then verifies its required runtime tools and Tor health; it does not push an image.
+`make test` runs Go vet, Staticcheck, govulncheck, shell checks, Go tests with coverage (a 30-minute per-package timeout), and the isolated basic smoke suite. Temporary coverage output is removed when the suite exits. `make docker` uses Buildx to build and load the current local platform as `ghcr.io/casapps/casspeed:latest`, then verifies its required runtime tools and Tor health; it does not push an image.
 
 Set `CASSPEED_TEST_GEOIP_UPSTREAM=1` on `make test` to additionally download and validate all four current GeoIP upstream databases. This opt-in integration check needs network access and may download large database files; routine tests remain offline.
 
@@ -24,6 +24,8 @@ The E2E script also accepts `CASSPEED_E2E_TIMEOUT` (runner timeout in seconds), 
 The explicit 500,000-connection acceptance check is separate from `make test`. Run it with `CASPEED_CAPACITY_DURATION=2m bash tests/run_tests.sh capacity`. It opens at least 500,000 real HTTP/1.1 keep-alive connections to `/server/healthz`, verifies an initial request and staggered follow-up requests on every connection, and holds the full connection count for the selected duration. It uses an isolated Docker bridge, one server container, and client containers capped at 25,000 connections each. All clients synchronize at a start barrier before the hold duration begins. Its temporary server configuration sets the active-request ceiling to 64 and disables read, health, and global rate limits for the synthetic request volume; it does not change production defaults or routine tests. `CASPEED_CAPACITY_RUN_TIMEOUT` bounds setup and execution, `CASPEED_CAPACITY_IMAGE` selects the server image, and `CASPEED_CAPACITY_CONNECTIONS`, `CASPEED_CAPACITY_IDLE_TIMEOUT`, and `CASPEED_CAPACITY_REQUEST_INTERVAL` override defaults. The runner sets container file-descriptor limits and does not change local machine limits.
 
 Use the repository's test/lint wrapper for direct test and lint commands. Run formatting in the project toolchain container. Do not run Go builds or binaries directly on the same machine.
+
+Server-rendered HTML pages receive a cryptographically random hidden `submit_id` in each POST form. Pages containing these IDs are sent with `Cache-Control: no-store`; the server replays a submitted form or JSON response for ten minutes within the same session. `app.js` blocks repeat form submissions without disabling the submitter, shows its configured loading text and busy state, preserves button width, and resets forms restored from the back/forward cache. Keep custom form requests aligned with this behavior by sending the form's ID and returning the busy state to idle after a retryable failure.
 
 ## Run the application locally in a container
 
