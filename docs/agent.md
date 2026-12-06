@@ -110,6 +110,10 @@ The complete environment variable allowlist is:
 
 No other environment variable names configure the agent.
 
+`--color` accepts `auto` or any shared truthy/falsy value. A non-empty
+`NO_COLOR` always disables color; terminal capability and `TERM=dumb` rules
+still apply. `--color` changes ANSI color only and does not enable emojis.
+
 Useful commands:
 
 ```sh

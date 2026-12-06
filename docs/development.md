@@ -5,6 +5,7 @@ CasSpeed is a Go project. Docker, Make, and Git are required; the supported Go t
 ## Build and validate
 
 ```sh
+make dev         # quick host-platform build in project-scoped temporary storage
 make build       # debug server and CLI binaries for all configured platforms
 make test        # vet, static analysis, vulnerability and shell checks, coverage, and container smoke tests
 make docker      # build and load the local-platform image; does not push
