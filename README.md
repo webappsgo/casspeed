@@ -77,6 +77,8 @@ see the available user service options.
 
 The Compose file is [docker/docker-compose.yml](docker/docker-compose.yml). The default listener is bound to `172.17.0.1:64580`; configure a trusted reverse proxy to expose the service and provide HTTPS.
 
+Set `server.public_origin` in the server configuration or at `/server/{admin_path}/url` when activation links need a fixed external origin. The setting rejects paths and requires HTTPS for clearnet hosts. See [URL detection configuration](docs/configuration.md#serverpublic_origin-and-serverurl_detection).
+
 ## Client
 
 The `casspeed-cli` client supports the same eight OS and architecture combinations as the server. Release assets are named `casspeed-cli-{os}-{arch}` (with `.exe` on Windows).

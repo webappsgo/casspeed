@@ -188,11 +188,14 @@ Administrators configure analytics at `/server/{admin_path}/tracking` and `GET`/
 
 ## Administration API
 
+The URL Detection PATCH accepts only `public_origin`, `learning`, `min_samples`, `sample_window`, `log_changes`, and `live_reload`. Invalid origins or URL Detection values return `422` with the invalid configuration key. Successful changes use the shared configuration path and emit `config.updated` audit metadata. Its no-JavaScript page is `/server/{admin_path}/url`.
+
 Administration APIs are below `/api/{api_version}/server/{admin_path}/` and require an administrator bearer token. The mounted management families are:
 
 | Methods | Route | Purpose |
 |---|---|---|
 | `GET`, `PUT` | `/api/{api_version}/server/{admin_path}/settings` | Read or update server settings |
+| `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/url` | Read or update the public origin and URL Detection settings; GET includes detected domains, inferred wildcard, effective link scheme, and HTTP notice state |
 | `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/pages` | Read or update public page content |
 | `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/pages/{section}` | Read or update one public page section |
 | `GET`, `PATCH` | `/api/{api_version}/server/{admin_path}/privacy` | Read or update privacy disclosures |

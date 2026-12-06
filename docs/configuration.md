@@ -558,6 +558,19 @@ CasSpeed has no arbitrary `.well-known` settings or per-entry enable switches. I
 |---|---|---|---|---|
 | `server.port` | `number or string` | `"random unused port in 64000–64999; 80 in application containers"` | Yes | HTTP/HTTPS listener port. |
 
+### `server.public_origin` and `server.url_detection`
+
+| Key | Type | Default | Restart | Meaning |
+|---|---|---|---|---|
+| `server.public_origin` | `string` | `""` | No | Fixed absolute origin for user activation links; HTTPS is required for clearnet hosts. It has no environment-variable override. |
+| `server.url_detection.learning` | `bool` | `true` | No | Learn host patterns from trusted reverse-proxy requests. |
+| `server.url_detection.min_samples` | `int` | `3` | No | Minimum in-window requests required before inferring a wildcard domain. |
+| `server.url_detection.sample_window` | `string` | `"5m"` | No | Time window used for trusted-proxy host-pattern samples. |
+| `server.url_detection.log_changes` | `bool` | `true` | No | Log newly learned trusted-proxy origins. |
+| `server.url_detection.live_reload` | `bool` | `true` | No | Apply newly learned origin and wildcard state without restarting. |
+
+The URL Detection page is `/server/{admin_path}/url`. If `server.public_origin` is empty, absolute activation links use the first valid `DOMAIN` hostname and the no-request scheme order: configured public origin, the server's HTTPS listener, the most recently reported trusted-proxy scheme, then HTTP. An invalid file value is warned about and treated as unset. See [server administration](admin.md#url-detection) for the operator workflow.
+
 ### `server.privacy`
 
 | Key | Type | Default | Restart | Meaning |

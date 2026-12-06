@@ -39215,7 +39215,7 @@ Every project MUST include these scheduled tasks:
 | `session_cleanup` | Every 15 minutes | Remove expired sessions | No |
 | `privacy_request_worker` | Every minute | Claim and process queued export/deletion jobs; one global lease across the cluster, retry transient failures with bounded exponential backoff up to 24 hours | No |
 | `privacy_request_cleanup` | Daily at 03:45 | Expire ready export files after seven days and remove terminal request metadata after 30 days | No |
-| `public_ip_refresh` | On startup and every 12 hours (`@every 12h`) | Refresh the server's public addresses used for URL display when no higher-priority host source resolves: IPv4 by external lookup (containers and NAT hide the real address), IPv6 from the local interfaces' global unicast address (one source per family) | Yes |
+| `public_ip_refresh` | On startup and every 12 hours (`@every 12h`) | Refresh the server's public addresses used for URL display when no higher-priority host source resolves: one address per family by external lookup over that family (containers and NAT hide the real address): `ifcfg.us` is the default, then `ifconfig.co`, `ifconfig.me`, `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, the first that answers wins; the interfaces' global unicast IPv6 address is used only when no lookup answers over IPv6 | Yes |
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
 | `database_check` | Every minute (`@every 1m`; `server.scheduler.tasks.database_check.schedule`) | Database connection probe, the same as `checks.database` in `/server/healthz`; drives the `database_error` notification ("Database Connection Problem") and, with a remote database, the switch to the local mirror (PART 8 → "Local SQLite Mirror") | No |
 | `token_cleanup` | Every 15 minutes | Remove expired tokens, and used or expired simple-captcha challenges | No |
@@ -70454,30 +70454,44 @@ func (s *DomainService) getServerPublicIPs() []net.IP {
     return ips
 }
 
+// ipLookupServices are asked in this order; the first is the default. Each answers the caller's
+// address as plain text, over whichever family the request used. A service that does not answer
+// one family (some are IPv4-only) is simply skipped for it.
+var ipLookupServices = []string{
+    "https://ifcfg.us",
+    "https://ifconfig.co",
+    "https://ifconfig.me/ip",
+    "https://api.ipify.org",
+    "https://icanhazip.com",
+    "https://checkip.amazonaws.com",
+}
+
 // discoverPublicIPs discovers our public IP addresses
 // Called on startup and every 12 hours (hardcoded, sensible interval)
 // Safe to expose in /server/healthz - same info available via `dig`
 func discoverPublicIPs() ([]net.IP, error) {
     var ips []net.IP
 
-    // IPv4: Always use external lookup (containers/NAT hide real IP)
-    ipv4Services := []string{
-        "https://api.ipify.org",
-        "https://ifconfig.me/ip",
-        "https://icanhazip.com",
-        "https://checkip.amazonaws.com",
-    }
-
-    for _, url := range ipv4Services {
-        if ip := fetchIP(url); ip != nil && ip.To4() != nil {
-            ips = append(ips, ip)
-            break
+    // One lookup per family, over that family only (containers and NAT hide the real address)
+    for _, network := range []string{"tcp4", "tcp6"} {
+        for _, url := range ipLookupServices {
+            ip := fetchIP(url, network)
+            if ip != nil && (network == "tcp4") == (ip.To4() != nil) {
+                ips = append(ips, ip)
+                break
+            }
         }
     }
 
-    // IPv6: Check local interfaces first for global addresses
-    if globalIPv6 := getLocalGlobalIPv6(); globalIPv6 != nil {
-        ips = append(ips, globalIPv6)
+    // IPv6 fallback: no lookup answered over IPv6, so use a global address of a local interface
+    hasV6 := false
+    for _, ip := range ips {
+        hasV6 = hasV6 || ip.To4() == nil
+    }
+    if !hasV6 {
+        if globalIPv6 := getLocalGlobalIPv6(); globalIPv6 != nil {
+            ips = append(ips, globalIPv6)
+        }
     }
 
     if len(ips) == 0 {
@@ -70528,8 +70542,17 @@ func isULA(ip net.IP) bool {
     return len(ip) == net.IPv6len && (ip[0]&0xfe) == 0xfc
 }
 
-func fetchIP(url string) net.IP {
-    client := &http.Client{Timeout: 5 * time.Second}
+// fetchIP asks one service for the caller's address over one family ("tcp4" or "tcp6")
+func fetchIP(url, network string) net.IP {
+    dialer := &net.Dialer{Timeout: 5 * time.Second}
+    client := &http.Client{
+        Timeout: 5 * time.Second,
+        Transport: &http.Transport{
+            DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+                return dialer.DialContext(ctx, network, addr)
+            },
+        },
+    }
     resp, err := client.Get(url)
     if err != nil {
         return nil
