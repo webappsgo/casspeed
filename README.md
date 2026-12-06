@@ -154,6 +154,7 @@ Go commands run in the `casjaysdev/go:latest` toolchain container. Do not build 
 ### Build and test
 
 ```sh
+make local    # Quick current-platform development build in temporary storage
 make build     # Server, CLI, and agent binaries for all eight OS/architecture combinations
 make test      # CI quality gates, unit tests, coverage, and isolated container smoke checks
 make docker    # Build and load the local-platform image; does not push

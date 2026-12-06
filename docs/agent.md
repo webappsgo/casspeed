@@ -102,13 +102,19 @@ The complete environment variable allowlist is:
 | --- | --- |
 | `CASSPEED_AGENT_SERVER_PRIMARY` | `server.primary` |
 | `CASSPEED_AGENT_TOKEN` | `auth.token` |
+| `DOMAIN` | Fallback server host or full URL when `CASSPEED_AGENT_SERVER_PRIMARY` is unset |
+| `PORT` | Port appended to a host supplied through `DOMAIN`; port 80 selects HTTP |
+| `TOKEN` | Fallback for `auth.token` when `CASSPEED_AGENT_TOKEN` is unset |
 | `CASSPEED_AGENT_HOSTNAME` | `identity.hostname` |
 | `CASSPEED_AGENT_COLLECTION_INTERVAL` | `collection.interval` |
 | `CASSPEED_OUTPUT_COLOR` | `output.color` |
 | `CASSPEED_OUTPUT_EMOJI` | `output.emoji` |
 | `CASSPEED_DEBUG` | `debug` |
 
-No other environment variable names configure the agent.
+The agent checks every selected server against `/api/autodiscover` and accepts
+only a successful CasSpeed discovery response. `DOMAIN`, `PORT`, and token
+values are used for the current run and are never written to `agent.yml`. No
+other environment variable names configure the agent.
 
 `--color` accepts `auto` or any shared truthy/falsy value. A non-empty
 `NO_COLOR` always disables color; terminal capability and `TERM=dumb` rules

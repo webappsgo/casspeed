@@ -246,6 +246,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
   - `### Security decisions & exceptions`
   - `### API routes`
 - `### API routes` MUST list every route the project defines beyond the template's own: method, path, auth requirement, purpose and a request/response summary, native and compatibility APIs included. A project with none writes `No project-defined routes.` The route drift test (PART 14) reads this inventory
+- `### Page routes` is REQUIRED for every project that serves server-rendered pages or HTML form actions of its own beyond the template's (pages and token or form actions of an IDEA.md feature): each row gives method, path, page or action, auth requirement, purpose and, for an action, its form fields and paired API route (or `N/A`). A project with none writes `No project-defined pages.` API routes and server-rendered page routes have SEPARATE inventories (`### API routes` and `### Page routes`): a route is listed in exactly one, and the route drift test (PART 14) reads both.
 - `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws. Fields: `title` (default `app_name`), `description` (default the branding `tagline`), optional `badge` (a label and a status of `ok`, `info`, `warning` or `neutral`, showing a real state), optional `lead_component` (the main functional block shown in the lead, such as a search box, named as it appears in `### UI components`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), optional `stats` (each a stable `id`, `label` and a real `value`), and `sections` in order, each with a stable `id`, a `title` (required for `items` and `commands`; a `component` section without a title is drawn directly on the page with no heading and no card, the "Tool homepage" form), an optional `description`, and ONE of: `items` (feature or link cards: each a stable `id`, `label`, `description` and an optional `url`), `commands` (a Quick Start: each a stable `id`, a `lang` label such as `bash` and the `command` text) or one functional `component` (named as in `### UI components`)
 - `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
 - `### Threat model & abuse cases` MUST name:
@@ -2379,6 +2380,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 - Generated on first-run if no admins exist in database
 - Only the SHA-256 hash is stored in an owner-only file written atomically; disclose plaintext once on an interactive operator TTY. If unavailable, root may rotate the pending token with `--maintenance setup-token`, which requires an interactive TTY, replaces the hash atomically, invalidates the previous token immediately, and prints the replacement once. Never persist plaintext in a file, log, journal, or service-manager output.
 - Token invalidated (file deleted) after successful setup completion
+- **Lifecycle (the persisted state).** Setup is PENDING while `{config_dir}/setup_token.txt` exists and no primary admin row exists in the database; it is COMPLETE once the `complete` step of the setup wizard has committed the primary admin, and that same step deletes the file. No other flag exists. A crash between the two leaves a primary admin plus a stray file: startup deletes the stray file and treats setup as complete. A first run whose file is missing while no admin exists (deleted by hand) generates a new token and hash at startup. `--maintenance setup-token` reads this state first: pending, it rotates; complete, it refuses with a one-line error (`setup is already complete`) and the usage exit code of the shared Exit Codes table (PART 8), changing nothing.
 - File-based because database may not exist yet on first run
 
 **Key distinction:** Server serves web pages for setup (browser-based). CLI has a built-in interactive wizard (TUI/GUI). Agent has no wizard (uses connection string).
@@ -5055,6 +5057,7 @@ const (
 const (
     AppModeProduction AppMode = iota
     AppModeDevelopment
+    AppModeDebug
 )
 ```
 
@@ -9875,7 +9878,7 @@ Before proceeding, confirm you understand:
 | **Debug** | `debug` | `false` | Debug-mode diagnostics with `/debug/*` explicitly off (`MODE=debug DEBUG=false`) |
 | **Debug + Endpoints** | `debug` | `true` | Full diagnostics (the default when `MODE=debug` and `DEBUG` unset) |
 
-**How the table maps to code.** The Mode column is the INPUT word (`--mode`, `MODE`, `server.mode`); the code has one `AppMode` enum with exactly three values, `Production`, `Development` and `Debug`, and the Debug column is the separate debug flag. `debug` as the input selects `AppMode::Debug` and defaults the flag on; an explicit `--debug` flag or non-empty `DEBUG` (true OR false) always wins over that default, in either order of reading, which is how `MODE=debug DEBUG=false` gives the Debug row. Debug mode behaves as development mode (`is_app_mode_dev()`/`IsAppModeDev()` is true for both) with the verbosity of "Debug Mode", and the banner and API report only `production` or `development`, plus ` [debugging]` when the flag is on: the input word `debug` is never reported as a third mode name.
+**How the table maps to code.** The Mode column is the INPUT word (`--mode`, `MODE`, `server.mode`); the code has one `AppMode` enum with exactly three values, `Production`, `Development` and `Debug`, and the Debug column is the separate debug flag. `debug` as the input selects `AppMode::Debug` and defaults the flag on; an explicit `--debug` flag or non-empty `DEBUG` (true OR false) always wins over that default, in either order of reading, which is how `MODE=debug DEBUG=false` gives the Debug row. Debug mode behaves as development mode (`is_app_mode_dev()`/`IsAppModeDev()` is true for both) with the verbosity of "Debug Mode", and the banner, the health and maintenance `mode` fields and `GetAppModeString()` all report the configured word as it is (`production`, `development` or `debug`), plus ` [debugging]` when the flag is on.
 
 ## Production Mode (Default)
 
@@ -10412,7 +10415,7 @@ import (
 )
 
 var (
-    currentMode = Production
+    currentMode = AppModeProduction
     debugEnabled = false
     // true once --debug or DEBUG set the flag explicitly; MODE=debug then no longer changes it
     debugExplicit = false
@@ -10421,16 +10424,16 @@ var (
 type AppMode int
 
 const (
-    Production AppMode = iota
-    Development
-    Debug
+    AppModeProduction AppMode = iota
+    AppModeDevelopment
+    AppModeDebug
 )
 
 func (m AppMode) String() string {
     switch m {
-    case Development:
+    case AppModeDevelopment:
         return "development"
-    case Debug:
+    case AppModeDebug:
         return "debug"
     default:
         return "production"
@@ -10441,14 +10444,14 @@ func (m AppMode) String() string {
 func SetAppMode(m string) {
     switch strings.ToLower(m) {
     case "dev", "devel", "development":
-        currentMode = Development
+        currentMode = AppModeDevelopment
     case "debug":
         // Debug mode: explicit opt-in only; defaults the debug flag on
         // (an explicit --debug flag or DEBUG env var still wins)
-        currentMode = Debug
+        currentMode = AppModeDebug
         setDebugDefault(true)
     default:
-        currentMode = Production
+        currentMode = AppModeProduction
     }
     updateAppModeProfilingSettings()
 }
@@ -10488,12 +10491,12 @@ func GetCurrentAppMode() AppMode {
 
 // IsAppModeDev returns true in development mode and in debug mode ("Everything else: as Development Mode")
 func IsAppModeDev() bool {
-    return currentMode == Development || currentMode == Debug
+    return currentMode == AppModeDevelopment || currentMode == AppModeDebug
 }
 
 // IsAppModeProd returns true if in production mode
 func IsAppModeProd() bool {
-    return currentMode == Production
+    return currentMode == AppModeProduction
 }
 
 // IsDebugEnabled returns true if debug mode is enabled (--debug or DEBUG=true).
@@ -10504,11 +10507,7 @@ func IsDebugEnabled() bool {
 
 // GetAppModeString returns mode string with debug suffix if enabled
 func GetAppModeString() string {
-    // the banner and the API report two modes: Debug is shown as development
-    s := "production"
-    if currentMode != Production {
-        s = "development"
-    }
+    s := currentMode.String()
     if debugEnabled {
         s += " [debugging]"
     }
@@ -13482,8 +13481,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor_type, actor_id);
 -- Feeds the CORS allow-list and the CSP connect-src list (PART 11 and "CORS Allow-list Resolution Order")
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS learned_origins (
-    -- Lowercase hostname (RFC 1123), with ":port" only when the port is not the scheme default; the origin is https://{host}
+    -- Lowercase hostname (RFC 1123), with ":port" only when the port is not the scheme default; the CORS and CSP lists use https://{host}
     host        TEXT PRIMARY KEY,
+    -- The scheme the trusted proxy last reported for this host (X-Forwarded-Proto, X-Forwarded-Ssl or X-Url-Scheme); feeds only "Scheme without a request" (PART 8), which uses the row with the newest observed_at and survives restarts here
+    scheme      TEXT NOT NULL DEFAULT 'https' CHECK (scheme IN ('http', 'https')),
     first_seen  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     -- Last time a trusted proxy presented this host; written at most once a minute per host; MAX(observed_at) is the cluster heartbeat version
     observed_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -13794,28 +13795,43 @@ CREATE INDEX IF NOT EXISTS idx_user_consents_user_time ON user_consents(user_id,
 
 -- Data export/deletion requests (users.db, same database as users so the deletion transaction is one transaction).
 -- No foreign key to users: the row must outlive the account it deletes. subject_ref is the opaque subject ID.
+-- Every timestamp is Unix seconds supplied by the application, never a database default, so this DDL is identical on every driver.
 CREATE TABLE IF NOT EXISTS privacy_requests (
     id            TEXT PRIMARY KEY,
     kind          TEXT NOT NULL CHECK (kind IN ('export', 'delete')),
     user_id       INTEGER,
     subject_ref   TEXT NOT NULL,
     status        TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'completed', 'failed', 'cancelled', 'expired')),
+    -- '{subject_ref}:{kind}' while the request is queued or processing, '{subject_ref}:{kind}:{id}' once it is terminal:
+    -- the UNIQUE constraint then allows one active request per subject and kind on every driver (no partial index needed)
+    active_key    TEXT NOT NULL UNIQUE,
     attempts      INTEGER NOT NULL DEFAULT 0,
     claimed_at    INTEGER,
     claimed_by    TEXT,
     error_code    TEXT,
     file_path     TEXT,
     file_size     INTEGER,
-    run_after     INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    updated_at    INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    run_after     INTEGER NOT NULL,
+    -- Deletion status capability: the SHA-256 (hex) of the random 256-bit token returned once with the 202; NULL for an export
+    status_hash       TEXT,
+    -- Set when the request becomes terminal: that moment plus 30 days
+    status_expires_at INTEGER,
+    -- Set by the one successful status read (UPDATE ... WHERE status_used_at IS NULL); a second read finds it set and fails
+    status_used_at    INTEGER,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
     finished_at   INTEGER
 );
--- One active request per subject and kind: a repeated request returns the existing one.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_privacy_requests_active
-    ON privacy_requests(subject_ref, kind) WHERE status IN ('queued', 'processing');
 CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after);
+
+-- The subject-to-account mapping: created with the subject's first request, deleted in the deletion transaction.
+-- Retained rows and audit events carry only subject_ref; once this row is gone nothing links them to the account.
+CREATE TABLE IF NOT EXISTS privacy_subjects (
+    subject_ref   TEXT PRIMARY KEY,
+    user_id       INTEGER NOT NULL UNIQUE,
+    created_at    INTEGER NOT NULL
+);
 
 -- Trigger to create preferences row when user is created
 -- (Or handle in application code - create on first access)
@@ -14880,12 +14896,12 @@ All templates, Swagger/OpenAPI, GraphQL, email links, etc. MUST use these resolv
 - **Admin panel:** the `public_origin` row of the URL Detection page (`/server/{admin_path}/url`); the form posts it like every other setting of that page.
 - **Config file:** `server.public_origin` in `server.yml` or a `server.d/` drop-in (the standard configuration order applies; a value there is what the admin page shows).
 
-Validation is the same everywhere: an absolute origin of scheme, host and optional port with no path, query, fragment or userinfo, HTTPS for a clearnet host (HTTP only for loopback, private or overlay hosts), host valid under the host rules. The page and API answer `422` on an invalid value naming the key; an invalid value read from a file is logged as one WARN and treated as unset (the standard invalid-value rule). Saving (or clearing, which restores the `DOMAIN` fallback) takes effect without a restart: the URL resolver refreshes on the config reload, the change is shared across the cluster, and a `config.updated` event names the key. Activation links already issued keep working, because a token is not bound to the origin it was mailed with.
+Validation is the same everywhere: an absolute origin of scheme, host and optional port with no path, query, fragment or userinfo, HTTPS for a clearnet host (HTTP only for loopback, private or overlay hosts), a host that is a valid host name under `IsValidHost`, or an IP literal that is loopback, private or one of the node's own addresses (the only IPs accepted here). The page and API answer `422` on an invalid value naming the key; an invalid value read from a file is logged as one WARN and treated as unset (the standard invalid-value rule). Saving (or clearing, which restores the `DOMAIN` fallback) takes effect without a restart: the URL resolver refreshes on the config reload, the change is shared across the cluster, and a `config.updated` event names the key. Activation links already issued keep working, because a token is not bound to the origin it was mailed with.
 
 **Scheme without a request.** `DOMAIN=mydom.tld` carries no scheme, and a link built outside a page request (an activation email, a background notification, the startup banner) has no `X-Forwarded-Proto` of its own to read. The scheme is then the first of:
 1. the scheme of `server.public_origin`, when set;
 2. `https` when the server itself serves HTTPS: `server.ssl.enabled`, the single port `443`, or the HTTPS listener of a dual port. The app knows its own listeners, so no guessing is involved;
-3. the scheme a trusted proxy last reported (`X-Forwarded-Proto`, `X-Forwarded-Ssl` or `X-Url-Scheme` on a request from a trusted peer, PART 12 "Trusted Proxies"), remembered with the learned proxy hosts and kept across restarts, so a proxy that terminates TLS is detected from its first request;
+3. the scheme a trusted proxy last reported (`X-Forwarded-Proto`, `X-Forwarded-Ssl` or `X-Url-Scheme` on a request from a trusted peer, PART 12 "Trusted Proxies"), stored in `learned_origins.scheme` with the learned proxy hosts (the row with the newest `observed_at` wins) and so kept across restarts, so a proxy that terminates TLS is detected from its first request;
 4. otherwise `http`: the proxy is expected to redirect to HTTPS, and a link that arrives as `http` is upgraded by it. The admin panel shows one notice ("Links are built as http: set `server.public_origin` to your https origin if your proxy terminates TLS") until a trusted proxy has reported `https` or an origin is set.
 
 Where a request is available, the table of `{proto}` Resolution above applies and wins. A port is added only when it is not the default of the chosen scheme.
@@ -15019,7 +15035,7 @@ server:
   url_detection:
     # Enable smart domain learning
     learning: true
-    # Minimum requests before inferring wildcard
+    # Minimum trusted-proxy requests before a LEARNED host counts toward a wildcard; explicit DOMAIN entries are not samples and infer at once
     min_samples: 3
     # Time window for pattern analysis (duration)
     sample_window: 5m
@@ -15031,7 +15047,7 @@ server:
 
 **Sane Defaults:**
 - Learning enabled
-- 3 samples minimum for wildcard inference
+- 3 trusted-proxy samples minimum before a learned host counts toward wildcard inference (explicit `DOMAIN` entries need none: the "Auto-infer wildcard" row applies to them at once)
 - 5 minute sample window
 - Log all domain changes
 - Live reload enabled
@@ -15244,7 +15260,7 @@ func IsValidHost(host string, devMode bool, projectName string) bool {
 | `{project_name}` | ✗ | ✓ | Exact project name is permitted only as a development `DOMAIN` value |
 | other single-label | ✗ | ✗ | No dot and not the exact project name |
 
-**Note:** DOMAIN and HOSTNAME environment variables MUST pass host validation for the current mode, and an environment value never carries an overlay TLD (`.onion`, `.i2p`, `.exit`): `IsValidHost` accepts those for internal validation only, so the environment loader rejects them before calling it. The loader cleans every `DOMAIN` entry first ("Normalize on load"); `IsValidHost` itself receives only bare host names. Invalid values are skipped with ONE warning at startup (`DOMAIN` entries and `HOSTNAME` alike) and detection continues to the next source.
+**Note:** DOMAIN and HOSTNAME environment variables MUST pass host validation for the current mode, and an environment value never carries an overlay TLD (`.onion`, `.i2p`, `.exit`): `IsValidHost` accepts those for internal validation only, so the environment loader rejects them before calling it. The loader cleans every `DOMAIN` entry first ("Normalize on load"); `IsValidHost` itself receives only bare host names. Invalid values are skipped with ONE warning at startup (`DOMAIN` entries and `HOSTNAME` alike) and detection continues to the next source. `IsValidHost` validates host NAMES and rejects IP literals always; it is not applied to the two places an IP legitimately appears: the runtime public-IP fallback of `{fqdn}` (priorities 5 and 6, an address the server discovered itself, never input), and an IP literal in `server.public_origin`, which is accepted only when it is loopback, private or one of the node's own addresses ("Setting and changing `server.public_origin`").
 
 ### SSL/Let's Encrypt FQDN Requirements
 
@@ -16812,7 +16828,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 |------|-------------|
 | Path confinement | Reject absolute paths, `..`, empty names, drive-letter paths, and any extracted path that escapes the target directory |
 | Symlinks / special files | Reject symlinks, hard links, device files, named pipes, sockets, and setuid/setgid bits |
-| Size limits | Enforce all four size limits before extracting and again while streaming (the ratio guard in the next row is separate). Defaults, all configurable under `server.import.*` (these are the limits for archives that USERS upload or import; the server's own disaster-recovery restore, PART 22, has its own `server.restore.*` limits and no ratio guard): max archive size `1G` (`import.max_archive_size`), max total expanded size `4G` (`import.max_expanded_size`), max file count `10000` (`import.max_files`), max single file `512M` (`import.max_file_size`) |
+| Size limits | Enforce all four size limits before extracting and again while streaming (the ratio guard in the next row is separate). Defaults, available under `server.import.*` only when IDEA.md declares a user-facing archive upload/import feature (the server's own disaster-recovery restore, PART 22, always has separate `server.restore.*` limits and no ratio guard): max archive size `1G` (`import.max_archive_size`), max total expanded size `4G` (`import.max_expanded_size`), max file count `10000` (`import.max_files`), max single file `512M` (`import.max_file_size`) |
 | Compression bombs | Abort and delete the partial output when the expanded-to-compressed ratio exceeds `100:1` (`import.max_ratio`) or any size limit above is exceeded; count bytes and files while streaming, never trust archive headers |
 | Permissions | Normalize extracted file modes to safe defaults; never preserve executable bits unless the feature explicitly needs them |
 | Overwrite policy | Do not overwrite existing files outside an explicit replace flow |
@@ -17405,7 +17421,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 | (none) | Cluster automation (`CLUSTER_API_KEY`, NOT RECOMMENDED) | Its SHA-256 hash in the shared database (`srv_cluster_state`, `cluster.api_key_hash`) | Never: the operator supplies it | 64-512 printable characters, no prefix, never expires, unlimited use, full Server Admin authority (PART 34 → "Automated Join"); checked only after a bearer value matched no catalogued token |
 | `mtr_` | Metrics scraper | `server.metrics.auth.tokens.{prometheus,grafana,loki}` in `secrets.yml` | Read from the file | `GET /server/metrics` and `GET /server/metrics/{service}` for the token's matching service only |
 
-**Agent tokens are not a separate format.** An agent token is an `adm_`, `usr_` or `org_` token whose scope is `agent` (see "Token Properties"): it may only register, send heartbeats, report for its own agent and download the agent binary, on the `agents/*` routes of its owner type (and `GET /api/{api_version}/server/auth/check`).
+**Agent tokens are not a separate format.** An agent token is an `adm_`, `usr_` or `org_` token whose scope is `agent` (see "Token Properties"): it may only register, send heartbeats, report for its own agent, poll its own signed instructions (`{base}/policy`) and download the agent binary, on the `agents/*` routes of its owner type (and `GET /api/{api_version}/server/auth/check`).
 
 **Not bearer credentials:** `node_{32 base62}` cluster join tokens (one use, 15 minutes), the rotating `{security_id}`, `sec_{16 hex}` report tracking ids (an identifier, not a secret), the contact `form_token` and `review_token`, and one-shot link tokens in emailed links ("Auth Token Presentation").
 
@@ -17423,7 +17439,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 - `global` - Every method (read, write and delete) that the owner's role allows, on every route its prefix reaches (the Allowed Routes table of "Server-Side Context from URL"): it is unrestricted by method inside that route set and never widens the route set itself (an `org_` token stays inside its one organization, a `usr_` token stays out of `/server/{admin_path}/*`), and it grants nothing the owner's role lacks. `read-write` and `read` narrow it by method
 - `read-write` - Read and write operations (no delete, no admin actions)
 - `read` - Read-only operations
-- `agent` - Only the agent routes of the owner type (register, heartbeat, report for its own agent, and the agent binary download for self-update). Created only by "Create agent", never by the normal token form, and rejected on every other route
+- `agent` - Only the agent routes of the owner type (register, heartbeat, report for its own agent, poll its own signed instructions, and the agent binary download for self-update). Created only by "Create agent", never by the normal token form, and rejected on every other route
 
 **Token actions:**
 - **Create** - Generate new token with name, scope, expiration
@@ -18085,8 +18101,8 @@ web:
 | `Origin` | If an `Origin` header is present it MUST be an own origin (PART 8 → "Own-origin trust"; never just the request `Host` echoed back), a configured public origin (PART 8 → "Resolution Order"), or an explicit entry of the resolved CORS allow-list (PART 16 → "CORS Allow-list Resolution Order"); the `*` default of that list does NOT authorize MCP origins; anything else → `403` (DNS-rebinding protection required by the spec). Requests without an `Origin` header (non-browser clients) are unaffected |
 | Header checks | Every non-`initialize` `POST` carries `MCP-Protocol-Version` (equal to `_meta` `io.modelcontextprotocol/protocolVersion` in the body) and `Mcp-Method` (equal to the body `method`); `tools/call`, `resources/read` and `prompts/get` also carry `Mcp-Name` (equal to `params.name` or `params.uri`; a value that is not plain ASCII arrives as `=?base64?…?=` and is decoded before it is compared). A legacy `initialize` request is exempt from these modern headers and is rejected during protocol-version validation before header checks. For every other POST, a missing, malformed or mismatched required header → `400` with JSON-RPC error code `-32020` (`HeaderMismatch`) |
 | Unknown method | A method the server does not implement → `404` with JSON-RPC error code `-32601` (`Method not found`) |
-| Notifications | The `2026-07-28` Streamable HTTP revision defines no client-to-server notification, so this endpoint accepts none: a POST whose JSON-RPC body is a notification (no `id`, including a stale `notifications/cancelled`, which a client replaces by closing the response stream) is a message the server cannot accept and answers `400` with a JSON-RPC error object `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}`. It is never `202`, never `404` and never `-32020`: routing headers are not required of a notification and are not checked for one |
-| Validation order | 1. `Origin` (`403`). 2. Bearer token (`401`). 3. Protocol version: any legacy `initialize` handshake (which carries no `_meta` or modern routing headers), or an `MCP-Protocol-Version` naming another revision, → `400` with `UnsupportedProtocolVersionError` listing `2026-07-28`; for `initialize`, return this error before modern header validation. 4. A notification (a body without `id`) → `400`, `-32600`, with no header or method check. 5. Header presence and match for non-`initialize` requests (`400`, `-32020` `HeaderMismatch`). 6. Unknown method (`404`, `-32601`). A legacy `initialize` therefore always gets the version error, never `HeaderMismatch` |
+| Notifications | The `2026-07-28` Streamable HTTP revision defines no client-to-server notification, so this endpoint accepts none: a POST whose JSON-RPC body is a notification (no `id`, including a stale `notifications/cancelled`, which a client replaces by closing the response stream) is a message the server cannot accept and, once Origin, token and protocol version have passed (validation order below: a notification with a stale or missing `MCP-Protocol-Version` gets the version error of step 3, never `-32600`), answers `400` with a JSON-RPC error object `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}`. It is never `202`, never `404` and never `-32020`: routing headers are not required of a notification and are not checked for one |
+| Validation order | 1. `Origin` (`403`). 2. Bearer token (`401`). 3. Protocol version: any legacy `initialize` handshake (which carries no `_meta` or modern routing headers), or an `MCP-Protocol-Version` naming another revision, → `400` with `UnsupportedProtocolVersionError` listing `2026-07-28`; for `initialize`, return this error before modern header validation. 4. A notification (a body without `id`) → `400`, `-32600`, with no routing-header or method check (steps 1 to 3 have already run). 5. Header presence and match for non-`initialize` requests (`400`, `-32020` `HeaderMismatch`). 6. Unknown method (`404`, `-32601`). A legacy `initialize` therefore always gets the version error, never `HeaderMismatch` |
 
 #### Authentication — reuse, never new
 
@@ -18305,7 +18321,7 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 | Safe harbor | Good-faith research that follows this policy, avoids privacy violations and service disruption, accesses only what is needed to show the issue and stops when it has done so is authorized, and no legal action will be taken for it |
 | Reporting | A link to `/server/security` |
 
-**Disclosure policy storage.** The operator's policy is ONE shared setting, `web.security.policy`: Markdown text of at most 65,536 bytes, empty by default. Empty (or whitespace only) means the built-in default text above; a non-empty value replaces the whole body, never merges with it. It is an ordinary shared setting (database-backed, written to `server.yml` like any other, replicated across a cluster) and its precedence is the standard configuration order, so a value set in `server.yml` is what the editor shows. The admin editor at `/server/{admin_path}/security/policy` shows the effective Markdown (the built-in text as an editable starting point when the setting is empty) and offers Save and Reset to default. Save validates the size and UTF-8, stores the value and records a `config.updated` audit event naming the key and the byte length, never the text; Reset clears the setting so the built-in default returns. The page and `GET /api/{api_version}/server/security/policy` render and return the stored value through the same sanitized Markdown renderer as other operator Markdown (raw HTML dropped, external links rendered as text per PART 16), so a stored value never executes anything. `{app_name}` and `{fqdn}` placeholders are filled in for both the default and an operator value.
+**Disclosure policy storage.** The operator's policy is ONE shared setting, `web.security.policy`: Markdown text of at most 65,536 bytes, empty by default. Empty (or whitespace only) means the built-in default text above; a non-empty value replaces the whole body, never merges with it. It is an ordinary shared setting (database-backed, written to `server.yml` like any other, replicated across a cluster) and its precedence is the standard configuration order, so a value set in `server.yml` is what the editor shows. The admin editor at `/server/{admin_path}/security/policy` shows the effective Markdown (the built-in text as an editable starting point when the setting is empty) and offers Save and Reset to default. Save validates the size and UTF-8, stores the value and records a `config.updated` audit event naming the key and the byte length, never the text; Reset clears the setting so the built-in default returns. The public page renders the stored value through the same sanitized Markdown renderer as other operator Markdown (raw HTML dropped, external links rendered as text per PART 16), so a stored value never executes anything. `GET /api/{api_version}/server/security/policy` and the admin policy API return the Markdown SOURCE in `policy`, never rendered HTML: the only change is that the `{app_name}` and `{fqdn}` placeholders are filled in (for the default and for an operator value alike). The API does not sanitize the source, so raw HTML in it is returned as text; a client that renders it MUST sanitize it the way the page does.
 
 ### Admin Panel — `/server/{admin_path}/security/`
 
@@ -19415,7 +19431,11 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 
 Data requests are self-service: the authenticated account can request only its own data. Require a successful password check within the previous 15 minutes and, when enrolled, a fresh second-factor check; administrator authentication alone never impersonates a subject. A failed or stale check creates no request and returns `401` with a reauthentication challenge.
 
-`POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` (stamping `claimed_at`, `claimed_by` and an `attempts` counter) to `ready` or `failed`; a request still `processing` 15 minutes after `claimed_at` is considered abandoned by a crashed worker and the `privacy_request_worker` task re-queues it (at most 3 attempts, then `failed` with reason `worker_lost`); repeated requests for the same subject and kind while one is active return the existing request. Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
+`POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` (stamping `claimed_at`, `claimed_by` and an `attempts` counter) to `ready` or `failed`; a request still `processing` 15 minutes after `claimed_at` is considered abandoned by a crashed worker and the `privacy_request_worker` task re-queues it (at most 3 attempts, then `failed` with reason `worker_lost`); repeated requests for the same subject and kind while one is active return the existing request.
+
+**Ownership inventory and the deletion boundary.** Subject data is exactly the rows keyed by `user_id` (or by a declared foreign key to `users.id`); `tenant_id` and organization-owned rows belong to the organization and are never deleted with an account (an owner of an organization is refused with `409` until ownership is transferred). Every feature that stores subject data registers it in ONE ownership registry (table or store, owner column, database, and for files or an external provider the cleanup action), and a test fails when a table with a `user_id` column or a declared owner foreign key is neither registered nor exempted with a written reason. The registry drives both the export and the deletion. The one deletion transaction covers every registered table of the database that holds `users` (`users.db`, or the `usr_*` tables of a shared remote database) plus the `privacy_subjects` row, and in the same transaction writes one outbox row for each thing it cannot reach: another database file (`server.db`), a file, or an external provider. The worker drains the outbox idempotently with bounded retries, and the request stays `processing` until the outbox is empty, then becomes `completed`. A subject table therefore belongs in `users.db`; data a project keeps elsewhere needs a registry entry with its cleanup action, and is deleted by the outbox, never silently left behind.
+
+Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
 `POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. If the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred; never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction that also sets the request row to `completed` (clearing `user_id`, keeping `subject_ref`), so the request outcome is committed or rolled back together with the deletion; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
 
@@ -19730,6 +19750,8 @@ type IPBlock struct {
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/security/settings` | GET | Get the security settings ("Security settings API contract") |
 | `/api/{api_version}/server/{admin_path}/security/settings` | PATCH | Update the security settings (partial body; unknown key `400`, invalid value `422`; returns the updated `settings`) |
+| `/api/{api_version}/server/{admin_path}/url/settings` | GET | Get the URL detection settings and `public_origin` ("URL settings API contract") |
+| `/api/{api_version}/server/{admin_path}/url/settings` | PATCH | Update them (partial body; unknown key `400`, invalid value `422` naming the key; returns the updated `settings`) |
 | `/api/{api_version}/server/{admin_path}/security/auth` | GET | Get auth settings (password policy, provider summaries, etc.) |
 | `/api/{api_version}/server/{admin_path}/security/auth` | PATCH | Update shared auth settings |
 | `/api/{api_version}/server/{admin_path}/security/auth/oidc/providers` | GET | List configured OIDC providers |
@@ -20257,7 +20279,7 @@ server:
 | `write_timeout` | Write timeout | 30s |
 | `idle_timeout` | Idle connection timeout | 120s |
 
-The keys are `server.limits.*` in the merged configuration (`server.yml` or a `server.d/` drop-in). `max_active_requests` is an optional integer from 1 through 65,536; when omitted, use `max(32, min(4096, logical CPUs × 64))`. An omitted override is normal and uses the CPU-scaled default without a warning. A present but malformed, zero, negative, or out-of-range override is invalid, uses that default, and emits one warning. Count executing handlers, not open idle connections. At the limit, reject new work with `503 Service Unavailable` and `Retry-After: 1`; do not create an unbounded waiting queue. The override is project configuration and is independent of limits in other projects. Each timeout is a duration with a unit (`30s`, `2m`) greater than zero and `max_body_size` is a size with a unit; invalid values use their documented default with one warning. **Archive-import uploads are the one exception to `max_body_size`:** the import upload route is capped by `server.import.max_archive_size` (default `1G`, "Archive Extraction Safety") instead, so a 1G archive is not rejected by the 10MB general cap. The request middleware reads the limit from the route (every other route keeps `max_body_size`), the body is streamed to a temporary file under the run directory and never held in memory, and a body above its own route's limit answers `413`. All four settings apply by a graceful reload of the HTTP server (no restart, no downtime).
+The keys are `server.limits.*` in the merged configuration (`server.yml` or a `server.d/` drop-in). `max_active_requests` is an optional integer from 1 through 65,536; when omitted, use `max(32, min(4096, logical CPUs × 64))`. An omitted override is normal and uses the CPU-scaled default without a warning. A present but malformed, zero, negative, or out-of-range override is invalid, uses that default, and emits one warning. Count executing handlers, not open idle connections. At the limit, reject new work with `503 Service Unavailable` and `Retry-After: 1`; do not create an unbounded waiting queue. The override is project configuration and is independent of limits in other projects. Each timeout is a duration with a unit (`30s`, `2m`) greater than zero and `max_body_size` is a size with a unit; an invalid value follows the general rule (PART 5 "Unset, empty and invalid values"): ignored with one warning naming the key, the next lower layer applies, and the documented default is that rule's last step. **A user-facing archive-import upload is the one exception to `max_body_size`, and exists only when IDEA.md declares that feature** ("Archive Extraction Safety"; the template defines no such route, the project lists it in the `### API routes` of IDEA.md): that route is capped by `server.import.max_archive_size` (default `1G`) instead, so a 1G archive is not rejected by the 10MB general cap. A project without the feature has no exception, no import route and no `server.import.*` keys. The request middleware reads the limit from the route (every other route keeps `max_body_size`), the body is streamed to a temporary file under the run directory and never held in memory, and a body above its own route's limit answers `413`. All four settings apply by a graceful reload of the HTTP server (no restart, no downtime).
 
 ## Response Compression
 
@@ -24649,6 +24671,7 @@ Need additional compatible endpoints?"
 | `/api/{api_version}/server/graphql` | GET | None | The same queries over GET (`query`, optional `variables` and `operationName` parameters; the API is query-only, so a GET can never mutate). This is the link target of the no-JavaScript docs card; a request with no `query` answers a short usage message |
 | `/api/{api_version}/server/mcp` | POST | Bearer (required) | MCP endpoint (versioned; Streamable HTTP, same tokens as the API) |
 | `/api/{api_version}/server/healthz` | GET | None | Health check (JSON default; text via API rules) |
+| `/api/{api_version}/server/healthz.txt` | GET | None | Health check as plain text: the same data as the JSON route, flat `key: value` lines (a distinct route, the `.txt` suffix form) |
 | `/server/preferences` | GET, POST | None (POST: CSRF) | Guest preferences hub and save form; links every registered preferences page; `POST` sets cookies, `303` |
 | `/server/preferences/sync` | GET, POST | None (POST: CSRF) | Sync page: export block (full URL + short code, content-negotiated) and the import form; `POST` applies `code`, `303` (see "Cross-device preference sync") |
 | `/server/preferences/sync/import` | GET | None | Import via `code` or direct params; sets cookies, `303` |
@@ -24881,7 +24904,7 @@ Before proceeding, confirm you understand:
 | `DNSUPDATE_NAMESERVER` | Always | `host` or `host:port` of the server that accepts the update; the port defaults to `53`; IPv6 as `[::1]:53` |
 | `DNSUPDATE_TSIG_KEY` | With TSIG | Key name as written in the DNS server config |
 | `DNSUPDATE_TSIG_SECRET` | With TSIG | The base64 key |
-| `DNSUPDATE_TSIG_ALGORITHM` | No | `hmac-sha256.` (the default), `hmac-sha384.`, `hmac-sha512.`; `hmac-sha224.` only for a peer that does not support SHA-256; `hmac-sha1.` and `hmac-md5.sig-alg.reg.int.` only for legacy peers. Prefer `hmac-sha256.` or stronger. |
+| `DNSUPDATE_TSIG_ALGORITHM` | No | `hmac-sha256.` (the default), `hmac-sha384.`, `hmac-sha512.`; `hmac-sha224.` only for a peer that does not support SHA-256; `hmac-sha1.` and `hmac-md5.sig-alg.reg.int.` only for legacy peers (the Go build only: the Rust build supports the SHA-2 family). Prefer `hmac-sha256.` or stronger. |
 | `DNSUPDATE_TSIG_FILE` | No | A key file made by `tsig-keygen`, as a name inside `{config_dir}/ssl/`; it replaces KEY, SECRET and ALGORITHM |
 | `DNSUPDATE_ZONES` | No | Comma-separated candidate zones; by default the zone is found by an SOA lookup that walks up from the domain |
 | `DNSUPDATE_TTL` | No | TTL of the TXT record, in seconds (default `120`) |
@@ -25278,7 +25301,7 @@ func isDevTLD(host, projectName string) bool {
 | # | Line (`en`) | Shown |
 |---|-------------|-------|
 | 1 | `{app_name} · {project_version}` | Always; the version is never replaced (the first-run state is the line after the banner) |
-| 2 | `Running in mode: {app_mode}` | Always; `{app_mode}` is `GetAppModeString()`: `production` or `development`, with ` [debugging]` appended when debugging is on, never a separate line |
+| 2 | `Running in mode: {app_mode}` | Always; `{app_mode}` is `GetAppModeString()`: `production`, `development` or `debug`, with ` [debugging]` appended when debugging is on, never a separate line |
 | 3 | `Tor: http://{onion_address}` | Only while the hidden service runs and its address is known |
 | 4 | `I2P: http://{i2p_address}` | Only while I2P runs and its address is known |
 | 5 | `SMTP: {smtp_address}:{smtp_port}` | Only while the project's SMTP listener runs |
@@ -25317,7 +25340,7 @@ type ServerBannerInfo struct {
     // the ACTUAL executable name, or app_name when the project sets one
     AppName         string
     Version         string
-    // GetAppModeString(): "production" or "development", plus " [debugging]" when debugging is on
+    // GetAppModeString(): "production", "development" or "debug", plus " [debugging]" when debugging is on
     AppMode         string
     // "Server started on" value, "%B %d, %Y at %H:%M:%S %Z" in the server timezone
     StartupDatetime string
@@ -27784,7 +27807,7 @@ This rule governs the entire spec — it is not restricted to buttons, not restr
 | **Single submit only** | Clickable once: from the first submit until the response, a second click, tap or Enter does nothing. With JavaScript, `app.js` blocks any repeat `submit` of that form and marks the button `aria-busy="true"` and `aria-disabled="true"`; it never sets `disabled` during submission, because a disabled button drops its own `name`/`value` from the submitted data |
 | **Show action state** | The button shows it is working: the `.btn[aria-busy="true"]` spinner plus the loading text from `data-loading-text` (Saving..., Searching..., Loading...); never a silent wait. A replaced `<input type="submit">` cannot draw the `::before` spinner, so it shows the loading text as its `value` and `aria-busy` styling only |
 | **Works without JavaScript** | Every action is a real `<form method="post" action="…">` (or `method="get"`) whose submit button is inside it or linked with `form="…"`, and it works with JavaScript off: the server processes it and answers with a redirect and a server-rendered result or flash message (Post/Redirect/Get, so refreshing the result page never submits again; "Step forms" below are the one exception), and the browser's own loading indicator is the progress state. A repeat that arrives while the first submission is still running is stopped by the server ("In-flight guard" below) |
-| **Step forms** | A POST that renders the next step with `200` instead of redirecting (a contact form's review and edit steps, 2FA and passkey enrolment, the setup-token step of the setup wizard) is the one exception to Post/Redirect/Get. The in-flight guard applies to it the same way, and a step that saves state (a pending enrolment, the setup session) reuses what the first submission saved, so it never creates a second one |
+| **Step forms** | A POST that renders the next step with `200` instead of redirecting (a contact form's review and edit steps, 2FA and passkey enrolment, the setup-token step of the setup wizard) is the one exception to Post/Redirect/Get. The in-flight guard applies to it the same way, and a step that saves state (a pending enrolment, or a setup step's durable result, since setup keeps no session) reuses what the first submission saved, so it never creates a second one |
 | **In-flight guard** | The server runs one submission of the same form at a time: it keys each state-changing POST on the session (or the owner cookie, or for an anonymous caller the client address), the method, the path and a hash of the body, in memory. A duplicate that arrives while the first is still running waits for it and receives the same response (the same redirect or the same rendered step), without running the action again. The key is dropped 5 seconds after the first finishes, so nothing is stored, nothing survives a restart and a deliberate second submission later runs normally. There is no hidden form field for this |
 | **HTML and CSS first** | No HTML attribute or CSS selector can yet see that a form is submitting: a `:submitting` pseudo-class (CSS Working Group proposal, 2026) and a `preventmultiplesubmits` attribute (WHATWG proposal) are not in any browser. Until one ships, the small `app.js` block below is the only script, a progressive enhancement over the guard above; when browsers ship it, the busy styles move to that selector and the script is removed |
 | **Re-enable on complete** | After an error response the button returns to its normal state so the user can retry; a page restored from the back/forward cache (`pageshow` with `persisted`) starts ready again |
@@ -35775,6 +35798,7 @@ Admin Panel Header:
 | `/server/{admin_path}/security/settings` | GET | Security Settings | The security settings form; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
 | `/server/{admin_path}/users` | GET | Users | User account management (when multi-user is enabled) |
 | `/server/{admin_path}/ssl` | GET | SSL/TLS | Certificates, Let's Encrypt |
+| `/server/{admin_path}/url` | GET | URL Detection | URL detection settings and the fixed public origin (`server.public_origin`); its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/url/settings` |
 | `/server/{admin_path}/scheduler` | GET | Scheduler | View/edit scheduled tasks |
 | `/server/{admin_path}/email` | GET | Email | SMTP settings, templates |
 | `/server/{admin_path}/logs` | GET | Logs | View access, error, audit logs |
@@ -35884,6 +35908,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/email/test` | `to` (recipient) | `POST /api/{api_version}/server/{admin_path}/email/test` |
 | `POST /server/{admin_path}/notifications` | the `notifications.*` keys of the Notifications section | `PATCH /api/{api_version}/server/{admin_path}/notifications` |
 | `POST /server/{admin_path}/security/settings` | the security settings | `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
+| `POST /server/{admin_path}/url` | the keys of the URL Detection table ("URL settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/url/settings` |
 | `POST /server/{admin_path}/security/auth` | the authentication policy fields | `PATCH /api/{api_version}/server/{admin_path}/security/auth` |
 | `POST /server/{admin_path}/security/auth/{kind}/new` | the provider fields of the kind (`{kind}` is `oidc`, `ldap` or `saml`; a secret field is write-only) | `POST /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers` |
 | `POST /server/{admin_path}/security/auth/{kind}/{provider}` | the provider fields (an empty secret field keeps the stored secret) | `PATCH /api/{api_version}/server/{admin_path}/security/auth/{kind}/providers/{provider}` |
@@ -35934,7 +35959,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
-| `POST /server/{admin_path}/security/policy` | `policy` (Markdown, at most 65,536 bytes; Reset is `POST /server/{admin_path}/security/policy/reset` with no fields) | `PUT /api/{api_version}/server/{admin_path}/security/policy` (Reset: `DELETE`) |
+| `POST /server/{admin_path}/security/policy` | `policy` (Markdown, at most 65,536 bytes) | `PUT /api/{api_version}/server/{admin_path}/security/policy` |
+| `POST /server/{admin_path}/security/policy/reset` | none | `DELETE /api/{api_version}/server/{admin_path}/security/policy` |
 | `POST /server/{admin_path}/security/blocked-ips` | `ip`, `reason`, `duration` (the same fields, format and bounds as the API body; an empty `duration` is a permanent block) | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/extend` | `duration` (for example `1h`, `24h`, `7d`) | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "extend": "{duration}" }` |
@@ -36176,7 +36202,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `backup.retention.max_total_size` | Text | `"10%"` | No | Hard size cap (e.g. `"10%"`, `"50G"`); `0` = disabled; overrides count limits |
 | `backup.encryption.enabled` | Read-only indicator | Off | No | Derived: true exactly when the backup password is set; never written directly (set or remove the password) |
 | `backup.encryption.password` | Password | (none) | No | Encryption password |
-| `import.max_archive_size` | Text | `"1G"` | No | Max archive size accepted for import |
+| `import.max_archive_size` | Text | `"1G"` | No | Max archive size accepted for import (only when IDEA.md declares the import feature) |
 | `import.max_expanded_size` | Text | `"4G"` | No | Max total expanded size; extraction aborts above it |
 | `import.max_files` | Number | `10000` | No | Max files in an archive |
 | `import.max_file_size` | Text | `"512M"` | No | Max size of any single extracted file |
@@ -36261,13 +36287,15 @@ The paired API routes are inventoried in this table:
 | Setting | Control | Default | Restart | Description |
 |---------|---------|---------|---------|-------------|
 | `url_detection.learning` | Toggle | On | No | Learn domain patterns |
-| `url_detection.min_samples` | Number | `3` | No | Min samples for wildcard |
+| `url_detection.min_samples` | Number | `3` | No | Trusted-proxy requests a learned host needs before it counts toward a wildcard (explicit `DOMAIN` entries are not samples) |
 | `url_detection.sample_window` | Duration | `5 min` | No | Sample time window |
 | `url_detection.log_changes` | Toggle | On | No | Log domain changes |
 | `url_detection.live_reload` | Toggle | On | No | Live reload on detection |
-| `public_origin` | Text | (empty) | No | Fixed origin for user activation links ("Setting and changing `server.public_origin`"); empty uses the first valid `DOMAIN` host over HTTPS |
+| `public_origin` | Text | (empty) | No | Fixed origin for user activation links ("Setting and changing `server.public_origin`"); empty uses the first valid `DOMAIN` host with the scheme of "Scheme without a request" (PART 8) |
 | Detected domains | Readonly | - | - | Currently detected FQDNs |
 | Inferred wildcard | Readonly | - | - | `*.example.com` if detected |
+
+**URL settings API contract.** The keys of the table above (`url_detection.learning`, `.min_samples`, `.sample_window`, `.log_changes`, `.live_reload` and `public_origin`, all relative to `server.`) are the complete set of the page and of `GET` and `PATCH /api/{api_version}/server/{admin_path}/url/settings`; the two readonly rows are returned by `GET` as `detected_domains` and `inferred_wildcard`, and are never writable. JSON nests as in the YAML tree, a partial body leaves omitted keys unchanged, an unknown or readonly key answers `400`, an invalid value `422` naming the key (for `public_origin` the validation of "Setting and changing `server.public_origin`"), and every response uses the standard envelope `{ "ok": true, "data": { "settings": { ... } } }`. A save refreshes the URL resolver without a restart and records one `config.updated` event naming the changed keys.
 
 #### Tor Section (`/server/{admin_path}/network/tor`) - *if tor installed*
 
@@ -41964,7 +41992,7 @@ Restore limits (`server.restore`) apply to the combined base + incremental expan
 | `server.restore.max_files` | `1000000` | Total number of entries in the expansion |
 | `server.restore.max_path_length` | `4096` | Longest entry path, in bytes |
 
-An invalid value follows "Invalid → default" (a warning and the default); `0` and negative values are invalid.
+An invalid value follows "Invalid → default" (ignored with one warning, then the next lower layer, ending at the built-in default shown above); `0` and negative values are invalid.
 
 ## Restore Command
 
@@ -63683,6 +63711,8 @@ Does your server need to:
 
 **Agents can SEND, RECEIVE, or BOTH depending on the project type.**
 
+**What this template builds.** The template implements the Send Only pattern plus ONE inbound channel: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and may poll signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. The Receive Only and Bidirectional rows and the examples below (CI/CD runners, remote management, orchestration, backup, SIEM) describe what a project MAY define for itself in IDEA.md and SPEC.md, with the requirements listed for bidirectional agents; the template builds none of them. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
+
 | Pattern | Direction | Description |
 |---------|-----------|-------------|
 | **Send Only** | Agent → Server | Agent pushes data to server (metrics, logs, status) |
@@ -64161,6 +64191,7 @@ func GenerateAgentToken(scope AgentScope) string {
   "arch": "amd64",
   "version": "1.0.0",
   "tags": ["production", "web-tier"],
+  "interval_seconds": 60,
   "display_name": "optional friendly name"
 }
 ```
@@ -64524,7 +64555,7 @@ All three binaries are built for the SAME project and work together as a system:
 │  CLIENT: Full remote administration, scripting, automation │
 │  └─► kubectl, pvesh, salt, zabbix_get, jenkins-cli                      │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  AGENT: Runs on managed hosts, reports to server, executes tasks         │
+│  AGENT: Runs on managed hosts, reports to server, polls signed instructions │
 │  └─► Portainer Agent, Zabbix Agent, Jenkins Agent, kubelet, Salt Minion │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -70468,7 +70499,7 @@ var ipLookupServices = []string{
 }
 
 // discoverPublicIPs discovers our public IP addresses
-// Called on startup and every 12 hours (hardcoded, sensible interval)
+// Called on startup and on the `public_ip_refresh` schedule (default every 12 hours, `server.scheduler.tasks.public_ip_refresh`; an operator may change it or set `enabled: false`)
 // Safe to expose in /server/healthz - same info available via `dig`
 func discoverPublicIPs() ([]net.IP, error) {
     var ips []net.IP
@@ -70747,7 +70778,7 @@ func (s *Server) handleACMEChallenge(w http.ResponseWriter, r *http.Request) {
 **Add to scheduler configuration:**
 
 **System task (hardcoded, not configurable):**
-- `public_ip_refresh` - Runs on startup and every 12 hours
+- `public_ip_refresh` - Runs on startup and on its schedule (default every 12 hours); the schedule and `enabled` are configurable, and disabling it keeps the last cached addresses
 - IPv4: External lookup (containers/NAT hide real IP)
 - IPv6: Check local interfaces for global unicast address
 
@@ -71033,7 +71064,7 @@ maintainer_email: {maintainer_email}
 
 **Rules for the example contents above:**
 
-- Routes appear only under `### API routes`, and only the routes the project defines beyond the template's own (AI.md PART 14 defines the template routes); everywhere else describe the behavior ("Get random joke"), not the path.
+- Routes appear only under `### API routes` (API routes) and `### Page routes` (server-rendered pages and form actions), and only the routes the project defines beyond the template's own (AI.md PART 14 defines the template routes); everywhere else describe the behavior ("Get random joke"), not the path.
 - The data model is described in words (entities, fields, sensitivity and product ownership), never as DDL or schema code. Physical table names, table ownership and placement in `users.db`/`server.db`, SQL schemas, and migrations are implementation contracts documented in `SPEC.md`; `IDEA.md` never specifies them. If a project needs a placement exception, its SPEC.md identifies the owning entity, user-owned or project-wide scope, database file/prefix, and export, deletion and backup boundary; otherwise PART 10 rules determine placement.
 - The examples below are condensed: they omit some of the required `## Business logic` subsections for brevity, and a real IDEA.md MUST contain all seven (PART 0 → "IDEA.md Required Layout").
 - No implementation details — describe behavior, not algorithms or libraries. AI.md PARTS 0–36 define HOW.
