@@ -53971,14 +53971,14 @@ rm -r -- "$TEST_DIR"
 | **NEVER other containers** | Even if they look related or unused |
 | **NEVER images not ours** | Only remove `{project_org}/{internal_name}:*` images |
 | **NEVER base images** | Never remove `golang`, `alpine`, `ubuntu`, etc. |
-| **NEVER volumes** | Unless explicitly part of this project |
+| **NEVER other volumes** | Named volumes and anything this project's containers did not create. A container's own ANONYMOUS volumes (an image with a `VOLUME` line, such as the toolchain images, creates one per `docker run`, often gigabytes) belong to that container and go with it: `--rm` and `docker rm -v` remove them, a plain `docker rm` leaves them behind and fills the disk |
 
 **Docker Cleanup Flow:**
 ```
 1. docker ps -a --filter "name=^{project_name}-"  # LIST ONLY this project's containers (listing by pattern is fine; removing by pattern is not)
 2. Verify every listed name starts with {project_name}-   # CHECK before removing
 3. docker stop {container_name}                 # Stop ONE running container by its exact listed name
-4. docker rm {container_name}                   # Remove that exact container (an EXITED container is a leak: it skipped --rm)
+4. docker rm -v {container_name}                # Remove that exact container AND its anonymous volumes (an EXITED container is a leak: it skipped --rm; plain `docker rm` would leak its volumes)
 
 # For images:
 1. docker images {project_org}/{internal_name}     # List ONLY this project's images
@@ -54011,7 +54011,7 @@ rm -r -- "$TEST_DIR"
 | `pkill -x {project_name}` | Exact binary name match only |
 | `docker ps -a --filter "name=^{project_name}-"` | List this project's containers (read-only) |
 | `docker stop {container_name}` | Stop one container by its exact name (from the listing) |
-| `docker rm {container_name}` | Remove one container by its exact name (from the listing) |
+| `docker rm -v {container_name}` | Remove one container and its anonymous volumes by its exact name (from the listing) |
 | `incus list "^{project_name}-"` | List this project's Incus instances (read-only) |
 | `incus delete --force {instance_name}` | Delete one Incus instance by its exact name (from the listing) |
 | `docker rmi {project_org}/{internal_name}:tag` | Remove specific image:tag |
