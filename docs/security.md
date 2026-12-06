@@ -14,6 +14,12 @@ If an administrator completes a required password change but session rotation fa
 
 User tokens use the `usr_` prefix and administrator tokens use `adm_`. Token values are shown once; API listings contain metadata only. Administrators cannot view full user email addresses, passwords, recovery codes, or two-factor secrets. Account suspension revokes active user sessions. Private registration mode disables public registration while preserving admin-issued account setup links.
 
+## External identity
+
+OIDC, LDAP, and SAML sign-in are optional and are available only when both the identity-provider family and an individual provider are enabled and configured. They can authenticate regular users and server administrators through the shared `/server/auth/*` sign-in surface. A new external identity completes provider authentication first, then confirms a normalized username in the browser at `/server/auth/external/username`; this step is required for every new account and has no API mirror. The persistent provider identity, rather than a mutable username or email address, links later sign-ins.
+
+Regular-user provisioning follows each provider's `auto_register` setting and role mapping. Administrator access requires a match in the provider's separate `admin_groups` mapping or a locally provisioned administrator; a regular-user role mapping alone never grants administration access. Membership and roles are reevaluated at each sign-in. See [Integrations](integrations.md#external-identity) for claim, attribute, and group mappings and [Admin](admin.md#external-identity-providers) for provider management.
+
 ## Secrets and logs
 
 Keep the configuration, data, and log directories private. `secrets.yml` is created with mode `0600`; it stores the operator token, optional NVD API key, security-report encryption key, and other generated secrets. Never include tokens, passwords, private keys, or report contents in logs or support requests. Security event logs contain only the metadata needed to investigate an event.

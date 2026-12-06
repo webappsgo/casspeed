@@ -65,8 +65,10 @@ from the standard `agent_metrics` schema, and these numeric `custom_metrics`:
 Samples are sent oldest first in batches no larger than `collection.batch_size`
 (default 100). If the server is unavailable, an owner-only local buffer retains
 up to `collection.buffer_size` samples (default 1,000), dropping the oldest
-when full. A heartbeat is sent every 30 seconds. The server derives status from
-heartbeats and reports: online within 90 seconds, otherwise offline.
+when full. On graceful SIGINT/SIGTERM shutdown, it makes a final bounded flush;
+samples remain buffered when delivery fails. A heartbeat is sent every 30
+seconds. The server derives status from heartbeats and reports: online within
+90 seconds, otherwise offline.
 
 The speed-test session uses its own HTTP cookie jar for the originating
 anonymous test session. The agent bearer credential is not sent to the

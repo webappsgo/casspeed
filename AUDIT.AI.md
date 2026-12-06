@@ -39,3 +39,21 @@ user/admin WebSocket tests and the primary Docker test gate passed.
 `TODO.AI.md` tracks unfinished implementation and verification work from the
 current AI.md alignment. This audit records only findings and verification
 state; it is not a substitute for that project backlog.
+
+## Documentation Findings (2026-12-06)
+
+- [x] `docs/admin.md` documents web protocol controls, generated outputs,
+  operator overrides, and their API routes.
+- [x] `docs/configuration.md` distinguishes generated public endpoints from
+  arbitrary `.well-known` switches and documents security.txt inputs.
+- [x] `docs/security.md` covers local authentication, OIDC/LDAP/SAML,
+  first-login confirmation, and SAML metadata, ACS/SLO, and certificates.
+- [x] `docs/integrations.md` documents provider scopes and mappings,
+  prerequisites, and supported user/admin sign-in flows.
+- [x] `IDEA.md` has a `### Page routes` inventory for agent pages and actions.
+- [x] The Tor restart API and browser routes use the configurable
+  `{admin_path}` placeholder.
+- [x] `docs/index.md` lists personalized preferences separately from public
+  information pages.
+- [ ] Re-run the complete verification matrix after the current restore-seed
+  changes. The 2026-12-05 test results above are historical until then.

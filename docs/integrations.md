@@ -14,6 +14,18 @@
 
 The speed test runs against the CasSpeed server itself; no external test network or identity provider is required. Optional OIDC, LDAP, and SAML identity providers are supported and remain unavailable to sign-in until both the provider family and a provider are enabled and configured. Outbound notification webhooks support Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS JSON; see [admin notifications](admin.md#outbound-notification-webhooks) for role routing, signing, retries, and privacy limits. CasSpeed does not provide federation, Android App Links, or Apple Universal Links.
 
+### External identity
+
+All provider families are disabled by default. Configure provider endpoints and credentials, test the connection, and enable both the family and the provider before offering its sign-in route. Provider secrets are encrypted in `secrets.yml`. `auto_register` defaults to `false`, so create or link local accounts before sign-in unless account creation is deliberately enabled. New regular-user and administrator accounts always pass through first-login username confirmation in the browser.
+
+**OIDC:** Use an issuer with discovery and the Authorization Code flow. The default scopes are `openid`, `profile`, `email`, and `groups`; PKCE with S256, per-request state, and nonce are required. `claims_mapping` maps the username, email, display name, and group claim. If the provider emits role values instead of groups, map `groups` to that claim. `admin_groups` grants administrator access; the independent `role_mapping` maps groups to regular-user roles.
+
+**LDAP:** Configure the LDAP server, service-account bind DN and password, base DN, and user filter. Map `username`, `email`, `name`, `groups`, and immutable `unique_id` with `attributes`. Group values come from the mapped groups attribute; `admin_groups` and `role_mapping` use exact group DNs. Use LDAPS or StartTLS with certificate verification. Plaintext LDAP without TLS is blocked except for localhost testing.
+
+**SAML 2.0:** Configure IdP metadata by URL or XML and map assertion fields with `attribute_mapping`, including a stable `external_id`; a mutable email or display name is not a valid stable identity. The mapped groups assertion drives `admin_groups` and `role_mapping`; group object IDs must be entered as IDs. The SP metadata is available under `/server/auth/saml/{provider}/metadata`, with ACS and SLO endpoints under the same provider path. The administrator can upload or regenerate SP certificates. Automatically generated certificates rotate when near expiry and immediately replace the certificate advertised in metadata, so update any IdP that pins that metadata.
+
+External identities support regular-user and administrator sign-in. Administrator group membership is checked separately from regular-user role mapping. See [Security](security.md#external-identity) for account matching and first-login behavior.
+
 ### MCP clients
 
 MCP clients connect to any MCP endpoint above using the same API bearer token as REST. Requests use JSON-RPC 2.0 over HTTP `POST` and protocol revision `2026-07-28`; include `MCP-Protocol-Version`, `Mcp-Method`, and the matching protocol version in `_meta`. The server currently exposes API operations from the OpenAPI document through `tools/list` and `tools/call`. Browser-origin requests must be same-origin or match an explicitly configured CORS origin; the wildcard CORS default does not authorize MCP cross-origin requests. Do not send browser session cookies or put tokens in URLs.

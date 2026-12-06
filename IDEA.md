@@ -103,7 +103,7 @@ The API version is `v1`. There is no external-service compatibility API.
 | `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `sharedSpeedTest` | `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | - Binary | Linked from `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | - Binary | Linked from `GET /shares/{code}` |
-| `POST /api/v1/server/administration/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | - Write | `POST /server/administration/network/tor/restart` |
+| `POST /api/v1/server/{admin_path}/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | - Write | `POST /server/{admin_path}/network/tor/restart` |
 | `GET /api/v1/users/agents` | Authenticated user account token | List the current user's machines and latest agent status | Paginated agent summaries; never returns token material | - Authenticated | `GET /users/agents` |
 | `POST /api/v1/users/agents` | Authenticated user account token | Create an agent credential and connection instructions | Agent name and registration-window choice; returns the token once | - Write | Add-agent form on `GET /users/agents` |
 | `GET /api/v1/users/agents/{name}` | Authenticated user account token | Retrieve one of the user's machine details and latest measurement | Machine details and latest reported values | - Authenticated | `GET /users/agents/{name}` |
@@ -117,3 +117,23 @@ The API version is `v1`. There is no external-service compatibility API.
 | `GET /api/v1/users/agents/agent/binaries/casspeed-agent-{os}-{arch}` | Agent bearer token | Download the matching agent binary for self-update | OS and architecture; streams the binary when available | - Binary | Machine-only agent operation |
 
 The authentication, profile, device, token, and remaining server-administration routes are defined by AI.md's required server features and selected PART 34; this inventory lists the CasSpeed-specific speed-test, agent, and Tor restart APIs exposed by this product.
+
+### Page routes
+
+| Path | Method | Description |
+|---|---|---|
+| `/users/agents` | GET | List the signed-in user's agents, latest measurements, and connection status |
+| `/users/agents` | POST | Create an agent credential and show it once; paired API `POST /api/v1/users/agents` |
+| `/users/agents/{name}` | GET | Show an owned agent's details and measurement history |
+| `/users/agents/update` | POST | Update an owned agent's display name or tags; paired API `PATCH /api/v1/users/agents/{name}` |
+| `/users/agents/token` | POST | Regenerate an owned agent's credential and show it once; paired API `POST /api/v1/users/agents/{name}/token` |
+| `/users/agents/remove` | GET | Confirm removal of an owned agent and its measurement history |
+| `/users/agents/remove` | POST | Remove an owned agent and its measurement history; paired API `DELETE /api/v1/users/agents/{name}` |
+| `/server/{admin_path}/agents` | GET | List agents for server administration |
+| `/server/{admin_path}/agents/{name}` | GET | Show an agent's administrative details and measurements |
+| `/server/{admin_path}/agents/add` | GET | Render the administrator's agent enrollment form |
+| `/server/{admin_path}/agents/add` | POST | Enroll an agent from the administrator interface; paired API `POST /api/v1/server/{admin_path}/agents` |
+| `/server/{admin_path}/agents/update` | POST | Update an agent from the administrator interface; paired API `PATCH /api/v1/server/{admin_path}/agents/{name}` |
+| `/server/{admin_path}/agents/token` | POST | Regenerate an agent credential from the administrator interface; paired API `POST /api/v1/server/{admin_path}/agents/{name}/token` |
+| `/server/{admin_path}/agents/remove` | GET | Confirm administrative agent removal |
+| `/server/{admin_path}/agents/remove` | POST | Remove an agent and its measurements from the administrator interface; paired API `DELETE /api/v1/server/{admin_path}/agents/{name}` |
