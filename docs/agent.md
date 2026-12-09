@@ -41,6 +41,7 @@ User agents use these routes:
 | `GET /api/v1/users/agents/{name}/metrics` | Read private, paginated history |
 | `POST /api/v1/users/agents/register` | Complete one-time registration |
 | `POST /api/v1/users/agents/heartbeat` | Refresh liveness and agent version |
+| `GET /api/v1/users/agents/policy?after_seq={n}` | Poll signed instructions after a sequence; currently returns an empty list because CasSpeed defines no agent instruction types |
 | `POST /api/v1/users/agents/report` | Submit metric samples |
 | `GET /api/v1/users/agents/agent/binaries/casspeed-agent-{os}-{arch}` | Download the matching agent update binary |
 
@@ -48,7 +49,7 @@ Admin agents use the same operations below
 `/api/v1/server/{admin_path}/agents`. The machine-only binary route is
 `GET /api/v1/server/{admin_path}/agents/agent/binaries/casspeed-agent-{os}-{arch}`.
 Agent tokens have access only to
-registration, heartbeat, report, and the binary-download route. Account
+registration, heartbeat, policy polling, report, and the binary-download route. Account
 management routes require an account credential and enforce owner scope.
 
 ## Collection and reports
@@ -69,6 +70,12 @@ when full. On graceful SIGINT/SIGTERM shutdown, it makes a final bounded flush;
 samples remain buffered when delivery fails. A heartbeat is sent every 30
 seconds. The server derives status from heartbeats and reports: online within
 90 seconds, otherwise offline.
+
+At the configured health interval, the agent independently polls its owner's
+`policy` route with `after_seq=0`, even when health reporting is disabled.
+CasSpeed currently returns an empty instruction list because `IDEA.md` defines
+no agent instruction types; the agent rejects any unexpected instruction
+rather than applying it.
 
 The speed-test session uses its own HTTP cookie jar for the originating
 anonymous test session. The agent bearer credential is not sent to the
@@ -95,6 +102,11 @@ The agent reads `agent.yml` from the platform agent configuration directory.
 `--config`, `--data`, and `--log` override the corresponding directories.
 `--server` overrides `server.primary`. CLI flags take precedence over
 environment variables, which take precedence over `agent.yml`.
+
+Agent logs use timestamped plain text on the console and in `agent.log`, with
+`logging.level` defaulting to `info`. The log file defaults to the agent log
+directory and rotates weekly at 50 MB; `logging.file`, `logging.rotate`, and
+`logging.keep` control its path and retention.
 
 The complete environment variable allowlist is:
 
