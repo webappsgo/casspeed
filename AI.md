@@ -249,6 +249,8 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
 - `### Page routes` is REQUIRED for every project that serves server-rendered pages or HTML form actions of its own beyond the template's (pages and token or form actions of an IDEA.md feature): each row gives method, path, page or action, auth requirement, purpose and, for an action, its form fields and paired API route (or `N/A`). A project with none writes `No project-defined pages.` API routes and server-rendered page routes have SEPARATE inventories (`### API routes` and `### Page routes`): a route is listed in exactly one, and the route drift test (PART 14) reads both.
 - `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws. Fields: `title` (default `app_name`), `description` (default the branding `tagline`), optional `badge` (a label and a status of `ok`, `info`, `warning` or `neutral`, showing a real state), optional `lead_component` (the main functional block shown in the lead, such as a search box, named as it appears in `### UI components`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), optional `stats` (each a stable `id`, `label` and a real `value`), and `sections` in order, each with a stable `id`, a `title` (required for `items` and `commands`; a `component` section without a title is drawn directly on the page with no heading and no card, the "Tool homepage" form), an optional `description`, and ONE of: `items` (feature or link cards: each a stable `id`, `label`, `description` and an optional `url`), `commands` (a Quick Start: each a stable `id`, a `lang` label such as `bash` and the `command` text) or one functional `component` (named as in `### UI components`)
 - `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
+- `### UI components` is REQUIRED for every project that adds a feature component beyond the "Component catalog": a table of name, block and elements, variants and states ("Feature components and exempt CSS"); a project with none writes `No project-defined components.`
+- `### JavaScript features` is REQUIRED for every project whose `app.js` holds code beyond the closed list of "JavaScript budget and the closed list": one row per feature with the user action and why HTML and CSS cannot do it; a project with none writes `No project-defined JavaScript.`
 - `### Threat model & abuse cases` MUST name:
   - the primary assets being protected
   - which inputs and integrations are trusted vs untrusted
@@ -27702,6 +27704,147 @@ document.addEventListener('click', function(e) {
 
 ---
 
+## Frontend Conformance Contract
+
+**The rules below are the ones shipped projects broke most often (an audit of every project's own CSS, templates and JavaScript found invented token and class names, framework utility classes, inline styles and scripts, light-on-pastel buttons, and 1,500 to 8,700 line `app.js` files). Each row is a lint failure, not advice; "Lint gate" in "CSS Architecture (Cascade Layers)" runs every one of them, and the sections that follow remain the detail.**
+
+### Hard rules
+
+| # | Rule | Wrong (seen in real projects) | Right |
+|---|------|-------------------------------|-------|
+| 1 | **Stylesheets** are `common.css`, `components.css`, `public.css`, `admin.css` (plain CSS, no template actions inside) and the generated `runtime.css`, `swagger-theme.css` and `graphql-theme.css`; vendored files live under `static/vendor/` | `*.css.tmpl` with `{{.Dark.Primary}}` inside, `style.css`, `theme.css`, `app.css`, a `<style>` block, one file per page | A project palette is set through `web.ui.accent` and the generated `runtime.css` only |
+| 2 | **No CSS framework** and no framework output: no Tailwind, Bootstrap, Font Awesome, no compiled-component classes | `flex items-center py-2 rounded-md text-sm`, `fas fa-copy`, `svelte-1gf5iup`, `tw-bg-opacity` | `.cluster`, `.stack`, `.grid`, `.btn`, `.icon` and the utilities of "Utilities" |
+| 3 | **Token names** are exactly those of "CSS Variable Reference" and "Additional tokens", plus a component property `--{component}-{property}` or a project token `--{project}-{name}` ("Additional tokens"); a name outside them is a defect, a defined token that nothing uses is a defect | `--accent`, `--bg`, `--border`, `--text`, `--primary`, `--color-text-primary`, `--color-bg-tertiary`, `--color-on-accent`, `--font-family`, `--border-radius` | "Token name map" below |
+| 4 | **Contrast of a color pair** is computed by the lint from the hex values of both themes: `--color-primary` on `--color-on-primary`, `--color-error` on `--color-on-error`, `--color-text`, `--color-muted` and `--color-border-strong` on `--color-bg` and `--color-bg-card`, each at least 4.5:1 (the border at least 3:1). `--color-on-primary` and `--color-on-error` are defined per theme, never one fixed `#ffffff` | A pastel primary with `color: #fff` (1.6:1), `--color-on-accent: #ffffff` in both themes | The pair of the reference palette, or a darker or lighter step until the lint passes |
+| 5 | **Flat controls**: a button, input, card or badge has no gradient, no glow, no hover lift, no `transition: all` and no literal shadow color | `background: linear-gradient(...)`, `box-shadow: 0 2px 12px var(--color-accent-glow)`, `.btn:hover { transform: translateY(-2px) }` | "Canonical buttons" below |
+| 6 | **Literal colors, sizes and durations** appear only in the `tokens` layer (`common.css`, and the generated `runtime.css`); every other file uses `var(--token)` | `color: #44475a`, `padding: 8px 16px`, `border-radius: 4px`, `font-size: 14px` outside the tokens layer | `var(--color-text)`, `var(--space-2)`, `var(--radius-sm)`, `var(--font-size-sm)` |
+| 7 | **Class names** come from the catalog, the primitives, the utilities, the feature components, the project components of IDEA.md `### UI components`, a page hook or a `data-js-*` hook | See "Class name map" | The cataloged class |
+| 8 | **HTML has no styling or scripting of its own**: no `style="…"`, no `<style>`, no `<script>` with code (a `<script type="application/json">` data block is allowed), no `on*=` attribute | `<div style="text-align:center">`, `onclick="window.location.reload()"`, a `<script>` that builds the page | A class, a `data-js-*` hook and `app.js` |
+| 9 | **JavaScript** is the closed list and the budget of "JavaScript budget and the closed list" | Consent logic, i18n loading, theme cycling and HTML building in a 2,000 line `app.js` | HTML, CSS and the server |
+| 10 | **Third-party code** (a library, a bundle, a word-segmenter, a map or chart kit) lives in `static/vendor/{name}/` with a row in `static/vendor/VENDOR.md` (name, version, license, the one page that loads it), and is linked only on the pages that need it | `static/js/wordcut.js` (6,700 lines) loaded on every page, `static/js/swagger-ui-bundle.js` | `static/vendor/wordcut/` loaded by the one page that segments text |
+
+### Token name map
+
+**Every row maps a name found in shipped projects to the reference token. A name not listed here and not in the reference is invented: use the closest reference token, or add the missing one to the reference first (never to one project).**
+
+| Invented | Use |
+|----------|-----|
+| `--accent`, `--primary`, `--color-accent-primary` | `--color-primary` |
+| `--accent-fg`, `--color-on-accent`, `--color-fg-on-accent` | `--color-on-primary` |
+| `--accent-hover`, `--accent-pressed` | none: derive in the rule with `color-mix(in srgb, var(--color-primary) 88%, var(--color-text))` |
+| `--bg`, `--background`, `--surface`, `--color-surface`, `--color-bg-primary` | `--color-bg` |
+| `--bg-card`, `--bg-elevated`, `--surface-raised`, `--color-bg-elevated` | `--color-bg-card` |
+| `--bg-secondary`, `--bg-subtle`, `--bg-tertiary`, `--color-bg-tertiary` | `--color-bg-secondary` |
+| `--bg-hover` | `--color-bg-hover` |
+| `--border`, `--border-color`, `--color-border-primary`, `--color-border-secondary` | `--color-border` (decorative), `--color-border-strong` (controls) |
+| `--text`, `--fg`, `--foreground`, `--color-fg`, `--text-primary`, `--color-text-primary` | `--color-text` |
+| `--text-muted`, `--muted`, `--color-text-muted`, `--color-text-secondary`, `--color-text-tertiary` | `--color-muted` |
+| `--danger`, `--color-danger`, `--error-color`; `--danger-bg` | `--color-error`; `--color-error-bg` |
+| `--font-family`, `--app-font-family`; `--font-family-mono` | `--font-sans`; `--font-mono` |
+| `--border-radius`, `--radius` | the `--radius-*` step you mean (`--radius-base` for the default) |
+| `--shadow` | `--shadow-md` |
+| `--color-print-bg`, `--color-print-text` | `--print-bg`, `--print-text` |
+| `--color-accent-gradient`, `--color-accent-glow`, `--lift`, `--motion-scale`, `--duration-reduced` | none: flat controls (rule 5); the one reduced-motion block removes motion |
+
+### Class name map
+
+| Invented | Use |
+|----------|-----|
+| `form-input`, `form-field` input classes | `.input` |
+| `form-label`, `field-label` | `.form-group-label` |
+| `field`, `form-field`, `form-row` (a control with its label) | `.form-group` |
+| `hint`, `help-text`, `form-text` | `.form-group-help` |
+| `button`, `button-primary`, `button-secondary`, `button-danger`, `btn--primary`, `btn-decline`, `btn-accept`, `start-btn` | `.btn` with `.btn-primary`, `.btn-secondary`, `.btn-danger` |
+| `card`, `card-body`, `panel`, `admin-card`, `support-card`, `feature-card` | `.section-card` (a linking card is `.hub-link`) |
+| `notice`, `flash`, `message`, `callout` | `.alert` with `.alert-info`, `-success`, `-warning`, `-error` |
+| `muted`, `text-gray`, `admin-muted`, `subtitle` | `.text-muted` |
+| `sr-only`, `screen-reader-text` | `.visually-hidden` |
+| `table-responsive`, `table-container` | `.table-wrapper` with `.data-table` |
+| `stat-card`, `metric`, `kpi` | `.stats-grid` with `.stat` |
+| `flex`, `grid-2`, `row`, `col-*`, `items-center`, `justify-between`, `p-4`, `mx-auto` | `.cluster`, `.grid`, `.stack`, `.container`, the spacing utilities |
+| `footer-link`, `site-footer-link`, `footer-section-item` | the elements of `.site-footer` ("Component catalog") |
+
+### Canonical buttons
+
+**Copy this block into `components.css` (layer `components`) and change nothing but through tokens. It is the one definition of the button: the variants differ only in the color pair, the size classes only in `--control-height`, and no variant adds a decoration.**
+
+```css
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-height, var(--size-md));
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.btn-primary { background: var(--color-primary); color: var(--color-on-primary); }
+.btn-primary:hover { background: color-mix(in srgb, var(--color-primary) 88%, var(--color-text)); }
+.btn-secondary { background: var(--color-bg-secondary); color: var(--color-text); border-color: var(--color-border-strong); }
+.btn-secondary:hover { background: var(--color-bg-hover); }
+.btn-danger { background: var(--color-error); color: var(--color-on-error); }
+.btn-danger:hover { background: color-mix(in srgb, var(--color-error) 88%, var(--color-text)); }
+.btn-ghost { border-color: var(--color-border-strong); }
+.btn-ghost:hover { background: var(--color-bg-hover); }
+.btn-icon { min-width: var(--control-height, var(--size-md)); padding-inline: var(--space-2); }
+.btn--block { display: flex; width: 100%; }
+.btn:focus-visible { box-shadow: var(--focus-ring-offset); outline: none; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: var(--opacity-disabled); cursor: not-allowed; }
+```
+
+The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forced-colors rules are those of "Responsive Behavior by Element" and "Submit Button Behavior". A page never writes `.btn` rules, a second button class or a button color.
+
+### JavaScript budget and the closed list
+
+**JavaScript is not required for any page to work and is used as little as possible. The list below is closed: a feature not on it is implemented in HTML, CSS or on the server, or it is declared in IDEA.md `### JavaScript features` (name, the user action, why HTML and CSS cannot do it) and then added to the list of that project only.**
+
+| Allowed in `static/js/app.js` | Notes |
+|-------------------------------|-------|
+| Copy to clipboard | After a user gesture ("Copyable value") |
+| Submit busy state | `aria-busy`, the held width ("Submit Button Behavior") |
+| Toast display and dismissal | "Toast Notifications" |
+| `<dialog>` open, backdrop click, confirm | "Modals" |
+| Service worker registration and the update banner | "Update and Restart Behavior (Frontend)" |
+| Install prompt and offline indicator | Progressive enhancement |
+| Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
+| Project features declared in IDEA.md | Each with its own section in `app.js` and its own line count |
+
+**Never in JavaScript** (each was found in shipped projects; the server or CSS owns it):
+- Consent decisions, the cookie banner state, tracking gates: the server renders the banner and reads the `cookie_consent` cookie.
+- Theme cycling and language choice: a form POST sets the cookie and the server renders the class.
+- Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
+- Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
+- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows.
+- Form validation that HTML does (`required`, `pattern`, `min`, `max`, `type`, `:user-invalid`), accordions (`<details name>`), tabs (`:target`), tooltips and menus (`popover`, `:focus-within`), sticky and scroll effects (`position: sticky`, `scroll-snap`), counters (`counter-reset`), smooth scrolling, dark mode (`prefers-color-scheme`, `light-dark()`), parent styling from a child state (`:has()`).
+
+**Budget.** The shared features above total at most 600 lines; the whole `app.js` is at most 1,500 non-blank, non-comment lines. The lint counts them and fails above that. Over the budget means a feature on the "Never" list is in the file: move it, do not raise the number.
+
+**Replacing JavaScript with newer HTML and CSS.** Use a feature only when MDN shows it as Baseline widely available; a feature that is only newly available or limited is an enhancement with a working fallback and never the only path.
+
+| Replaces | Feature | Status to check before use |
+|----------|---------|----------------------------|
+| Accordion, single open | `<details name="group">` | widely available |
+| Modal, menu, tooltip | `<dialog>`, `popover` with `popovertarget` | widely available |
+| Exit and enter animation of a toast or dialog | `@starting-style`, `transition-behavior: allow-discrete` | newly available: the fallback is no animation |
+| Light dismiss of a dialog | `closedby="any"` | limited (no Safari): keep the backdrop click handler of `app.js` |
+| Button that opens a dialog without script | `commandfor` and `command` | newly available: keep the `app.js` handler |
+| Menu and tooltip placement | anchor positioning | newly available (Firefox 147, January 2026): keep the normal flow position as the fallback |
+
+### Lint additions
+
+**The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js` and the files of "Interactive API documentation pages"; `app.js` above the budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in `app.js`; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
+
 ## CSS System (the one definition)
 
 **Everything about the project's CSS is defined here or in the sections this one names; no other section may define a file, a token, a class, a size or a rule that contradicts it. A stylesheet that follows this section needs no per-page fixes.**
@@ -28240,7 +28383,7 @@ html.theme-light {
 | **Customize through properties** | A component exposes custom properties for what may vary; overriding its selectors from another file is a defect |
 | **No `!important`, no ID selectors** | The `!important` of the print block and of the reduced-motion block is the only exception; both live in `utilities` |
 | **Examples are unwrapped** | The CSS examples in this document are shown without their `@layer` wrapper to stay readable; in a project every rule sits inside its layer |
-| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant or child selector whose subject is the class of ANOTHER component (a component styles only its own elements: `.search-form-input`, never `.search-form-row > .input`) or a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`, and `.site-footer` its `p` rows), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class, or a vendor widget hook class that a third-party script requires (`g-recaptcha`, `h-captcha`: the CAPTCHA contract), which the gate accepts from a fixed list on the same terms and no project stylesheet ever styles; the two lists together are the complete gate |
+| **Lint gate** | A CSS lint test runs in `make test` (Phase 1, no Node and no `package.json`): a unit test in the package that embeds the static files parses every embedded project stylesheet (not the vendored and generated-theme files of the exemption) with a pure-Go CSS parser (`github.com/tdewolff/parse/v2/css`) and fails on an unlayered rule, `!important`, an ID selector, a selector above `(0,4,1)` in `components`, and a descendant or child selector whose subject is the class of ANOTHER component (a component styles only its own elements: `.search-form-input`, never `.search-form-row > .input`) or a bare element under a generic or foreign component class (a component's own block may style its own `dt`, `dd`, `th`, `td`, `pre`, `code`, `input` and `label`, and `.site-footer` its `p` rows), plus every check of "CSS lint rules" above (token-bound values, logical properties, cataloged classes). The same test parses every embedded HTML template and fails on a class in markup that no project stylesheet styles (a cataloged name with no rule renders unstyled just like an invented one), except a page hook or a `data-js-*`/state name that sits beside a styled class, or a vendor widget hook class that a third-party script requires (`g-recaptcha`, `h-captcha`: the CAPTCHA contract), which the gate accepts from a fixed list on the same terms and no project stylesheet ever styles; the two lists together are the complete gate; the "Lint additions" of "Frontend Conformance Contract" are the remaining checks |
 
 ## Reuse Before Creating
 
@@ -31521,7 +31664,7 @@ A Copy control may, only after a direct user gesture, read the value already ren
 
 | Rule | Description |
 |------|-------------|
-| **ONE file only** | All of the project's own JS in `static/js/app.js` - no multiple files. The exceptions are the vendor documentation tools of "Interactive API documentation pages" and the service worker `static/js/sw.js`, served at `/sw.js` because its scope is the site root |
+| **ONE file only** | All of the project's own JS in `static/js/app.js`, within the closed list and budget of "Frontend Conformance Contract" - no multiple files. The exceptions are the vendor documentation tools of "Interactive API documentation pages" and the service worker `static/js/sw.js`, served at `/sw.js` because its scope is the site root |
 | **Minimal JS** | CSS-first, JS only when absolutely necessary |
 | **No frameworks** | No React, Vue, Alpine, jQuery, etc. in the project's own JS (the vendored documentation tools, which bundle their own, are the exception) |
 | **No bundlers** | No webpack, vite, rollup - plain JS only |
