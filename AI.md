@@ -3317,59 +3317,42 @@ Getting code correct on the first try is much harder than iterating with feedbac
 
 **Never stop at "edits finished", at "ready for review", or with a message that tells the user to commit.**
 
-## TODO.AI.md Completion
+## TODO.AI.md Completion and Commit Messages
 
-**When ALL items in TODO.AI.md are completed:**
+**A commit message says what the change is. It never reports bookkeeping or status.** Finishing the last item of `TODO.AI.md` is not a kind of commit and has no special title: it is an ordinary commit of the work, and the empty file shows in the diff.
 
 **Subagents:** do not write COMMIT_MESS or call gitcommit — complete your edits and report back to the parent instance to handle the commit. Subagents also never run `make`, tests, lint, or any build/test gate — the parent runs them once after reviewing the full diff.
 
 1. **Remove each completed item from TODO.AI.md** in the same change that resolves it (see "TODO Hygiene"); never truncate the whole file at once
-2. **Write COMMIT_MESS** with the following format:
+2. **Write COMMIT_MESS** from `git status --porcelain` and `git diff --stat`, never from memory, in the format below
 
-**Title Format:**
-```
-✅ all todo items have been completed ✅
-```
+**Title:** `{emoji} {Verb} {specific subject} {emoji}`, at most 64 characters including the emojis. The verb is imperative (Add, Fix, Remove, Rename, Replace, Split) and the subject names the thing that changed (a component, file, endpoint, key or behavior). Emoji map: ✨ feature · 🐛 fix · 📝 docs · 🎨 style · ♻️ refactor · ⚡ performance · ✅ tests · 🔧 chore · 🔒 security · 🗑️ removal · 🚀 deploy · 📦 dependencies.
 
-**Body Format:**
-```
-All tasks from TODO.AI.md have been completed.
+**Body:** a first paragraph that says why the change was made, then one `- path: change` bullet per changed file (a `- dir/: …` bullet covers the files of one directory), each bullet naming what changed in that file.
 
-{summary of completed tasks}
-
-- Task 1 completed
-- Task 2 completed
-- etc.
-```
+| Rule | Requirement |
+|------|-------------|
+| **The title passes the log test** | A reader of `git log --oneline` who has never seen `TODO.AI.md`, the conversation or the diff learns what changed. A title that fits any commit of any project fails |
+| **No status or bookkeeping titles** | Invalid: `all todo items have been completed`, `all tasks done`, `todo complete`, `done`, `fixes`, `updates`, `changes`, `misc`, `wip`, `cleanup`, `address review`, `update files`, `sync`, `implement todo`, a ticket or item number alone, and any title whose subject is the TODO file or a count of items. The emoji never makes such a title valid |
+| **The body names changes, not tasks** | `Task 1 completed`, `All tasks from TODO.AI.md have been completed`, `various fixes` and `as requested` are invalid bullets. Each bullet is a specific change in a specific file |
+| **The last item of the TODO file** | Titled for the work it completes, like every other commit. A bullet `- TODO.AI.md: removed the last item ({what it was})` records the removal; the title never mentions the list |
+| **One subject per commit** | The title names the one logical change the commit holds. A title that needs "and" to cover two unrelated changes means two commits |
+| **Checked before `gitcommit`** | Re-read `COMMIT_MESS` against the diff: every changed or untracked file has a bullet, no bullet describes a change that is not in the diff, and the title matches none of the invalid forms above. A message that fails is rewritten, never committed |
 
 **Example:**
 ```
-✅ all todo items have been completed ✅
+🐛 Fix expired session cookie accepted after logout 🐛
 
-All tasks from TODO.AI.md have been completed.
+Logout cleared the cookie in the browser but kept the session row valid, so a copied cookie still worked.
 
-Implemented core server functionality and API.
-
-- Added mode package with production/development modes
-- Implemented SSL certificate handling
-- Created scheduler for background tasks
-- Wired admin authentication for protected endpoints
+- src/auth/session.go: delete the session row on logout
+- src/auth/session_test.go: assert a copied cookie is rejected after logout
+- TODO.AI.md: removed the last item (logout does not invalidate the session)
 ```
 
-**TODO Completion Rules:**
-- The ✅ emoji MUST be used for todo completion commits
-- Title is EXACTLY: `✅ all todo items have been completed ✅`
-- Body MUST summarize what was accomplished
-- **Commit sequence (one order, no alternatives):** (1) implement the task. (2) Delete its item from TODO.AI.md in that same change, before `COMMIT_MESS` is written, so the committed file never lists work the commit completes. (3) Run `gitcommit`. (4) If the commit fails (a gate, a hook, the push), the task is not done: put the item back, fix the cause, repeat. (5) The commit that deletes the LAST item uses the ✅ title and body above, so the file is empty only in that commit. An item never disappears while its work is uncommitted or failing ("TODO Hygiene")
+- **Commit sequence (one order, no alternatives):** (1) implement the task. (2) Delete its item from TODO.AI.md in that same change, before `COMMIT_MESS` is written, so the committed file never lists work the commit completes. (3) Run `gitcommit`. (4) If the commit fails (a gate, a hook, the push), the task is not done: put the item back, fix the cause, repeat. (5) The commit that deletes the LAST item is titled for its work like any other, so the file is empty only in that commit. An item never disappears while its work is uncommitted or failing ("TODO Hygiene")
 
-**Format Rules:**
-- Title line: max 64 characters (including emojis)
-- Blank line after title
-- Detailed description follows
-- Use bullet points for multiple changes
-- Be specific about what changed and why
-
-**This completion ritual applies ONLY to TODO.AI.md.** The human-owned `TODO.md` is never emptied or truncated by AI — AI may only mark individual items done in place. The ✅ commit format is also reserved for TODO.AI.md completion.
+**This rule applies ONLY to TODO.AI.md.** The human-owned `TODO.md` is never emptied or truncated by AI — AI may only mark individual items done in place.
 
 ## TODO Hygiene
 
