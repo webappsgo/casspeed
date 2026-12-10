@@ -3993,9 +3993,10 @@ jokes:
     - dad
     - puns
 
-logging:
+log:
   level: info
-  format: json
+  server:
+    type: json
 ```
 
 ### Step 5: Validate Migration
@@ -8795,7 +8796,7 @@ metrics:
 
 - Keys follow "Key Layout and Examples": at most three levels, short singular sections, a fourth level joined with `_`.
 - Secrets (`*.password`, `*.token`, `*.api_key`, `*_secret_key`, `security.encryption_key`, `ssl.letsencrypt.dns_credentials*`) belong in `secrets.yml`, which uses the same key paths.
-- Client keys (`cli.yml`, `agent.yml`) are defined in their own parts, never in these tables.
+- Client keys are defined in "Client Configuration Key Reference" (`cli.yml`) and "Agent Configuration Key Reference" (`agent.yml`), both in PART 33, never in these tables.
 - Reload: every key is live-reloadable unless it names a listener, a directory or the database connection, which need a restart.
 
 #### `server.*`: Server identity
@@ -9337,7 +9338,6 @@ metrics:
 | `update.branch` | `stable` | Release channel |
 | `update.auto_install` | `false` | Install updates the update check finds (false: notify only) |
 | `update.defer_days` | `0` | Adopt a release only after it is this many days old (0-365) |
-| `update.check_interval` | `6h` | How often to check /api/autodiscover for a newer agent_versions entry (also checked on every reconnect) |
 | `update.cli_min_version` | `""` | Lowest CLI version the server accepts; empty = no minimum |
 | `update.agent_min_version` | `""` | Lowest agent version the server accepts; empty = no minimum |
 
@@ -32376,9 +32376,11 @@ the hex values from `ThemePaletteDark`/`ThemePaletteLight`.
 | **Linux** | `gsettings get org.gnome.desktop.interface color-scheme` | GNOME |
 | **macOS** | `defaults read -g AppleInterfaceStyle` | Returns "Dark" if dark mode |
 | **Windows** | Registry `AppsUseLightTheme` | 0 = dark, 1 = light |
-| **Terminal** | `COLORFGBG` env or fallback to dark | Terminal-specific |
+| **Terminal** | Parse the final semicolon-delimited decimal `COLORFGBG` field as the background index: `0`–`6` means dark, `7`–`15` means light; missing, malformed, or out-of-range values fall back to dark | Terminal-specific |
 
 **See PART 33 for CLI/TUI/GUI implementation details.**
+
+For terminal theme selection, an explicit `tui.theme: dark` or `light` wins. `tui.theme: system` uses the `COLORFGBG` rule above; invalid or missing values use dark. The CLI accepts `dark`, `light`, or `system` for `tui.theme`; there is no separate `theme.mode` key.
 
 **Theme Detection Flow:**
 ```
@@ -37792,7 +37794,7 @@ func GenerateAgentConnectionCommand(serverURL, token, orgSlug string) string {
 }
 ```
 
-**Scope and route resolution.** The token prefix says the scope (`adm_` admin, `usr_` user, `org_` organization); the agent builds its register route from it. An `org_` token alone does not name its organization, so the enrollment carries the slug: the generated command ends with `--org {slug}` (the flag is also read from `{PROJECT_NAME}_AGENT_ORG` and `agent.org`), the slug is shown with the token, and an `org_` token with no slug is an error ("an organization agent needs --org"), never a guess and never an enumeration of organizations. `adm_` and `usr_` agents need no slug.
+**Scope and route resolution.** The token prefix says the scope (`adm_` admin, `usr_` user, `org_` organization); the agent builds its register route from it. An `org_` token alone does not name its organization, so the enrollment carries the slug: the generated command ends with `--org {slug}` (the flag is also read from `{PROJECT_NAME}_AGENT_ORG` and `auth.org`), the slug is shown with the token, and an `org_` token with no slug is an error ("an organization agent needs --org"), never a guess and never an enumeration of organizations. `adm_` and `usr_` agents need no slug.
 
 **Agent Name Default:**
 ```go
@@ -60642,8 +60644,7 @@ update:
   # default false: auto-updates silently only in non-interactive runs; interactive runs prompt unless --update yes is explicitly passed, which updates without prompting.
   # The server's equivalent is update.auto_install (default false).
   auto: false
-  # CLI is short-lived; checks once per command. No background poll.
-  check_interval: per_invocation
+  # There is no check_interval key: the CLI is short-lived and checks once per command, with no background poll
   # The CLI follows the channel of the server it talks to (autodiscover serves that channel's cli_versions); there is no CLI-side channel setting
 ```
 
@@ -61636,10 +61637,10 @@ func IsRemoteSession() bool {
 ### CLI Theme Configuration
 
 ```yaml
-# cli.yml - theme section (same format as server.yml)
-theme:
-  # dark (default), light, auto
-  mode: auto
+# cli.yml - the one theme key ("Client Configuration Key Reference")
+tui:
+  # dark (default), light, system
+  theme: dark
 ```
 
 ### TUI Styles from Palette
@@ -62177,7 +62178,7 @@ The client uses the same user directory structure as the server in user mode. Th
 - `C:\ProgramData\` (Windows system data)
 - Any other system-owned directory for CLI config/data/cache/logs
 
-**User-selected paths are the exception.** The ban covers the CLI's own default state locations. A path the user names with `--config` or `logging.file` may be anywhere the invoking user can read (config) or write (log), including `/etc/...`, and does not move the CLI's state into a system directory. For such a path the CLI never escalates privileges, never changes its owner or mode, and never creates directories outside `{config_dir}` or `{log_dir}`. `--config` is read-only: a missing file outside `{config_dir}` is an error (a new file is created only inside `{config_dir}`); on Unix the CLI refuses a config file that is writable by group or others, and warns once when a file holding a token or password is readable by group or others. `logging.file` takes an absolute path whose parent directory already exists and is writable (else the CLI warns once and logs to `{log_dir}/cli.log`); the CLI creates the file with mode `0600` and rotates it by the `logging` settings.
+**User-selected paths are the exception.** The ban covers the CLI's own default state locations. A path the user names with `--config` or `log.file` may be anywhere the invoking user can read (config) or write (log), including `/etc/...`, and does not move the CLI's state into a system directory. For such a path the CLI never escalates privileges, never changes its owner or mode, and never creates directories outside `{config_dir}` or `{log_dir}`. `--config` is read-only: a missing file outside `{config_dir}` is an error (a new file is created only inside `{config_dir}`); on Unix the CLI refuses a config file that is writable by group or others, and warns once when a file holding a token or password is readable by group or others. `log.file` takes an absolute path whose parent directory already exists and is writable (else the CLI warns once and logs to `{log_dir}/cli.log`); the CLI creates the file with mode `0600` and rotates it by the `log` settings.
 
 #### CLI Startup Sequence
 
@@ -62437,21 +62438,63 @@ func resolveYamlExtension(path string) string {
 {project_name}-cli --config ~/work/prod.yml list
 
 # Config profiles allow different servers/tokens without flags
-# dev.yml:   server: https://dev.example.com, token: dev-token
-# staging.yml: server: https://staging.example.com, token: staging-token
+# dev.yml:     server.primary: https://dev.example.com, auth.token: dev-token
+# staging.yml: server.primary: https://staging.example.com, auth.token: staging-token
 ```
+
+### Client Configuration Key Reference
+
+**This is the single definition of every `cli.yml` key and default. The `cli.yml` example, the environment table, the flag tables and every other mention agree with it, and when one differs, this table wins.** `cli.yml` is the client's own file and its own namespace: `server.*` here names the REMOTE server the client talks to (it is not the server's `server.*` identity section), and nothing in this table is ever read from `server.yml`. Keys are at most three levels deep, the same as `server.yml`.
+
+| Key | Default | Flag | Environment | Description |
+|-----|---------|------|-------------|-------------|
+| `server.primary` | `""` | `--server` | `{PROJECT_NAME}_SERVER_PRIMARY`, `DOMAIN` + `PORT` | The server URL ("Server Address Resolution"); the flag saves it only while the key is empty |
+| `server.api_version` | `v1` | - | - | API version prefix; must match the server |
+| `server.admin_path` | `administration` | - | - | Admin path; must match the server |
+| `server.timeout` | `30s` | - | `{PROJECT_NAME}_SERVER_TIMEOUT` | Request timeout |
+| `server.retry` | `3` | - | - | Retry attempts on failure |
+| `server.retry_delay` | `1s` | - | - | Delay between retries |
+| `server.cluster` | `[]` | - | - | Cluster URLs read from the health response; written by the client, never by hand ("CLI Cluster Failover") |
+| `auth.token` | `""` | `--token` | `{PROJECT_NAME}_TOKEN`, `TOKEN` | API token; the flag saves it only under the token validity rule ("Authentication"), and an environment token is never saved |
+| `auth.token_file` | `""` | `--token-file` | - | File holding the token; a relative path resolves under `{config_dir}` |
+| `output.format` | `table` | `--output` | `{PROJECT_NAME}_OUTPUT_FORMAT` | `table`, `json` or `plain` |
+| `output.color` | `auto` | `--color` | `{PROJECT_NAME}_OUTPUT_COLOR` | `auto`, or any truthy or falsey value |
+| `output.emoji` | unset | - | `{PROJECT_NAME}_OUTPUT_EMOJI` | Truthy or falsey forces emojis on or off; unset is automatic |
+| `output.pager` | `auto` | - | - | `auto`, `always` or `never` |
+| `output.quiet` | `false` | - | - | Suppress non-essential output |
+| `output.verbose` | `false` | - | - | Extra detail lines; there is no `--verbose` flag |
+| `tui.enabled` | `true` | - | - | `false` makes the client CLI-only |
+| `tui.mouse` | `true` | - | - | Mouse support in the TUI |
+| `tui.unicode` | `true` | - | - | `false` draws ASCII only |
+| `tui.theme` | `dark` | - | - | `dark`, `light` or `system`; `system` follows the terminal's background by the `COLORFGBG` rule ("System Theme Detection") and an invalid value uses `dark`; the one theme key, there is no `theme.mode` |
+| `display.mode` | `auto` | - | - | `auto`, `gui` or `tui`; config only, no flag ("CLI Display Mode Hierarchy") |
+| `log.level` | `warn` | - | - | `debug`, `info`, `warn` or `error` |
+| `log.file` | `""` | - | - | Log file; empty is `{log_dir}/cli.log` |
+| `log.rotate` | `weekly,50MB` | - | - | Rotation policy, the server's default for every non-access log |
+| `log.keep` | `none` | - | - | Rotated files kept |
+| `cache.enabled` | `true` | - | - | Response caching |
+| `cache.ttl` | `5m` | - | - | Cache lifetime |
+| `cache.max_size` | `100MB` | - | - | Cache size cap |
+| `update.auto` | `false` | `--update yes` (one run) | - | `true` installs updates silently in non-interactive runs; there is no `check_interval` key, the client checks once per invocation |
+| `debug` | `false` | `--debug` | `{PROJECT_NAME}_DEBUG` | Debug output |
+| `defaults.lang` | `auto` | `--lang` | - | Output language; `auto` detects it from `LANG` |
+| `defaults.{flag}` | per flag | the project flag of that name | - | The default of a project-specific flag (`defaults.public`, `defaults.expire`, `defaults.limit`); a project adds one row per flag |
+
+**Rules for this table:**
+- A key without a flag has no flag, and a key without an environment variable has none: the environment table in "cli.yml Configuration" is the complete list.
+- Every flag with a stored default has a key here ("Flag Defaults from Config"); the exceptions are the flags that name a file, a profile or a one-run action (`--config`, `--user`, `--admin`, `--shell`, `--help`, `--version`).
+- The client never writes `auth.token`, `server.primary` or any other key silently, except the documented cases: the flag rule in the rows above, the owner token ("Authentication"), and `server.cluster`.
 
 ### cli.yml Configuration
 
 **EVERYTHING must be configurable via cli.yml. Sane defaults match server where applicable.**
 
 ```yaml
+# ~/.config/{internal_org}/{internal_name}/cli.yml
+# client configuration - ALL options with defaults
 server:
-  # ~/.config/{internal_org}/{internal_name}/cli.yml
-  # client configuration - ALL options with defaults
-
-  # Server connection
-  # Empty: the embedded OfficialSite when its /api/autodiscover answers as this project ("Server Address Resolution"); with that empty too, an interactive CLI prompts and noninteractive use requires --server, {PROJECT_NAME}_SERVER_PRIMARY, DOMAIN or server.primary
+  # Empty: the embedded OfficialSite when its /api/autodiscover answers as this project ("Server Address Resolution")
+  # With that empty too, an interactive CLI prompts and noninteractive use requires --server, {PROJECT_NAME}_SERVER_PRIMARY, DOMAIN or server.primary
   primary: ""
   # API version prefix (default: v1, must match server)
   api_version: v1
@@ -62463,8 +62506,7 @@ server:
   retry: 3
   # Delay between retries
   retry_delay: 1s
-
-  # Auto-discovered cluster nodes
+  # Auto-discovered cluster nodes, written by the client
   cluster: []
 
 # Authentication (required for multi-user, see PART 34/35)
@@ -62495,15 +62537,20 @@ output:
 tui:
   # Allow TUI mode (false = CLI-only)
   enabled: true
-  # dark, light, system (match server theme options)
-  theme: dark
   # Enable mouse support
   mouse: true
   # Use unicode characters (false = ASCII only)
   unicode: true
+  # dark (default), light, system (see "CLI Theme Configuration")
+  theme: dark
+
+# Display mode (config only, no flag; see "CLI Display Mode Hierarchy")
+display:
+  # auto, gui, tui
+  mode: auto
 
 # Logging
-logging:
+log:
   # debug, info, warn, error (match server default)
   level: warn
   # Log file path (empty = {log_dir}/cli.log); an absolute path may be outside {log_dir} when its parent exists and is writable
@@ -62522,12 +62569,19 @@ cache:
   # Max cache size
   max_size: 100MB
 
+# Self-update (see "CLI Auto-Update")
+update:
+  # false: interactive runs prompt, non-interactive runs only report; true: non-interactive runs update silently
+  auto: false
+
 # Debug
 # Enable debug mode (same as --debug)
 debug: false
 
 # Project-specific defaults (flag defaults)
 defaults:
+  # Output language (auto = detect from env, or "en", "es", etc.)
+  lang: auto
   # These become defaults for project-specific flags
   # Example for pastebin:
   # public: unlisted               # --public default
@@ -62695,13 +62749,14 @@ See PART 5: Boolean Handling for the complete implementation.
 
 **Config file (cli.yml):**
 ```yaml
-server:
+tui:
   # Truthy
-  verify_ssl: yes
+  mouse: yes
   # Falsey
-  auto_update: false
-# Truthy
-notify: enabled
+  unicode: no
+update:
+  # Truthy
+  auto: enabled
 ```
 
 **ALL boolean inputs MUST use `config.ParseBool()` or `config.IsTruthy()` - NEVER `strconv.ParseBool()`.**
@@ -62775,6 +62830,31 @@ notify: enabled
 # Dangerous ops need confirm
 {project_name}-cli delete abc123 --force
 ```
+
+### Client Flag Reference
+
+**The flags of `{project_name}-cli`. Each flag appears here with the key that holds its default, and the table in "Client Configuration Key Reference" lists the same pairs from the key side.**
+
+| Flag | Short | Config key | Notes |
+|------|-------|------------|-------|
+| `--help` | `-h` | - | Stdout, exit `0`; never opens the TUI |
+| `--version` | `-v` | - | Stdout, exit `0`; never opens the TUI |
+| `--shell completions [SHELL]` | - | - | Prints the completion script |
+| `--shell init [SHELL]` | - | - | Prints the eval-ready wrapper |
+| `--server URL` | - | `server.primary` | One run; saved only while the key is empty |
+| `--token TOKEN` | - | `auth.token` | One run; saved only under the token validity rule ("Authentication") |
+| `--token-file FILE` | - | `auth.token_file` | One run; never saved |
+| `--user NAME` | - | - | Target user or org (`@user`, `+org`, or a bare name tried as user, then org); one run |
+| `--config NAME` | - | - | A config PROFILE (a name or a path, "--config Flag (Config File Selection)"); the server and agent `--config DIR` is a directory, a different meaning on purpose |
+| `--output FORMAT` | - | `output.format` | `table`, `json` or `plain`; the one canonical format flag |
+| `--color {auto\|on\|off}` | - | `output.color` | Default `auto`, respects `NO_COLOR` |
+| `--lang CODE` | - | `defaults.lang` | Default `auto` |
+| `--debug` | - | `debug` | Debug output |
+| `--update [check\|yes]` | - | `update.auto` | `check` reports only; `yes` installs without prompting for this run |
+| `--admin CMD` | - | - | Admin operations (needs an admin token) |
+| project flags | - | `defaults.{flag}` | Added per project, one `defaults` key each |
+
+**The client has NO `--port`, `--address`, `--data`, `--log`, `--mode`, `--tui`, `--cli`, `--gui`, `--format`, `--verbose` or `--status` flag.** Only `-h` and `-v` have short forms.
 
 ### Flag Defaults from Config
 
@@ -62998,7 +63078,9 @@ Flags:
 --token-file FILE                      - Read token from file
 --user NAME                            - Target user or org (@user, +org, or a bare name tried as user, then org)
 --config NAME                          - Config profile name (default: cli.yml)
+--output FORMAT                        - Output format: table, json or plain (default: from config)
 --debug                                - Debug output
+--update [check|yes]                   - Check for or install a client update
 --color {auto|on|off}                  - Color output (default: auto)
 --lang CODE                            - Language for output (default: auto)
 
@@ -63675,7 +63757,7 @@ package tui
 import "project/common/theme"
 
 // The TUI has no palette of its own: its styles are derived from the ANSI TerminalPalette
-// through StylesFromTerminalPalette (see "TUI styles" above); name comes from cli.yml
+// through StylesFromTerminalPalette (see "TUI styles" above); name comes from tui.theme in cli.yml
 func CurrentTUIStyles(name string) TUIStyles {
     if name == "light" {
         return StylesFromTerminalPalette(theme.TerminalPaletteLight)
@@ -63684,10 +63766,10 @@ func CurrentTUIStyles(name string) TUIStyles {
 }
 ```
 
-**Theme is set in cli.yml:**
+**Theme is set in cli.yml (`tui.theme`; `system` is resolved to `dark` or `light` before the styles are chosen):**
 ```yaml
 tui:
-  # dark (default) or light
+  # dark (default), light, system
   theme: dark
 ```
 
@@ -64256,6 +64338,8 @@ The connection line is the state when the banner prints; a later connection or d
 --server {url}
 # Authentication token (from server): a file path, or - for one line on standard input (never --token)
 --token-file {path}
+# Organization slug, only with an org_ token
+--org {slug}
 
 # Runtime
 # Force mode (auto-detected by default)
@@ -64282,6 +64366,38 @@ register
 # Check for or perform self-update
 --update [check|yes]
 ```
+
+### Agent Flag Reference
+
+**The flags and commands of `{project_name}-agent`, each with the key that holds its default.**
+
+| Flag | Short | Config key | Notes |
+|------|-------|------------|-------|
+| `--help` | `-h` | - | Stdout, exit `0` |
+| `--version` | `-v` | - | Stdout, exit `0` |
+| `--shell completions [SHELL]` | - | - | Prints the completion script |
+| `--shell init [SHELL]` | - | - | Prints the eval-ready wrapper |
+| `--config DIR` | - | - | Config directory; same as the server's |
+| `--data DIR` | - | - | Data directory; same as the server's |
+| `--log DIR` | - | - | Log directory; same as the server's |
+| `--server URL` | - | `server.primary` | Server to report to |
+| `--token-file PATH` | - | `auth.token_file` | Token file; `-` reads one line from standard input; never saved |
+| `--org SLUG` | - | `auth.org` | Organization slug; only with an `org_` token |
+| `--mode {production\|development\|debug}` | - | `mode` | Application mode |
+| `--debug` | - | `debug` | Debug mode |
+| `--color {auto\|on\|off}` | - | `output.color` | Default `auto`, respects `NO_COLOR` |
+| `--lang CODE` | - | `lang` | Default `auto` |
+| `--status` | - | - | Health check for scripts: result on stdout and exit `0` when healthy, reason on stderr and exit `1` otherwise |
+| `--service CMD` | - | - | `start`, `restart`, `stop`, `reload`, `--install`, `--uninstall` or `--disable`; `status` is the top-level `--status`, never a service subcommand |
+| `--update [check\|yes]` | - | `update.auto` | `check` reports only; `yes` installs for this run |
+
+| Command | Purpose |
+|---------|---------|
+| `status` | Human-readable agent detail (hostname, server, connection time, last report); `--status` is the script-friendly health check |
+| `test` | Test the server connection |
+| `register` | Interactive registration with the server |
+
+**The agent has NO `--token`, `--port` or `--address` flag.** `--token` would put a secret on the command line, and the agent neither serves HTTP nor listens for connections. Only `-h` and `-v` have short forms.
 
 ### Agent --help Output
 
@@ -64310,6 +64426,7 @@ Flags:
 --log DIR                              - Log directory
 --server URL                           - Server URL to connect to
 --token-file PATH                      - Authentication token file (- reads standard input)
+--org SLUG                             - Organization slug (org_ tokens only)
 
 --mode {production|development|debug}  - Application mode
 --debug                                - Enable debug mode
@@ -64325,7 +64442,7 @@ Shells: completions for bash, zsh, fish, powershell, pwsh; init for those and al
 
 ### Agent Commands
 
-**Agent has subcommands similar to server:**
+**The agent has three subcommands (`status`, `test`, `register`); everything else is a flag, as on the server:**
 
 ```bash
 # Default: run agent (foreground)
@@ -64483,6 +64600,50 @@ func GenerateAgentToken(scope AgentScope) string {
 }
 ```
 
+### Agent Configuration Key Reference
+
+**This is the single definition of every `agent.yml` key and default. The `agent.yml` example, the environment table, the flag table and every other mention agree with it, and when one differs, this table wins.** As in `cli.yml`, `server.*` names the REMOTE server the agent reports to, and nothing here is read from `server.yml`. Keys are at most three levels deep.
+
+| Key | Default | Flag | Environment | Description |
+|-----|---------|------|-------------|-------------|
+| `server.primary` | `""` | `--server` | `{PROJECT_NAME}_AGENT_SERVER_PRIMARY`, `DOMAIN` + `PORT` | The server URL; set at registration |
+| `server.api_version` | `v1` | - | - | API version prefix; must match the server |
+| `server.admin_path` | `administration` | - | - | Admin path; must match the server |
+| `server.timeout` | `30s` | - | - | Request timeout |
+| `server.retry` | `3` | - | - | Retry attempts on failure |
+| `server.retry_delay` | `5s` | - | - | Delay between retries |
+| `server.reconnect_delay` | `10s` | - | - | Delay before a reconnect attempt |
+| `server.cluster` | `[]` | - | - | Cluster URLs from the health response; written by the agent, never by hand ("Agent Cluster Failover") |
+| `lang` | `auto` | `--lang` | - | Output and API language; `auto` detects it from `LANG` |
+| `auth.token` | `""` | - | `{PROJECT_NAME}_AGENT_TOKEN`, `TOKEN` | Agent token (`adm_`, `usr_` or `org_` with scope `agent`); there is NO `--token` flag, a secret never goes on a command line |
+| `auth.token_file` | `""` | `--token-file` | - | File holding the token; `-` reads one line from standard input |
+| `auth.org` | `""` | `--org` | `{PROJECT_NAME}_AGENT_ORG` | Organization slug; required only with an `org_` token |
+| `identity.hostname` | `""` | - | `{PROJECT_NAME}_AGENT_HOSTNAME` | Empty detects the hostname |
+| `identity.display_name` | `""` | - | - | Friendly name; empty uses the hostname |
+| `identity.tags` | `[]` | - | - | Grouping tags |
+| `identity.labels.{name}` | - | - | - | Key-value labels (`environment: prod`) |
+| `collection.enabled` | `true` | - | - | Data collection |
+| `collection.interval` | `60s` | - | `{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL` | Collection interval |
+| `collection.batch_size` | `100` | - | - | Samples per report request; at most `1000`, the server's fixed limit |
+| `collection.buffer_size` | `1000` | - | - | Samples buffered while offline; the oldest are dropped first |
+| `health.enabled` | `true` | - | - | Report health to the server |
+| `health.interval` | `30s` | - | - | Health report interval |
+| `log.level` | `info` | - | - | `debug`, `info`, `warn` or `error` |
+| `log.file` | `""` | - | - | Log file; empty is `{log_dir}/agent.log`; there is no format key, lines always use the `text` format |
+| `log.rotate` | `weekly,50MB` | - | - | Rotation policy, the server's default for every non-access log |
+| `log.keep` | `none` | - | - | Rotated files kept |
+| `update.auto` | `false` | `--update yes` (one run) | - | `false` installs nothing and reports `update_available`; `true` installs eligible releases itself |
+| `update.check_interval` | `6h` | - | - | How often to check `/api/autodiscover` for a newer `agent_versions` entry (also checked on every reconnect) |
+| `output.color` | `auto` | `--color` | `{PROJECT_NAME}_OUTPUT_COLOR` | Foreground terminal output |
+| `output.emoji` | unset | - | `{PROJECT_NAME}_OUTPUT_EMOJI` | Truthy or falsey forces emojis on or off; unset is automatic |
+| `debug` | `false` | `--debug` | `{PROJECT_NAME}_DEBUG` | Debug mode |
+| `mode` | `""` | `--mode` | - | `production`, `development` or `debug`; empty is auto-detected and `debug` is never auto-detected |
+
+**Rules for this table:**
+- A key without a flag has no flag, and a key without an environment variable has none: the environment table in "agent.yml Configuration" is the complete list.
+- `--config`, `--data` and `--log` name directories that locate the agent's files; they have no key, as on the server.
+- The agent does not use the client's `output.format`, `tui.*`, `theme.*`, `display.*`, `cache.*` or `defaults.*`: it has no terminal UI and no project flags.
+
 ### agent.yml Configuration
 
 **EVERYTHING must be configurable via agent.yml. Sane defaults match server where applicable.**
@@ -64490,9 +64651,15 @@ func GenerateAgentToken(scope AgentScope) string {
 **File: `{config_dir}/agent.yml`** (same directory as server.yml)
 
 ```yaml
-server:
+# /etc/{internal_org}/{internal_name}/agent.yml (root)
+# ~/.config/{internal_org}/{internal_name}/agent.yml (user)
+# Agent configuration - ALL options with defaults
 
-  # Server connection
+# Language for agent output and API requests
+# auto = detect from env, or "en", "es", etc.
+lang: auto
+
+server:
   # Server URL (required, set during registration)
   primary: ""
   # API version prefix (default: v1, must match server)
@@ -64507,23 +64674,17 @@ server:
   retry_delay: 5s
   # Delay before reconnect attempt
   reconnect_delay: 10s
+  # Auto-discovered cluster nodes, written by the agent
+  cluster: []
 
-# Auto-discovered cluster nodes
-cluster: []
-
-# /etc/{internal_org}/{internal_name}/agent.yml (root)
-# ~/.config/{internal_org}/{internal_name}/agent.yml (user)
-# Agent configuration - ALL options with defaults
-
-# Language for agent output and API requests
-# auto = detect from env, or "en", "es", etc.
-lang: auto
 # Authentication
 auth:
   # Agent token (adm_, usr_ or org_ with scope agent, see PART 11)
   token: ""
   # Read token from file instead
   token_file: ""
+  # Organization slug, required only with an org_ token
+  org: ""
 
 # Agent identity
 identity:
@@ -64547,8 +64708,15 @@ collection:
   # Max samples buffered while offline (the oldest are dropped first)
   buffer_size: 1000
 
+# Health reporting
+health:
+  # Report agent health to server
+  enabled: true
+  # Health check interval
+  interval: 30s
+
 # Logging
-logging:
+log:
   # debug, info, warn, error (match server default)
   level: info
   # Log file path (empty = {log_dir}/agent.log)
@@ -64558,13 +64726,6 @@ logging:
   # Rotated files to keep (the server's default)
   keep: none
 # There is no format key: agent log lines always use the server's `text` format
-
-# Health reporting
-health:
-  # Report agent health to server
-  enabled: true
-  # Health check interval
-  interval: 30s
 
 # Self-update (same flow as the CLI, see "Agent Auto-Update")
 update:
@@ -64578,15 +64739,15 @@ update:
 output:
   # auto, on, off (any truthy/falsey value; auto matches terminal detection)
   color: auto
-# true or false forces emojis, only while NO_COLOR is unset and never under TERM=dumb; leave unset for automatic
-# emoji: true
+  # true or false forces emojis, only while NO_COLOR is unset and never under TERM=dumb; leave unset for automatic
+  # emoji: true
 
 # Debug
 # Enable debug mode (same as --debug)
 debug: false
 
 # Mode (auto-detected, can override)
-# production, development, debug (empty = auto-detect; debug is never auto-detected — explicit opt-in only)
+# production, development, debug (empty = auto-detect; debug is never auto-detected - explicit opt-in only)
 mode: ""
 ```
 
@@ -64605,6 +64766,7 @@ mode: ""
 |----------|------------|
 | `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` | `server.primary` |
 | `{PROJECT_NAME}_AGENT_TOKEN` | `auth.token` |
+| `{PROJECT_NAME}_AGENT_ORG` | `auth.org` |
 | `DOMAIN` | The server host, or a full URL, when `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` is unset (`https://{DOMAIN}`, with `:{PORT}` when `PORT` is set, `http://` for port `80`); checked with `/api/autodiscover` like every candidate |
 | `PORT` | The port for `DOMAIN` |
 | `TOKEN` | `auth.token` when `{PROJECT_NAME}_AGENT_TOKEN` is unset |
