@@ -27846,7 +27846,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 
 ### Lint additions
 
-**The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js` and the files of "Interactive API documentation pages"; `app.js` above the budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in `app.js`; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
+**The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js` and the files of "Interactive API documentation pages"; `app.js` above the budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in `app.js`; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. A class that colors a button outside the five variants (`btn-success`, `btn-warning`, `btn-info`, `btn-green`) or a feature class on a `.btn`; a visible text node or an `aria-label` or `title` of key shape; an icon-only control without an accessible name; a translation key used by a template or handler that is missing from the default locale file. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
 
 ## Page Layouts by Size, Forms and Filters
 
@@ -27878,6 +27878,7 @@ The token is `--size-dock-reserve: 12rem` in the `tokens` layer, set to `6rem` b
 | **Editor or composer** (a paste, a note, a query: a long input and its options) | `.container-lg` | One column, the editor first, options after it | same | same | `.page-grid--aside`: editor and a 20 rem options column | editor and a 24 rem options column, sticky |
 | **List or results** (recent items, search results, a catalog) | `.container-lg` | Cards in one column; the filter bar is a `<details>` | same | The filter bar is a toolbar; `.result-list--grid` two columns | three columns | four columns |
 | **Data or detail** (a table or key-value list with a side panel) | `.container` | The table in `.table-wrapper` | same | same | `.page-grid--aside`: table and a 20 rem panel | table and a 24 rem panel |
+| **Panels** (a dashboard, a set of self-contained blocks or summaries) | `.container` | One column of `.panel` | One column | `.grid` with `--grid-min: 20rem`, two columns | three columns | four columns; `.panel--wide` for a block that needs the row ("Panels") |
 | **Content** (about, privacy, terms, docs) | `.container-md` | One column, prose at most `--measure` | same | same | same | same, with an optional table of contents in a 16 rem aside |
 | **Hero or home** | `.container-lg` | Centered stack | same | Feature cards in two columns | three columns | four columns |
 | **Dashboard or admin** | the shell of "Admin Panel Layout" | Drawer | Drawer | Collapsible sidebar | Sidebar | Sidebar, content up to `--container-xl` |
@@ -27949,6 +27950,100 @@ The viewport matrix of "Layout Integrity & Polish Contract (REQUIRED)" gains the
 - at `lg` and up an editor or data page shows its aside beside the main block; below `lg` it is below it;
 - at 1920 px the main content of a list, editor or data page is at least 60% of the viewport width, and a credential form is no wider than `--container-xs`;
 - every filter field and every control has an accessible name from a visible label (a visually hidden label only on a search field).
+
+## Panels, Toggles, Button Use and Text Checks
+
+**Rules for the parts of a page that real projects built by hand: a card that holds a self-contained piece of content (a clock, a calculator, a summary, a status block), a settings page that turns things on and off, buttons used as keys, and the text a page shows. They are generic: the examples name a feature only to show the markup.**
+
+### Panels
+
+**A panel is a titled, self-contained block in a grid of blocks. It is one shared component, never a one-off card per feature.**
+
+```html
+<!-- a plain panel: the title and its actions share one header row -->
+<section class="panel" aria-labelledby="panel-clock-title">
+  <header class="panel-header">
+    <h3 class="panel-title" id="panel-clock-title">{title}</h3>
+    <div class="panel-actions">
+      <details class="menu">
+        <summary class="btn btn-icon btn-ghost" aria-label="{actions_label}" title="{actions_label}"><svg class="icon" aria-hidden="true" focusable="false">…</svg></summary>
+        <div class="dropdown-content"><a class="dropdown-item" href="{url}">{action}</a></div>
+      </details>
+    </div>
+  </header>
+  <div class="panel-body">{content}</div>
+</section>
+
+<!-- a collapsible panel: the summary is the header (title and chevron only), per-panel actions open the body -->
+<details class="panel" open>
+  <summary class="panel-header"><span class="panel-title">{title}</span><svg class="icon panel-chevron" aria-hidden="true" focusable="false">…</svg></summary>
+  <div class="panel-body">
+    <div class="panel-toolbar">…</div>
+    {content}
+  </div>
+</details>
+```
+
+```css
+/* components.css (components layer) */
+.panel { min-width: 0; background: var(--color-bg-card); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.panel--wide { grid-column: 1 / -1; }
+.panel-header { display: flex; align-items: center; gap: var(--space-3); padding-block: var(--space-3); padding-inline: var(--space-4); list-style: none; }
+.panel-header::-webkit-details-marker { display: none; }
+.panel-title { flex: 1 1 auto; margin: 0; min-width: 0; font-size: var(--font-size-base); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.panel-actions { display: flex; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
+.panel-toolbar { display: flex; justify-content: flex-end; gap: var(--space-2); margin-block-end: var(--space-3); }
+.panel-body { padding: var(--space-4); border-block-start: var(--border-width) solid var(--color-border); }
+.panel-chevron { margin-inline-start: auto; transition: transform var(--transition-fast); }
+.panel[open] > .panel-header .panel-chevron { transform: rotate(180deg); }
+```
+
+| Rule | Detail |
+|------|--------|
+| **A grid of panels** | Panels sit in a `.grid` with `--grid-min: 20rem`: one column at base, two at `md`, three at `lg`, four at `xl`. A panel is as wide as its content needs; one that needs the full row is `.panel--wide`. A panel is never stretched across the page to hold a small box in its middle |
+| **The header is one row** | Title on the start side, ONE `.panel-actions` group on the end side. The actions are at the same position in every panel of a grid (the test compares their end edges), whatever the title length |
+| **The title is text** | A translated, human title; never a key, an identifier or a technical name (`clock.title`, `widget_name_quicklinks`) |
+| **Collapse is native** | `<details>` and `<summary>`, no script; the chevron shows the state, and the state of an open or closed panel that must persist is a server setting, not `localStorage` |
+| **Empty and error** | A panel with nothing to show says why and offers the one next step (`.empty-state` inside the body); a failed panel shows an `.alert-error` inside its body and the other panels stay usable |
+| **Menus** | The `.menu` of "Per-item actions": an icon-only trigger with `aria-label` and `title`, at most seven items, destructive items last and marked |
+
+### A setting that turns something on or off is a toggle
+
+**A page that lets the user choose which items are shown, enabled or active is a list of `.toggle` rows, one per item: the label, a `.toggle-help` line and the switch. The switch is never behind a menu, a modal or a hover.**
+
+| Rule | Detail |
+|------|--------|
+| **The control is the state** | `<input type="checkbox" role="switch">` inside the `.toggle`; the saved state is visible without opening anything. A "Save" button submits the form (a real POST), or each toggle posts by itself and the page says so |
+| **Preview is optional and separate** | A live preview of an item sits in its own section below the list or on the page that uses it; a settings page never renders every item in full instead of listing it |
+| **Order and detail** | Items that can be reordered use two arrow buttons per row (a real form each) before any drag script; item options open in a `<details>` under its row |
+| **Words** | The page's lead says what the toggles do ("Choose the widgets shown on the home page"), and every row label is the item's translated name |
+
+### Button use
+
+| Rule | Detail |
+|------|--------|
+| **Five variants, nothing else** | `.btn-primary`, `.btn-secondary`, `.btn-danger`, `.btn-ghost`, `.btn-icon`. There is no success, warning, info, green or per-feature button color, and a feature never sets a button color |
+| **One primary per view** | The action the page exists for; the rest are secondary or ghost |
+| **Danger means destructive** | Delete, remove, revoke, discard, reset all data. Clear, Reset a form, Cancel, Close and Undo are secondary or ghost, never danger |
+| **Keys are buttons** | A key pad, a toolbar, a segmented control or a stepper is built from `.btn` (an operator key `.btn-secondary`, the confirming key `.btn-primary`, a clear key `.btn-ghost`), in a grid of equal cells; it never has its own radius, border or color |
+| **A read-only value is an output** | A computed value, a counter or a result is `<output class="input">` (live region, `aria-live="polite"`) with a visible label, the same height as a control (`--control-height`); a placeholder never stands for a value, and an empty value shows an em dash, not a dimmed `0` |
+
+### Text and accessible names
+
+| Rule | Detail |
+|------|--------|
+| **No key-shaped text, ever** | Visible text never matches `^([a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`, never starts with a section prefix followed by `.` and a name, and never holds `undefined`, `null`, `NaN`, `{{` or `[object`. This covers page titles, panel titles, labels, buttons, `title` and `aria-label` values |
+| **A missing translation is a failure, not a fallback to the key** | A lookup that finds no string in the active locale uses the default locale's text; one that finds none there fails the test run and logs ONE error per key. `make test` also checks that every translation key used by a template or a handler exists in the default locale file |
+| **Icon-only controls are named** | Every control without visible text has an `aria-label` and a `title`; a control whose name is empty fails |
+| **One name per control** | Two controls on a page never share the same accessible name unless they act on different items and name the item |
+
+### Tests
+
+The layout tests of "Page Layouts by Size, Forms and Filters" also assert, at every viewport of the matrix:
+- no rendered text node matches the key shape or the placeholder words above, and every icon-only control has a non-empty accessible name;
+- in a grid of panels the end edge of every `.panel-actions` is the same for panels of the same row width, and no panel is wider than its grid cell;
+- a settings page lists its items as toggles (no `[role="switch"]` hidden inside a closed menu), and only the five button variants appear in markup;
+- every translation key used by a template exists in the default locale file.
 
 ## CSS System (the one definition)
 
@@ -28083,7 +28178,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 | Component | Block and elements | Variants | Sizes | State hooks |
 |-----------|--------------------|----------|-------|-------------|
-| Button | `.btn` | `-primary`, `-secondary`, `-danger`, `-ghost`, `-icon` (square, icon only, needs `aria-label`), `--block` | `sm`, `lg`, `xl` | `:disabled`, `[aria-busy]`, `[aria-pressed]` |
+| Button | `.btn` | `-primary`, `-secondary`, `-danger`, `-ghost`, `-icon` (square, icon only, needs `aria-label`), `--block` (the complete list: no success, warning, info or per-feature color; "Button use") | `sm`, `lg`, `xl` | `:disabled`, `[aria-busy]`, `[aria-pressed]` |
 | Input, select, textarea | `.input` | none | `sm`, `lg` | `:disabled`, `:read-only`, `[aria-invalid]` |
 | Form group | `.form-group`, `.form-group-label`, `.form-group-help`, `.form-group-error` | `--error`, `--success` | none | `[aria-invalid]` on the control |
 | Toggle | `.toggle`, `.toggle-track`, `.toggle-thumb`, `.toggle-label`, `.toggle-help` | none | `sm`, `lg` | `:checked`, `:disabled`, `:focus-visible` |
@@ -28105,6 +28200,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Tag | `.tag-list`, `.tag`, `.tag-link`, `.tag-form`, `.tag-meta`, `.tag-remove` | `--removable` | none | `:hover`, `:focus-visible` |
 | Progress | `.progress` on a native `<progress>` | none | `sm`, `lg` | determinate, indeterminate (no `value`) |
 | Info list | `.info-list`, `.info-label`, `.info-value` | none | none | none |
+| Panel | `.panel`, `.panel-header`, `.panel-title`, `.panel-actions`, `.panel-toolbar`, `.panel-body`, `.panel-chevron` | `--wide` | none | `[open]` (collapsible), empty, error |
 | Empty state | `.empty-state`, `.empty-state-icon`, `.empty-state-title`, `.empty-state-message` | none | `lg`, `xl` | none |
 | Site banner | `.site-banner`, `.site-banner-icon`, `.site-banner-text`, `.site-banner-dismiss`, `.site-banner-close` | `-info`, `-warning`, `-error`, `-success` | none | none |
 | Icon | `.icon` | `--mirror` (flipped horizontally in right-to-left pages: arrows, chevrons) | `sm`, `lg`, `xl`, and `.icon-hero` (`--icon-hero`: the large mark of an empty state or a feature) | none |
@@ -28762,6 +28858,7 @@ window.addEventListener('pageshow', (event) => {
 | Component | States that MUST be styled and tested |
 |-----------|---------------------------------------|
 | Button | default, hover, active, `:focus-visible`, disabled, loading (`aria-busy`, spinner, stable width) |
+| Panel | closed, open, empty (next step offered), error (alert inside the body) |
 | Link | default, hover, `:focus-visible`, current page (`aria-current="page"`) |
 | Input, select, textarea | default, hover, focus, invalid (`aria-invalid` plus a message), disabled, read-only (`readonly` on an input or textarea; a `<select>` has no such attribute, so a read-only select is drawn as a read-only `.input` text field showing the chosen label, with a hidden field carrying the value when it must still be submitted, never as `disabled`, which is its own state and is not submitted) |
 | Toggle, checkbox, radio | off, on, focus, off+disabled, on+disabled, indeterminate (checkbox) |
