@@ -9148,6 +9148,7 @@ metrics:
 | `user.registration.allowed_domains` | `[]` | Email domain restrictions (applies to open mode) Empty = all domains allowed |
 | `user.registration.blocked_domains` | `[]` | Block specific domains |
 | `user.registration.invite_expiration` | `7d` | Invitation link lifetime: 1h, 6h, 24h, 48h or 7d |
+| `user.password_reset_ttl` | `1h` | Lifetime of a password reset link |
 | `user.roles.available` | `- admin - moderator - user` | Roles offered to administrators |
 | `user.roles.default` | `user` | Role of a new user |
 | `user.tokens.enabled` | `true` | Allow users to generate API tokens |
@@ -12931,7 +12932,7 @@ PHASE 5: Server startup (actual server start)
 22. Enter main loop (block until shutdown signal received)
 ```
 
-**Overlay networks start asynchronously.** Steps 17a and 17b only start the Tor and I2P managers and return at once: no overlay bootstrap, hidden-service creation or destination creation ever delays step 18, so the HTTP listener is up while an overlay is still coming up (Tor bootstrap can take minutes). Health reports the overlay as `starting` until it is `healthy`, or `unavailable` once `tor.bootstrap_timeout` (I2P: its own timeout) elapses without success, exactly as "Overlay Network Health" defines; a stalled or failed overlay is a single WARN and never blocks, restarts or fails the server (only the overlay's own monitor restarts a crashed Tor process at runtime, "Tor Process Lifecycle"; a bootstrap timeout is reported, not retried by restarting the server). The `.onion` and `.b32.i2p` addresses are read from each overlay's `hostname` file (Tor writes its own; the I2P manager writes `{data_dir}/i2p/site/hostname` with only the public `.b32.i2p` address derived from the destination in `site-keys.dat`, and the private key never leaves `site-keys.dat`) shortly after they start (before bootstrap completes): the startup banner shows an address only when it is already known at step 20 (waiting at most 5 seconds for the file, never for bootstrap), and an address that is not known yet is omitted from the banner and logged once, as a single INFO line, when it appears.
+**Overlay networks start asynchronously.** Steps 17a and 17b only start the Tor and I2P managers and return at once: no overlay bootstrap, hidden-service creation or destination creation ever delays step 18, so the HTTP listener is up while an overlay is still coming up (Tor bootstrap can take minutes). Health reports the overlay as `starting` until it is `healthy`, or `unavailable` once the fixed Tor bootstrap timeout (I2P: its own fixed timeout) elapses without success, exactly as "Overlay Network Health" defines; a stalled or failed overlay is a single WARN and never blocks, restarts or fails the server (only the overlay's own monitor restarts a crashed Tor process at runtime, "Tor Process Lifecycle"; a bootstrap timeout is reported, not retried by restarting the server). The `.onion` and `.b32.i2p` addresses are read from each overlay's `hostname` file (Tor writes its own; the I2P manager writes `{data_dir}/i2p/site/hostname` with only the public `.b32.i2p` address derived from the destination in `site-keys.dat`, and the private key never leaves `site-keys.dat`) shortly after they start (before bootstrap completes): the startup banner shows an address only when it is already known at step 20 (waiting at most 5 seconds for the file, never for bootstrap), and an address that is not known yet is omitted from the banner and logged once, as a single INFO line, when it appears.
 
 | Step | Runs As | Why |
 |------|---------|-----|
@@ -17843,7 +17844,7 @@ NEL: {"report_to":"nel","max_age":2592000,"include_subdomains":true,"failure_fra
 
 **Network Error Logging (NEL — RFC draft, Chrome/Edge):** browser POSTs `application/reports+json` to `/api/{api_version}/server/reports/nel` for TLS handshake failures, DNS failures, TCP resets, HTTP errors. Sample rate `1.0` by default — drop to `0.1` on busy sites via `web.headers.nel.sample_rate`.
 
-**`NEL` header members.** The header is built from `web.headers.nel`: `report_to` is always `nel`, `max_age` is `max_age_seconds`, `include_subdomains` is `include_subdomains`, and `failure_fraction` is `sample_rate` (the share of failed requests the browser reports, `0.0` to `1.0`). `success_fraction` is never sent, so successful requests are never reported. With `enabled: false` no `NEL` header is sent.
+**`NEL` header members.** The header is built from the `web.headers.nel_*` keys: `report_to` is always `nel`, `max_age` is `web.headers.nel_max_age_seconds`, `include_subdomains` is `web.headers.nel_include_subdomains`, and `failure_fraction` is `web.headers.nel_sample_rate` (the share of failed requests the browser reports, `0.0` to `1.0`). `success_fraction` is never sent, so successful requests are never reported. With `web.headers.nel_enabled: false` no `NEL` header is sent.
 
 **All report endpoints share the same Public Reports Scope** (PART 34) — same rate limits, same Output Sanitization Pipeline (PART 11), same Tier 2 visibility (no PII echoed back).
 
@@ -38305,7 +38306,7 @@ notify:
 |----------|-----------------|------------------|
 | `user_welcome` | `Welcome to {app_name}` | Sent to users on registration (if enabled), admin-created account or accepted invite |
 | `admin_welcome` | `Welcome to {app_name} - Admin Setup Complete` | Sent to the initial server admin after setup |
-| `password_reset` | `Password Reset Request - {app_name}` | 1-hour expiry (`auth.password_reset_ttl`), includes IP address |
+| `password_reset` | `Password Reset Request - {app_name}` | 1-hour expiry (`user.password_reset_ttl`), includes IP address |
 | `password_reset_admin` | `Password Reset Requested by an Administrator - {app_name}` | The same link, variables and 1-hour expiry as `password_reset`, minus the requester IP; the body says an administrator of {app_name} started the reset, that the administrator never sees the link or the new password, and that the user can ignore it to keep the current password. A separate template, because rendering has no recipient or context conditional |
 | `email_verify` | `Verify Your Email - {app_name}` | 48-hour expiry |
 | `login_alert` | `New Login Detected - {app_name}` | Includes IP, location when a GeoIP lookup is available, device |
@@ -38345,7 +38346,7 @@ notify:
 **Default Expiry Times:**
 | Link Type | Default Expiry | Configurable? |
 |-----------|----------------|---------------|
-| Password reset | 1 hour (`auth.password_reset_ttl`, default `1h`) | Yes |
+| Password reset | 1 hour (`user.password_reset_ttl`, default `1h`) | Yes |
 | Email verification | 48 hours | Yes |
 | Account recovery | 1 hour | Yes |
 | Setup token | 24 hours | No (security) |
@@ -58527,7 +58528,7 @@ HiddenServiceExportCircuitID haproxy
 - Ports are NEVER hardcoded or saved - always detected at runtime
 - `SocksPort 127.0.0.1:auto` → Tor picks available high port, bine reads it after startup
 - `ControlPort 127.0.0.1:auto` → Tor picks available high port on localhost
-- **Control-port file wait:** Tor writes the chosen control port to a control_port file. bine v0.2.0 polls that file for only about two seconds, and a slower Tor start (first run, cold disk, slow consensus) fails with an empty or invalid port file. The app MUST NOT rely on bine's built-in wait: it polls the file itself every 250 ms for up to `tor.startup_timeout` seconds (default 60) until it holds a valid `PORT=127.0.0.1:{port}` line, and only then connects. On timeout it stops the Tor process, logs the error with the torrc path, marks Tor unavailable (clearnet keeps serving) and retries on the next Tor restart attempt
+- **Control-port file wait:** Tor writes the chosen control port to a control_port file. bine v0.2.0 polls that file for only about two seconds, and a slower Tor start (first run, cold disk, slow consensus) fails with an empty or invalid port file. The app MUST NOT rely on bine's built-in wait: it polls the file itself every 250 ms for up to the fixed 60 s Tor startup timeout until it holds a valid `PORT=127.0.0.1:{port}` line, and only then connects. On timeout it stops the Tor process, logs the error with the torrc path, marks Tor unavailable (clearnet keeps serving) and retries on the next Tor restart attempt
 
 **Hidden Service Settings (via torrc `HiddenServiceDir`, not ADD_ONION):**
 
@@ -59030,7 +59031,7 @@ func enforcePrivate(path string, mode os.FileMode) error {
 
 #### Configuration Settings (All Settings with Validation)
 
-**All settings validated before saving. Invalid settings show inline errors.** This table is the complete set the Tor page and the Tor API edit, and the `config` object of the GET response returns exactly these keys. Configuration-only Tor keys (`tor.startup_timeout`, the binary path and the other keys of the Tor configuration that are not rows here) are neither shown nor returned, and a PATCH never changes them: it merges only the fields it names.
+**All settings validated before saving. Invalid settings show inline errors.** This table is the complete set the Tor page and the Tor API edit, and the `config` object of the GET response returns exactly these keys. Configuration-only Tor keys (the binary path and the other keys of the Tor configuration that are not rows here) are neither shown nor returned, and a PATCH never changes them: it merges only the fields it names.
 
 | Setting | Type | Default | Validation | Description |
 |---------|------|---------|------------|-------------|
@@ -59485,7 +59486,7 @@ i2p:
 | **I2P base64** | Alphabet `A-Za-z0-9-~` (`-` and `~` replace `+` and `/`), `=` padding. Standard base64 decoders MUST NOT be used |
 | **Address derivation** | Decode `PRIV`. The destination is its first `387 + certlen` bytes, where `certlen` is the big-endian uint16 at byte offsets 385-386 (Ed25519 + X25519 key certificates give 391). Address = lowercase base32 without padding of `SHA-256(destination)` + `.b32.i2p` (52 characters + suffix). Computed locally, no router round trip |
 | **Session options** | `SESSION CREATE STYLE=STREAM ID={id} DESTINATION={PRIV} (the stored bare base64 value, never the `PRIV=` label: a labelled value makes SAM answer `INVALID_KEY`) i2cp.leaseSetEncType=4 inbound.length=.. outbound.length=.. inbound.quantity=.. outbound.quantity=..`. `ID` is unique per start (`site-{pid}`); `DUPLICATED_ID` retries once with a new suffix |
-| **Reply timing** | `SESSION STATUS` arrives only AFTER the router has built tunnels (seconds, or minutes on a first start that must reseed). Wait up to `i2p.bootstrap_timeout`; NEVER abandon the socket and retry while a build is in progress. The first start of a fresh i2pd data directory may need more than 300 s: raise `bootstrap_timeout` (max 600) on slow links |
+| **Reply timing** | `SESSION STATUS` arrives only AFTER the router has built tunnels (seconds, or minutes on a first start that must reseed). Wait up to the fixed I2P bootstrap timeout (300 s); NEVER abandon the socket and retry while a build is in progress. The first start of a fresh i2pd data directory may need more than 300 s: the timeout is fixed, so the session is recreated once and the restart policy below applies |
 | **Secrets in logs** | `PRIV` is a private key. SAM command lines are never logged or put in error text; errors name the command word only (`SESSION CREATE`) |
 | **Backend listener** | The plain loopback listener on `i2p_backend_port` MUST be accepting before `STREAM FORWARD` is sent. SAM must connect to it within 3 s per incoming stream, so the accept loop never blocks |
 | **No client identity** | With `SILENT=true` every stream arrives from `127.0.0.1`. The dedicated I2P listener is therefore treated as ONE client for rate limiting and bans (a separate global I2P bucket); per-IP rules MUST NOT ban `127.0.0.1` on this listener. Any `X-I2P-*` request header is stripped at the edge and never logged |
@@ -59532,7 +59533,7 @@ enabled = false
 | 1 | Model A only: reap a stale i2pd (pid file names a live `i2pd` process we started: terminate it), write `i2pd.conf`, spawn i2pd | - |
 | 2 | Model A only: wait for the SAM port to accept a TCP connection and answer `HELLO`; abort at once if the child exits | 60 s |
 | 3 | Open the control socket: `HELLO`, load or create the key, compute the address | 10 s |
-| 4 | `SESSION CREATE` (status `building`) | `bootstrap_timeout` |
+| 4 | `SESSION CREATE` (status `building`) | the fixed bootstrap timeout (300 s) |
 | 5 | Open the forward socket: `HELLO`, `STREAM FORWARD ... SILENT=true` (status `running`) | 10 s |
 
 **Status values** (CLI `--status` and the health field `features.i2p.state`; `features.i2p.status` is the normalized mapping in PART 13, where `error` becomes `unavailable`): `disabled`, `no_provider`, `starting` (steps 1-3), `building` (step 4), `running`, `error`.
@@ -59547,7 +59548,7 @@ enabled = false
 | i2pd exits during startup | Child exit | Fail at once with exit status; check ports and `{data_dir}/i2p` ownership |
 | `SESSION STATUS RESULT=DUPLICATED_DEST` | Step 4 | `error`: another session already uses this key (a second instance or an old session still alive); do not retry in a tight loop, back off 60 s |
 | `RESULT=INVALID_KEY` | Step 4 | `error`: key file corrupt; the operator regenerates the address (never automatic) |
-| Step 4 timeout | `bootstrap_timeout` | Close the socket, WARN `I2P tunnels not ready`; recreate the SAM session once, then follow the restart policy of the row above |
+| Step 4 timeout | the fixed bootstrap timeout (300 s) | Close the socket, WARN `I2P tunnels not ready`; recreate the SAM session once, then follow the restart policy of the row above |
 | Control or forward socket closes | Read error / EOF | Session lost: `error`, recreate both sockets with backoff (5 s -> 300 s) using the SAME key |
 
 **Shutdown (Model A):** close the forward socket, then the control socket (this destroys the session), then terminate i2pd: SIGTERM where the platform has it (kill on Windows), wait up to 10 s, then kill. On Linux the child is started with a parent-death signal so a crashed server does not leave i2pd running; the pid file is the backstop for every platform. Model B only closes its two sockets and never touches the router.
@@ -61168,7 +61169,7 @@ if env.IsAutoDetectDisplayModeGUI() {
 |--------|-----------|---------------------|
 | **Server** | Start with defaults, show status banner | WebUI at `/server/{admin_path}` |
 | **CLI** | Setup wizard (GUI/TUI) | Setup wizard (no WebUI for CLI) |
-| **Agent** | Start with connection string, show status banner | Server provides connection string |
+| **Agent** | Start with `--server` and `--token-file`, show status banner | Server provides the enrollment command |
 
 ### Server & Agent: Status Banner Only
 
@@ -61184,7 +61185,7 @@ if env.IsAutoDetectDisplayModeGUI() {
 
 **No built-in TUI/GUI wizard for Server or Agent binaries.** They just run:
 - **Server**: Has web-based setup at `/server/{admin_path}/setup` (accessed via browser, see PART 17)
-- **Agent**: Configured via connection string from server admin panel
+- **Agent**: Configured by the enrollment command from the server admin panel
 
 **Note:** "Setup wizard" has two meanings:
 1. **Server's web-based setup** - HTML pages served by server, accessed in browser at `/server/{admin_path}/setup`
@@ -61192,9 +61193,9 @@ if env.IsAutoDetectDisplayModeGUI() {
 
 Only CLI has a built-in wizard. Server serves web pages for setup.
 
-**Agent connection string example (provided by server admin panel):**
+**Agent enrollment command (generated by the server admin panel; the token is piped in on standard input, never given as an argument):**
 ```
-{project_name}-agent --connect "https://api.example.com?token=adm_xxx&name=office-pc"
+printf '%s\n' 'adm_xxx' | {project_name}-agent --server https://api.example.com --token-file -
 ```
 
 ### CLI: Full TUI/GUI App with Setup Wizard
@@ -61224,7 +61225,7 @@ Why CLI needs a setup wizard:
 |--------|-------------------|---------------------|
 | **Server** | Start immediately, log output | Env vars, mounted config, or defaults |
 | **CLI** | Requires `--server` flag | Flag, env var, or mounted config |
-| **Agent** | Requires connection string | `--connect` flag or env var |
+| **Agent** | Requires a server and a token | `--server` and `--token-file`, or `{PROJECT_NAME}_AGENT_SERVER_PRIMARY` and `{PROJECT_NAME}_AGENT_TOKEN` |
 
 ### GUI/TUI Requirements for CLI (NON-NEGOTIABLE)
 
@@ -61420,12 +61421,12 @@ User double-clicks {project_name}-cli:
 **Agent First-Run (NO setup wizard):**
 
 ```
-Agent is configured via server-provided connection string:
+Agent is configured by the server-provided enrollment command:
 
-{project_name}-agent --connect "https://api.example.com?token=adm_xxx&name=office-pc"
+printf '%s\n' 'adm_xxx' | {project_name}-agent --server https://api.example.com --token-file -
 
-First run without connection string:
-- Show error: "No connection configured. Use --connect flag with server-provided URL."
+First run without a server and token:
+- Show error: "No connection configured. Use the enrollment command from the server admin panel (--server and --token-file)."
 - Agent does NOT have interactive setup wizard
 ```
 
@@ -61433,10 +61434,10 @@ First run without connection string:
 
 | Platform | Server | CLI | Agent |
 |----------|--------|-----|-------|
-| **Windows** | Console opens, banner shown, runs in foreground | Console opens, setup wizard or TUI | Console opens, error (needs --connect) |
-| **macOS (Terminal)** | Banner shown, runs in foreground | Setup wizard or TUI | Error (needs --connect) |
+| **Windows** | Console opens, banner shown, runs in foreground | Console opens, setup wizard or TUI | Console opens, error (needs --server and --token-file) |
+| **macOS (Terminal)** | Banner shown, runs in foreground | Setup wizard or TUI | Error (needs --server and --token-file) |
 | **macOS (Finder)** | ⚠️ Opens Terminal briefly, closes | ⚠️ Opens Terminal briefly, closes | ⚠️ Opens Terminal briefly, closes |
-| **Linux (Terminal)** | Banner shown, runs in foreground | Setup wizard or TUI | Error (needs --connect) |
+| **Linux (Terminal)** | Banner shown, runs in foreground | Setup wizard or TUI | Error (needs --server and --token-file) |
 | **Linux (File Manager)** | Depends on DE settings | Depends on DE settings | Depends on DE settings |
 
 **macOS Finder Note:** Raw binaries don't persist when double-clicked from Finder. Users should either:
@@ -61482,7 +61483,7 @@ func RunSetupWizard() error {
     })
 }
 
-// Called at CLI startup only (Agent uses --connect flag, not wizard)
+// Called at CLI startup only (Agent uses --server and --token-file, not wizard)
 func EnsureConfigured() error {
     cfg, _ := config.LoadCLIConfig()
     if cfg == nil || cfg.Server == "" {
@@ -67504,7 +67505,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | `None` | nothing | n/a | — public route |
 | `Session` | session cookie (browser) | `sessions` table; signed with `cookie_signing_key` (PART 11 → "Cryptographic Keys") | login flow |
 | `Bearer` | `Authorization: Bearer adm_…` / `usr_…` / `org_…` (or agent variants) | `tokens` table; SHA-256 hash compared (PART 11 → "API Token Security") | token creation flow |
-| `Reset token` | one-shot path token (`/server/auth/password/reset/{token}`) | hashed in `password_resets` table; single-use; expires per `auth.password_reset_ttl` (default 1h); redacted from logs and referrers | `/server/auth/password/forgot` flow (sent via email) |
+| `Reset token` | one-shot path token (`/server/auth/password/reset/{token}`) | hashed in `password_resets` table; single-use; expires per `user.password_reset_ttl` (default 1h); redacted from logs and referrers | `/server/auth/password/forgot` flow (sent via email) |
 | `Verify token` | one-shot URL param (`/server/auth/verify/{token}`) | hashed in `email_verifications` table; single-use; expires per `user.registration.email_verify_ttl` (default 48h) | sent via email on registration / email change |
 | `Invite token` | one-shot URL param (`/server/auth/invite/{user|server}/{token}`) | hashed in `invites` table; single-use by default (`max_uses` = 1; 0 = unlimited exists only for the generic Server Admin invite, while user and org invites are bound to one account or address and are always single-use); expires per `user.registration.invite_expiration` for user invites (default `7d`, one of `1h`, `6h`, `24h`, `48h`, `7d`) and per `org.invites.expiration_days` for org invites (`1`, `7`, `14` or `30` days, default `7`) | admin issues from `/server/{admin_path}/admins` (server invite) or user from `/orgs/{slug}/invites` (org invite) |
 | `Tracking token` | one-shot URL param (`/server/security/report/{tracking_id}?token=…`) | per-tracking-id token; single-use-per-day (researcher can refresh by re-clicking the email link); expires 30 days after report closes | sent via email when researcher submits a security report (PART 11 → "Security Reports") |
