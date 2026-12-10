@@ -9235,7 +9235,7 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `contact.admin.email` | `""` | Administrator contact e-mail; empty = no e-mail shown |
+| `contact.admin.email` | `"webmaster@{fqdn}"` | Server-internal recipient (RFC 2142 role mailbox, never public); empty is the same as unset. The first Server Admin's e-mail replaces it on first install. |
 | `contact.admin.webhooks_telegram` | `""` | Telegram webhook URL for admin contact messages |
 | `contact.admin.webhooks_discord` | `""` | Discord webhook URL for admin contact messages |
 | `contact.admin.webhooks_slack` | `""` | Slack webhook URL for admin contact messages |
@@ -21203,7 +21203,8 @@ contact:
   # NEVER public. Used as the universal fallback when a role-specific
   # address is empty.
   admin:
-    email: ""
+    # RFC 2142 standard role mailbox, the same rule as security; empty is the same as unset
+    email: "webmaster@{fqdn}"
     # https://api.telegram.org/bot{TOKEN}/sendMessage?chat_id={CHAT}
     webhooks_telegram: ""
     # https://discord.com/api/webhooks/{ID}/{TOKEN}
@@ -21278,7 +21279,7 @@ contact:
 
 | Role | Resolution |
 |------|------------|
-| `admin` | Required. Empty → startup warning. The very first server admin's profile email is auto-populated here on first install if unset. |
+| `admin` | `contact.admin.email`, default `webmaster@{fqdn}` (the RFC 2142 role mailbox, the same rule as `security`). The very first Server Admin's profile e-mail replaces the default on first install when the key is unset. An explicit `""` is the same as unset. Never public. When `{fqdn}` cannot be resolved there is no default and no address: ONE INFO is logged, never a warning, and e-mail to this role is skipped while its webhooks still deliver. E-mail depends on working SMTP, never on this key. |
 | `security` | `contact.security.email` (default `security@{fqdn}` per RFC 2142). If explicitly set to `""`, INTERNAL delivery (notifications, webhooks) falls back to `contact.admin.email`; security.txt and every public page then omit the `mailto:` line, so the admin address is never published. Same fallback for each webhook transport (security.webhooks.telegram → admin.webhooks.telegram). |
 | `abuse` | `contact.abuse.email` if set → else `contact.general.email` if set → else `contact.admin.email`. Same fallback chain for webhooks. Never defaults to `abuse@{fqdn}` automatically — RFC 2142 recommends that address, but the operator must opt in (an unprovisioned mailbox would bounce reports). |
 | `general` | `contact.general.email` if set → else `contact.admin.email`. Same fallback for webhooks. |
@@ -26975,6 +26976,8 @@ fi
 
 ### Responsive Behavior by Element
 
+**The layout of a whole page at each size (page kinds, containers, the aside, forms, filters) is "Page Layouts by Size, Forms and Filters"; this table is the summary for single elements.**
+
 | Element | Mobile (base) | Tablet+ (768px) | Desktop+ (1024px) |
 |---------|---------------|-----------------|-------------------|
 | **Container** | 100% width, 1rem padding | 90% width, centered | max-width: 1400px |
@@ -27108,7 +27111,7 @@ body {
 | **Page header pattern** | Exactly one `<h1>` per page (the page title); an optional back link above it written `← {parent title}` (arrow icon + one full translated string); one `<h2>` per card. A heading is never repeated at a lower level (an "Owner tokens" `<h1>` followed by an "Owner tokens" `<h2>` is a defect) |
 | **No UI string concatenation** | Every visible label is ONE translation key holding the whole phrase (`nav.back_to_preferences` = "Back to Preferences"). Never join fragments ("Back" + "Preferences" rendered "Back Preferences"; this also breaks RTL and other languages) |
 | **No empty or unlabeled controls** | A `<select>` always has options and a visible selected default; an input always has a visible `<label>`; a button always has visible text or an `aria-label` plus tooltip. Two controls never share a label (a duplicated "Expiry" with a blank select is a defect) |
-| **Readable measure** | Prose max `72ch`; single-purpose form and card columns max `40rem` on desktop, centered |
+| **Readable measure** | Prose max `72ch`; form columns by intent ("Forms are sized by intent": `--container-xs` for a credential form), centered |
 | **Typography** | Base 16 px, line-height 1.5, a heading scale via CSS variables, `0.875rem` monospace for tokens and code, `font-size >= 16px` on inputs (iOS zoom) |
 | **Contrast and focus** | Text 4.5:1 and UI parts 3:1 in BOTH themes (text in the error color uses `--color-error-text`, and text on an error fill uses `--color-on-error`, which is dark on the dark theme's `#ffb3b3`; both are measured by the conformance test); visible `:focus-visible` ring; `prefers-reduced-motion` honored |
 | **Opaque surfaces** | Modals, drawers, dropdowns and popovers have solid backgrounds; page content never shows through |
@@ -27845,6 +27848,108 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 
 **The "Lint gate" row of "CSS Architecture (Cascade Layers)" also fails on every row of the Hard rules above:** a stylesheet that is not one of the allowed files or has template actions; a framework or compiled-component class (the patterns of rule 2); a custom property definition or `var()` whose name is outside the reference, the component-property forms and the project tokens; a color pair below its ratio (computed from the hex values of both themes, resolving `var()` aliases); `linear-gradient`, `radial-gradient`, `conic-gradient`, `transition: all`, or a `transform` inside a `:hover` or `:focus` rule; a literal color, size or duration outside the `tokens` layer; a class of the "Class name map"; `style=`, `<style>`, `<script>` with code or `on*=` in a template; a JavaScript file other than `app.js`, `sw.js` and the files of "Interactive API documentation pages"; `app.js` above the budget; `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in `app.js`; a vendored file outside `static/vendor/` or without a `VENDOR.md` row. The test runs in `make test` like the rest of the gate and its output names the file, line and rule.
 
+## Page Layouts by Size, Forms and Filters
+
+**The five sizes (base, sm, md, lg, xl) are not only for components: every page picks a page kind, and each kind has a defined layout at every size. A page that looks the same at 1920 px as at 768 px (one narrow column with empty margins), a table cut off by the column beside it, or three different content widths on one page is a defect, not a style.**
+
+### One container per page
+
+| Rule | Detail |
+|------|--------|
+| **One container** | `<main>` holds ONE `.container` class: `.container-xs` 28 rem, `.container-sm` 40 rem, `.container-md` 56 rem, `.container-lg` 72 rem, or `.container` (the `--container-xl` maximum, 87.5 rem). The page header, lead, filter bar, cards, widgets and notes are all inside it, so their start edges line up. |
+| **Narrower blocks center themselves** | A block narrower than its container (the lead search box, a recent-searches card) is `max-width` plus `margin-inline: auto`; it is never pushed by padding, and it never sits beside a start-aligned heading. |
+| **Heading, lead and actions share one alignment** | A content page start-aligns all three. A hero (`.page-header--hero`) centers the title, the lead (`.page-lead`, at most `--measure`, centered as a block) and its actions together. A centered `<h1>` over a lead that sits in an off-center box is a defect. |
+| **A grid cell never clips its content** | Every child of `.page-grid` and `.form-grid` has `min-width: 0`; a table inside one is in a `.table-wrapper`, which scrolls instead of cutting. A table's right edge is never beyond its cell's right edge and never under the next column. |
+| **The banner dock never hides content** | The dock is fixed to the bottom edge, so the page reserves its height: while the dock holds a banner, `<body>` gets `padding-block-end` of `--size-dock-reserve`, and the last line of the footer is readable at the end of the scroll (a footer line half under the consent banner is a defect). |
+
+```css
+/* components.css: the space the fixed dock covers, only while it holds a banner */
+body:has(.banner-dock > *) { padding-block-end: var(--size-dock-reserve); }
+```
+
+The token is `--size-dock-reserve: 12rem` in the `tokens` layer, set to `6rem` by a `/* md */` `@media (min-width: 768px)` block of the same layer (a banner is taller on a phone).
+
+### Page kinds and what each does at each size
+
+| Kind | Container | base (below 640) | sm | md | lg | xl |
+|------|-----------|------------------|----|----|----|----|
+| **Credential or one-purpose form** (sign in, register, reset, 2FA, confirm, one field) | `.container-xs` | One column, full width | same | Centered card | same | same: it stays narrow on purpose |
+| **Settings form** (profile, preferences, a dozen fields) | `.container-md` | One column | One column | `.form-grid`, two columns | two columns | two columns, at most 56 rem |
+| **Editor or composer** (a paste, a note, a query: a long input and its options) | `.container-lg` | One column, the editor first, options after it | same | same | `.page-grid--aside`: editor and a 20 rem options column | editor and a 24 rem options column, sticky |
+| **List or results** (recent items, search results, a catalog) | `.container-lg` | Cards in one column; the filter bar is a `<details>` | same | The filter bar is a toolbar; `.result-list--grid` two columns | three columns | four columns |
+| **Data or detail** (a table or key-value list with a side panel) | `.container` | The table in `.table-wrapper` | same | same | `.page-grid--aside`: table and a 20 rem panel | table and a 24 rem panel |
+| **Content** (about, privacy, terms, docs) | `.container-md` | One column, prose at most `--measure` | same | same | same | same, with an optional table of contents in a 16 rem aside |
+| **Hero or home** | `.container-lg` | Centered stack | same | Feature cards in two columns | three columns | four columns |
+| **Dashboard or admin** | the shell of "Admin Panel Layout" | Drawer | Drawer | Collapsible sidebar | Sidebar | Sidebar, content up to `--container-xl` |
+
+```css
+/* components.css (components layer): the page-grid and form-grid primitives */
+.container-xs { max-width: var(--container-xs); margin-inline: auto; }
+.page-grid { display: grid; align-items: start; gap: var(--space-6); grid-template-columns: minmax(0, 1fr); }
+.page-grid > * { min-width: 0; }
+.form-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+.form-grid > * { min-width: 0; }
+.form-grid .form-group--wide { grid-column: 1 / -1; }
+.form-group--short { max-width: var(--size-field-short); }
+/* lg */
+@media (min-width: 1024px) {
+  .page-grid--aside { grid-template-columns: minmax(0, 1fr) var(--container-aside); }
+  .page-grid-aside { position: sticky; inset-block-start: var(--space-6); }
+}
+/* xl */
+@media (min-width: 1280px) {
+  .page-grid--aside { grid-template-columns: minmax(0, 1fr) var(--container-aside-xl); }
+}
+```
+
+New tokens (the `tokens` layer of `common.css`, "Additional tokens"): `--container-xs: 28rem`, `--container-aside: 20rem`, `--container-aside-xl: 24rem`, `--size-field-short: 10rem`. New classes (the "Layout primitives" table): `.container-xs`, `.page-grid` with `.page-grid--aside`, `.page-grid-main`, `.page-grid-aside`, `.form-grid` and the modifiers `.form-group--wide` and `.form-group--short`. The main block comes first in the source, so the aside follows it at base, md and below.
+
+### Forms are sized by intent
+
+**The width of a form follows what it is for, not the size of the screen: a sign-in form is a small card on a 1920 px screen, an editor uses the room.**
+
+| Control | Attributes | Width |
+|---------|-----------|-------|
+| **Search** | `type="search"`, `name="q"`, a visually hidden `<label>`, `enterkeyhint="search"`; a submit button with a text label (an icon-only submit has an `aria-label`); the placeholder is an example, never the label | Fills the `.search-form-row` (`flex: 1 1 16rem`); `.search-form--lead` centers it at `--container-sm` |
+| **Username** | `type="text"`, `autocomplete="username"`, `autocapitalize="none"`, `autocorrect="off"`, `spellcheck="false"`, `minlength`, `maxlength`, `pattern` from the policy | Fills its column |
+| **Password** | `type="password"`, `autocomplete="current-password"` to sign in, `"new-password"` to set or change (the confirm field too), `minlength` from the policy; paste is never blocked; no custom reveal script (the browser provides one) | Fills its column |
+| **E-mail** | `type="email"`, `autocomplete="email"`, `inputmode="email"`, `autocapitalize="none"`, `spellcheck="false"` | Fills its column |
+| **One-time code** | `type="text"`, `inputmode="numeric"`, `autocomplete="one-time-code"`, `pattern="[0-9]{6}"`, `maxlength="6"`, monospace | `.form-group--short` |
+| **Number, port, count, date** | the native `type`, `min`, `max`, `step`, `inputmode` | `.form-group--short` |
+| **Select** | Visible options and a visible selected default; a long list gets a filter field instead | As wide as its longest option, at most its column |
+| **Text area, code, content** | `rows` set by intent (at least 8 for an editor), `spellcheck` set to what the content is | The full main column; `.form-group--wide` inside `.form-grid` |
+
+| Rule | Detail |
+|------|--------|
+| **Labels** | A visible `<label>` above every control (`.form-group-label`), each label belonging to ONE control: two controls in a row each carry their own label above them, and two labels never run together on one line ("Select an API field to preview" followed by "Port number"). A placeholder is an example value and never the only label. A search field may use a visually hidden label because its button names the action |
+| **One column in a card** | Inside a card narrower than `--container-md`, controls stack in one column; two controls share a row only inside `.form-grid` at `md` and up, and a pair that belongs together (a port and its protocol) sits in one `.form-grid` row |
+| **Actions** | One primary action, last, in `.form-actions`, start-aligned with the controls; a secondary action or cancel link comes after it in the source, never above the fields |
+| **Help and errors** | `.form-group-help` below the control, `.form-group-error` replaces it on an invalid value; the control carries `aria-invalid` and `aria-describedby` |
+
+### Filters and search toolbars
+
+**A list or results page has ONE filter bar: a real GET form ("Shared Patterns") that works without JavaScript and keeps its state in the URL.**
+
+| Rule | Detail |
+|------|--------|
+| **Placement** | Inside the page container, above the results, full container width; never a narrow card in the middle of the page |
+| **Layout by size** | `lg` and up: one toolbar row (the search field grows, the other fields are as wide as their content, then Apply and Reset), wrapping at `md`. Below `md`: the search field and Apply stay visible and the other fields sit in a closed `<details class="filter-bar-toggle">` whose summary says how many filters are active |
+| **Every field is labeled** | Each select and field has its visible `.form-group-label` above it (`.filter-bar-field`); the labels are the same height so the controls share one baseline. No row of unlabeled selects |
+| **Apply and reset** | One `.btn .btn-primary` Apply (the form's submit) and a `.btn .btn-ghost` Reset link to the bare URL; changing a field does not submit (it must work without JavaScript) |
+| **Active filters** | Shown after submit as `.tag--removable` tags above the results, each a link that removes that one filter; the results count is announced (`role="status"`) |
+| **Per page and sort** | They belong to the results header (a sort select on the end side, the count on the start side), not to the filter fields |
+| **Tile pickers** (a category row such as Web, Images, Videos) | A `role="radiogroup"` of `.tile` radios of one size, in a grid that wraps. The selected tile is FILLED (`--color-primary-bg`, a `--color-primary` border and a check); hover changes only the border; focus is the ring. Selected, hover and focus are three different looks |
+
+### Layout tests
+
+The viewport matrix of "Layout Integrity & Polish Contract (REQUIRED)" gains the assertions below, run at 1280, 1440 and 1920 px as well as the smaller sizes:
+- the page has exactly one `.container*` inside `<main>`, and every direct block of `<main>` lies inside its bounds;
+- the heading, lead and actions of one header share one alignment (all start or all centered);
+- no table, image, `<pre>` or form control extends past its grid cell; a `.table-wrapper` that scrolls is allowed, and its own box must stay inside the cell;
+- at `lg` and up an editor or data page shows its aside beside the main block; below `lg` it is below it;
+- at 1920 px the main content of a list, editor or data page is at least 60% of the viewport width, and a credential form is no wider than `--container-xs`;
+- every filter field and every control has an accessible name from a visible label (a visually hidden label only on a search field).
+
 ## CSS System (the one definition)
 
 **Everything about the project's CSS is defined here or in the sections this one names; no other section may define a file, a token, a class, a size or a rule that contradicts it. A stylesheet that follows this section needs no per-page fixes.**
@@ -27882,10 +27987,15 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
   --opacity-disabled: 0.5;
   --tap-target: 2.75rem;
   --measure: 72ch;
+  --container-xs: 28rem;
   --container-sm: 40rem;
   --container-md: 56rem;
   --container-lg: 72rem;
   --container-xl: 87.5rem;
+  --container-aside: 20rem;
+  --container-aside-xl: 24rem;
+  --size-field-short: 10rem;
+  --size-dock-reserve: 12rem;
   --drawer-width: 17.5rem;
   --duration-drawer: 300ms;
   --print-bg: #ffffff;
@@ -27932,7 +28042,9 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Primitive | Purpose | Customization |
 |-----------|---------|---------------|
 | `.site-main` | The page's ONE `<main id="main-content" class="site-main">`: the flex item that fills the page column between header and footer (`flex: 1 0 auto`); the page-shell rule of "Body and Page-Chrome Conformance" rule 3 | none |
-| `.container`, `.container-sm`, `.container-md`, `.container-lg` | Page column and its three width modifiers, backed by `--container-sm`, `--container-md` and `--container-lg` (see "Container") | none |
+| `.container`, `.container-xs`, `.container-sm`, `.container-md`, `.container-lg` | Page column and its width modifiers, backed by `--container-xs`, `--container-sm`, `--container-md`, `--container-lg` and `--container-xl` (see "Container" and "Page Layouts by Size, Forms and Filters") | none |
+| `.page-grid`, `.page-grid--aside`, `.page-grid-main`, `.page-grid-aside` | Main block and, from `lg`, an aside column; every child has `min-width: 0` | `--container-aside`, `--container-aside-xl` |
+| `.form-grid`, `.form-group--wide`, `.form-group--short` | Form columns by size and the width of a short field | `--size-field-short` |
 | `.stack` | Vertical rhythm: children separated by `gap` | `--stack-gap` (default `var(--space-4)`; `.stack-6` sets `--space-6`) |
 | `.cluster` | Inline group that wraps (button rows, chips, badges); centered inside a `.text-center` block | `--cluster-gap` (default `var(--space-3)`), `--cluster-justify` (default `flex-start`) |
 | `.grid` | Responsive columns, no media query: `repeat(auto-fit, minmax(min(var(--grid-min), 100%), 1fr))` | `--grid-min` (default `16rem`) |
@@ -27986,7 +28098,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Header, footer | `.site-header`, `.site-brand`, `.site-header-actions`, `.site-header-link`, `.site-footer`, `.footer-onion`, `.footer-i2p` | none | none | none |
 | Hub list | `.hub-list`, `.hub-item`, `.hub-link`, `.hub-icon` (optional), `.hub-title`, `.hub-desc` (a card that links nowhere, such as a feature card, is the same `.hub-link` on a `<div>`) | none | none | `:focus-visible` |
 | Search form | `.search-form`, `.search-form-row` ("Shared Patterns") | `--lead` (centered in a page lead) | none (its controls keep their own sizes) | the submit states of "Submit Button Behavior" |
-| Filter bar | `.filter-bar`, `.filter-bar-field` | none | none | none |
+| Filter bar | `.filter-bar`, `.filter-bar-field`, `.filter-bar-toggle` (the closed `<details>` below `md`) | none | none | none |
 | Result list | `.result-list`, `.result-item`, `.result-title`, `.result-meta`, `.result-desc`, `.result-actions` | `--grid` | none | `:hover`, `:focus-visible` |
 | Pagination | `.pagination`, `.pagination-link`, `.pagination-info` | none | none | `[aria-current="page"]`, `[aria-disabled="true"]`, `:focus-visible` |
 | Stats | `.stats-grid`, `.stat`, `.stat-label`, `.stat-value` | none | none | none |
