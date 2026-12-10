@@ -8641,7 +8641,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `LOG_DIR` | `--log` | Log directory |
 | `DATABASE_DIR` | (none) | SQLite database directory (changeable) |
 | `BACKUP_DIR` | `--backup` | Backup directory (changeable) |
-| `CACHE_DIR` | (none) | Cache directory (precedence: the environment variable, then the platform default; PART 4) |
+| `CACHE_DIR` | `--cache` | Cache directory (precedence: `--cache`, then this variable, then the platform default; PART 4) |
 
 **Directory variables are applied on EVERY startup, never "once".** Precedence: flag, then environment variable, then the platform default (PART 4). They locate `server.yml` and the rest of the app's files, so they cannot live inside `server.yml` and are never written to it.
 
@@ -36669,7 +36669,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `ssl.key` | File/Text | (auto) | ⚠️ Yes | Private key path or upload |
 | `ssl.min_version` | Dropdown | `TLS 1.2` | ⚠️ Yes | Minimum TLS version |
 | `ssl.letsencrypt.enabled` | Toggle | Off | No | Use Let's Encrypt |
-| `ssl.letsencrypt.email` | Text | (required) | No | Contact email |
+| `ssl.letsencrypt.email` | Text | (`contact.admin.email`) | No | Contact email |
 | `ssl.letsencrypt.staging` | Toggle | Off | No | Use LE staging server |
 | `ssl.letsencrypt.challenge` | Dropdown | `http-01` | No | Challenge type |
 
@@ -43783,8 +43783,7 @@ token                                 - API token management (--admin token --he
 
 Global Flags:
 --token TOKEN                          - API token for authentication
---format {table|json|yaml}             - Output format (default: table)
---quiet                                - Suppress non-essential output
+--output {table|json|plain}            - Output format (default: table)
 
 Examples:
   {project_name}-cli --admin user list
@@ -43805,7 +43804,7 @@ list                                  - List all users
     --status STATUS     Filter by status (active|suspended|all)
 
 get <username>                        - Get user details
-    --format FORMAT     Output format (table|json|yaml)
+    --output FORMAT     Output format (table|json|plain)
 
 create <username>                     - Create new user
                                         Sends invite email, user sets own password
@@ -43843,7 +43842,7 @@ list                                  - List all organizations
     --offset N          Offset for pagination
 
 get <orgname>                         - Get organization details
-    --format FORMAT     Output format (table|json|yaml)
+    --output FORMAT     Output format (table|json|plain)
 
 create <orgname>                      - Create new organization
     --display-name NAME Display name
@@ -43886,7 +43885,7 @@ revoke <token_id>                     - Revoke token immediately
     --force             Skip confirmation prompt
 
 info <token_id>                       - Get token details
-    --format FORMAT     Output format (table|json|yaml)
+    --output FORMAT     Output format (table|json|plain)
 
 Examples:
   {project_name}-cli --admin token list
@@ -43937,7 +43936,7 @@ blocklist                             - IP/domain blocklist management (--admin 
     stats               Show aggregate blocklist statistics
 
 Global Flags:
---format {table|json|yaml}             - Output format (default: table)
+--output {table|json|plain}            - Output format (default: table)
 
 Examples:
   {project_name}-cli --admin server config list
@@ -43958,7 +43957,7 @@ Server configuration commands:
 
 get [key]                             - Get configuration value
                                         Without key: shows all config
-    --format FORMAT     Output format (table|json|yaml)
+    --output FORMAT     Output format (table|json|plain)
 
 set <key> <value>                     - Set configuration value
                                         Hot-reloadable settings apply at once;
@@ -43994,7 +43993,7 @@ $ {project_name}-cli --admin server admin --help
 Server admin management commands:
 
 list                                  - List all server admins
-    --format FORMAT     Output format (table|json|yaml)
+    --output FORMAT     Output format (table|json|plain)
 
 invite                                - Create an anonymous admin invite link
                                         Prints the one-time URL; the admin sets own username and password
@@ -44033,13 +44032,13 @@ performance                           - Performance metrics
                                         Response times, throughput, resource usage
 
 Flags:
---format FORMAT                        - Output format (table|json|yaml)
+--output FORMAT                        - Output format (table|json|plain)
 --period PERIOD                        - Time period (1h|24h|7d|30d, default: 24h)
 
 Examples:
   {project_name}-cli --admin server stats overview
   {project_name}-cli --admin server stats users --period 30d
-  {project_name}-cli --admin server stats storage --format json
+  {project_name}-cli --admin server stats storage --output json
   {project_name}-cli --admin server stats performance
 ```
 
