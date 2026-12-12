@@ -8538,7 +8538,7 @@ func IsFalsy(s string) bool {
 debug := config.ParseBoolOrDefault("DEBUG", os.Getenv("DEBUG"), false)
 
 // Config file values (after YAML/JSON unmarshal to string)
-sslEnabled := config.ParseBoolOrDefault("server.ssl.enabled", cfg.SSL.Enabled, false)
+sslEnabled := config.ParseBoolOrDefault("ssl.enabled", cfg.SSL.Enabled, false)
 
 // CLI flags (custom parsing)
 if config.IsTruthy(flagValue) {
@@ -12434,7 +12434,7 @@ func EnsurePIDFile(path string, isRoot bool) error {
 
 **Two PID files, never one:** the server's OWN PID file is `/var/run/{internal_org}/{internal_name}/{internal_name}.pid` (steps 11-12 of the startup). A service manager that needs a PID file of its own (OpenRC `pidfile` with `command_background=true`, FreeBSD `daemon -P`, SysV `start-stop-daemon --make-pidfile`) uses a DIFFERENT path, `/var/run/{internal_org}-{internal_name}.pid`; sharing the path makes the server read the supervisor's PID as its own and exit "already running".
 
-**Containers and Windows: no PID file.** On Windows the Service Control Manager tracks the process, so the PID file steps are skipped there too (`--status` on Windows asks the Service Control Manager for the service state and the health endpoint for health; when the SCM query itself fails (access denied, RPC error, service not installed) the report is still written, with the service state shown as `unknown` plus the failure class, and the exit code follows the health result alone). When `isContainer()` is true, skip PID file creation and checking entirely (the `pidfile: true` config default is ignored, exactly as it is on Windows, where the setting has no effect). On Unix outside containers `server.pidfile: false` skips the PID file steps (11 and 12) entirely, so a second instance is then not detected by PID. The container runtime supervises the process, and PIDs are namespace-local - a PID file on a mounted volume read from the host or another container points at the wrong process or produces a false "already running".
+**Containers and Windows: no PID file.** On Windows the Service Control Manager tracks the process, so the PID file steps are skipped there too (`--status` on Windows asks the Service Control Manager for the service state and the health endpoint for health; when the SCM query itself fails (access denied, RPC error, service not installed) the report is still written, with the service state shown as `unknown` plus the failure class, and the exit code follows the health result alone). When `isContainer()` is true, skip PID file creation and checking entirely (the `pidfile: true` config default is ignored, exactly as it is on Windows, where the setting has no effect). On Unix outside containers `server.pid: false` skips the PID file steps (11 and 12) entirely, so a second instance is then not detected by PID. The container runtime supervises the process, and PIDs are namespace-local - a PID file on a mounted volume read from the host or another container points at the wrong process or produces a false "already running".
 
 ```go
 // CheckPIDFile checks if PID file exists and if the process is still running
@@ -14984,19 +14984,19 @@ ConfigManager watches `server.yml`, `server.d/` and `secrets.yml` for local chan
 
 ```go
 // Settings that require restart — prefix-matched, so trailing-dot
-// entries cover their whole section (server.ssl.enabled, server.database.*)
+// entries cover their whole section (ssl.enabled, db.*)
 var restartRequiredSettings = []string{
     "server.port",
     "server.address",
     "server.daemonize",
-    "server.pidfile",
-    "server.ssl.enabled",
-    "server.ssl.cert",
-    "server.ssl.key",
-    "server.ssl.min_version",
-    "server.database.",
-    "server.logs.audit.group",
-    "server.logs.audit.filename"
+    "server.pid",
+    "ssl.enabled",
+    "ssl.cert",
+    "ssl.key",
+    "ssl.min_version",
+    "db.",
+    "log.audit.group",
+    "log.audit.file"
 }
 
 func categorizeChanges(changes []string) (hotReload, needsRestart []string) {
@@ -25197,7 +25197,6 @@ Need additional compatible endpoints?"
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
 | `/` | GET | None | Web interface (HTML) |
-| `/locales/{lang}.json` | GET | None | The WebUI's translation strings for one shipped language, served from the embedded locale files (HEAD implicit, like every GET; an unknown `{lang}` answers `404`); a static asset class route, not a page |
 | `/server/healthz` | GET | None | Health check (HTML/JSON/text via content negotiation) |
 | `/server/help/mcp` | GET | None | MCP help page (HTML); always registered, the MCP endpoint is always on (JSON at `/api/{api_version}/server/help/mcp`) |
 | `/healthz` | GET | None | Optional direct alias to `/server/healthz` when `healthz.root.enabled` is `true` |
@@ -27805,11 +27804,12 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | Service worker registration and the update banner | "Update and Restart Behavior (Frontend)" |
 | Install prompt and offline indicator | Progressive enhancement |
 | Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
+| Consent banner enhancement | Optional: submits the banner and preferences forms in the background (the same POST, CSRF field included) and opens the preferences `<dialog>`; every form works without it, and the server alone sets `cookie_consent` ("Cookie Consent") |
 | Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
 | Project features declared in IDEA.md | Each with its own section in `app.js` and its own line count |
 
 **Never in JavaScript** (each was found in shipped projects; the server or CSS owns it):
-- Consent decisions, the cookie banner state, tracking gates: the server renders the banner and reads the `cookie_consent` cookie.
+- Consent decisions, the cookie banner state, tracking gates: the server renders the banner, reads and sets the `cookie_consent` cookie and decides tracking. JavaScript never decides, stores, reads or writes consent; its only part is the optional enhancement of the same form POSTs (the "Consent banner enhancement" row).
 - Theme cycling and language choice: a form POST sets the cookie and the server renders the class. JavaScript never writes the cookie or `localStorage` and never reads `matchMedia`; its only part is the optional in-place enhancement of that same POST, which also recomputes the next mode from the live class (the "Theme switch without a reload" row).
 - Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
 - Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
@@ -47041,7 +47041,7 @@ exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
 ```go
 // The entrypoint exports DB_TYPE, DB_HOST (the socket directory as unix:///run/postgresql), DB_NAME, DB_USER and the
 // persisted DB_PASSWORD; like every init-only variable the binary reads them on the first run only and then uses the
-// saved server.database settings (PART 5 "Connection Strings").
+// saved db settings (PART 5 "Connection Strings").
 
 // The cache is NOT hardcoded: the image sets CACHE_URL=unix:///run/valkey/valkey.sock (init-only), the first run
 // saves it as server.cache.url, and the app connects through its normal cache configuration (PART 5 "Connection Strings")
@@ -55984,7 +55984,7 @@ var localeFS embed.FS
 | **Same supported languages** | If the server supports `es`, the CLI and agent also support `es` — no partial support |
 | **Same translation keys** | All binaries use the same key namespace — CLI help text, agent status, server errors, admin UI all in one file per language |
 | **No external locale files at runtime** | Translations are compiled into the binary via `go:embed` — no filesystem dependency |
-| **WebUI JavaScript** | Frontend fetches `/locales/{lang}.json` served by the server from the same embedded files |
+| **WebUI strings** | The server renders every string into the page, or into a `data-*` attribute of the element that needs it; no JavaScript loader and no `/locales/{lang}.json` route ("Never in JavaScript") |
 
 ```json
 {
@@ -57237,27 +57237,11 @@ func TranslateFormat(lang, key string, args map[string]string) string {
 <button aria-label="{{t .Lang "common.close"}}">X</button>
 ```
 
-**JavaScript (for dynamic frontend strings):**
+**Strings a script needs (a confirm label, a toast text):** the server renders them onto the element that needs them, as `data-*` attributes; there is no JavaScript locale loader and no `/locales/{lang}.json` route.
 
-```javascript
-// Load translations for current language
-const translations = await fetch(`/locales/${lang}.json`).then(r => r.json());
-
-function t(key) {
-    return key.split('.').reduce((obj, k) => obj?.[k], translations) || key;
-}
-
-function tf(key, vars) {
-    let str = t(key);
-    for (const [k, v] of Object.entries(vars)) {
-        str = str.replaceAll(`{${k}}`, v);
-    }
-    return str;
-}
-
-// Usage
-announce(t('a11y.item_saved'));
-document.title = tf('admin.panel_title', { app_name: config.appName });
+```html
+<button class="btn btn-danger" data-confirm="{{t .Lang "common.confirm_delete"}}">{{t .Lang "common.delete"}}</button>
+<div class="toast-host" data-saved="{{t .Lang "a11y.item_saved"}}"></div>
 ```
 
 ### API Response Translation
@@ -73253,7 +73237,7 @@ make docker
 - [ ] All `http.Error()` calls use `t(r, "errors.*")` — no hardcoded English
 - [ ] All API error/status responses use translation keys
 - [ ] `<html lang="{{.Lang}}" dir="{{.Dir}}">` on all pages — never hardcoded `lang="en"`
-- [ ] WebUI serves `/locales/{lang}.json` from embedded files for JavaScript
+- [ ] WebUI strings are rendered by the server (templates or `data-*` attributes); no JavaScript locale loader and no `/locales/{lang}.json` route
 - [ ] The language is changed only by the `<select name="lang">` in the Language section of `/server/preferences`; the footer shows the active language as a plain link to `/server/preferences#language`; there is NO language selector in the header
 
 ### CLI Translation
