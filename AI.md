@@ -27741,7 +27741,8 @@ document.addEventListener('click', function(e) {
 | `field`, `form-field`, `form-row` (a control with its label) | `.form-group` |
 | `hint`, `help-text`, `form-text` | `.form-group-help` |
 | `button`, `button-primary`, `button-secondary`, `button-danger`, `btn--primary`, `btn-decline`, `btn-accept`, `start-btn` | `.btn` with `.btn-primary`, `.btn-secondary`, `.btn-danger` |
-| `card`, `card-body`, `panel`, `admin-card`, `support-card`, `feature-card` | `.section-card` (a linking card is `.hub-link`) |
+| `card`, `card-body`, `admin-card`, `support-card`, `feature-card` | `.section-card` (a linking card is `.hub-link`) |
+| `widget`, `widget-card`, `dashboard-card` | `.panel` when the block sits in a grid of blocks with a header row of actions, `.section-card` when it is one concern of a page |
 | `notice`, `flash`, `message`, `callout` | `.alert` with `.alert-info`, `-success`, `-warning`, `-error` |
 | `muted`, `text-gray`, `admin-muted`, `subtitle` | `.text-muted` |
 | `sr-only`, `screen-reader-text` | `.visually-hidden` |
@@ -27804,11 +27805,12 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | Service worker registration and the update banner | "Update and Restart Behavior (Frontend)" |
 | Install prompt and offline indicator | Progressive enhancement |
 | Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
+| Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
 | Project features declared in IDEA.md | Each with its own section in `app.js` and its own line count |
 
 **Never in JavaScript** (each was found in shipped projects; the server or CSS owns it):
 - Consent decisions, the cookie banner state, tracking gates: the server renders the banner and reads the `cookie_consent` cookie.
-- Theme cycling and language choice: a form POST sets the cookie and the server renders the class.
+- Theme cycling and language choice: a form POST sets the cookie and the server renders the class. JavaScript never writes the cookie or `localStorage` and never reads `matchMedia`; its only part is the optional in-place enhancement of that same POST, which also recomputes the next mode from the live class (the "Theme switch without a reload" row).
 - Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
 - Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
 - Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows.
@@ -32870,7 +32872,7 @@ branding:
 | **Variables** | The placeholders of "Footer Customization → Available Footer Variables" work in every body |
 | **Links** | A body MUST NOT link `/server/contact` (PART 16 → "Who can reach the form"). Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
-| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it; no handler reads the configuration itself |
+| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The one other reader is a JSON response that carries the content itself (`/api/{api_version}/server/about`): it calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. No other handler reads the configuration itself |
 | **Overlay hosts** | Bodies are served as written. The Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity into a body that is also shown on `.onion` or `.i2p` |
 
 **Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys to the file that supplies them (PART 5 → "Configuration Files"); there is no separate content file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
@@ -33003,7 +33005,7 @@ seo:
 
 | Provider | Format | Max Length | Pattern |
 |----------|--------|------------|---------|
-| Google | Alphanumeric | 43 chars | `^[a-zA-Z0-9_-]+$` |
+| Google | Alphanumeric, `_` and `-` | 43 chars | `^[a-zA-Z0-9_-]+$` |
 | Bing | Hex string | 32 chars | `^[A-F0-9]+$` |
 | Yandex | Alphanumeric | 32 chars | `^[a-f0-9]+$` |
 | Baidu | Alphanumeric | 32 chars | `^[a-zA-Z0-9]+$` |
@@ -42022,7 +42024,7 @@ func RegisterMetricsRoutes(mux *http.ServeMux, cfg *config.MetricsConfig) {
     mount("/api/" + APIVersion + "/server/metrics")
     mount("/api/metrics")
 
-    // Root alias, gated on server.metrics.root.enabled (default true)
+    // Root alias, gated on metrics.root.enabled (default true)
     if cfg.Root.Enabled {
         mount("/metrics")
     }
@@ -72932,7 +72934,7 @@ make docker
 
 ### Site Verification Meta Tags
 
-- [ ] Google verification code validated (alphanumeric, max 43 chars)
+- [ ] Google verification code validated (letters, digits, `_` and `-`, max 43 chars)
 - [ ] Bing verification code validated (hex, max 32 chars)
 - [ ] Yandex verification code validated (lowercase hex, max 32 chars)
 - [ ] Empty verification codes NOT rendered
