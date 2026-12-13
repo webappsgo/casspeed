@@ -4400,7 +4400,7 @@ ls -la docker/
 | **No references** | Zero mentions of users, orgs, or custom domains in code |
 | **No conditionals** | No `if multiUserEnabled` or `if orgsEnabled` checks |
 | **No stubs** | No placeholder functions, empty tables, or "future" comments |
-| **No config options** | No `users.enabled: false` or similar toggle settings |
+| **No config options** | No `user.enabled: false` or similar toggle settings |
 | **No UI elements** | No hidden/disabled menu items for unused features |
 
 **The code should be written as if the unused features never existed.**
@@ -23294,7 +23294,7 @@ features.cache.fallback: false
 # PROJECT-SPECIFIC: If using optional PARTS, show actual status
 # features.multi_user: true       (or false if admin disabled)
 # features.organizations: false   (disabled by admin)
-# Mapping: features.multi_user is the effective users.enabled (PART 34); features.organizations is true only when Multi-User is true AND orgs.enabled (PART 35) is true, and is false (never absent) otherwise
+# Mapping: features.multi_user is the effective user.enabled (PART 34); features.organizations is true only when Multi-User is true AND orgs.enabled (PART 35) is true, and is false (never absent) otherwise
 
 # 7. Checks
 checks.database: ok
@@ -67013,8 +67013,8 @@ auth:
 - External identity support for Server Admins MUST include OIDC, LDAP, and SAML 2.0
 - OIDC, LDAP, and SAML MUST each support multiple named providers
 - All OIDC, LDAP, and SAML providers MUST be manageable from the Admin WebUI under `/server/{admin_path}/security/auth/*`
-- If `users.enabled: true`, the same provider definitions MUST also apply the regular-user auth rules (`auto_register`, username resolution, and `role_mapping`)
-- If `users.enabled: false`, those same providers remain valid for Server Admin auth only
+- If `user.enabled: true`, the same provider definitions MUST also apply the regular-user auth rules (`auto_register`, username resolution, and `role_mapping`)
+- If `user.enabled: false`, those same providers remain valid for Server Admin auth only
 - Provider identity is part of the stored source value: `oidc:{provider}`, `ldap:{provider}`, or `saml:{provider}`
 
 **Why regular-user OIDC/LDAP/SAML support matters:** organizations that already run OIDC, LDAP, or SAML expect the app to plug into their existing identity infrastructure instead of forcing a second local account system. When multi-user mode is enabled, the project MUST support regular-user external login so the app fits into the operator's existing SSO/directory environment.
