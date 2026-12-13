@@ -24099,7 +24099,7 @@ tail -c 2 file.txt | od -An -tx1
 
 | Accept Header | Response Format |
 |---------------|-----------------|
-| `text/html` | HTML (full page or fragment) |
+| `text/html` | HTML (full page or fragment) on a frontend route; on `/api/**` it is not an explicit choice ("What counts as an explicit `Accept`") |
 | `application/json` | JSON |
 | `text/plain` | Plain text |
 | `*/*` or missing | Default for endpoint type |
@@ -24263,7 +24263,7 @@ func getAPIResponseFormat(r *http.Request) string {
 | Priority | Method | Example | Returns |
 |----------|--------|---------|---------|
 | **1** | `Accept: application/json` header | `Accept: application/json` | JSON (the same data the API route returns) |
-| **2** | `Accept: text/html` header | `Accept: text/html` | HTML |
+| **2** | `Accept: text/html` header (frontend routes only: `/api/**` does not treat it as explicit) | `Accept: text/html` | HTML |
 | **3** | `Accept: text/plain` header | `Accept: text/plain` | Plain text |
 | **4** | Our own client (`isOurCliClient`: User-Agent `{project_name}-cli/…`) | `{project_name}-cli` with no explicit `Accept` | JSON (it is interactive and renders its own TUI/GUI) |
 | **5** | Text browser (`isTextBrowser`) | lynx, w3m | HTML (the no-JS variant) |
@@ -37872,8 +37872,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 |----------|--------|-------------|
 | `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Body `{ "acknowledgement_id": "…", "acknowledged": true }`; Web form of the recovery-key acknowledgement (CSRF-protected; `303` back to the profile security page) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Acknowledge with `{ "acknowledgement_id": "…", "acknowledged": true }`; activates only the credential bound to that one-time ID |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | GET | Get admin preferences (theme, notifications) |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | PATCH | Update admin preferences |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | GET | Get the admin appearance preferences: exactly `theme`, `font_size`, `reduce_motion`, `date_format` and `time_format` (notification delivery preferences are the `notifications/preferences` routes, the interface language is `/server/preferences`) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | PATCH | Update any of those five appearance fields |
 
 ### Admin - Branding (`/api/{api_version}/server/{admin_path}/branding/`)
 
@@ -52717,7 +52717,7 @@ Use mode `0700` for the project root and run directories when they may hold cred
 | **`--rm` always** | Every `docker run` uses `--rm`, for debugging, one-off checks and build runs alike. The only exemption is a detached (`-d`) test server or sidecar kept alive so its logs can be read after a failure; it is still named by convention and is removed by exact name before the task ends. An exited container in `docker ps -a` means a run skipped `--rm`: remove it by exact name (Docker Container Rules) and fix the command |
 | **Named by convention** | `--name "{project_name}-XXXXXXXX"` (8 random characters), so every container of the project is found with `docker ps -a --filter "name=^{project_name}-"`. A script that must stop a container later records its name in a variable |
 | **Shared run prefix** | Ad-hoc runs reuse the Makefile prefix flags: `--rm --no-healthcheck`, `--memory`, `--cpus`, `--cpu-shares` and the cache mounts. `--no-healthcheck` stops the toolchain image's service `HEALTHCHECK` from polling a one-shot container. Examples in this specification may show a shortened `docker run` (without `--name` or the shared prefix) to keep one subject visible; the rule governs every command a project ships (Makefile, scripts, docs, CI), where the full flags are written out |
-| **One container per phase** | Steps that belong together run in ONE `docker run ... sh -c "a && b && c"`, never a container per step (`go mod tidy`, then `go mod download`, then `gofmt`, then `go vet`, then one package's tests). Checks a Makefile target does not cover are batched into one container as well. The Makefile targets follow the same rule: `build`, `test` and `release` each run in ONE container, the cross-compile loop over every platform included |
+| **One container per phase** | Steps that belong together run in ONE `docker run ... sh -c "a && b && c"`, never a container per step (`go mod tidy`, then `go mod download`, then `gofmt`, then `go vet`, then one package's tests). Checks a Makefile target does not cover are batched into one container as well. The Makefile targets follow the same rule: `build`, `test` and `release` each run in ONE container per phase, the cross-compile loop over every platform included; the rule forbids a container per step, not a second phase, so `test` runs the toolchain gates in ONE toolchain container (Phase 1) and then `./tests/run_tests.sh` (the Phase 2 basic tier), whose binaries execute in their own Alpine container because they must run on the target libc |
 | **Gate once per change set** | `make test` is the bounded routine source-code gate and runs ONCE after the edits for a change are finished. It excludes load, stress and soak tests; `INCUS_TESTS=1` is read only by `tests/incus.sh` (it selects that script's Incus checks and never enables a soak); `make test` does not read it. A failure is fixed, then the full gate runs again; no container per hypothesis, per file or per formatting fix |
 | **Capture once** | Every long-running command an AI session runs (`make test`, `make build`, an image build, a `tests/*.sh` script, a sync) is captured to a log from its FIRST run, never rerun just to see its output. The log is a project-scoped temp file under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` (never in the project tree), written with `cmd 2>&1 | tee "$LOG" | tail -n 40` so the terminal shows only a short tail; the exit status is the command's own (`set -o pipefail`). After a failure the log is read with `grep` or `tail`, and the command is rerun only after a change that could alter the result. The log is removed when the task is done |
 | **Project-scoped concurrency** | At most ONE toolchain container (a `make` target, a `tests/*.sh` script or an ad-hoc run) for this project at any moment; coordinate only within this repository. Independent repositories may run concurrently and must not wait on a host-wide make/container lock. Sub-agents and forks never start containers: the main session runs the gate |
@@ -68180,7 +68180,7 @@ Organizations - only for projects with multi-user collaboration.
 |------|-------------|
 | `/server/{admin_path}` | Dashboard |
 | `/server/{admin_path}/{admin_username}/profile` | Your admin account (password, API token, 2FA) |
-| `/server/{admin_path}/{admin_username}/preferences` | Admin preferences (theme, notifications) |
+| `/server/{admin_path}/{admin_username}/preferences` | Admin appearance preferences (`theme`, `font_size`, `reduce_motion`, `date_format`, `time_format`) |
 
 ### Admin - Server (`/server/{admin_path}`)
 
@@ -68598,8 +68598,8 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | DELETE | Revoke one passkey |
 | `/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Body `{ "acknowledgement_id": "…", "acknowledged": true }`; Web form of the recovery-key acknowledgement (CSRF-protected; `303` back to the profile security page) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | POST | Acknowledge with `{ "acknowledgement_id": "…", "acknowledged": true }`; activates only the credential bound to that one-time ID |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | GET | Get admin preferences (theme, notifications) |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | PATCH | Update admin preferences |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | GET | Get the admin appearance preferences: exactly `theme`, `font_size`, `reduce_motion`, `date_format` and `time_format` (notification delivery preferences are the `notifications/preferences` routes, the interface language is `/server/preferences`) |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | PATCH | Update any of those five appearance fields |
 
 ### Admin - Branding (`/api/{api_version}/server/{admin_path}/branding/`)
 
