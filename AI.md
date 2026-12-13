@@ -14122,8 +14122,10 @@ CREATE TABLE IF NOT EXISTS srv_config_meta (
 -- NOTE: admin_id is a logical FK to users.db admins table (cross-DB, not enforced)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS admin_sessions (
-    -- Session token (secure random)
+    -- Opaque, non-secret session id (random; shown in the session list and used to revoke it); never the cookie value
     id          TEXT PRIMARY KEY,
+    -- SHA-256 of the session token the cookie carries; the raw token is never stored and a lookup hashes the presented value
+    token_hash  TEXT NOT NULL UNIQUE,
     -- Logical FK to admins.id in users.db
     admin_id    INTEGER NOT NULL,
     -- How the session was authenticated: local (password or server token) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
@@ -14760,8 +14762,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_user ON totp_secrets(user_type, user_
 -- User Sessions (app user login sessions - ONLY if project has user accounts)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS user_sessions (
-    -- Session token (secure random)
+    -- Opaque, non-secret session id (random; shown in the session list and used to revoke it); never the cookie value
     id          TEXT PRIMARY KEY,
+    -- SHA-256 of the session token the cookie carries; the raw token is never stored and a lookup hashes the presented value
+    token_hash  TEXT NOT NULL UNIQUE,
     -- FK to users.id
     user_id     INTEGER NOT NULL,
     -- How the session was authenticated: local (password) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
@@ -69715,8 +69719,8 @@ When using remote database, the same tables are created but with appropriate typ
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `id` | UUID | Primary key |
-| `token_hash` | String | SHA-256 hash of session token |
+| `id` | String | Primary key: the opaque, non-secret session id |
+| `token_hash` | String | SHA-256 hash of the session token the cookie carries (unique; the raw token is never stored) |
 | `ip_address` | String | Client IP |
 | `user_agent` | String | Browser/client info |
 | `location` | String | GeoIP location |
@@ -69812,9 +69816,9 @@ When using remote database, the same tables are created but with appropriate typ
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `id` | Integer | Primary key |
+| `id` | String | Primary key: the opaque, non-secret session id |
 | `user_id` | Integer | Foreign key to users |
-| `token_hash` | String | SHA-256 hash of session token |
+| `token_hash` | String | SHA-256 hash of the session token the cookie carries (unique; the raw token is never stored) |
 | `ip_address` | String | Client IP |
 | `user_agent` | String | Browser/client info |
 | `location` | String | GeoIP location |
