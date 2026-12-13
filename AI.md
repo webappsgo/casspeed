@@ -26426,7 +26426,7 @@ Startup (for configured FQDN)
 | **Accessibility** | WCAG 2.1 AA compliant, screen reader friendly |
 | **UX** | Readable, navigable, intuitive, user-friendly, self-explanatory |
 | **PWA Support** | Progressive Web App - installable, offline-capable |
-| **CORS** | Resolved allow-list (config → DOMAIN → proxy-learned; `*` only as fallback) — see "CORS Allow-list Resolution Order" |
+| **CORS** | Resolved allow-list (config → DOMAIN → proxy-learned, used only when `web.cors` names origins; the default `*` allows all) — see "CORS Allow-list Resolution Order" |
 
 ## Frontend Consumes Backend
 
@@ -31307,7 +31307,7 @@ func WriteText(w http.ResponseWriter, text string) {
 
 **See "CORS" section below for complete configuration and behavior.**
 
-Quick reference: the default `*` applies only when no origin list is resolved (see "CORS"). Configure via `web.cors` in server.yml.
+Quick reference: Default allows all origins (`*`). Configure via `web.cors` in server.yml.
 
 ### HTML5 & CSS Over JavaScript
 
@@ -33504,14 +33504,14 @@ messages:
 
 ## CORS
 
-**Default CORS policy: `*` is the final fallback, used only when no explicit origin, `DOMAIN` entry or proxy-learned origin produced a list ("CORS Allow-list Resolution Order").**
+**Default CORS policy allows all origins (`*`).** With `web.cors` unset or `*` every origin is allowed and nothing narrows it; the resolution order below applies only when `web.cors` names origins or keywords.
 
 ### Configuration
 
 ```yaml
 web:
   # CORS origin configuration
-  # - "*": the shipped default, meaning unset: all origins are allowed only while no DOMAIN entry and no learned origin exists (see "CORS Allow-list Resolution Order")
+  # - "*": the shipped default, meaning unset: all origins are allowed; DOMAIN entries and learned hosts do not narrow it
   # - "https://example.com": Single origin
   # - "https://example.com,https://app.example.com": Multiple origins (comma-separated)
   # - "": Disable CORS headers entirely
@@ -33536,7 +33536,7 @@ web:
 
 | Scenario | Behavior |
 |----------|----------|
-| `web.cors: "*"` | The shipped default (unset): DOMAIN entries and trusted-proxy-learned hosts narrow it; with none of them, allow all origins, credentials NOT allowed |
+| `web.cors: "*"` | The shipped default (unset): allow all origins, credentials NOT allowed; DOMAIN entries and trusted-proxy-learned hosts are not consulted |
 | `web.cors: "fqdn"` | Only the origins of the resolved `{fqdn}` and the `DOMAIN` entries, credentials allowed |
 | `web.cors: "remote"` | Only the hosts learned from a trusted reverse proxy ("CORS Allow-list Resolution Order"), credentials allowed |
 | `web.cors: "fqdn,remote,https://app.example.com"` | Keywords and explicit origins mixed, credentials allowed for the matching origin |
@@ -33551,10 +33551,10 @@ web:
 
 The effective CORS allow-list is resolved from these sources in order; the request `Origin` is matched against the combined list:
 
-1. **Explicit config** — origins listed in `web.cors` (comma-separated). `""` disables CORS entirely and stops resolution. The shipped default `"*"` is NOT explicit config — it means "unset" and lets resolution continue (it is only the step-4 fallback).
+1. **Explicit config** — `web.cors`: unset or `*` (the default) allows all origins and stops resolution (steps 2 and 3 do not apply); origins listed in it (comma-separated) start the allow-list; `""` disables CORS entirely and stops resolution. The shipped default `"*"` is NOT explicit config — it means "unset" and lets resolution continue (it is only the step-4 fallback).
 2. **DOMAIN env entries** — every hostname from the `DOMAIN` environment variable is added as an `https://` origin.
 3. **Reverse-proxy-learned hosts** — hostnames observed via `X-Forwarded-Host` from trusted proxies only (gated on `trusted_proxies` — see PART 12 → "Trusted Proxies") are appended at runtime.
-4. **Default** — if no source produced a list, fall back to `*` (credentials NOT allowed).
+4. **Default** — `web.cors` unset or `*`: allow all origins (credentials NOT allowed).
 
 Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the resolved list is explicit — never with `*`. CSP `connect-src` `{learned_origins}` (PART 11 → "Content Security Policy") uses this same resolved list.
 
@@ -33562,15 +33562,15 @@ Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the re
 
 | Mode | Default | Behavior |
 |------|---------|----------|
-| Production | `*` (final fallback) | Allow all origins only while no `web.cors` entry, `DOMAIN` entry or proxy-learned origin exists; any of them narrows it |
-| Development | `*` (final fallback) | The same resolution order as production |
+| Production | `*` | Allow all origins by default (configure if needed) |
+| Development | `*` | Allow all origins |
 
 ### Admin Panel (/server/{admin_path}/web)
 
 | Element | Type | Description |
 |---------|------|-------------|
 | CORS Origins | Text input | Comma-separated list of allowed origins |
-| Allow All | Toggle | Sets `web.cors` to `*`, the final fallback of "CORS Allow-list Resolution Order" |
+| Allow All | Toggle | Quick toggle for `*` (all origins) |
 | Root `/healthz` alias | Toggle | Enables `healthz.root.enabled` for compatibility with tools that require `/healthz` |
 | Preview | Read-only | Shows resulting CORS headers |
 
