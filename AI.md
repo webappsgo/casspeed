@@ -36820,7 +36820,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/extend` | `duration` (for example `1h`, `24h`, `7d`) | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "extend": "{duration}" }` |
 | `POST /server/{admin_path}/security/blocked-ips/{ip}/permanent` | none | `PATCH /api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` with `{ "permanent": true }` |
 | `POST /server/{admin_path}/security/blocked-ips/bulk` | `action` (`unblock`), `ip` (one checkbox value per selected block, 1–500) | `POST /api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` |
-| `POST /server/{admin_path}/security/allowlist` | `cidr`, `note` | `POST /api/{api_version}/server/{admin_path}/security/allowlist` |
+| `POST /server/{admin_path}/security/allowlist` | `cidr`, `description` (optional) | `POST /api/{api_version}/server/{admin_path}/security/allowlist` |
 | `POST /server/{admin_path}/security/allowlist/{id}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/allowlist/{id}` |
 | `POST /server/{admin_path}/security/locked-accounts/{kind}/{id}/unlock` | none | `DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` |
 | `POST /server/{admin_path}/security/tokens/{id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/security/tokens/{id}` |
