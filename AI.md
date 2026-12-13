@@ -3712,10 +3712,7 @@ type ServerConfig struct {
 
 **YAML comments - same rule:**
 ```yaml
-# Enable multi-user mode
-enabled: false
-
-# User registration creation mode (when enabled)
+# User registration mode
 # Options: open (default), private
 registration:
   mode: open
@@ -4951,7 +4948,7 @@ Content-Type: application/json
 | **Variables** | `camelCase` | `userEmail`, `isValid`, `retryCount` |
 | **Interfaces** | `PascalCase` + `-er` suffix | `Reader`, `UserStore`, `Authenticator` |
 
-**Operator page content** is rendered only through the one helper defined in "Page Content" (`branding.content`); no handler reads that configuration itself, except the source helper of the JSON `about` and `terms` responses defined there.
+**Operator page content** is rendered only through the one helper defined in "Page Content" (`branding.content`); no handler reads that configuration itself, except the source helper of the JSON `about` and `terms` responses and the `extension` field of the JSON `privacy` response, both defined there.
 
 ### Naming Rules
 
@@ -9148,7 +9145,6 @@ metrics:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `user.preferences.use_tor_network` | `null` | Per-user Tor outbound: empty inherits `tor.use_network` |
-| `user.enabled` | `false` | Multi-user mode (false: admin only) |
 | `user.registration.mode` | `open` | `open` (self-registration) or `private` (admin adds users) |
 | `user.registration.require_email_verification` | `true` | Require a verified e-mail; automatic when SMTP is unavailable |
 | `user.registration.email_verify_ttl` | `48h` | Verification link lifetime, 1h to 7d |
@@ -9174,7 +9170,6 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `org.enabled` | `true` | Organizations and teams |
 | `org.creation.mode` | `open` | `open`, `invite`, `admin_only` or `disabled` |
 | `org.profile.default_visibility` | `public` | Visibility of a new organization profile |
 | `org.members.default_role` | `member` | Role of a new member |
@@ -18457,7 +18452,7 @@ func extractContextFromPath(path string) (*Context, error) {
 
 ### Auth Routes
 
-**ALL projects require auth routes. The same routes handle both Server Admins and regular users (if multi-user enabled).** Registration, email verification, direct-user activation and user-invite routes (the browser routes and their API mirrors alike) exist only while multi-user mode is on (`user.enabled`): with it off they are not mounted and answer `404` in the route tables, the page inventory, the auth API inventory and the OpenAPI document (`x-mounted-when`: multi-user enabled); the Server Admin invite and every login route always exist.
+**ALL projects require auth routes. The same routes handle both Server Admins and regular users (when PART 34 is implemented).** Registration, email verification, direct-user activation and user-invite routes (the browser routes and their API mirrors alike) exist only when the project implements PART 34 (multi-user): otherwise they are not mounted and answer `404` in the route tables, the page inventory, the auth API inventory and the OpenAPI document (`x-mounted-when`: multi-user implemented); the Server Admin invite and every login route always exist.
 
 **Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are part of every project's embedded route superset, so the route table and the embedded OpenAPI document stay identical across projects; each carries `x-mounted-when` and is mounted only while at least one provider of that kind is configured and enabled (the external-username row: while any OIDC, LDAP or SAML provider is). Until then the route is not mounted, answers the router's normal `404` and is absent from the served OpenAPI document ("Optional routes" of the OpenAPI rules; the same rule as "Provider route mount conditions"); a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
 
@@ -21942,11 +21937,11 @@ privacy:
 
 | Keys | Role |
 |------|------|
-| `consent.*` (banner message, `message_if_sold`, buttons, policy link, `show_preferences`, `preferences_text`; the banner is always fixed to the bottom of the viewport), `cookies.*.enabled` | Banner text and behavior: an empty text value falls back to the built-in translation key of the visitor's language, a set value is shown as written in every language; the other keys change what the server does and add no page text. `cookies.*.enabled` decides only whether a category is offered to the visitor; the consent state is the visitor's own `cookie_consent` cookie, and without it every non-essential category is off |
+| `consent.*` (banner message, `message_if_sold`, buttons, policy link, `show_preferences`, `preferences_text`; the banner is always fixed to the bottom of the viewport), `cookies.preferences_enabled`, `cookies.analytics_enabled` | Banner text and behavior: an empty text value falls back to the built-in translation key of the visitor's language, a set value is shown as written in every language; the other keys change what the server does and add no page text. `cookies.preferences_enabled` and `cookies.analytics_enabled` decide only whether a category is offered to the visitor; the consent state is the visitor's own `cookie_consent` cookie, and without it every non-essential category is off |
 | `privacy.data.sold` | Behavior AND page: picks the banner message variant (`message` or `message_if_sold`), the CCPA opt-out and the Data Usage text |
-| `privacy.data.stored_on_server`, `privacy.data.sharing`, `retention.*`, `cookies.*.description`, `third_party.services` | Page content only: they fill the Data Storage, Data Retention, Cookie Policy and Third Parties sections of `/server/privacy` |
+| `privacy.data.stored_on_server`, `privacy.data.sharing`, `retention.*`, `third_party.services` | Page content only: they fill the Data Storage, Data Retention and Third Parties sections of `/server/privacy`; the category descriptions of the Cookie Policy section are translated strings of the locale catalog, not configuration |
 
-**Privacy settings schema contract.** The YAML tree above is the one complete `privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others. Client IP addresses (IPv4 and IPv6) are never hashed, truncated or anonymized anywhere in the server's own records: access logs, security and audit events, rate-limit state and abuse blocking record the real address, because a log that cannot name the address cannot be used to investigate or block it; privacy is served by log retention and access control, not by altering the address. What the server SENDS to a third party is separate: the address itself is never sent, only a value derived from it (the analytics example's country). Persistence: the tree lives in the merged configuration (`server.yml` or a `server.d/` drop-in), a save written to the file that supplies each key (PART 5 → "Configuration Files"), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `description`, `description_suffix_*` and `privacy.data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy_text` at most 80; `consent.policy_version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy_url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `privacy.data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case ("Invalid → default"): that key falls through to the next lower layer (finally its default) with ONE warning naming the key, at start and on a hot reload alike; only a file that cannot be parsed, or a key of the wrong container type (a list where a mapping is required), is rejected as a whole on a reload, and the last-known-good configuration stays active (`config.reload_rejected`). A bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
+**Privacy settings schema contract.** The YAML tree above is the one complete `privacy.*` schema, with its defaults; every consumer (the cookie banner, the privacy page, the compliance controls, the CCPA opt-out) reads these keys and no others. Client IP addresses (IPv4 and IPv6) are never hashed, truncated or anonymized anywhere in the server's own records: access logs, security and audit events, rate-limit state and abuse blocking record the real address, because a log that cannot name the address cannot be used to investigate or block it; privacy is served by log retention and access control, not by altering the address. What the server SENDS to a third party is separate: the address itself is never sent, only a value derived from it (the analytics example's country). Persistence: the tree lives in the merged configuration (`server.yml` or a `server.d/` drop-in), a save written to the file that supplies each key (PART 5 → "Configuration Files"), or saved from `/server/{admin_path}/privacy` (`PATCH /api/{api_version}/server/{admin_path}/privacy`). Validation, applied identically at load and on every save: booleans are real booleans; `consent.message`, `consent.message_if_sold` and `retention.period` at most 2000 characters; every `privacy.data.sharing[].data` / `.when` / `.condition` at most 500 characters; button labels and `preferences_text` at most 40; `consent.policy_text` at most 80; `consent.policy_version` 1-32 characters of `[A-Za-z0-9._-]`; `consent.policy_url` a relative path starting with a single `/` or an `https://` URL; `third_party.services` at most 50 entries, each with `name`, `purpose`, `data_sent` (at most 200 characters each) and `policy_url` (`https://`); `privacy.data.sharing` at most 20 entries; all text is plain text and is escaped when rendered; `cookies.essential.enabled` is always `true` and a different value is rejected. A bad value in the file is the configuration-input case ("Invalid → default"): that key falls through to the next lower layer (finally its default) with ONE warning naming the key, at start and on a hot reload alike; only a file that cannot be parsed, or a key of the wrong container type (a list where a mapping is required), is rejected as a whole on a reload, and the last-known-good configuration stays active (`config.reload_rejected`). A bad value on a save is rejected with `400 VALIDATION_FAILED` naming the key, and nothing is written. A save takes effect without a restart and is audited as `config.updated` (changed keys, never text values).
 
 ### Built-in privacy text (not configurable)
 
@@ -22084,22 +22079,11 @@ type ConsentConfig struct {
     } `yaml:"buttons"`
 }
 
-// CookieCategories with dynamic description suffixes
+// CookieCategories says which optional categories are offered. The category descriptions are translated
+// strings of the locale catalog (privacy.cookies.*), never configuration
 type CookieCategories struct {
-    Essential   CookieCategory `yaml:"essential"`
-    Preferences CookieCategory `yaml:"preferences"`
-    Analytics   AnalyticsCookie `yaml:"analytics"`
-}
-
-type CookieCategory struct {
-    Enabled     bool   `yaml:"enabled"`
-    Description string `yaml:"description"`
-}
-
-type AnalyticsCookie struct {
-    CookieCategory         `yaml:",inline"`
-    DescriptionSuffixNotSold string `yaml:"description_suffix_not_sold"`
-    DescriptionSuffixSold    string `yaml:"description_suffix_sold"`
+    PreferencesEnabled bool `yaml:"preferences_enabled"`
+    AnalyticsEnabled   bool `yaml:"analytics_enabled"`
 }
 
 // PrivacyContent is the built-in privacy text with sold/not-sold variants.
@@ -22129,13 +22113,13 @@ func (p *PrivacyConfig) GetConsentMessage() string {
     return p.Consent.Message
 }
 
-// GetAnalyticsDescription returns appropriate description
-func (p *PrivacyConfig) GetAnalyticsDescription() string {
-    base := p.Cookies.Analytics.Description
+// GetAnalyticsDescription returns the translated analytics description with the sold or not-sold suffix
+func (p *PrivacyConfig) GetAnalyticsDescription(lang string) string {
+    suffix := "privacy.cookies.analytics_suffix_not_sold"
     if p.Data.Sold {
-        return base + " " + p.Cookies.Analytics.DescriptionSuffixSold
+        suffix = "privacy.cookies.analytics_suffix_sold"
     }
-    return base + " " + p.Cookies.Analytics.DescriptionSuffixNotSold
+    return i18n.T(lang, "privacy.cookies.analytics") + " " + i18n.T(lang, suffix)
 }
 
 // GetDataUsageContent returns appropriate content
@@ -22639,7 +22623,7 @@ type FeaturesInfo struct {
     Cache CacheInfo `json:"cache"`
 
     // --- PROJECT-SPECIFIC: Add when optional features are used ---
-    // When used, show actual status (admin can enable/disable):
+    // When used, show actual status (true when the project implements the PART):
     //
     // PART 34: MultiUser bool `json:"multi_user"`           // true/false
     // PART 35: Organizations bool `json:"organizations"`     // true/false
@@ -22998,9 +22982,9 @@ type StatsInfo struct {
         <li class="feature-enabled">🌍 GeoIP (always active)</li>
         <!-- PROJECT-SPECIFIC: If using optional PARTS, show actual status -->
         <!-- <li class="feature-enabled">👥 Multi-User</li> -->           <!-- if enabled -->
-        <!-- <li class="feature-disabled">👥 Multi-User</li> -->          <!-- if disabled by admin -->
+        <!-- <li class="feature-disabled">👥 Multi-User</li> -->          <!-- if the project does not implement it -->
         <!-- <li class="feature-enabled">🏢 Organizations</li> -->
-        <!-- <li class="feature-disabled">🏢 Organizations</li> -->       <!-- if disabled by admin -->
+        <!-- <li class="feature-disabled">🏢 Organizations</li> -->       <!-- if the project does not implement it -->
       </ul>
     </section>
 
@@ -23298,9 +23282,9 @@ features.geoip: active
 features.cache.fallback: false
 # features.database.fallback: false is printed here only with a remote primary database (this example is local SQLite)
 # PROJECT-SPECIFIC: If using optional PARTS, show actual status
-# features.multi_user: true       (or false if admin disabled)
-# features.organizations: false   (disabled by admin)
-# Mapping: features.multi_user is the effective user.enabled (PART 34); features.organizations is true only when Multi-User is true AND orgs.enabled (PART 35) is true, and is false (never absent) otherwise
+# features.multi_user: true       (false if the project does not implement PART 34)
+# features.organizations: false   (false if the project does not implement PART 35)
+# Mapping: features.multi_user is true when the project implements PART 34; features.organizations is true only when it also implements PART 35, and both are false (never absent) otherwise
 
 # 7. Checks
 checks.database: ok
@@ -32998,7 +32982,7 @@ branding:
 | **Variables** | The placeholders of "Footer Customization → Available Footer Variables" work in every body |
 | **Links** | A body MUST NOT link `/server/contact` (PART 16 → "Who can reach the form"). Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
-| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. No other handler reads the configuration itself |
+| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. The JSON `privacy` response (`/api/{api_version}/server/privacy`) carries only the sanitized extension, as its `extension` field from `operatorHTML(r, "privacy")` (empty when there is none), and never the source. No other handler reads the configuration itself |
 | **Overlay hosts** | Bodies are served as written. The Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity into a body that is also shown on `.onion` or `.i2p` |
 
 **Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys to the file that supplies them (PART 5 → "Configuration Files"); there is no separate content file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
@@ -34851,15 +34835,15 @@ Language is detected automatically and changed in Preferences. It is never a hea
     <p>We use cookies to ensure our website functions properly and to improve your experience.</p>
 
     <h3>Essential Cookies</h3>
-    <p>{{ .Privacy.Cookies.Essential.Description }}</p>
+    <p>{{t .Lang "privacy.cookies.essential"}}</p>
 
     <h3>Preference Cookies</h3>
-    <p>{{ .Privacy.Cookies.Preferences.Description }}</p>
+    <p>{{t .Lang "privacy.cookies.preferences"}}</p>
 
     <h3>Analytics Cookies</h3>
     {{ if .Tracking.Type }}
     <!-- Dynamic: GetAnalyticsDescription() returns description + appropriate suffix based on data.sold -->
-    <p>{{ .Privacy.GetAnalyticsDescription }}</p>
+    <p>{{ .Privacy.GetAnalyticsDescription .Lang }}</p>
     <p>We use <strong>{{ .Tracking.TypeName }}</strong> for analytics.</p>
     {{ else }}
     <p>We do not use analytics tracking on this site.</p>
@@ -35090,18 +35074,20 @@ Language is detected automatically and changed in Preferences. It is never a hea
     "content": {
       "consent_message": "...",
       "data_usage": "..."
-    }
+    },
+    "extension": ""
   }
 }
 ```
 
 **Dynamic Fields:**
 - `summary.data_sold`: Reflects `privacy.data.sold`
-- `cookies.analytics.description`: From `GetAnalyticsDescription()` (includes suffix)
+- `cookies.analytics.description`: From `GetAnalyticsDescription(lang)`: the translated analytics description plus the sold or not-sold suffix
 - `content.consent_message`: From `GetConsentMessage()` (returns sold/not-sold message)
 - `content.data_usage`: From `GetDataUsageContent()` (returns sold/not-sold content)
 - `ccpa.applicable`: `true` only when `privacy.data.sold = true` (the opt-out UI is only shown then; when it is `false` the page shows the "we do not sell" notice and no control)
 - `ccpa` object: only included in the response when `privacy.data.sold = true`; `ccpa.user_opted_out` reflects the server-side check of the `ccpa_opt_out` cookie
+- `extension`: The sanitized `branding.content.privacy` extension for the request's language, from `operatorHTML(r, "privacy")`; `""` when there is none
 
 **Note:** The `tracking` and `third_party.services` fields are populated based on `tracking` config. If no tracking is configured, they remain empty.
 
@@ -35658,7 +35644,7 @@ page:
 |-----------|--------------|----------------|
 | **Admin** | `/server/{admin_path}/**` ONLY | Admin credentials (username/password) |
 | **Guest/Anon** | `/**` (except `/server/{admin_path}`) | None |
-| **Normal User** | `/**` (except `/server/{admin_path}`) | User account (if multi-user enabled) |
+| **Normal User** | `/**` (except `/server/{admin_path}`) | User account (when PART 34 is implemented) |
 
 **Admin credentials are stored in `users.db` (admins table), NOT in config file.**
 
@@ -36694,7 +36680,7 @@ Admin Panel Header:
 - Project name/logo at top
 - No links to the public site of its own: the login page is not a shell exception, so it carries the shared header and footer (including the shell's brand link to `/`), and the card adds no further public links
 - Version number at bottom (small)
-- No standing "Forgot password" link on the page: the only place the link appears is the generic failed-login message (see "Generic Errors"), and only when `user.enabled` is true (admins recover with their recovery keys or the CLI)
+- No standing "Forgot password" link on the page: the only place the link appears is the generic failed-login message (see "Generic Errors"), and only when the project implements PART 34 (admins recover with their recovery keys or the CLI)
 - The operator-token form submits only by POST with CSRF protection after initial setup. It sends only the `server_token` field; account-credential fields and `server_token` are mutually exclusive, and ambiguous or invalid submissions receive the same generic login error. The field is cleared after every response and its value is never echoed, logged, or stored in browser storage. A valid token creates the persistent server-side admin session; refreshes never re-submit it.
 
 ### Dashboard (`/server/{admin_path}`)
@@ -38272,7 +38258,7 @@ func GenerateAgentConnectionCommand(serverURL, token, orgSlug string) string {
 }
 ```
 
-**Scope and route resolution.** The token prefix says the scope (`adm_` admin, `usr_` user, `org_` organization); the agent builds its register route from it. An `org_` token alone does not name its organization, so the enrollment carries the slug: the generated command ends with `--org {slug}` (the flag is also read from `{PROJECT_NAME}_AGENT_ORG` and `auth.org`), the slug is shown with the token, and an `org_` token with no slug is an error ("an organization agent needs --org"), never a guess and never an enumeration of organizations. `adm_` and `usr_` agents need no slug. Organization agents exist only when organizations are enabled (PART 35, `orgs.enabled` true): with them disabled the `org_` prefix, the `--org` flag, the `auth.org` key and the `/orgs/{slug}/agents` routes are absent, and every other rule of this PART is unchanged.
+**Scope and route resolution.** The token prefix says the scope (`adm_` admin, `usr_` user, `org_` organization); the agent builds its register route from it. An `org_` token alone does not name its organization, so the enrollment carries the slug: the generated command ends with `--org {slug}` (the flag is also read from `{PROJECT_NAME}_AGENT_ORG` and `auth.org`), the slug is shown with the token, and an `org_` token with no slug is an error ("an organization agent needs --org"), never a guess and never an enumeration of organizations. `adm_` and `usr_` agents need no slug. Organization agents exist only when the project implements organizations (PART 35): without them the `org_` prefix, the `--org` flag, the `auth.org` key and the `/orgs/{slug}/agents` routes are absent, and every other rule of this PART is unchanged.
 
 **Agent Name Default:**
 ```go
@@ -56432,6 +56418,13 @@ var localeFS embed.FS
     "preference_cookies": "Cookies de preferencia",
     "analytics_cookies": "Cookies de análisis",
     "no_analytics": "No usamos seguimiento analítico en este sitio.",
+    "cookies": {
+      "essential": "Necesarias para que el sitio funcione: la cookie del propietario, los tokens de seguridad y la propia cookie de consentimiento.",
+      "preferences": "Recuerdan sus ajustes, como el tema, el idioma y las preferencias de la interfaz.",
+      "analytics": "Nos ayudan a entender cómo usan el sitio los visitantes. Los datos de análisis se anonimizan.",
+      "analytics_suffix_not_sold": "Nunca se venden.",
+      "analytics_suffix_sold": "Pueden compartirse con terceros."
+    },
     "manage_cookies": "Gestionar preferencias de cookies",
     "data_we_collect": "Datos que recopilamos",
     "how_we_use": "Cómo usamos sus datos",
@@ -65110,7 +65103,7 @@ func GenerateAgentCommand(serverURL, token string) string {
 | User | `usr_` (scope `agent`) | User settings | `/api/{api_version}/users/agents/*` |
 | Org | `org_` (scope `agent`) | Org settings | `/api/{api_version}/orgs/{slug}/agents/*` |
 
-The Org row, `--org` and `auth.org` exist only when organizations are enabled (PART 35, `orgs.enabled` true); with organizations disabled there is no `org_` token, no `--org` flag, no `auth.org` key and no `/orgs/{slug}/agents` route (it answers 404), and only the Admin and User rows apply.
+The Org row, `--org` and `auth.org` exist only when the project implements organizations (PART 35); without them there is no `org_` token, no `--org` flag, no `auth.org` key and no `/orgs/{slug}/agents` route (it answers 404), and only the Admin and User rows apply.
 
 ```go
 // Agent token generation (server-side) - scoped by owner type
@@ -65823,9 +65816,6 @@ Add this section to the project's `SPEC.md` (create the file when it is missing)
 **Config setting** (the whole user configuration lives under `user` (singular), never a top-level `users:`):
 ```yaml
 user:
-  # Enable multi-user mode
-  enabled: true
-
   registration:
     # Registration mode: open, private
     # Default: anyone can self-register
@@ -66600,7 +66590,7 @@ User receives the `password_reset_admin` email (PART 18):
 | Scenario | Error Message |
 |----------|---------------|
 | Username/email taken | `Unable to complete registration. [Forgot credentials?](/server/auth/password/forgot)` |
-| Login failed (any reason) | `Invalid credentials.` followed by `[Forgot password?](/server/auth/password/forgot)` only when `user.enabled` is true |
+| Login failed (any reason) | `Invalid credentials.` followed by `[Forgot password?](/server/auth/password/forgot)` only when the project implements PART 34 |
 | Reset request | `If an account exists, instructions have been sent.` |
 
 **Why Generic Errors?**
@@ -66973,7 +66963,7 @@ auth:
           - "platform-admins"
           - "infra-admins"
           - "ops-admins"
-        # Map external groups to user roles (if multi-user enabled)
+        # Map external groups to user roles (when PART 34 is implemented)
         role_mapping:
           admin: ["admins", "administrators", "app-admins", "app-administrators", "platform-admins"]
           moderator: ["moderators", "support", "support-staff", "helpdesk", "reviewers"]
@@ -67035,7 +67025,7 @@ auth:
           - "cn=app-administrators,ou=groups,dc=example,dc=com"
           - "cn=platform-admins,ou=groups,dc=example,dc=com"
           - "cn=infra-admins,ou=groups,dc=example,dc=com"
-        # Map LDAP groups to user roles (if multi-user enabled)
+        # Map LDAP groups to user roles (when PART 34 is implemented)
         role_mapping:
           admin:
             - "cn=admins,ou=groups,dc=example,dc=com"
@@ -67103,7 +67093,7 @@ auth:
         sign_requests: true
         # Allowed clock skew when validating assertion NotBefore/NotOnOrAfter
         clock_skew: 2m
-        # Require explicit provisioning by default; set true only when automatic account creation is intended (ONLY if multi-user enabled)
+        # Require explicit provisioning by default; set true only when automatic account creation is intended (ONLY when PART 34 is implemented)
         auto_register: false
         # Map SAML assertion attributes to user fields
         attribute_mapping:
@@ -67129,7 +67119,7 @@ auth:
           - "server-admins"
           - "app-administrators"
           - "platform-admins"
-        # Map SAML group assertions to user roles (if multi-user enabled)
+        # Map SAML group assertions to user roles (when PART 34 is implemented)
         role_mapping:
           admin: ["admins", "administrators", "app-admins", "app-administrators", "platform-admins"]
           moderator: ["moderators", "support", "support-staff", "helpdesk", "reviewers"]
@@ -67174,11 +67164,11 @@ auth:
 - External identity support for Server Admins MUST include OIDC, LDAP, and SAML 2.0
 - OIDC, LDAP, and SAML MUST each support multiple named providers
 - All OIDC, LDAP, and SAML providers MUST be manageable from the Admin WebUI under `/server/{admin_path}/security/auth/*`
-- If `user.enabled: true`, the same provider definitions MUST also apply the regular-user auth rules (`auto_register`, username resolution, and `role_mapping`)
-- If `user.enabled: false`, those same providers remain valid for Server Admin auth only
+- When the project implements PART 34, the same provider definitions MUST also apply the regular-user auth rules (`auto_register`, username resolution, and `role_mapping`)
+- When it does not, those same providers remain valid for Server Admin auth only
 - Provider identity is part of the stored source value: `oidc:{provider}`, `ldap:{provider}`, or `saml:{provider}`
 
-**Why regular-user OIDC/LDAP/SAML support matters:** organizations that already run OIDC, LDAP, or SAML expect the app to plug into their existing identity infrastructure instead of forcing a second local account system. When multi-user mode is enabled, the project MUST support regular-user external login so the app fits into the operator's existing SSO/directory environment.
+**Why regular-user OIDC/LDAP/SAML support matters:** organizations that already run OIDC, LDAP, or SAML expect the app to plug into their existing identity infrastructure instead of forcing a second local account system. When the project implements PART 34, the project MUST support regular-user external login so the app fits into the operator's existing SSO/directory environment.
 
 **Common OIDC providers to support cleanly:**
 
@@ -67434,7 +67424,7 @@ auth:
 | OIDC Providers | Section | List of configured OIDC providers with add/edit/remove/test actions |
 | LDAP Providers | Section | List of configured LDAP providers with add/edit/remove/test actions |
 | SAML Providers | Section | List of configured SAML providers with add/edit/remove/test actions, SP metadata download, and SP signing/encryption cert management (auto-generated self-signed or admin-supplied) |
-| Applies To | Readonly summary | Server Admin auth always; regular-user auth too when multi-user mode is enabled |
+| Applies To | Readonly summary | Server Admin auth always; regular-user auth too when the project implements PART 34 |
 | Admin Groups | Tag input | Per-provider groups that grant Server Admin access |
 | Role Mapping | Table | Per-provider mapping from external groups to application roles |
 | Test Connection | Button | Test one selected OIDC/LDAP/SAML provider (SAML: fetch/parse IdP metadata, validate SP cert, dry-run AuthnRequest) |
@@ -67487,9 +67477,6 @@ The routes are in the Auth API table and the exact steps are under "SAML API-mod
 
 ```yaml
 user:
-  # Enable multi-user mode (default: disabled = admin-only)
-  enabled: false
-
   registration:
     # Registration mode: open (default), private
     # - open: Anyone can self-register; Server Admin may also invite or directly create users
@@ -69111,7 +69098,7 @@ mysql://[username[:password]@]host[:port]/database[?params]
          ▼
 3. Configure application via admin panel
    - Set branding, SSL, etc.
-   - Create users (if multi-user mode)
+   - Create users (when PART 34 is implemented)
          │
          ▼
 4. Ready to migrate to cluster?
@@ -69668,7 +69655,7 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
 }
 ```
 
-**Wire format (version 1).** Every encrypted field of the bootstrap payload (`password_encrypted`, `key_encrypted`, `url_encrypted` and every `encrypted` value) is the standard base64 (RFC 4648, with padding) of `0x01 || nonce || ciphertext || tag`: one version byte, a 12-byte random nonce from the system CSPRNG (new for every field, never reused with a key), then the AES-256-GCM ciphertext followed by its 16-byte tag. The key is Argon2id over the join token exactly as above (salt: the first 16 bytes of SHA-256 of `cluster_join_` plus the token; time 3, memory 64 MiB, parallelism 4, 32 bytes). The associated data is the ASCII string `cluster_join_v1|{cluster_id}|{hostname}|{field}` where `{field}` is the JSON path of the field (for example `db.password_encrypted`), so a value cannot be moved to another field, cluster or node. A joining node rejects any other version byte, a shorter payload, or a failed tag check, aborts the join and does not retry with the same token (it is already consumed). Structured values (`tls_files`, the generated-secrets map) are JSON-encoded as UTF-8 before encryption.
+**Wire format (version 1).** Every encrypted field of the bootstrap payload (`password_encrypted`, `key_encrypted`, `url_encrypted` and every `encrypted` value) is the standard base64 (RFC 4648, with padding) of `0x01 || nonce || ciphertext || tag`: one version byte, a 12-byte random nonce from the system CSPRNG (new for every field, never reused with a key), then the AES-256-GCM ciphertext followed by its 16-byte tag. The key is Argon2id over the join token exactly as above (salt: the first 16 bytes of SHA-256 of `cluster_join_` plus the token; time 3, memory 64 MiB, parallelism 4, 32 bytes). The associated data is the ASCII string `cluster_join_v1|{cluster_id}|{hostname}|{field}` where `{field}` is the JSON path of the field from the root of the bootstrap payload (for example `database.password_encrypted`, `cache.password_encrypted` or `encryption.key_encrypted`), so a value cannot be moved to another field, cluster or node. A joining node rejects any other version byte, a shorter payload, or a failed tag check, aborts the join and does not retry with the same token (it is already consumed). Structured values (`tls_files`, the generated-secrets map) are JSON-encoded as UTF-8 before encryption.
 
 **What's encrypted:**
 - Database password
@@ -70506,7 +70493,7 @@ Danger Zone (/orgs/acme-corp/settings#danger)
 
 | Email Type | Purpose | Required | Examples |
 |------------|---------|----------|----------|
-| **Organization Email** | Org-specific notifications | NO (defaults to owner's email) | Member joined/left, role changes, security alerts for org, billing notices |
+| **Organization Email** | Org-specific notifications | NO (defaults to owner's email) | Member joined/left, role changes, security alerts for org, and billing notices only when IDEA.md defines organization billing |
 
 **Rules:**
 - Organization email is optional. **Recipient of an organization notice:** the owner's account email when `use_owner_email` is true (even if an organization email is set); otherwise the verified organization email; and the owner's account email when there is none, it is removed, or it is not verified yet. `use_owner_email` defaults to false, so its default (an absent checkbox is false) never stops the owner's address from being the fallback
@@ -70527,7 +70514,7 @@ Organization Email Settings (/orgs/acme-corp/email)
 │  │ org-admin@acme.example.com            ✓ Verified    │    │
 │  └─────────────────────────────────────────────────────┘    │
 │  [Change] [Remove]                                          │
-│  Used for: member changes, security alerts, billing        │
+│  Used for: member changes, security alerts                 │
 │  [ ] Use owner's email for all notifications                │
 │                                                             │
 │  ─────────────────────────────────────────────────────────  │
@@ -70546,7 +70533,7 @@ Organization Email Settings (/orgs/acme-corp/email)
 │  [✓] API token created/revoked                              │
 │  [ ] Weekly activity summary                                │
 │                                                             │
-│  Billing (if applicable):                                   │
+│  Billing (only when IDEA.md defines org billing):           │
 │  [✓] Payment received                                       │
 │  [✓] Payment failed                                         │
 │  [✓] Subscription changes                                   │
@@ -70645,7 +70632,7 @@ GET /api/{api_version}/orgs/acme-corp/settings
 | **Billing** | The template defines no organization billing model. The owner-only `/orgs/{slug}/billing` page and the `org.billing_updated` event exist only when IDEA.md defines organization billing, and then IDEA.md defines the account, actions and relation to user billing |
 | **Public profile identity** | The public organization API identifies an organization by `slug`; the numeric `id` is internal and is never returned by a public route |
 | **Email** | `GET /orgs/{slug}/email` renders the page; `POST /orgs/{slug}/email` (owner or admin, CSRF, field `email`) sends a verification link and keeps the previous address until it is used, and the `[Remove]` button posts the same route with `remove=1` (organization email cleared, notices go to the owner's email); API `GET /api/{api_version}/orgs/{slug}/email` takes no body and answers `200 { "email", "verified", "pending_email" }`, and only `PUT` mutates: `{ "email": "…" }` answers `202 { "status": "pending_verification" }`, `{ "email": null }` answers `200 { "email": null }`; the link `GET /orgs/{slug}/email/verify/{token}` shows a confirmation and its `POST` confirms (one-shot, generic `404` when invalid). The token is stored only as a hash and expires after `user.registration.email_verify_ttl` (default 48 hours), the same configurable lifetime as account email verification; a newer request for the organization replaces the pending token. Audit `org.email_changed` |
-| **Notification preferences** | `[Save Preferences]` on the email page posts `POST /orgs/{slug}/email/preferences` (owner or admin, CSRF, boolean fields `use_owner_email`, `notify_new_member`, `notify_member_leave`, `notify_role_change`, `notify_token_activity`, `notify_activity_summary`, `notify_billing`; an unchecked box is absent and means false; `303` back to the email page). API twin: `GET` and `PUT /api/{api_version}/orgs/{slug}/email/preferences` with the same seven booleans (`PUT` requires all seven, an unknown field is `400`, success `200` with the saved object). Security alerts are locked on, stored nowhere and rejected as a field. Audit `org.email_preferences_changed` |
+| **Notification preferences** | `[Save Preferences]` on the email page posts `POST /orgs/{slug}/email/preferences` (owner or admin, CSRF, boolean fields `use_owner_email`, `notify_new_member`, `notify_member_leave`, `notify_role_change`, `notify_token_activity`, `notify_activity_summary`, and `notify_billing` only when IDEA.md defines organization billing (otherwise it is neither rendered nor accepted); an unchecked box is absent and means false; `303` back to the email page). API twin: `GET` and `PUT /api/{api_version}/orgs/{slug}/email/preferences` with the same booleans (six, seven with `notify_billing`; `PUT` requires all of them, an unknown field is `400`, success `200` with the saved object). Security alerts are locked on, stored nowhere and rejected as a field. Audit `org.email_preferences_changed` |
 | **Transfer ownership** | `POST /orgs/{slug}/transfer` (owner only, CSRF, fields `member_id`, `password`, `confirm` = the slug) and `POST /api/{api_version}/orgs/{slug}/transfer` with `{ "member_id", "password", "confirm" }`; the new owner must be an existing member, the previous owner becomes `admin`, answer `200 { "owner": { "member_id", "username" } }`. Audit `org.ownership_transferred` |
 | **Response bodies** | Invitation accept answers `200 { "org": { "slug", "name" }, "role", "joined_at" }` (`409 ALREADY_MEMBER` when the account is a member). A list route (members, sessions, audit) uses the standard list envelope: `data` is the array and `pagination` is `{ "page", "per_page", "total", "total_pages" }` |
 | **Sessions page** | `/orgs/{slug}/security/sessions` lists the sessions and offers a per-row revoke form `POST /orgs/{slug}/security/sessions/{session_id}/revoke` (owner or admin, CSRF, no fields, `303` back); the API twin is the `DELETE` row above |
