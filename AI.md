@@ -37098,7 +37098,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 
 **Duration controls.** A `Duration` control in these tables is a number input in SECONDS (`<input type="number" min="1" step="1">` with the unit shown in its label and the default shown in a human form, "60 seconds (1 minute)"); the form posts the key with that integer, and the API takes the same integer. The server writes it in the configuration's own type for the key: integer seconds where the key is seconds (every `limit.{class}.window`, range 1 to 86,400), a duration string (`"15m"`) where the key is a duration; a non-integer or out-of-range value answers `422` and the page shows it next to the field.
 
-**Security settings API contract.** The keys of the three tables above (Security, Account Lockout and IP Blocking) are the complete set of the security settings page and of `GET` and `PATCH` /api/{api_version}/server/{admin_path}/security/settings`; no other key is readable or writable there. The other `security.*` keys have their own pages and routes (authentication, tokens, blocklists, breach detection, and the allowlist and blocked IPs at `security/allowlist` and `security/blocked-ips`). The keys are FULL keys (`server.admin_path`, `limit.read.requests`, `security.ip_block.max_duration`, `web.cors`, `web.csp.enabled`, `web.hsts.enabled`, `web.hsts.max_age_seconds`, and `{class}` in `limit.{class}.window` is `read`, `write` or `health`); the web form posts every key verbatim and in JSON they nest as in the YAML tree, so a `web.` key nests under a top-level `web` object (`{ "web": { "hsts": { "enabled": false } } }`) and `admin_path` under `server`. `PATCH` takes a partial body such as `{ "rate_limit": { "read": { "requests": 240 } } }` (an omitted key is unchanged, an unknown key answers `400`, an invalid value `422`) and every response uses the standard envelope `{ "ok": true, "data": { ... } }`: `GET` returns `data` with `settings`, the nested object of every key of the three tables, and `PATCH` returns the updated `settings` object.
+**Security settings API contract.** The keys of the three tables above (Security, Account Lockout and IP Blocking) are the complete set of the security settings page and of `GET` and `PATCH` /api/{api_version}/server/{admin_path}/security/settings`; no other key is readable or writable there. The rate-limit keys of that table, all six classes, are also served by the dedicated Rate Limiting page and `security/ratelimit` API ("Settings API contracts"): both routes read and write the same `limit.*` keys with the same validation, so a key written through either one is the same key. The other `security.*` keys have their own pages and routes (authentication, tokens, blocklists, breach detection, and the allowlist and blocked IPs at `security/allowlist` and `security/blocked-ips`). The keys are FULL keys (`server.admin_path`, `limit.read.requests`, `security.ip_block.max_duration`, `web.cors`, `web.csp.enabled`, `web.hsts.enabled`, `web.hsts.max_age_seconds`, and `{class}` in `limit.{class}.window` is `read`, `write`, `health`, `strict`, `auth_failures` or `file_upload`); the web form posts every key verbatim and in JSON they nest as in the YAML tree, so a `web.` key nests under a top-level `web` object (`{ "web": { "hsts": { "enabled": false } } }`) and `admin_path` under `server`. `PATCH` takes a partial body such as `{ "limit": { "read": { "requests": 240 } } }` (an omitted key is unchanged, an unknown key answers `400`, an invalid value `422`) and every response uses the standard envelope `{ "ok": true, "data": { ... } }`: `GET` returns `data` with `settings`, the nested object of every key of the three tables, and `PATCH` returns the updated `settings` object.
 
 #### SSL/TLS Section (`/server/{admin_path}/ssl`)
 
@@ -38029,7 +38029,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 `GET /api/{api_version}/server/{admin_path}/email` returns `{ "smtp": { "host", "port", "username", "tls" }, "from": { "name", "email" }, "available": <boolean>, "password_configured": <boolean> }`; `available` is computed and read-only, and neither it nor `password_configured` is writable. The response never contains the SMTP password. `PATCH /api/{api_version}/server/{admin_path}/email` accepts a partial JSON object with only `smtp.host` (string), `smtp.port` (integer 1–65535), `smtp.username` (string), `smtp.tls` (`auto|starttls|tls|none`), `smtp.password` (string or null), `from.name` (string), and `from.email` (valid email string). Unknown keys and invalid types/values return `422` without applying any field. Omitted fields remain unchanged; an empty or omitted password preserves the stored secret, a non-empty password replaces it, and explicit `null` clears it. SMTP credentials are written only to `secrets.yml` and never echoed. `POST /api/{api_version}/server/{admin_path}/email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
 
-**Settings API contracts:** Email `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/email` (nested `smtp` and `from` objects, the computed `available` and `password_configured`); `smtp.password` is write-only: omitted or empty preserves the stored secret, a non-empty value replaces it and `null` clears it, and no response ever contains credentials. SSL `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/ssl` (writable `enabled`, `letsencrypt.*` and the domains; read-only certificate fields). `ssl.cert`, `ssl.key` and `ssl.min_version` are file-managed and are NOT writable through this API (a `PATCH` naming one is `400`), and private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `rate_limit` values (the one canonical path; the keys of the Security settings table are full keys); `PATCH` accepts only the rate-limit keys of the Security settings table, every one writable: `limit.{class}.requests` and `limit.{class}.window` for `read`, `write`, `health`, `strict`, `auth_failures` and `file_upload` (`auth_failures` also `prefix_requests` and `global_requests`), and `limit.global_burst`; `limit.max_body_size`, `limit.max_active_requests` and the HTTP timeouts are not rate limits and are not on this page or API. It validates positive bounded values (counts 1 to 1,000,000, windows 1 to 86,400 seconds) before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `422` validation (`400` for a body that is not valid JSON), `401`, `403`, `404`, and `500` outcomes as applicable.
+**Settings API contracts:** Email `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/email` (nested `smtp` and `from` objects, the computed `available` and `password_configured`); `smtp.password` is write-only: omitted or empty preserves the stored secret, a non-empty value replaces it and `null` clears it, and no response ever contains credentials. SSL `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/ssl` (writable `enabled`, `letsencrypt.*` and the domains; read-only certificate fields). `ssl.cert`, `ssl.key` and `ssl.min_version` are file-managed and are NOT writable through this API (a `PATCH` naming one is `400`), and private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `limit` rate-limit values (the one canonical path; the keys of the Security settings table are full keys); `PATCH` accepts only the rate-limit keys of the Security settings table, every one writable: `limit.{class}.requests` and `limit.{class}.window` for `read`, `write`, `health`, `strict`, `auth_failures` and `file_upload` (`auth_failures` also `prefix_requests` and `global_requests`), and `limit.global_burst`; `limit.max_body_size`, `limit.max_active_requests` and the HTTP timeouts are not rate limits and are not on this page or API. It validates positive bounded values (counts 1 to 1,000,000, windows 1 to 86,400 seconds) before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `422` validation (`400` for a body that is not valid JSON), `401`, `403`, `404`, and `500` outcomes as applicable.
 
 ### Admin - Scheduler (`/api/{api_version}/server/{admin_path}/scheduler/`)
 
@@ -49477,11 +49477,25 @@ jobs:
           sha256sum $FILES > sha256.txt
           sha512sum $FILES > sha512.txt
 
+      - name: Generate release notes
+        run: |
+          # the change set since the previous tag of the same kind, plus a breaking-changes section (BREAKING CHANGE in a commit message)
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          {
+            echo "## Changes"
+            git log --no-merges --format='- %s (%h)' "$RANGE"
+            BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+            if [ -n "$BREAKING" ]; then echo; echo "## Breaking changes"; echo "$BREAKING"; fi
+          } > release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           files: binaries/*
+          body_path: release-notes.md
 ```
 
 ## Beta Workflow (Gitea/Forgejo Actions)
@@ -49688,11 +49702,25 @@ jobs:
           sha256sum $FILES > sha256.txt
           sha512sum $FILES > sha512.txt
 
+      - name: Generate release notes
+        run: |
+          # the change set since the previous tag of the same kind, plus a breaking-changes section (BREAKING CHANGE in a commit message)
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git describe --tags --abbrev=0 --match '*-beta' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          {
+            echo "## Changes"
+            git log --no-merges --format='- %s (%h)' "$RANGE"
+            BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+            if [ -n "$BREAKING" ]; then echo; echo "## Breaking changes"; echo "$BREAKING"; fi
+          } > release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           files: binaries/*
+          body_path: release-notes.md
           prerelease: true
 ```
 
