@@ -9642,7 +9642,7 @@ These values are constants in code, never settings. A key of this name in a conf
 
 ### Legacy Keys
 
-**Older deployments used other names for the same settings. At every start the server applies this table IN PLACE, in the file where a legacy key is found (`server.yml` or a `server.d/` drop-in); it never moves a key to another file.** Before it changes a file it copies it to a byte-for-byte `.bak` beside it (`server.yml.bak`, `server.d/{name}.yml.bak`; `0600`, replaced by the next change of that file; a `.bak` is never loaded, because its name does not end in `.yml`), then rewrites only the affected keys atomically, keeping the rest of the file and its comments. A row either renames a key (the value is kept, in the same file) or removes it (the value stays in that file's `.bak`). When the directory cannot be written (a read-only mount), the file is left as it is and the legacy key is still READ as its canonical key for that run, with ONE warning per start. When both the old and the new key exist, the new one wins and the old one is dropped, except where a table row defines a conflict rule. For the two legacy DNS provider aliases, equal values migrate once; differing values with no canonical value are both preserved in the source and backup, migration is skipped for those keys, and configuration health is degraded. A key the table does not list, inside a section the spec defines, is ignored with ONE warning and is never deleted.
+**Older deployments used other names for the same settings. At every start the server applies this table IN PLACE, in the file where a legacy key is found (`server.yml` or a `server.d/` drop-in); it never moves a key to another file.** Before it changes a file it copies it to a byte-for-byte `.bak` beside it (`server.yml.bak`, `server.d/{name}.yml.bak`; `0600`, replaced by the next change of that file; a `.bak` is never loaded, because its name does not end in `.yml`), then rewrites only the affected keys atomically, keeping the rest of the file and its comments. A row either renames a key (the value is kept, in the same file) or removes it (the value stays in that file's `.bak`). When the directory cannot be written (a read-only mount), the file is left as it is and the legacy key is still READ as its canonical key for that run, with ONE warning per start. When both the old and the new key exist, the new one wins and the old one is dropped, except where a table row defines a conflict rule. For two legacy aliases of the same key (the two legacy DNS provider aliases, and the `rate_limit` and `limits` sections that both become `limit`), equal values migrate once; differing values with no canonical value are both preserved in the source and backup, migration is skipped for those keys, and configuration health is degraded. A key the table does not list, inside a section the spec defines, is ignored with ONE warning and is never deleted.
 
 | Legacy key | Becomes |
 |------------|---------|
@@ -21219,8 +21219,6 @@ limit:
     window: 3600
   # per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types)
   global_burst: 240
-  # Auth endpoints — stricter limits, applied independently of the general limits above
-  auth:
 ```
 
 | Endpoint class | Default limit | Window | Notes |
@@ -21236,7 +21234,9 @@ limit:
 | Password reset | 3 req / 1 hr | 3600s | Per IP, no email hint on exceed |
 | Registration | 5 req / 1 hr | 3600s | Per IP |
 
-**Machine-only transfer routes.** A route that IDEA.md declares for sustained machine traffic (a speed-test transfer, a bulk sync) has its own class under `rate_limit` that IDEA.md names with its limits; it is excluded from the `write` class and from `global_burst`, which keep the defaults above for every other route.
+The Login, Password reset and Registration rows have no keys of their own (there is no `limit.auth.*`); failed logins also count in `limit.auth_failures`.
+
+**Machine-only transfer routes.** A route that IDEA.md declares for sustained machine traffic (a speed-test transfer, a bulk sync) has its own class under `limit` that IDEA.md names with its limits (the keys `limit.{class}.requests` and `limit.{class}.window`, defined in IDEA.md `## Business logic`, with the same bounds as the other classes); it is excluded from the `write` class and from `global_burst`, which keep the defaults above for every other route.
 
 **Response when limited:** `429 Too Many Requests` with `Retry-After` header set to seconds until the window resets. Body: the canonical error body `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}`; the wait is in the `Retry-After` header only, never a body field.
 
@@ -25078,10 +25078,26 @@ When the user requests compatibility with external services (e.g., "compatible w
 |--------------|---------|------------------------|
 | **"Compatible with X"** | Feature/behavior compatibility | Implement the target feature set using our standard routes |
 | **"1:1 parity" / "1:1+ parity"** | Feature parity, not automatic route parity | Match features, flows, and outputs; keep our routes unless route compatibility is also requested |
-| **"API compatibility" / "route compatibility" / "client compatibility"** | Feature compatibility **plus** the external routes needed for that compatibility | Implement the requested external route surface and map it to our internals |
+| **"API compatibility" / "route compatibility" / "client compatibility"** | Feature compatibility **plus** the external routes needed for that compatibility: the routes the user names, or the ones the named client uses (a partial or custom subset) | Implement exactly that subset, listed in the compatibility inventory ("Compatibility Inventory"), and map it to our internals |
 | **"Full API compatibility" / "complete API compatibility" / "full compatibility"** | The ENTIRE documented external route surface, not a requested subset | Implement every documented route of the target under its own prefix and list each one (see "Full API Compatibility") |
 
 **Default is features. Routes are only included when route/API compatibility is explicitly requested.** Full compatibility is a separate, explicit request: the words "full" or "complete" are never inferred from "compatible", "1:1 parity" or "API compatibility".
+
+### What a Compatibility Layer Is
+
+**A compatibility layer is an adapter, not a second application.** It speaks the target service's wire format and nothing else: the paths, methods, parameters, request bodies, content types, status codes, response bodies and error shapes are the target's, so a client written for the target works as it is. Everything behind that wire format is this specification's: the same services and data, authentication and authorization, rate limits, validation, size limits, logging, audit events, privacy rules and configuration. The point is that one project can replace several external services (a paste service that accepts the formats of several pastebin services, an IP-lookup service that answers in the formats of `ifconfig.me`, `ipinfo` and `echoip`) while its backend and frontend follow this specification.
+
+| Aspect | Rule |
+|--------|------|
+| **Wire format** | The target's, exactly, for every implemented route |
+| **Behavior** | This specification's: one set of services, authorization, limits, validation, logging and audit; a compatibility route never allows what the canonical route would refuse, and never adds a second implementation of a feature |
+| **Credentials** | The target's way of sending a credential (a header, a query parameter, a form field) is accepted and checked exactly like the canonical credential; it is never logged and never echoed |
+| **Exempt, because they are wire format** | The `{ "ok": ..., "data": ... }` envelope and the canonical error body (the target's native success and error shapes are returned), the versioned canonical path (the target's fixed path is used), and CSRF (target clients are programs, not browsers posting forms) |
+| **Everything else** | Applies unchanged: rate-limit classes, body-size limits, abuse detection, request logging, audit events, Tor parity and the privacy rules |
+
+### Compatibility Inventory (partial and custom compatibility)
+
+**When route or API compatibility is requested for part of a target (named routes, one feature, or what a named client uses), the requested subset is written down.** IDEA.md `### Product scope & non-goals` carries one row per target route (method and path), each marked implemented or not supported with the reason. The list is the scope: a route that is not on it is not implemented and answers with this specification's normal not-found response, and a route marked implemented follows the Rules table (exact wire format, one parity test). "Full API Compatibility" is the same list with every documented route of the target required. Collisions with a project route follow the "Collisions" rule.
 
 ### Full API Compatibility
 
@@ -49706,8 +49722,8 @@ jobs:
         run: |
           # the change set since the previous tag of the same kind, plus a breaking-changes section (BREAKING CHANGE in a commit message)
           git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
-          PREV="$(git describe --tags --abbrev=0 --match '*-beta' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
-          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          PREV="$(git describe --tags --abbrev=0 --match '*-beta' "${{ needs.version.outputs.tag }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ needs.version.outputs.tag }}"
           {
             echo "## Changes"
             git log --no-merges --format='- %s (%h)' "$RANGE"
