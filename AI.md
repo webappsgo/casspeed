@@ -8366,7 +8366,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 
 ### Full Database Schema Summary
 
-**Table names:** the SQLite single-instance names are the unprefixed names (`admins`, `users`, `audit_log`), split across two files: tables in the Server list live in `server.db`, tables in the User list live in `users.db`. In a remote PostgreSQL, MySQL/MariaDB or MSSQL database (Cluster Mode; MSSQL uses the `dbo` schema with the same prefixed names) the same tables share one database and carry a prefix that follows the file they would live in: `srv_` for the Server list, `usr_` for the User list (`admins` becomes `usr_admins`, `audit_log` becomes `srv_audit_log`). There is no other prefix (never `server_`), and each table has exactly these two names, one per mode. A table name is fixed for a given database and nothing renames a table on upgrade, so nodes of a rolling upgrade always agree on names; a later version that must replace a table adds the new one first, writes both while older nodes run, and drops the old one in a later release ("Cluster Schema Updates").
+**Table names:** the SQLite single-instance names are the unprefixed names (`admins`, `users`, `audit_log`), split across two files: tables in the Server list live in `server.db`, tables in the User list live in `users.db`. In a remote PostgreSQL, MySQL/MariaDB or MSSQL database (Cluster Mode; MSSQL uses the `dbo` schema with the same prefixed names) the same tables share one database and carry a prefix that follows the file they would live in: `srv_` for the Server list, `usr_` for the User list (`admins` becomes `usr_admins`, `audit_log` becomes `srv_audit_log`). There is no other prefix (never `server_`), and each table has exactly these two names, one per mode. A table name is fixed for a given database and nothing renames a table on upgrade, so nodes of a rolling upgrade always agree on names; a later version that must replace a table adds the new one first, writes both while older nodes run, and drops the old one in a later release ("Cluster Schema Updates"). These names and the `server.db` and `users.db` split are the layout of a new project; a project that shipped another layout moves its data once, offline, at the start of the upgrade (copy into the new tables or file, verify, drop the old in a later release), never during a rolling upgrade, so the fixed-name rule holds.
 
 **Project-owned tables.** A table the project defines follows who owns its rows: user-owned content (rows that belong to a Regular User, such as profiles and links, each with a `user_id`) lives in `users.db` (the `usr_` prefix in a remote database), so a user's export, deletion and backup boundary is one file; project data that no user owns (catalogs, reference data, project-wide settings records) lives in `server.db` (`srv_`). A project-specific table’s owning entity, user-owned or project-wide scope, and any placement exception are declared in `SPEC.md`; `IDEA.md` describes only the product entity and ownership in words. If `SPEC.md` has no exception, PART 10 determines placement.
 
@@ -8805,7 +8805,7 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `config.dir` | `{config_dir}` | Configuration directory (`--config`, then `CONFIG_DIR`, then this key) |
+| `config.dir` | `{config_dir}` | Configuration directory (`--config`, then `CONFIG_DIR`, then the platform default; the file locates itself through these, so a value written here is informational and never used to find the file) |
 
 #### `data.*`: Directories
 
@@ -16785,7 +16785,7 @@ if err != nil && !isColumnExistsError(err) {
 
 ### Cluster Schema Updates
 
-**All nodes must run the same application version.**
+**All nodes run the same application version, except during a rolling upgrade:** the mismatch window ends when every node runs the new version, and a node joins only at the version of the node it joins through.
 
 | Scenario | Behavior |
 |----------|----------|
@@ -71934,7 +71934,7 @@ maintainer_email: jane@example.com
 - Click: id, link_id, timestamp, ip, user_agent, referrer
 
 **Business rules:**
-- Short codes: 6-char alphanumeric (62^6 possibilities)
+- Short codes: 6 generated characters from the lowercase alphabet `a-z0-9` (36^6 possibilities), matched case-insensitively like every name ("Reserved-name matching")
 - Custom slugs: 3–20 chars, alphanumeric + hyphens
 - Expired links return 410 Gone
 - Click tracking excludes bot traffic
