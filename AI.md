@@ -18179,7 +18179,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 - `global` - Every method (read, write and delete) that the owner's role allows, on every route its prefix reaches (the Allowed Routes table of "Server-Side Context from URL"): it is unrestricted by method inside that route set and never widens the route set itself (an `org_` token stays inside its one organization, a `usr_` token stays out of `/server/{admin_path}/*`), and it grants nothing the owner's role lacks. `read-write` and `read` narrow it by method
 - `read-write` - Read and write operations (no delete, no admin actions)
 - `read` - Read-only operations
-- `agent` - Only the agent routes of the owner type (register, heartbeat, report for its own agent, poll its own signed instructions, and the agent binary download for self-update). Created only by "Create agent", never by the normal token form, and rejected on every other route
+- `agent` - Only the agent routes of the owner type (register, heartbeat, report for its own agent, poll its own signed instructions, and the agent binary download for self-update). Created only by "Create agent", never by the normal token form, and rejected on every other route except the side-effect-free `GET /api/{api_version}/server/auth/check`
 
 **Token actions:**
 - **Create** - Generate new token with name, scope, expiration
@@ -18309,7 +18309,7 @@ func ValidateToken(token string) (*TokenInfo, error) {
 | `usr_` | `/api/{api_version}/users/*`, `/api/{api_version}/orgs/{allowed}/*` | User + orgs they belong to |
 | `org_` | `/api/{api_version}/orgs/{specific}/*` | Single org only |
 | (no token) | `/api/{api_version}`, `/api/{api_version}/server/*`, `/api/{api_version}/{resource}/*` | Public routes (no auth) |
-| any prefix, scope `agent` | the `agents/*` routes of its owner type ONLY | Agent register, heartbeat, report, poll its own signed instructions (`{base}/policy`), and the agent binary download; a `403` anywhere else |
+| any prefix, scope `agent` | the `agents/*` routes of its owner type, plus `GET /api/{api_version}/server/auth/check` ONLY | Agent register, heartbeat, report, poll its own signed instructions (`{base}/policy`), and the agent binary download, and the token check; a `403` anywhere else |
 
 **Context Types:**
 
@@ -37063,7 +37063,12 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `limit.write.requests` | Number | `10` | No | Write (POST/PUT/PATCH/DELETE) requests per window, per IP |
 | `limit.health.requests` | Number | `120` | No | Health/status requests per window, per IP |
 | `limit.global_burst` | Number | `240` | No | Absolute ceiling across all endpoint types per client identity (per IP anonymous, per token authenticated) |
-| `limit.{class}.window` | Duration | `60` (seconds) | No | Per-class rate limit window, integer seconds 1 to 86,400 ("Duration controls") |
+| `limit.strict.requests` | Number | `10` | No | Token issue, reveal, rotate and revoke: requests per window |
+| `limit.auth_failures.requests` | Number | `5` | No | Failed authentications per IP before lockout |
+| `limit.auth_failures.prefix_requests` | Number | `20` | No | Failed comparisons against one token prefix, all IPs together |
+| `limit.auth_failures.global_requests` | Number | `1000` | No | Failed attempts server-wide |
+| `limit.file_upload.requests` | Number | `10` | No | File uploads per window, per authenticated principal and client IP |
+| `limit.{class}.window` | Duration | `60` (`strict` and `auth_failures`: `900`; `file_upload`: `3600`) | No | Per-class rate limit window for `read`, `write`, `health`, `strict`, `auth_failures` and `file_upload`, integer seconds 1 to 86,400 ("Duration controls") |
 | `web.cors` | Text | `*` | No | The ONE CORS setting (PART 16 "CORS"): `*` (the default: allow all origins, nothing narrows it), a comma-separated list of origins, or empty to disable CORS. There is no separate enable switch or methods setting: the allowed methods are those of the matched route |
 | `web.csp.enabled` | Toggle | On | No | Content Security Policy (PART 16 "Content Security Policy") |
 | `web.hsts.enabled` | Toggle | On | No | HTTP Strict Transport Security |
@@ -38024,7 +38029,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 `GET /api/{api_version}/server/{admin_path}/email` returns `{ "smtp": { "host", "port", "username", "tls" }, "from": { "name", "email" }, "available": <boolean>, "password_configured": <boolean> }`; `available` is computed and read-only, and neither it nor `password_configured` is writable. The response never contains the SMTP password. `PATCH /api/{api_version}/server/{admin_path}/email` accepts a partial JSON object with only `smtp.host` (string), `smtp.port` (integer 1–65535), `smtp.username` (string), `smtp.tls` (`auto|starttls|tls|none`), `smtp.password` (string or null), `from.name` (string), and `from.email` (valid email string). Unknown keys and invalid types/values return `422` without applying any field. Omitted fields remain unchanged; an empty or omitted password preserves the stored secret, a non-empty password replaces it, and explicit `null` clears it. SMTP credentials are written only to `secrets.yml` and never echoed. `POST /api/{api_version}/server/{admin_path}/email/test` accepts optional `{ "recipient": "…" }`; absent recipient resolves to the authenticated admin's configured notification email, then primary email, and if neither exists returns `422 RECIPIENT_REQUIRED`. It returns `202 { "queued": true, "recipient": "masked" }` or `502 EMAIL_DELIVERY_FAILED` with a stable code and sanitized message. It never returns server credentials or SMTP response text.
 
-**Settings API contracts:** Email `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/email` (nested `smtp` and `from` objects, the computed `available` and `password_configured`); `smtp.password` is write-only: omitted or empty preserves the stored secret, a non-empty value replaces it and `null` clears it, and no response ever contains credentials. SSL `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/ssl` (writable `enabled`, `letsencrypt.*` and the domains; read-only certificate fields). `ssl.cert`, `ssl.key` and `ssl.min_version` are file-managed and are NOT writable through this API (a `PATCH` naming one is `400`), and private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `rate_limit` values (the one canonical path; the keys of the Security settings table are full keys); `PATCH` accepts only declared numeric limits and windows, validates positive bounded values (counts 1 to 1,000,000, windows 1 to 86,400 seconds) before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `422` validation (`400` for a body that is not valid JSON), `401`, `403`, `404`, and `500` outcomes as applicable.
+**Settings API contracts:** Email `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/email` (nested `smtp` and `from` objects, the computed `available` and `password_configured`); `smtp.password` is write-only: omitted or empty preserves the stored secret, a non-empty value replaces it and `null` clears it, and no response ever contains credentials. SSL `GET` and `PATCH` use the schema defined directly above for `/api/{api_version}/server/{admin_path}/ssl` (writable `enabled`, `letsencrypt.*` and the domains; read-only certificate fields). `ssl.cert`, `ssl.key` and `ssl.min_version` are file-managed and are NOT writable through this API (a `PATCH` naming one is `400`), and private-key bytes and secret material are never returned or accepted in JSON. Rate-limit `GET` returns the current `rate_limit` values (the one canonical path; the keys of the Security settings table are full keys); `PATCH` accepts only the rate-limit keys of the Security settings table, every one writable: `limit.{class}.requests` and `limit.{class}.window` for `read`, `write`, `health`, `strict`, `auth_failures` and `file_upload` (`auth_failures` also `prefix_requests` and `global_requests`), and `limit.global_burst`; `limit.max_body_size`, `limit.max_active_requests` and the HTTP timeouts are not rate limits and are not on this page or API. It validates positive bounded values (counts 1 to 1,000,000, windows 1 to 86,400 seconds) before atomic persistence. All three PATCH handlers reject unknown fields, return the updated redacted resource, and use the canonical `{ok,error,message,details}` error envelope with `422` validation (`400` for a body that is not valid JSON), `401`, `403`, `404`, and `500` outcomes as applicable.
 
 ### Admin - Scheduler (`/api/{api_version}/server/{admin_path}/scheduler/`)
 
@@ -47745,7 +47750,7 @@ networks:
 
 **CI/CD workflows MUST:**
 - Use explicit `go build` commands with all flags visible
-- Never use local host paths for caches; a provider-native cache (`actions/cache` on GitHub, Gitea and Forgejo, `cache:` on GitLab) is optional, and no template workflow is required to define one
+- Never use a host path for caches other than the canonical project-scoped root `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}` (bind-mounted into containers; no checkout, home-directory or provider-specific tree); a provider-native cache (`actions/cache` on GitHub, Gitea and Forgejo, `cache:` on GitLab) is optional, and no template workflow is required to define one
 - Set VERSION, COMMIT_ID, BUILD_EPOCH explicitly in every workflow that builds an artifact or an image (release, beta, devel, docker); the `ci.yml` compile gate builds nothing that ships and needs none of them (BUILD_DATE is derived from BUILD_EPOCH for Docker OCI labels only — it is not an ldflag)
 - Build all platforms in matrix: the Release, Beta and Devel workflows build every target; the CI workflow's `build` job is a compile gate for the container's own platform
 - Auto-cancel older in-progress runs for the same ref on push workflows targeting `main`
@@ -70368,7 +70373,7 @@ Danger Zone (/orgs/acme-corp/settings#danger)
 | **Organization Email** | Org-specific notifications | NO (defaults to owner's email) | Member joined/left, role changes, security alerts for org, billing notices |
 
 **Rules:**
-- Organization email is optional (defaults to owner's account email)
+- Organization email is optional. **Recipient of an organization notice:** the owner's account email when `use_owner_email` is true (even if an organization email is set); otherwise the verified organization email; and the owner's account email when there is none, it is removed, or it is not verified yet. `use_owner_email` defaults to false, so its default (an absent checkbox is false) never stops the owner's address from being the fallback
 - Organization email must be verified before use
 - Only Owner and Admins can change organization email
 - Email changes logged to org audit log
@@ -72835,7 +72840,7 @@ make docker
 ### Token Security
 
 - [ ] Token prefixes enforced: `adm_` (admin, including the operator token), `usr_` (user), `org_` (org), `mtr_` (metrics)
-- [ ] Agent tokens use the owner prefixes with scope `agent` and are rejected on every non-agent route
+- [ ] Agent tokens use the owner prefixes with scope `agent` and are rejected on every non-agent route except `GET /api/{api_version}/server/auth/check`
 - [ ] `mtr_` metrics tokens reach `/server/metrics` only
 - [ ] `server.token` is an `adm_` token kept in `secrets.yml`, never in the `tokens` table
 - [ ] Setup token: 32 hex characters, no dashes
