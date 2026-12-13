@@ -4934,7 +4934,7 @@ Content-Type: application/json
 | **Variables** | `camelCase` | `userEmail`, `isValid`, `retryCount` |
 | **Interfaces** | `PascalCase` + `-er` suffix | `Reader`, `UserStore`, `Authenticator` |
 
-**Operator page content** is rendered only through the one helper defined in "Page Content" (`branding.content`); no handler reads that configuration itself.
+**Operator page content** is rendered only through the one helper defined in "Page Content" (`branding.content`); no handler reads that configuration itself, except the source helper of the JSON `about` and `terms` responses defined there.
 
 ### Naming Rules
 
@@ -8366,7 +8366,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 
 ### Full Database Schema Summary
 
-**Table names:** the SQLite single-instance names are the unprefixed names (`admins`, `users`, `audit_log`), split across two files: tables in the Server list live in `server.db`, tables in the User list live in `users.db`. In a remote PostgreSQL, MySQL/MariaDB or MSSQL database (Cluster Mode; MSSQL uses the `dbo` schema with the same prefixed names) the same tables share one database and carry a prefix that follows the file they would live in: `srv_` for the Server list, `usr_` for the User list (`admins` becomes `usr_admins`, `audit_log` becomes `srv_audit_log`). There is no other prefix (never `server_`), and each table has exactly these two names, one per mode.
+**Table names:** the SQLite single-instance names are the unprefixed names (`admins`, `users`, `audit_log`), split across two files: tables in the Server list live in `server.db`, tables in the User list live in `users.db`. In a remote PostgreSQL, MySQL/MariaDB or MSSQL database (Cluster Mode; MSSQL uses the `dbo` schema with the same prefixed names) the same tables share one database and carry a prefix that follows the file they would live in: `srv_` for the Server list, `usr_` for the User list (`admins` becomes `usr_admins`, `audit_log` becomes `srv_audit_log`). There is no other prefix (never `server_`), and each table has exactly these two names, one per mode. A table name is fixed for a given database and nothing renames a table on upgrade, so nodes of a rolling upgrade always agree on names; a later version that must replace a table adds the new one first, writes both while older nodes run, and drops the old one in a later release ("Cluster Schema Updates").
 
 **Project-owned tables.** A table the project defines follows who owns its rows: user-owned content (rows that belong to a Regular User, such as profiles and links, each with a `user_id`) lives in `users.db` (the `usr_` prefix in a remote database), so a user's export, deletion and backup boundary is one file; project data that no user owns (catalogs, reference data, project-wide settings records) lives in `server.db` (`srv_`). A project-specific table’s owning entity, user-owned or project-wide scope, and any placement exception are declared in `SPEC.md`; `IDEA.md` describes only the product entity and ownership in words. If `SPEC.md` has no exception, PART 10 determines placement.
 
@@ -9317,6 +9317,13 @@ metrics:
 | `backup.retention.keep_yearly` | `0` | Yearly backups kept (0-10) |
 | `backup.retention.max_total_size` | `"10%"` | Hard cap on the total size of all backups |
 | `backup.encryption.password` | `""` | Backup encryption password (secret); setting it turns encryption on |
+
+#### `cli.*`: CLI distribution
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `cli.binary_download.dir` | `{data_dir}/cli` | Directory holding the release files the server distributes (a directory: a change needs a restart) |
+| `cli.binary_download.require_auth` | `false` | `true`: the CLI binary download needs an `Authorization: Bearer` token; `false`: it is public |
 
 #### `update.*`: Updates
 
@@ -27806,6 +27813,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
 | Consent banner enhancement | Optional: submits the banner and preferences forms in the background (the same POST, CSRF field included) and opens the preferences `<dialog>`; every form works without it, and the server alone sets `cookie_consent` ("Cookie Consent") |
 | Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
+| Banner dismissal without a reload | An optional enhancement of the dismiss form: it sends the SAME form POST in the background (CSRF field included) and removes the banner when the server answers; the server alone sets and reads the `dismissed_announcements` cookie, JavaScript never reads or writes it, and the no-JS path is the form itself ("Site Banner") |
 | Project features declared in IDEA.md | Each with its own section in `app.js` and its own line count |
 
 **Never in JavaScript** (each was found in shipped projects; the server or CSS owns it):
@@ -29236,21 +29244,19 @@ function showToast(message, type = 'info') {
 
 **Dismissal JavaScript (enhancement only — the form POST works without it):**
 ```javascript
-// Intercept the dismiss form to skip the reload; the cookie stays
-// server-readable so dismissed announcements are never rendered again.
-// Dismissal is keyed on the announcement id — changing the id resets dismissals
+// Send the same form POST in the background and remove the banner once the server answers; the server alone sets the cookie.
 document.querySelectorAll(".site-banner .site-banner-dismiss").forEach((form) => {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const banner = form.closest(".site-banner");
-    const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
-    const ids = match ? decodeURIComponent(match[1]).split(",") : [];
-    if (!ids.includes(banner.dataset.announcementId)) {
-      ids.push(banner.dataset.announcementId);
-    }
-    document.cookie = "dismissed_announcements=" + encodeURIComponent(ids.join(",")) +
-      "; path=/; max-age=31536000; SameSite=Lax";
-    banner.remove();
+    fetch(form.action, { method: "POST", body: new FormData(form), credentials: "same-origin" })
+      .then((response) => {
+        if (response.ok) {
+          form.closest(".site-banner").remove();
+        } else {
+          form.submit();
+        }
+      })
+      .catch(() => form.submit());
   });
 });
 ```
@@ -31301,7 +31307,7 @@ func WriteText(w http.ResponseWriter, text string) {
 
 **See "CORS" section below for complete configuration and behavior.**
 
-Quick reference: Default allows all origins (`*`). Configure via `web.cors` in server.yml.
+Quick reference: the default `*` applies only when no origin list is resolved (see "CORS"). Configure via `web.cors` in server.yml.
 
 ### HTML5 & CSS Over JavaScript
 
@@ -32872,7 +32878,7 @@ branding:
 | **Variables** | The placeholders of "Footer Customization → Available Footer Variables" work in every body |
 | **Links** | A body MUST NOT link `/server/contact` (PART 16 → "Who can reach the form"). Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
-| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The one other reader is a JSON response that carries the content itself (`/api/{api_version}/server/about`): it calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. No other handler reads the configuration itself |
+| **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. No other handler reads the configuration itself |
 | **Overlay hosts** | Bodies are served as written. The Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity into a body that is also shown on `.onion` or `.i2p` |
 
 **Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys to the file that supplies them (PART 5 → "Configuration Files"); there is no separate content file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
@@ -33498,7 +33504,7 @@ messages:
 
 ## CORS
 
-**Default CORS policy allows all origins (`*`).**
+**Default CORS policy: `*` is the final fallback, used only when no explicit origin, `DOMAIN` entry or proxy-learned origin produced a list ("CORS Allow-list Resolution Order").**
 
 ### Configuration
 
@@ -33556,15 +33562,15 @@ Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the re
 
 | Mode | Default | Behavior |
 |------|---------|----------|
-| Production | `*` | Allow all origins by default (configure if needed) |
-| Development | `*` | Allow all origins |
+| Production | `*` (final fallback) | Allow all origins only while no `web.cors` entry, `DOMAIN` entry or proxy-learned origin exists; any of them narrows it |
+| Development | `*` (final fallback) | The same resolution order as production |
 
 ### Admin Panel (/server/{admin_path}/web)
 
 | Element | Type | Description |
 |---------|------|-------------|
 | CORS Origins | Text input | Comma-separated list of allowed origins |
-| Allow All | Toggle | Quick toggle for `*` (all origins) |
+| Allow All | Toggle | Sets `web.cors` to `*`, the final fallback of "CORS Allow-list Resolution Order" |
 | Root `/healthz` alias | Toggle | Enables `healthz.root.enabled` for compatibility with tools that require `/healthz` |
 | Preview | Read-only | Shows resulting CORS headers |
 
@@ -33828,7 +33834,7 @@ When an admin edits `branding.content.footer` (or any other page content), show:
   <p class="footer-onion">
     <a href="/server/help#tor-access" aria-label="Tor Support">🧅</a>
     <code class="onion-address">{onion_address}</code>
-    <button type="button" class="copy-btn" data-copy="{onion_address}" aria-live="polite" aria-label="Copy onion address">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{onion_address}" aria-live="polite" aria-label="Copy onion address">📋</button>
   </p>
   {{ end }}
 
@@ -33837,7 +33843,7 @@ When an admin edits `branding.content.footer` (or any other page content), show:
   <p class="footer-i2p">
     <a href="/server/help#i2p-access" aria-label="I2P Support">🔗</a>
     <code class="i2p-address">{i2p_address}</code>
-    <button type="button" class="copy-btn" data-copy="{i2p_address}" aria-live="polite" aria-label="Copy I2P address">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{i2p_address}" aria-live="polite" aria-label="Copy I2P address">📋</button>
   </p>
   {{ end }}
 
@@ -35030,6 +35036,10 @@ Language is detected automatically and changed in Preferences. It is never a hea
 | `GET /server/contact?type={type}` | The purpose notice and ONE form for that type. The type is shown as the page heading and posted as a hidden `type` field; there is no Type dropdown on the web form. An unknown or not-offered `type` renders the chooser |
 | `POST /server/contact` | Validated against that type's field set. A field that is not in the set is an unknown field and fails layer 1; a required field that is missing fails `VALIDATION_FAILED` on that field |
 
+| Web action | Form fields | Paired API route |
+|------------|-------------|------------------|
+| `POST /server/contact` | `type`, the fields of that type's set (table below), the hidden form-token, step and review-token fields, the confirmation checkbox on `confirm`, and the CSRF token | `POST /api/{api_version}/server/contact` |
+
 | Type | Fields, in this order (all required unless marked) |
 |------|-----------------------------------------------------|
 | `abuse` | Name, Email, Reported URL, Reason, Subject, Message, Captcha |
@@ -35272,7 +35282,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
   <h4>Onion Address</h4>
   <div class="code-block">
     <code class="code-content">{{ .OnionAddress }}</code>
-    <button type="button" class="copy-btn" data-copy="{{ .OnionAddress }}" aria-label="Copy to clipboard">
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{ .OnionAddress }}" aria-label="Copy to clipboard" data-copied-label="Copied!">
       <span class="copy-icon">📋</span>
       <span class="copy-text" aria-live="polite">Copy</span>
     </button>
@@ -35300,7 +35310,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
   <h4>I2P Address</h4>
   <div class="code-block">
     <code class="code-content">{{ .I2PAddress }}</code>
-    <button type="button" class="copy-btn" data-copy="{{ .I2PAddress }}" aria-label="Copy to clipboard">
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{ .I2PAddress }}" aria-label="Copy to clipboard" data-copied-label="Copied!">
       <span class="copy-icon">📋</span>
       <span class="copy-text" aria-live="polite">Copy</span>
     </button>
@@ -38478,7 +38488,7 @@ Email templates allow Server Admins to customize ALL notification messages, incl
 
 - `AUTH` is sent only after TLS is established, so with `auto`, configured credentials and no TLS offered, the send fails with one clear error and the credentials are never sent in clear.
 - The explicit modes are unchanged: `tls` is implicit TLS on any port, `starttls` requires the upgrade, `none` is plain.
-- Auto-detection probes each `host:port` with this same rule and saves `host` and `port`; `tls` stays `auto`. The connection test at startup and every send use the same rule.
+- Auto-detection probes each `host:port` with this same rule and keeps the working `host` and `port` in memory for this process only (never written to a configuration file; a restart detects again); `tls` stays `auto`. The connection test at startup and every send use the same rule.
 - Certificate verification follows "SMTP TLS Verification".
 - **Tests:** `auto` on port 25 and 587 against a server with and without STARTTLS never sends a TLS hello first, and `auto` on 465 does.
 
@@ -40760,7 +40770,7 @@ it in a compliance-sensitive form.
 | **Constant-time compare** | Token comparison uses constant-time equality |
 | **Tokens are generated** | A service token that is empty at start is generated and written to `secrets.yml` ("Secrets File"), so a missing token never disables a service; the operator reads the value from `secrets.yml` |
 | **Never logged, always redacted** | Tokens never appear in logs, error messages, `/server/healthz`, or any config dump — display as `xxxxx` |
-| **Firewalled escape hatch** | `auth.allow_unauthenticated: true` (default `false`) skips token checks for ALL metrics services — for firewalled internal networks only; setting it while the server is reachable publicly is a deployment bug |
+| **Firewalled escape hatch** | `metrics.allow_unauthenticated: true` (default `false`) skips token checks for ALL metrics services — for firewalled internal networks only; setting it while the server is reachable publicly is a deployment bug |
 | **Still INTERNAL** | Metrics remain internal/operational endpoints — never advertised, never in FeaturesInfo, firewall/proxy rules still apply as defense in depth |
 
 **Token authentication header:**
@@ -49814,7 +49824,9 @@ jobs:
           curl -X DELETE \
             -H "Authorization: token ${{ secrets.GITEA_TOKEN }}" \
             "${{ gitea.server_url }}/api/v1/repos/${{ gitea.repository }}/releases/tags/devel" || true
-          git push origin :refs/tags/devel 2>/dev/null || true
+          curl -X DELETE \
+            -H "Authorization: token ${{ secrets.GITEA_TOKEN }}" \
+            "${{ gitea.server_url }}/api/v1/repos/${{ gitea.repository }}/tags/devel" || true
 
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
@@ -67885,7 +67897,7 @@ PATCH /api/{api_version}/users/settings/privacy
 |-------|------|-----|
 | `/server/auth/login`, `/server/auth/register`, `/server/auth/password/forgot`, `/server/auth/password/reset/{token}`, `/server/auth/username/forgot`, `/server/auth/verify/{token}`, `/server/auth/invite/*/{token}`, `/server/auth/passkey/challenge`, `/server/auth/passkey/verify` | None | Pre-session entry points |
 | `/server/auth/logout` | Session (web) / Bearer (API) | Must know whose session to end |
-| `/server/auth/refresh` | Session (web) | A web session is required; a bearer call answers `400` |
+| `/api/{api_version}/server/auth/refresh` | Session (web cookie) | API-only: a web session is required and a bearer call answers `400`; there is no `/server/auth/refresh` page or form |
 | `/server/auth/2fa` | Partial-session (post-password, pre-2FA) | Continuation of in-progress login |
 | `/server/auth/recovery/use` | Partial-session OR password-recovery token | 2FA bypass during account recovery |
 
