@@ -9024,7 +9024,7 @@ metrics:
 | `web.headers.clear_site_data_on_logout` | `true` | Send `Clear-Site-Data` on logout |
 | `web.headers.clear_site_data_on_account_delete` | `true` | Send `Clear-Site-Data` on account deletion |
 | `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
-| `web.headers.clear_site_data_execution_contexts` | `false` | set true to also reload SPA tabs on logout |
+| `web.headers.clear_site_data_execution_contexts` | `false` | `true`: token-revocation responses also send `executionContexts`, which reloads open SPA tabs (Forget, which revokes nothing, never does) |
 | `web.headers.nel_enabled` | `true` | Send Network Error Logging headers |
 | `web.headers.nel_max_age_seconds` | `2592000` | NEL `max_age` in seconds (30 days) |
 | `web.headers.nel_include_subdomains` | `true` | NEL covers subdomains |
@@ -11888,7 +11888,7 @@ func GetThemePalette(themeMode string) ThemePalette {
 
 | Binary | Lines, in order (`/` separates the groups the box divides) | Small layout |
 |--------|---------------------------------------------------------------|--------------|
-| Server (`{project_name}`) | "Responsive Startup Banner" lines 1-10, then the first-run line | `{app_name} {first URL}` |
+| Server (`{project_name}`) | "Responsive Startup Banner" lines 1-10 (the first-run token is its line 9) | `{app_name} {first URL}` |
 | CLI client (`{project_name}-cli`) | 🚀 `{binary_name}: {project_version}` / 📡 `server: {server_url}` and, only where the project has accounts and one is signed in, 👤 `signed in as: {username}`. Printed only when the TUI or GUI starts; a one-shot command prints no banner, only its result. The TUI header shows these same lines and never ASCII art | `{binary_name} {server_url}` |
 | Agent (`{project_name}-agent`, only where PART 33 enables it) | 🚀 `{binary_name}: {project_version}` / 🔒 or 🔧 `mode: {app_mode}` / 👤 `running as: {user} {group}` / 📡 `server: {server_url}`, 🏷️ `hostname: {hostname}`, 🏷️ `tags: {tags}` (only when tags are set) / ✅ `connected to server` or ⏳ `waiting for server (retrying)` (the state when the banner prints; the banner never waits for the connection), ✅ `started on {startup_datetime}` | `{binary_name} {hostname} → {server_url}` |
 
@@ -21323,7 +21323,7 @@ contact:
 | Role | Resolution |
 |------|------------|
 | `admin` | `contact.admin.email`, default `webmaster@{fqdn}` (the RFC 2142 role mailbox, the same rule as `security`). The very first Server Admin's profile e-mail replaces the default on first install when the key is unset. An explicit `""` is the same as unset. Never public. When `{fqdn}` cannot be resolved there is no default and no address: ONE INFO is logged, never a warning, and e-mail to this role is skipped while its webhooks still deliver. E-mail depends on working SMTP, never on this key. |
-| `security` | `contact.security.email` (default `security@{fqdn}` per RFC 2142). If explicitly set to `""`, INTERNAL delivery (notifications, webhooks) falls back to `contact.admin.email`; security.txt and every public page then omit the `mailto:` line, so the admin address is never published. Same fallback for each webhook transport (security.webhooks.telegram → admin.webhooks.telegram). |
+| `security` | `contact.security.email` (default `security@{fqdn}` per RFC 2142). If explicitly set to `""`, INTERNAL delivery (notifications, webhooks) falls back to `contact.admin.email`; security.txt and every public page then omit the `mailto:` line, so the admin address is never published. Same fallback for each webhook transport, key by key (`contact.security.webhooks_telegram` falls back to `contact.admin.webhooks_telegram`; these are the configured keys, not conceptual paths). |
 | `abuse` | `contact.abuse.email` if set → else `contact.general.email` if set → else `contact.admin.email`. Same fallback chain for webhooks. Never defaults to `abuse@{fqdn}` automatically — RFC 2142 recommends that address, but the operator must opt in (an unprovisioned mailbox would bounce reports). |
 | `general` | `contact.general.email` if set → else `contact.admin.email`. Same fallback for webhooks. |
 | `dpo` | `contact.dpo.email` if set → else `contact.general.email` → else `contact.admin.email` for `privacy` submissions (internal delivery). The public DPO page uses only `dpo`, then `general`, and never shows the admin address. `dpo` is a contact-only recipient resolved outside the four notification roles (`admin`, `security`, `abuse`, `general`): it has an address and a name but no email or webhook settings of its own, and a privacy submission uses the `general` role's webhook transports. |
@@ -24251,7 +24251,7 @@ func getAPIResponseFormat(r *http.Request) string {
 | **1** | `.txt` extension | `/api/{api_version}/joke.txt` | Plain text (ALWAYS) |
 | **2** | `Accept: application/json` header | `Accept: application/json` | JSON (an explicit header beats client detection) |
 | **3** | `Accept: text/plain` header | `Accept: text/plain` | Plain text |
-| **4** | Non-interactive client detected (HTTP tools: curl, wget, httpie; an empty or missing User-Agent is NOT one) | `curl /api/{api_version}/joke` with no explicit `Accept` | Plain text |
+| **4** | Non-interactive client or text browser detected (HTTP tools: curl, wget, httpie; text browsers: lynx, w3m, links; an empty or missing User-Agent is NOT one) | `curl /api/{api_version}/joke` with no explicit `Accept` | Plain text |
 | **5** | Default (browsers, API clients) | `/api/{api_version}/joke` | JSON |
 
 **What counts as an explicit `Accept`.** On `/api/**` only `application/json` and `text/plain` are explicit choices. Any other `Accept` (`*/*`, `text/html`, or an unsupported type) is not an explicit choice: priorities 4 and 5 decide, so a text browser sending `Accept: text/html` gets plain text, a graphical browser gets JSON, and a negotiable API route never answers `406`. Matching is exact and parsed, never a substring test: each comma-separated media range is compared by its full type and subtype, case-insensitively (`application/jsonp` and `application/json-seq` are not `application/json`), a range with `q=0` is "not acceptable" and counts as absent, and other parameters such as `charset` are ignored; the order and the q-values of acceptable ranges do not rank them, because the priorities of this table already do.
@@ -25899,7 +25899,7 @@ func isDevTLD(host, projectName string) bool {
 
 ### Responsive Startup Banner
 
-**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit; a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). The server builds these lines in `src/server/banner` from one `ServerBannerInfo` and draws them with the ONE shared renderer, `src/common/banner` ("Banner Package"), which the client and agent use too.
+**ONE banner, defined here. Every layout prints the same lines in the same order and only drops decoration to fit (the small layout is the one exception: it prints the name, the first URL and, when this start generated the token, the token alone); a project never adds a logo, ASCII art, a separate "Debug" line or any line that is not in the table.** The banner decides on COLUMNS only (rows are ignored because a banner scrolls). The server builds these lines in `src/server/banner` from one `ServerBannerInfo` and draws them with the ONE shared renderer, `src/common/banner` ("Banner Package"), which the client and agent use too.
 
 **The lines, in this order, in every layout:**
 
@@ -25925,7 +25925,7 @@ After the banner, in the same single write, on first run only: ONE line `Setup U
 | Condition | Layout |
 |-----------|--------|
 | stdout is not a TTY (`docker logs`, a container log driver, journald or another service manager, a pipe, a file), a non-empty `NO_COLOR`, `TERM=dumb`, or `output.emoji: false` | **Plain:** the lines, no icons, no box. ANSI color follows `ColorEnabled()` like every other output: never off a TTY and never under a non-empty `NO_COLOR`, and under `TERM=dumb` only with `--color=on` on a TTY, which colors the same Plain lines and never adds icons or the box |
-| **small**: under 40 columns | `{app_name} {first URL}` on one line when it fits; otherwise the name on one line and the URL on the next, and a URL longer than the terminal wraps (never cut, never overflowing) |
+| **small**: under 40 columns | `{app_name} {first URL}` on one line when it fits; otherwise the name on one line and the URL on the next, and a URL longer than the terminal wraps (never cut, never overflowing); when THIS start generated `server.token`, its value follows on its own line without the `token: ` label and the `(shown once)` note, so the 36-character value fits and is never wrapped |
 | **medium**: 40-59 columns | The lines, no icons, no box |
 | **large**: 60-79 columns | The lines with icons, no box |
 | **x-large**: 80 columns or more | **Boxed:** the "Banner Examples": icons, a rounded box sized to its widest line, one group of lines with no inner dividers; when the box does not fit (a long URL), the large layout |
@@ -34744,28 +34744,28 @@ Language is detected automatically and changed in Preferences. It is never a hea
 
   <!-- Summary - Key Points (always shown first) -->
   <!-- Dynamic: Second key-point changes based on privacy.data.sold -->
-  <section id="summary" class="privacy-summary">
+  <section id="summary" class="section-card privacy-summary">
     <h2>Summary</h2>
-    <div class="key-points">
-      <div class="key-point">
+    <div class="grid key-points">
+      <div class="alert alert-info key-point">
         <span class="icon">🔒</span>
         <strong>Your data is stored on our servers</strong>
         <p>All personal data is stored securely on our infrastructure.</p>
       </div>
       {{ if .Privacy.Data.Sold }}
-      <div class="key-point key-point-warning">
+      <div class="alert alert-warning key-point key-point-warning">
         <span class="icon">⚠️</span>
         <strong>Your data may be sold</strong>
         <p>Your personal information may be shared with or sold to third parties. <a href="#ccpa-opt-out">Opt out of data sales</a>.</p>
       </div>
       {{ else }}
-      <div class="key-point">
+      <div class="alert alert-info key-point">
         <span class="icon">🚫</span>
         <strong>We never sell your data</strong>
         <p>Your personal information is never sold to third parties.</p>
       </div>
       {{ end }}
-      <div class="key-point">
+      <div class="alert alert-info key-point">
         <span class="icon">🎛️</span>
         <strong>You control your data</strong>
         <p>Export or delete your data anytime from account settings.</p>
@@ -37861,12 +37861,13 @@ In `invite` mode a signed-in user supplies the code as `creation_code` in `POST 
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/register` | POST | Complete WebAuthn registration; returns one-time recovery keys plus `acknowledgement_id` and leaves passkey pending acknowledgement |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` | POST | Disable TOTP: body `current_password` and exactly one of `totp_code` or `recovery_key` (a used recovery key is consumed); `422` for both or neither |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | POST | Regenerate the recovery keys: body `current_password` plus ONE second factor the account has: `totp_code` (an account with TOTP) or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential`, from a `reauth` WebAuthn challenge the page script requests and completes; WebAuthn needs JavaScript, so without it such an account first enrolls TOTP); an account with no second factor at all gives the password alone (a passkey is a second factor, so a passkey-only admin always presents an assertion); the old keys stop working; returns the new keys ONCE |
-| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge` | POST | Issue the five-minute, single-use `reauth` WebAuthn assertion challenge for the signed-in admin: the contract and binding of `POST /api/{api_version}/users/reauthenticate/passkey/challenge` ("Identity proof contract": bound to the admin account, the session or token fingerprint, the origin and the RP ID); returns `{ "challenge_id": "…", "public_key": { … } }`, and the profile-token and recovery-keys actions send that `challenge_id` with the assertion |
+| `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge` | POST | Issue the five-minute, single-use `reauth` WebAuthn assertion challenge for the signed-in admin: the contract and binding of `POST /api/{api_version}/users/reauthenticate/passkey/challenge` ("Identity proof contract": bound to the admin account, the session or token fingerprint, the origin and the RP ID); returns `{ "challenge_id": "…", "public_key": { … } }`, and the profile-token and recovery-keys actions send that `challenge_id` with the assertion; the profile page script requests it through the cookie-authenticated web route above, and the Bearer API route serves scripts and tests |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | PATCH | Rename a passkey: body `{ "name": "…" }`, trimmed, 1–64 characters, no control characters (`422` otherwise); `200` with `{ "id", "name", "created_at", "last_used_at" }`, `404` for an unknown id; audit event `admin.passkey_renamed` (passkey id, old and new name, actor) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | DELETE | Revoke one passkey |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions` | GET | List the signed-in admin's own sessions: `id`, `created_at`, `last_seen_at`, `ip`, `user_agent`, `current` (true for the session making the request) |
 | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/sessions/{id}` | DELETE | End one of the admin's own sessions (not the current one); audit `admin.session_revoked` with revoked by = the admin |
 | `/server/{admin_path}/{admin_username}/profile/security/sessions/{id}/revoke` | POST | Web form of the row above (CSRF-protected, no fields); `303` back to the security page |
+| `/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge` | POST | Same-origin `fetch` from the profile page script (CSRF header, empty body, authenticated by the `admin_session` cookie, never a Bearer token): issues the challenge through the same service as the API route below, answering its JSON `{ "challenge_id": "…", "public_key": { … } }` |
 
 Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode characters and rejects control characters. `{id}` is the opaque `passkeys.id` (the UUID string of the schema, the value the list returns as `id`), never the WebAuthn credential ID. Success returns `200` with `{ "id", "name", "created_at", "last_used_at" }`; unknown IDs return `404`, invalid names `422`. Names are metadata only and do not alter the credential or challenge data. A rename writes the audit event `admin.passkey_renamed` (the passkey `id`, the old and the new name, the actor).
 | Endpoint | Method | Description |
@@ -39536,7 +39537,7 @@ These are separate canonical templates because the template language supports pl
 | Measured | The same probe as `checks.database` in `/server/healthz` (PART 13): a trivial query on the write handle and on the read handle, each under a 2-second deadline |
 | Trigger | `notify.database_error.failures` (default `3`) consecutive failed probes; `{since}` is the time of the FIRST failure of that run, `{error}` the last error with any credentials removed |
 | Cadence | Built-in scheduler task `database_check` on its own schedule `scheduler.database_check.schedule` (default `@every 1m`), the one cadence key: there is no separate `check_interval`; no external cron |
-| Deduplication | One WARN and email when the trigger is first met; repeated at most once per `notify.database_error.repeat` (default `24h`) while probes keep failing |
+| Deduplication | One ERROR and email when the trigger is first met; repeated at most once per `notify.database_error.repeat` (default `24h`) while probes keep failing |
 | Recovery | The first successful probe logs INFO `Database connection recovered` (log only, no email) and resets the failure count and the deduplication state |
 | Remote database | A remote outage is a failed probe like any other; the first failed remote call or probe switches the server to the local mirror (`degraded`, PART 8 → "Local SQLite Mirror") at once, and this notification is sent at that switch without waiting for `failures`, then repeated per `repeat`. Recovery for a remote database is the END of the full sync, not the first good probe: it logs INFO `Database connection recovered, mirror synced` and sends `database_recovered` |
 
@@ -43360,7 +43361,7 @@ A successful manual `--update check` or `update_check` task upserts the singleto
 - Re-exec the candidate with the internal `{PROJECT_NAME}_UPDATE_ATTEMPT={new_version}` environment marker, set only by the elevated updater for that child. The candidate skips pending-update recovery only for that matching attempt, starts a 60-second watchdog, and after its listeners are bound and local readiness check succeeds writes `{data_dir}/update/{new_version}.ready`. If not ready by the deadline it exits nonzero; the service manager or next manual elevated start then enters recovery. The ready marker is an availability signal only, never authorization or checksum evidence. Do not emit `update_installed` before readiness.
 - On the next elevated startup, startup step 7b checks `{current_binary}.update-pending.json` before applying another staged version. A matching `{new_version}.ready` marker finalizes the update: record `update.installed` with previous/new versions, remove the marker, pending record and `.previous`, then continue startup. If the marker is absent or does not match, stop the service, restore `.previous`, remove the failed candidate and pending state, record `update.rollback_started` and `update.rolled_back` with `previous_version`, `attempted_version`, `failure_stage`, and `reason`, and send Server Admins the existing `update_failed` notification with both versions and the failure stage/reason. Never include filesystem paths or secrets in the notification.
 - **Windows handoff of the attempt marker.** The Service Control Manager starts a service with its configured environment, so the elevated updater cannot pass `{PROJECT_NAME}_UPDATE_ATTEMPT` to the restarted service, and the service account cannot write the protected install directory, so the pending record beside the binary stays read-only to it. The marker therefore travels as its own one-shot file in the service-writable update directory: the elevated updater writes `{data_dir}/update/{new_version}.attempt` (owned by the service account, content: the attempted version) before it stops and starts the service through the SCM, and records the same version as `attempt` in `{current_binary}.update-pending.json` (Administrator-owned, unchanged ACL). At startup step 7b the service reads the pending record (read access is enough), and when its `attempt` equals its own version it consumes the marker by renaming `{new_version}.attempt` to `{new_version}.attempt.consumed` (one atomic rename inside its own directory; only the start whose rename succeeds counts) and treats this one start exactly as a start that carried the environment marker (it skips pending-update recovery and runs the 60-second watchdog). A later start that finds only the `.consumed` file and no matching `{new_version}.ready` marker is the failed-attempt case and enters recovery, so the marker works once and cannot be replayed. Finalization and rollback (both elevated) remove the record and both marker files; the service account never gains create or delete rights in the install directory.
-- **Windows recovery (who finalizes or rolls back).** A Windows service runs as its virtual service account and is never elevated, so it never performs step 7b's finalize-or-rollback and never installs automatically (a non-elevated server only notifies). For a Windows SERVICE install the update is always the elevated `--update yes` process, and that process performs the recovery itself (a per-user Windows install has no service and follows "Per-user installs" below, unelevated): after the SCM start it waits up to 90 seconds for `{data_dir}/update/{new_version}.ready`; when the marker appears it finalizes (records `update.installed`, removes the record, the markers and `.previous`); when it does not, it stops the service through the SCM, restores `.previous` as described below, starts the service again and records `update.rollback_started` and `update.rollback_completed` (or `update.rollback_failed`). It appends those events to `audit.log` itself and leaves `{data_dir}/update/{new_version}.rolled_back` (owned by the service account), from which the restarted service sends the `update_failed` notification once and then deletes the file. The service's own step 7b only consumes the attempt marker.
+- **Windows recovery (who finalizes or rolls back).** A Windows service runs as its virtual service account and is never elevated, so it never performs step 7b's finalize-or-rollback and never installs automatically (a non-elevated server only notifies). For a Windows SERVICE install the update is always the elevated `--update yes` process, and that process performs the recovery itself (a per-user Windows install has no service and follows "Per-user installs" below, unelevated): after the SCM start it waits up to 90 seconds (the candidate's own 60-second readiness deadline plus a 30-second margin for the service start and the marker write; a candidate that missed its 60 seconds has already exited nonzero) for `{data_dir}/update/{new_version}.ready`; when the marker appears it finalizes (records `update.installed`, removes the record, the markers and `.previous`); when it does not, it stops the service through the SCM, restores `.previous` as described below, starts the service again and records `update.rollback_started` and `update.rollback_completed` (or `update.rollback_failed`). It appends those events to `audit.log` itself and leaves `{data_dir}/update/{new_version}.rolled_back` (owned by the service account), from which the restarted service sends the `update_failed` notification once and then deletes the file. The service's own step 7b only consumes the attempt marker.
 - **Per-user installs (never elevated).** A manual `--update yes` on a user-installed binary ("Automatic installation privilege") runs the same flow with every root- or Administrator-owned file read as owned by the installing UID (`.previous`, the pending record, mode `0600`) and every "elevated startup" read as a start by that same UID. The `--update yes` process supervises readiness like the Windows updater: when a user service manager (systemd `--user`, launchd agent) runs the server, it restarts it there, waits up to 90 seconds for the ready marker and finalizes or rolls back itself; with no supervisor it writes the one-shot `.attempt` file and leaves the pending record, and the next start by that UID consumes the marker exactly like a Windows service start and runs the watchdog, while a later start that finds only `.attempt.consumed` and no ready marker rolls back. It never escalates privileges. This holds on Windows too: a per-user install there (the binary under the user's own profile, no Windows service) uses this unelevated flow, never the elevated updater of "Windows recovery".
 - A new update is not staged or applied while a prior update is pending. Both candidate and previous binaries remain on the same filesystem to preserve atomic rename semantics. A failed or mismatched restore leaves the pending record and backup intact, fails startup closed, and alerts Server Admins for manual recovery.
 - Unix restores with an atomic same-directory rename. Windows first stops the service/process so the running image is unlocked, renames the failed candidate aside, then renames `.previous` into place; `.previous` is never scheduled for reboot deletion while the update is pending. Apply the original owner and mode to the restored binary.
@@ -73169,7 +73170,7 @@ make docker
 - [ ] stdout not a TTY (`docker logs`, journald, a pipe or a file), a non-empty `NO_COLOR` or `TERM=dumb`: Plain, no box, no icons
 - [ ] Width read when the banner prints, kept current by the resize watcher (SIGWINCH on Unix, polling on Windows); the banner is never redrawn after it
 - [ ] Banner never wider than the terminal (no wrapped border, no horizontal scroll)
-- [ ] `started on` uses `%B %d, %Y at %H:%M:%S %Z`; the first-run line follows the banner in the same write
+- [ ] `started on` uses `%B %d, %Y at %H:%M:%S %Z`; the first-run token is line 9 of the banner, printed in the same write
 
 ### NO_COLOR / --color Compliance (ALL Binaries)
 
