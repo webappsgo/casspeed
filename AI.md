@@ -10228,7 +10228,7 @@ Binary checks:
 User runs: {project_name} --maintenance restore backup.tar.gz
 
 Binary checks:
-├─ Is database empty (first-run/fresh install)?
+├─ Is the database empty ("Empty database": no account, token, organization or project resource rows)?
 │   └─ YES → Allow restore (nothing to protect)
 ├─ Is user root?
 │   └─ YES → Allow restore (with confirmation prompt)
@@ -22532,7 +22532,7 @@ type HealthResponse struct {
     PendingRestart bool     `json:"pending_restart,omitempty"`
     // settings that changed
     RestartReason  []string `json:"restart_reason,omitempty"`
-    // why status is "degraded" when no component check explains it: server_token_invalid, secrets_unreadable
+    // why status is "degraded" when no component check explains it: server_token_invalid, secrets_unreadable, config_conflict
     DegradedReasons []string `json:"degraded_reasons,omitempty"`
     // present only while status is "maintenance"
     Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
@@ -23396,7 +23396,7 @@ When not in cluster mode:
 | `status` | healthy, degraded, unhealthy, restart_required, maintenance, shutting_down (see Health Status Values & HTTP Codes) |
 | `pending_restart` | Present (`true`) only when a config change requires a restart |
 | `restart_reason` | Settings that changed (only with `pending_restart`) |
-| `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`), `config_conflict` (two legacy aliases of one key hold different values and no canonical value exists, so the migration of that key was skipped: "Legacy Keys"; the keys themselves are named in the log, never in the response); JSON carries it as an array, plain text prints it as `degraded_reasons: a, b` after `status`, and the HTML page lists each reason under the status with its human label, a localized string of the locale catalog (every reason has one in every shipped locale) |
+| `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`), `config_conflict` (two legacy aliases of one key hold different values and no canonical value exists, so the migration of that key was skipped: "Legacy Keys"; the keys themselves are named in the log, never in the response); JSON carries it as an array, plain text prints it as `degraded_reasons: a, b` after `status`, and the HTML page lists each reason under the status with its human label, the string `health.degraded_reasons.{reason}` of the locale catalog (every reason has one in every shipped locale) |
 | `maintenance` | Present only while `status` is `maintenance`, right after the restart fields: `reason`, `message`, `since` (RFC 3339 UTC) and `self_healing` (`enabled`, `exhausted`, `attempts`, and `last_attempt` / `next_attempt`, always present and `null` before the first attempt and once the attempts are exhausted); the shape of the maintenance example in PART 5 |
 | `version` | The version `--version` reports: SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build (`devel` only for a local build outside git that has no release, beta or commit identity, "Health Output Invariants") |
 | `mode` | production, development, debug |
@@ -23624,7 +23624,7 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 
 ### Mandatory Route Rules
 
-**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change.
+**GET and HEAD (RFC 9110):** Every route that accepts `GET` also accepts `HEAD` implicitly; route tables need not duplicate the `GET` row. `HEAD` uses the same route resolution, authentication, redirect, status and representation headers as `GET`, but sends no response body. It must not create or mutate product state, issue/rotate/reveal tokens, set or refresh cookies, or trigger build-stamp/cache-purge behavior. Request logging and security rate accounting may still apply. Add `HEAD` to `Allow` and CORS method lists wherever `GET` is allowed. Only a route that does not accept `GET` may reject `HEAD` with `405`, and the one other exception is a WebSocket route (a `GET` whose contract is the upgrade handshake, named "WebSocket upgrade" in its row): a handshake cannot be answered without upgrading, so `HEAD` on it answers `405` with `Allow: GET`, and its row stays a plain `GET` row. Route tests expand each `GET` row to `HEAD` (skipping WebSocket rows) and verify matching status/metadata, an empty body, and no state change. A compatibility route whose target documents a state-changing `GET` ("What a Compatibility Layer Is") is the one route where `GET` changes state; its `HEAD` still changes nothing: it authenticates and answers the status and headers the `GET` would, without performing the action.
 
 | Rule | Requirement | Wrong | Correct |
 |------|-------------|-------|---------|
@@ -24137,7 +24137,7 @@ tail -c 2 file.txt | od -An -tx1
 
 ### Smart Content Negotiation
 
-**Frontend routes (`/**`) have BUILT-IN smart detection:** A compatibility route ("External API Compatibility") does not use it: it returns the target's native format. The root `/` is never a compatibility route, because this detection already serves browsers, command-line clients and JSON requests there.
+**Frontend routes (`/**`) have BUILT-IN smart detection:** A compatibility route ("External API Compatibility") does not use it: it returns the target's native format. The frontend's own method and path pairs (`GET` and `HEAD` at the root `/` included) are never compatibility routes, because this detection already serves browsers, command-line clients and JSON requests there; a method the frontend does not define on a path (a program's `POST /`) can be one.
 - Browser request → HTML + JavaScript (full interactive page)
 - Our client → JSON (renders own TUI/GUI)
 - Text browsers (lynx, w3m) → HTML without JavaScript (`renderNoJSHTML()`)
@@ -25082,7 +25082,7 @@ When the user requests compatibility with external services (e.g., "compatible w
 | **"Compatible with X"** | Feature/behavior compatibility | Implement the target feature set using our standard routes |
 | **"1:1 parity" / "1:1+ parity"** | Feature parity, not automatic route parity | Match features, flows, and outputs; keep our routes unless route compatibility is also requested |
 | **"API compatibility" / "route compatibility" / "client compatibility"** | Feature compatibility **plus** the external routes needed for that compatibility: the routes the user names, or the ones the named client uses (a partial or custom subset) | Implement exactly that subset, listed in the compatibility inventory ("Compatibility Inventory"), and map it to our internals |
-| **"Full API compatibility" / "complete API compatibility" / "full compatibility"** | The ENTIRE documented external route surface, not a requested subset | Implement every documented route of the target under its own prefix and list each one (see "Full API Compatibility") |
+| **"Full API compatibility" / "complete API compatibility" / "full compatibility"** | The ENTIRE documented external route surface, not a requested subset | Implement every documented route of the target, at the target's own paths, and list each one (see "Full API Compatibility") |
 
 **Default is features. Routes are only included when route/API compatibility is explicitly requested.** Full compatibility is a separate, explicit request: the words "full" or "complete" are never inferred from "compatible", "1:1 parity" or "API compatibility".
 
@@ -25095,7 +25095,7 @@ When the user requests compatibility with external services (e.g., "compatible w
 | **Wire format** | The target's, exactly, for every implemented route |
 | **Behavior** | This specification's: one set of services, authorization, limits, validation, logging and audit; a compatibility route never allows what the canonical route would refuse, and never adds a second implementation of a feature |
 | **Credentials** | The target's way of sending a credential (a header, a query parameter, a form field) is accepted and checked exactly like the canonical credential; it is never logged and never echoed |
-| **Exempt, because they are wire format** | The `{ "ok": ..., "data": ... }` envelope and the canonical error body (the target's native success and error shapes are returned), the versioned canonical path (the target's fixed path is used), and CSRF (target clients are programs, not browsers posting forms) |
+| **Exempt, because they are wire format** | The `{ "ok": ..., "data": ... }` envelope and the canonical error body (the target's native success and error shapes are returned), the versioned canonical path (the target's fixed path is used), CSRF (target clients are programs, not browsers posting forms), and the method semantics the target documents: a state-changing `GET` (a delete link, for example) is implemented as the target defines it, with the authorization, limits and audit event of the canonical delete |
 | **Everything else** | Applies unchanged: rate-limit classes, body-size limits, abuse detection, request logging, audit events, Tor parity and the privacy rules |
 
 **The way a request arrives sets the layer.** The existing access detection ("Smart Content Negotiation") decides it, and the compatibility layer only exists for programs:
@@ -25103,14 +25103,14 @@ When the user requests compatibility with external services (e.g., "compatible w
 | How the request arrives | Layer | Rules |
 |-------------------------|-------|-------|
 | **A browser** on a frontend route (detected as a browser, HTML wanted) | The frontend | This specification's frontend rules in full: HTML, the shared page shell, translations, no-JavaScript use, CSRF, themes. It is never answered by a compatibility route, so it never collides with one |
-| **A command-line client or HTTP tool** on a frontend route | The frontend's smart detection | Plain text, or JSON for `Accept: application/json`, from the project's own routes. What a target serves to such clients at a path the frontend already has (the root `/`) is this behavior |
+| **A command-line client or HTTP tool** on a frontend route | The frontend's smart detection | Plain text, or JSON for `Accept: application/json`, from the project's own routes. What a target serves to such clients at a method and path the frontend already has (`GET /`) is this behavior |
 | **An API request** (`/api/**`, or a path IDEA.md declares as a compatibility path) | The API class | The compatibility layer lives here: the target's wire format, for programs |
 
 A compatibility route is never an HTML page. A target's HTML page (a status page, a paste view) is not compatibility: the feature is delivered by a frontend page of this specification, with its shell, translations and no-JavaScript rules, and a browser that asks for a declared compatibility path gets the frontend's normal handling of that path (the project's page where there is one, otherwise its not-found page). The declared path of a compatibility route is matched exactly as the target writes it, trailing slash included, and is never redirected by the trailing-slash normalization that applies to the project's own routes (a `POST` that is redirected loses its method and body).
 
 ### Compatibility Inventory (partial and custom compatibility)
 
-**When route or API compatibility is requested for part of a target (named routes, one feature, or what a named client uses), the requested subset is written down.** IDEA.md `### Product scope & non-goals` carries one row per target route (method and path), each marked implemented or not supported with the reason. The list is the scope: a route that is not on it is not implemented and answers with this specification's normal not-found response, and a route marked implemented follows the Rules table (exact wire format, one parity test). "Full API Compatibility" is the same list with every documented route of the target required. A target route at a path the frontend already serves (the root `/`, a page, a vanity `/{slug}`) is not a compatibility route: the frontend answers it through Smart Content Negotiation (HTML for browsers, plain text for command-line clients, JSON for `Accept: application/json`), and its inventory row says so. A target HTML page is likewise delivered as a frontend page of the project. Collisions with a project route follow the "Collisions" rule.
+**When route or API compatibility is requested for part of a target (named routes, one feature, or what a named client uses), the requested subset is written down.** IDEA.md `### Product scope & non-goals` carries one row per target route (method and path), each marked implemented or not supported with the reason. The list is the scope: a route that is not on it is not implemented and answers with this specification's normal not-found response, and a route marked implemented follows the Rules table (exact wire format, one parity test). "Full API Compatibility" is the same list with every documented route of the target required. A target route with a method and path the frontend already serves (`GET /`, a page, a vanity `GET /{slug}`) is not a compatibility route: the frontend answers it through Smart Content Negotiation (HTML for browsers, plain text for command-line clients, JSON for `Accept: application/json`), and its inventory row says so. A target route with another method on such a path (`POST /` for an upload sent by a program) is a compatibility route: the frontend defines no such method there, so nothing is shadowed, and the route is selected by method and path. A target HTML page is likewise delivered as a frontend page of the project. Collisions with an API route of the project follow the "Collisions" rule.
 
 ### Full API Compatibility
 
@@ -25120,13 +25120,13 @@ A compatibility route is never an HTML page. A target's HTML page (a status page
 |------|-------------|
 | **Inventory** | IDEA.md `### Product scope & non-goals` lists every documented route of the target, one row per method and path, each marked implemented or not supported with the reason, plus the collision table of "Collisions"; nothing is implied by omission |
 | **Exactness** | Implemented routes match the target's paths, methods, parameters, status codes, headers, content types, success bodies and error shapes (the "Envelope exemption" and "No CSRF" rules apply to the whole layer) |
-| **Own prefix** | The layer is mounted exactly where the target mounts it. Every target path is an IDEA.md-declared third-party compatibility path ("Unversioned API Exceptions"), even one that looks versioned (a target's fixed `/api/v1/pasta`): the compatibility layer serves it, the canonical `/api/{api_version}/*` routes do not, and it never changes or replaces a route this specification fixes. A target path with the same method and path as a route of the project is resolved by the "Collisions" rule |
-| **Collisions** | A target path with the same method and path as a route of the project is a collision, and every collision is a row of the IDEA.md collision table (target route, owner, resolution, new path). **The project owns the route** (an API route the project defines in IDEA.md): the target path wins and the project's route moves to a new path; its links, templates, tests and docs follow. A frontend page route is never in the table: a browser is answered by the frontend and a command-line client by smart detection, whatever a target defines. **This specification fixes the route** (`/api/{api_version}/*`, `/server/*`, authentication, health, tokens): it cannot move, so the target route is listed as not supported (shadowed), the fixed route answers it, and the project cannot claim full compatibility without naming that route as a limitation. One handler never serves both behaviors by guessing from `Accept`, `User-Agent` or any other hint |
-| **Unsupported routes** | A documented route the project does not implement, and that no canonical route serves, answers with the target's own not-implemented or not-found shape, never a silent success, and is listed as not supported. A route that collides with a route of the project is not "unsupported": it follows "Collisions" |
+| **Mount point** | The layer is mounted exactly where the target mounts it. Every target route (method and path) that the frontend does not already serve is an IDEA.md-declared third-party compatibility path ("Unversioned API Exceptions"), even one that looks versioned (a target's fixed `/api/v1/pasta`): the compatibility layer serves it, the canonical `/api/{api_version}/*` routes do not, and it never changes or replaces a route this specification fixes. A target path with the same method and path as an API route of the project is resolved by the "Collisions" rule |
+| **Collisions** | A target path with the same method and path as an API route of the project is a collision, and every collision is a row of the IDEA.md collision table (target route, owner, resolution, new path). **The project owns the route** (an API route the project defines in IDEA.md): the target path wins and the project's route moves to a new path; its links, templates, tests and docs follow. A frontend route (a method and a path) is never in the table: a browser is answered by the frontend and a command-line client by smart detection, whatever a target defines. **This specification fixes the route** (`/api/{api_version}/*`, `/server/*`, authentication, health, tokens): it cannot move, so the target route is listed as not supported (shadowed), the fixed route answers it, and the project cannot claim full compatibility without naming that route as a limitation. One handler never serves both behaviors by guessing from `Accept`, `User-Agent` or any other hint |
+| **Unsupported routes** | A documented route the project does not implement, and that no canonical route serves, answers with the target's own not-implemented or not-found shape, never a silent success, and is listed as not supported. A route that collides with an API route of the project is not "unsupported": it follows "Collisions" |
 | **One test per route** | Every implemented route has a test that asserts status, headers and body against a fixture taken from the target's documentation; a route in the inventory without a test is incomplete |
 | **Same internals** | The layer maps onto the same services, authorization and limits as the canonical routes; it adds no second implementation of a feature |
 
-**Collisions are rare: check once, do not hunt.** A project's web routes mirror its API: `/{resource}` and `/{resource}/{id}` with a plural resource noun, inside the fixed `/api/{api_version}/*` and `/server/*` namespaces, plus an optional vanity `/{slug}` that has the lowest route priority and cannot use a reserved name. A target path therefore collides only when (1) it has the same method and path as an API route the project also serves, or (2) it lies under `/api/...` or `/server/...` and equals a route this specification fixes. Frontend routes never collide, because the way a request arrives sets the layer ("What a Compatibility Layer Is"): a browser is always answered by the frontend, and a command-line client by smart detection, which also covers the root `/` and a vanity `/{slug}`, so what a target does at those paths is the frontend's behavior. The check is mechanical and done once: compare the method and path of every inventory route with the project's route table. Most projects find none and record `none` in the collision table. A target path that merely looks unusual (a singular or verb-shaped path such as `/remove/{id}`) is not a collision when the project has no such route: it is implemented as listed. A collision is a matching method and path and nothing less; never rename, move or drop a project route to prevent a collision that does not exist, and never assume one.
+**Collisions are rare: check once, do not hunt.** A project's web routes mirror its API: `/{resource}` and `/{resource}/{id}` with a plural resource noun, inside the fixed `/api/{api_version}/*` and `/server/*` namespaces, plus an optional vanity `/{slug}` that has the lowest route priority and cannot use a reserved name. A target path therefore collides only when (1) it has the same method and path as an API route the project also serves, or (2) it lies under `/api/...` or `/server/...` and equals a route this specification fixes. Frontend routes (a method and a path) never collide, because the way a request arrives sets the layer ("What a Compatibility Layer Is"): a browser is always answered by the frontend, and a command-line client by smart detection, which also covers `GET /` and a vanity `GET /{slug}`, so what a target does with those methods at those paths is the frontend's behavior. A target method the frontend does not define on such a path (`POST /`) is an ordinary compatibility route and collides with nothing. The check is mechanical and done once: compare the method and path of every inventory route with the project's route table. Most projects find none and record `none` in the collision table. A target path that merely looks unusual (a singular or verb-shaped path such as `/remove/{id}`) is not a collision when the project has no such route: it is implemented as listed. A collision is a matching method and path and nothing less; never rename, move or drop a project route to prevent a collision that does not exist, and never assume one.
 
 ### Why Limited Compatibility?
 
@@ -38053,8 +38053,8 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/email` | PATCH | Update email settings |
 | `/api/{api_version}/server/{admin_path}/email/test` | POST | Send test email |
 | `/api/{api_version}/server/{admin_path}/email/templates` | GET | List email templates |
-| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | GET | Get the named template (`user_welcome` and `admin_welcome` are separate resources) |
-| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome` and `admin_welcome` are separate resources) |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | GET | Get the named template (`user_welcome`, `user_activation` and `admin_welcome` are separate resources) |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome`, `user_activation` and `admin_welcome` are separate resources) |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | POST | Reset to default |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | POST | Preview template |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/test` | POST | Send the template rendered with sample data to one address: body `to` (required, valid email), optional `subject` and `body` (unsaved content); the subject is prefixed `[TEST]`; `200` with `sent_to`, `template` and `subject`; `503` when SMTP is not available, `422` for an invalid value; audit `email.template_test` |
@@ -38957,6 +38957,33 @@ If you have any questions, contact us at {admin_email}.
 {app_url}
 ```
 
+### Example: `user_activation` Email (Required Format)
+
+```
+Subject: Activate your {app_name} account
+---
+ACTIVATE YOUR ACCOUNT
+
+This email was sent to: {recipient_email}
+From: {app_name} ({fqdn})
+
+Hello {recipient_username},
+
+An administrator created an account for you on {app_name}. To activate it and choose your password, open:
+
+{activation_link}
+
+The link can be used once and expires in {expires}. Until it is used you cannot sign in.
+
+If you did not expect this email, ignore it: nothing happens unless the link is used.
+
+If you have any questions, contact us at {admin_email}.
+
+--
+{app_name}
+{app_url}
+```
+
 ### Example: `admin_welcome` Email (Required Format)
 
 ```
@@ -39386,7 +39413,7 @@ Do not reply to this email.
 
 ### user_welcome and admin_welcome
 
-These are separate canonical templates because the template language supports plain variable substitution only. The `{name}` path parameter on the template GET/PUT/reset/preview API selects exactly one template; there is no recipient-type selector or conditional rendering. `user_welcome` is used for regular-user events; `admin_welcome` is used only after initial server-admin setup. Both sends are gated by the server-wide `notify.email.events_welcome` switch.
+These are separate canonical templates because the template language supports plain variable substitution only. The `{name}` path parameter on the template GET/PUT/reset/preview API selects exactly one template; there is no recipient-type selector or conditional rendering. `user_welcome` is used for regular-user events; `admin_welcome` is used only after initial server-admin setup; `user_activation` is the third separate template, for an account an administrator created and that is not active yet. Both sends are gated by the server-wide `notify.email.events_welcome` switch.
 
 **Admin Welcome Variables:**
 | Variable | Description |
@@ -39422,7 +39449,7 @@ Sent when an administrator creates an account: the account stays `pending_activa
 | `{recipient_username}` | New user's username |
 | `{recipient_email}` | New user's email address |
 | `{activation_link}` | One-use activation URL (full URL, visible in the email) |
-| `{activation_expires}` | When the link expires (the lifetime of a `user_activations` row) |
+| `{expires}` | Link expiration time (the lifetime of a `user_activations` row) |
 
 ### password_reset
 | Variable | Description |
@@ -39692,6 +39719,7 @@ notify:
 | `{recipient_username}` | `sampleuser` |
 | `{reset_link}` | `https://{fqdn}/server/auth/reset/sample123...` |
 | `{verify_link}` | `https://{fqdn}/server/auth/verify/sample123...` |
+| `{activation_link}` | `https://{fqdn}/server/auth/activate/sample123...` |
 | `{expires}` | `24 hours` |
 | `{ip}` | `192.168.1.100` |
 | `{timestamp}` | Current timestamp |
@@ -43024,7 +43052,7 @@ An invalid value follows "Invalid → default" (ignored with one warning, then t
 
 | Condition | Authorization |
 |-----------|--------------|
-| Database empty (first-run) | ✅ Allowed (nothing to protect) |
+| Database empty ("Empty database" rule) | ✅ Allowed (nothing to protect) |
 | Running as root | ✅ Allowed (with confirmation) |
 | Running as service user | 🔐 Requires admin credentials |
 | Random user | ❌ Denied |
@@ -56312,6 +56340,11 @@ var localeFS embed.FS
     "title": "Estado del sistema",
     "all_operational": "Todos los sistemas operativos",
     "degraded": "Degradado",
+    "degraded_reasons": {
+      "server_token_invalid": "El token del operador no es válido",
+      "secrets_unreadable": "No se puede leer el archivo de secretos",
+      "config_conflict": "Alias de configuración en conflicto"
+    },
     "unhealthy": "No saludable",
     "healthy": "Saludable",
     "version": "Versión",
@@ -57004,6 +57037,7 @@ var localeFS embed.FS
   "email": {
     "subjects": {
       "welcome": "Bienvenido a {app_name}",
+      "user_activation": "Active su cuenta de {app_name}",
       "admin_welcome": "Bienvenido a {app_name} - Configuración de administrador completada",
       "password_reset": "Solicitud de restablecimiento de contraseña - {app_name}",
       "verify_email": "Verifique su correo electrónico - {app_name}",
@@ -68845,8 +68879,8 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | `/api/{api_version}/server/{admin_path}/email` | PATCH | Update email settings |
 | `/api/{api_version}/server/{admin_path}/email/test` | POST | Send test email |
 | `/api/{api_version}/server/{admin_path}/email/templates` | GET | List email templates |
-| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | GET | Get the named template (`user_welcome` and `admin_welcome` are separate resources) |
-| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome` and `admin_welcome` are separate resources) |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | GET | Get the named template (`user_welcome`, `user_activation` and `admin_welcome` are separate resources) |
+| `/api/{api_version}/server/{admin_path}/email/templates/{name}` | PUT | Update only the named template (`user_welcome`, `user_activation` and `admin_welcome` are separate resources) |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | POST | Reset to default |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | POST | Preview template |
 | `/api/{api_version}/server/{admin_path}/email/templates/{name}/test` | POST | Send the template rendered with sample data to one address: body `to` (required, valid email), optional `subject` and `body` (unsaved content); the subject is prefixed `[TEST]`; `200` with `sent_to`, `template` and `subject`; `503` when SMTP is not available, `422` for an invalid value; audit `email.template_test` |
