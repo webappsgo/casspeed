@@ -29460,9 +29460,9 @@ document.querySelectorAll(".site-banner .site-banner-dismiss").forEach((form) =>
 </div>
 ```
 
-### Guest Header (No Login / Single-User Apps)
+### Guest Header (Signed Out, or Without Multi-User)
 
-**When the profile dropdown above does not apply — no authenticated session, or a single-user/anonymous-facing app (PART 34 Multi-User disabled) — the header MUST still expose a way to reach Preferences and switch theme. Do NOT rely on the footer alone for this**: a footer link satisfies "reachable" but not "discoverable" — the header is where users look first, and burying the only theme control in the footer is a UX regression versus the profile-menu case above.
+**When the profile dropdown above does not apply — no authenticated session, or an app that does not implement PART 34 — the header MUST still expose a way to reach Preferences and switch theme. Do NOT rely on the footer alone for this**: a footer link satisfies "reachable" but not "discoverable" — the header is where users look first, and burying the only theme control in the footer is a UX regression versus the profile-menu case above.
 
 **Guest Header HTML Structure (same `.site-header-actions` region the profile menu would otherwise occupy):**
 ```html
@@ -29489,7 +29489,7 @@ No JS required — the button is a real form submit whose target is the server-c
 | Feature | Description |
 |---------|-------------|
 | **Position** | Header, right side, last item |
-| **Icon** | User avatar (if uploaded) or default avatar |
+| **Icon** | The avatar the user chose ("Avatar Settings"): the uploaded image when the type is `upload`, otherwise the Gravatar, the default type; the built-in default icon only while neither resolves. `.User.AvatarURL` is that resolved URL |
 | **Size** | 32x32px, circular |
 | **Click** | Opens dropdown menu below icon |
 | **Keyboard** | Enter/Space opens dropdown, Escape closes |
@@ -29505,8 +29505,6 @@ No JS required — the button is a real form submit whose target is the server-c
 | **API Tokens** | `/users/tokens` | Manage API tokens |
 | **Preferences** | `/server/preferences` | Theme, language, cookie/privacy preferences |
 | *(divider)* | - | - |
-| **Theme** | - | Theme toggle (Dark/Light/Auto) |
-| *(divider)* | - | - |
 | **Help** | `/server/help` | Help documentation |
 | **Sign out** | `/server/auth/logout` | Log out |
 
@@ -29514,7 +29512,7 @@ No JS required — the button is a real form submit whose target is the server-c
 ```html
 <div class="profile-menu" aria-label="User menu">
   <button class="profile-button" aria-haspopup="true" aria-expanded="false">
-    <img src="/users/avatar" alt="Username" class="avatar">
+    <img src="{{ .User.AvatarURL }}" alt="{{ .User.Username }}" class="avatar" width="32" height="32">
     <svg class="dropdown-arrow"><!-- chevron --></svg>
   </button>
   <div class="profile-dropdown" role="menu" hidden>
@@ -29526,12 +29524,6 @@ No JS required — the button is a real form submit whose target is the server-c
     <a href="/users/security" class="dropdown-item" role="menuitem">Security</a>
     <a href="/users/tokens" class="dropdown-item" role="menuitem">API Tokens</a>
     <a href="/server/preferences" class="dropdown-item" role="menuitem">Preferences</a>
-    <div class="dropdown-divider" role="separator"></div>
-    <form action="/server/preferences" method="POST" class="dropdown-item theme-toggle-form">
-      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-      <input type="hidden" name="theme" value="{{ nextTheme .Theme }}">
-      <button type="submit" class="theme-button" aria-label="Switch theme (currently {{ .Theme }})">Theme: {{ .Theme }}</button>
-    </form>
     <div class="dropdown-divider" role="separator"></div>
     <a href="/server/help" class="dropdown-item" role="menuitem">Help</a>
     <form action="/server/auth/logout" method="POST">
@@ -31754,7 +31746,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 **Public nav contains (project-specific):**
 - Home (`/`), omitted when it would be the only link and the page is `/`
 - App-specific feature pages (e.g., API docs, features, pricing)
-- Login link, and Register when registration is open: only while nobody is signed in and Multi-User is on (plain `<a>` links in `.nav-links`)
+- Login link, and Register when registration is open: only while nobody is signed in, in a project that implements PART 34 (plain `<a>` links in `.nav-links`)
 - No user menu in the nav: a signed-in user gets the Profile dropdown (Profile, Settings, Logout) in `.site-header-actions`
 
 **Public nav NEVER contains:**
@@ -32143,7 +32135,7 @@ component/
 **Nav contains (app navigation):**
 - Home link (omitted when it would be the only link and the page is `/`, "Header and Navigation Conformance" rule 2)
 - App-specific sections (project-defined)
-- Login link, and Register when registration is open: only while nobody is signed in and Multi-User is on (plain `<a>` links, as the last nav items)
+- Login link, and Register when registration is open: only while nobody is signed in, in a project that implements PART 34 (plain `<a>` links, as the last nav items)
 - No user menu in the nav: a signed-in user gets the Profile dropdown (Username → Profile, Settings, Logout) in `.site-header-actions`
 
 **Nav does NOT contain:**
@@ -32162,7 +32154,7 @@ component/
 Brand sits left, nav links are horizontally centered (not pushed right against
 the actions), and the actions cluster (profile/preferences, then theme toggle)
 sits right. Do NOT split header/nav into two separate rows on desktop — that
-pushes links flush right against the header edge with no centering. The items on the right (profile/preferences and theme toggle) are not zones of their own: they all sit inside the one `.site-header-actions` element (with a session the theme toggle is inside the profile menu), so the DOM has exactly three top-level header zones. The hamburger label (`.nav-toggle`) is a DOM sibling immediately after `<nav class="nav-links">`, before `.site-header-actions`; it is semantically part of the navigation zone and serves as the below-breakpoint control when links are hidden, never shown together with them. The header therefore has four direct child elements but three semantic zones.
+pushes links flush right against the header edge with no centering. The items on the right (profile/preferences and theme toggle) are not zones of their own: they all sit inside the one `.site-header-actions` element (signed in or not, the theme toggle is its own button after the profile/preferences zone), so the DOM has exactly three top-level header zones. The hamburger label (`.nav-toggle`) is a DOM sibling immediately after `<nav class="nav-links">`, before `.site-header-actions`; it is semantically part of the navigation zone and serves as the below-breakpoint control when links are hidden, never shown together with them. The header therefore has four direct child elements but three semantic zones.
 
 **Default Navigation (nav.tmpl):**
 
@@ -32199,6 +32191,11 @@ Mobile:
   <nav class="nav-links">
     <a href="/">Home</a>
     <!-- App-specific sections (project-defined) -->
+    <!-- Login and Register (when registration is open): nav links, only while nobody is signed in, in a project that implements PART 34 -->
+    {{ if not .User }}
+      <a href="/server/auth/login">Login</a>
+      {{ if .RegistrationOpen }}<a href="/server/auth/register">Register</a>{{ end }}
+    {{ end }}
   </nav>
 
   <!-- Mobile: hamburger toggle (checkbox label); part of the navigation zone with .nav-links, shown only when the links are hidden -->
@@ -32212,7 +32209,7 @@ Mobile:
     {{ if .User }}
       <div class="dropdown">
         <button class="dropdown-toggle user-icon" aria-label="User menu">
-          <svg>...</svg>
+          {{ if .User.AvatarURL }}<img src="{{ .User.AvatarURL }}" alt="{{ .User.Username }}" class="avatar" width="32" height="32">{{ else }}<svg>...</svg>{{ end }}
         </button>
         <div class="dropdown-menu">
           <span class="dropdown-header">{{ .User.Username }}</span>
@@ -32252,6 +32249,11 @@ Mobile:
   <label for="nav-toggle" class="nav-close">✕</label>
   <a href="/" aria-current="page">Home</a>
   <!-- App-specific sections (project-defined) -->
+  <!-- Login and Register (when registration is open): nav links, only while nobody is signed in, in a project that implements PART 34 -->
+  {{ if not .User }}
+    <a href="/server/auth/login">Login</a>
+    {{ if .RegistrationOpen }}<a href="/server/auth/register">Register</a>{{ end }}
+  {{ end }}
 </div>
 <label for="nav-toggle" class="nav-overlay"></label>
 ```
@@ -32288,6 +32290,7 @@ Mobile:
 - Slides in to open, back out to close
 - Overlay dims background, click to close
 - Profile/preferences and theme toggle stay in header (NOT in menu) - keeps menu clean
+- While nobody is signed in the drawer lists the same links as `.nav-links`, the Login link (and Register) included; they are nav links, never header actions
 
 **Smart Menu :**
 - Below 768px, always show the hamburger drawer, even when the links would fit inline, when the navigation has two or more links; a navigation of one link (Home) has no hamburger, drawer or scrim (header rule 12).
@@ -34663,13 +34666,13 @@ These rules tighten "Header Layout" above. A header that breaks one of them is a
 
 | No. | Rule |
 |-----|------|
-| 1 | **Allowed elements, in this order, and nothing else:** the brand link, `<nav class="nav-links">`, the hamburger label (below the desktop breakpoint), then `.site-header-actions` containing exactly: the Guest Header (the preferences link, then the theme-toggle form, which is left out on `/server/preferences`, rule 7) when nobody is signed in or Multi-User is off; otherwise the notification bell and the profile menu, whose dropdown holds the theme toggle ("Notification Bell", "Profile Icon"). No language selector, no search box (a project's search lives in `<main>`), no install button, no sign-in or sign-up buttons in `.site-header-actions` (the Login link is a nav link, rule 2), no sponsor or social icons, no second preferences link for mobile. The one addition is the operator's `branding.content.header` fragment ("Page Content"): when the operator sets it, it is rendered as the last child of `<header>`, after `.site-header-actions`; with the entry unset nothing is rendered. The conformance test renders every page with it unset, and one more render with it set asserts the fragment is the last child and that nothing else in the header changed. This list is the content of `<header>`: the `nav-toggle` checkbox, the drawer panel and the scrim are not header elements but siblings of `<header>` in `<body>` (as in the example), and the `~` selectors need only those three to share that parent |
-| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link (and Register when registration is open) while nobody is signed in and Multi-User is on; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer; the Contact form is linked nowhere (see "/server/contact" → "Who can reach the form"). The current page carries `aria-current="page"`, and the stylesheet selects that attribute (`.nav-link[aria-current="page"]`); no `.active` class. A project with many sections groups them behind a landing page instead of growing the bar **Home is not a lone link:** when Home (`/`) would be the ONLY link of the nav and the current page is `/`, the nav renders no links at all (and no drawer toggle); the brand already links to `/`. |
+| 1 | **Allowed elements, in this order, and nothing else:** the brand link, `<nav class="nav-links">`, the hamburger label (below the desktop breakpoint), then `.site-header-actions` containing exactly: the Guest Header (the preferences link, then the theme-toggle form, which is left out on `/server/preferences`, rule 7) when nobody is signed in or the project does not implement PART 34; otherwise the notification bell and the profile menu, followed by the theme-toggle form (the button after the profile menu; the dropdown has no theme item) ("Notification Bell", "Profile Icon"). No language selector, no search box (a project's search lives in `<main>`), no install button, no sign-in or sign-up buttons in `.site-header-actions` (the Login link is a nav link, rule 2), no sponsor or social icons, no second preferences link for mobile. The one addition is the operator's `branding.content.header` fragment ("Page Content"): when the operator sets it, it is rendered as the last child of `<header>`, after `.site-header-actions`; with the entry unset nothing is rendered. The conformance test renders every page with it unset, and one more render with it set asserts the fragment is the last child and that nothing else in the header changed. This list is the content of `<header>`: the `nav-toggle` checkbox, the drawer panel and the scrim are not header elements but siblings of `<header>` in `<body>` (as in the example), and the `~` selectors need only those three to share that parent |
+| 2 | **Nav is application sections only:** Home plus the project's own sections, plus the Login link (and Register when registration is open) while nobody is signed in, in a project that implements PART 34; labels of one or two words, plain `<a>` elements, no dropdowns. About, Help, Privacy, Terms, Preferences and API or documentation links belong to the footer; the Contact form is linked nowhere (see "/server/contact" → "Who can reach the form"). The current page carries `aria-current="page"`, and the stylesheet selects that attribute (`.nav-link[aria-current="page"]`); no `.active` class. A project with many sections groups them behind a landing page instead of growing the bar **Home is not a lone link:** when Home (`/`) would be the ONLY link of the nav and the current page is `/`, the nav renders no links at all (and no drawer toggle); the brand already links to `/`. |
 | 3 | **Mobile:** one hamburger (checkbox plus label, no JavaScript) opens the drawer; the preferences link and the theme toggle stay in the bar and never move into the drawer; the drawer holds the nav links plus the `.nav-close` label |
 | 4 | **No JavaScript required:** the theme toggle is a form `POST` whose target is the server-computed next mode; no `<noscript>` copy of a control; option and button labels come from the value enum (`dark`, `light`, `auto` → their translated names), never by position |
 | 5 | **Brand:** the branding logo (with `alt` equal to the application name) or the application name as text, linking to `/`; one brand element |
 | 6 | **Skip links:** "Skip to main content" and "Skip to navigation" are the first focusable elements of every page |
-| 7 | **One header:** the same markup on every page, error pages included; only `aria-current` and the theme icon state differ, with ONE exception: on `/server/preferences` the theme-toggle form is omitted from `.site-header-actions` (that page's own form carries the theme control, Preferences rule 15), so the actions there hold only the preferences link |
+| 7 | **One header:** the same markup on every page, error pages included; only `aria-current` and the theme icon state differ, with ONE exception: on `/server/preferences` the theme-toggle form is omitted from `.site-header-actions` (that page's own form carries the theme control, Preferences rule 15), so the actions there hold only the preferences link (signed out) or the bell and the profile menu (signed in) |
 | 8 | **No install wording or control** in the header, the navigation, the footer, a banner or any dialog, or on any page except the dedicated `#install` section of `/server/help` ("Install Action"): browsers already offer installation, so the site does not advertise it |
 | 9 | **One vocabulary, exact names.** The header, drawer and scrim use these names and no others, in the markup and in the CSS: `nav-checkbox` (`id="nav-toggle"`), `site-header`, `site-brand`, `nav-links` (with `id="navigation"` on the `<nav>`), `nav-toggle` (the hamburger label), `site-header-actions`, `site-header-link`, `theme-toggle-form`, `theme-button`, `nav-panel` (`id="nav-panel"`), `nav-close` and `nav-overlay`. A synonym (`header`, `header-actions`, `header-icon`, `header-icon-btn`, `nav`, `subheader`) is a defect: it leaves the shared rules unmatched and the control unstyled |
 | 10 | **Every selector has a target and every class has a rule.** Each name of rule 9 that the markup uses has a rule in the shared CSS, and each drawer or header rule matches an element that the page renders: a `.nav-checkbox:checked ~ .nav-panel` rule on a page with no `.nav-panel`, a legacy rule that hides a `.nav` element that is never rendered, or a class in the markup with no rule is a defect. Dead rules are deleted, never left "for later" |
