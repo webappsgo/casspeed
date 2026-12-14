@@ -16880,13 +16880,13 @@ if err != nil && !isColumnExistsError(err) {
 
 ### Single Instance (Auto-detected)
 
-- No shared remote database: the primary is the local SQLite file (an external cache alone does not make a cluster)
+- The primary database is the local SQLite file ("Topology selection")
 - Uses local file/SQLite for state
 - Fully functional, just not clustered
 
 ### Cluster Mode (Auto-detected)
 
-- Auto-enabled when the primary database is a shared remote database ("Topology selection"); there is no separate switch
+- Auto-enabled by the primary database: a remote database that several nodes use ("Topology selection")
 - Requires: a remote PostgreSQL, MySQL/MariaDB or MSSQL database + Valkey/Redis (libSQL is never a cluster database: it has no advisory lock for the initialization and election locks, so a libSQL server is always a Single Instance)
 - All nodes share same database and cache
 - Config changes propagate automatically
