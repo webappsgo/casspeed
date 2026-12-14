@@ -8283,7 +8283,7 @@ maintenance:
 | **Changes** | The admin panel, the CLI and the API write a SHARED key to the database first; then every node regenerates its `server.d/cluster.yml` ("Sync to file"). A NODE-LOCAL key is written to the node's own file that supplies it (PART 5 → "Configuration Files"). Every shared key always has its row (the initialization writes one for each), so resetting a shared key writes its default value to the row and never deletes it: the generated `server.d/cluster.yml` therefore lists every shared key and a lower local layer never shows through a shared value. Only the mirrored `assets.{name}` rows have tombstones |
 | **Hand edits** | `server.d/cluster.yml` is generated: a hand edit of it is overwritten at the next sync. A shared setting is changed only through the admin panel, the CLI or the API; a hand edit of a shared key in `server.yml` or a drop-in is shadowed (above) and has no effect |
 | **Sync to file** | A node regenerates `server.d/cluster.yml` after every change it applies, at startup and every 5 minutes; values only, in the order this specification lists the keys |
-| **Project-defined sections** | Shared like every other key: each dotted key is a `srv_config` row and appears in every node's `server.d/cluster.yml`. Values are kept as written (the specification defines no schema for them); the project's own validation and the fall-through rule apply on each node |
+| **Project-defined sections** | Shared like every other key: each dotted key is a `srv_config` row and appears in every node's `server.d/cluster.yml`. Values are kept as written (the specification defines no schema for them); the project's own validation and the fall-through rule apply on each node. A project-defined key has the default its IDEA.md declares with the key (an empty value when it declares none): resetting it writes that default to its row like any other shared key, so the no-tombstone rule holds for them too |
 | **New node** | Setup is automatic, with no admin input: a node that joins a cluster writes `server.d/cluster.yml` and every `{data_dir}/assets/` file from the database before it serves, and it replaces its own first-run `secrets.yml` with the cluster's: the encryption key from the join payload ("Join Cluster Flow"), every other secret from `srv_secrets` ("Secrets File" → Cluster Mode) |
 | **Conflicts** | Database writes are serialized per key using the row revision (`srv_config.revision`): an update is `UPDATE srv_config SET value = ?, revision = revision + 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND revision = ?` with the revision the writer observed, a new key is an `INSERT` with revision 1 (a duplicate-key failure is a conflict), and zero affected rows means the row changed first (a conflict, reported to the writer, which re-reads and may retry), never a retry that overwrites; `srv_config_meta.version` is the database-wide change counter, incremented in the same transaction as every successful write, and is never a per-row precondition; mirrored `assets.{name}` rows and their tombstones use the same column. Database timestamps are for audit/order display, not cross-node conflict resolution |
 | **Priority** | In Cluster Mode, the database is authoritative for every shared key at startup. The first-node seed into an empty database is the only file-to-database step; after initialization, startup and periodic reconciliation always regenerate `server.d/cluster.yml` from the database |
@@ -18490,7 +18490,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/saml/{provider}/metadata` | GET | SP metadata XML (public/enabled by default) so IdP admins can configure the relying party |
 | `/server/auth/saml/{provider}/slo` | GET | Start SP-initiated Single Logout (redirect a LogoutRequest to the IdP) |
 | `/server/auth/saml/{provider}/slo/callback` | GET/POST | Handle IdP-initiated LogoutRequest and the LogoutResponse for SP-initiated SLO |
-| `/server/auth/external/username` | GET/POST | Browser-only first-login username confirmation/selection step after successful OIDC/LDAP/SAML auth for new user/admin accounts; protected by the short-lived pre-auth session cookie and CSRF token, with username in the form body. No API mirror exists: native clients complete this browser step before exchanging their one-time login code (OIDC and SAML as in their API-mode flows, LDAP as in "LDAP API-mode onboarding handoff") |
+| `/server/auth/external/username` | GET/POST | Browser-only first-login username confirmation/selection step after successful OIDC/LDAP/SAML auth for new user/admin accounts; protected by the short-lived pre-auth session cookie and CSRF token, with the username in the form body (a new admin's form also carries the local fallback password and its confirmation). No API mirror exists: native clients complete this browser step before exchanging their one-time login code (OIDC and SAML as in their API-mode flows, LDAP as in "LDAP API-mode onboarding handoff") |
 
 **Additional routes if multi-user (PART 34):**
 
@@ -25632,7 +25632,7 @@ zone "example.com" {
 
 | Priority | Source |
 |----------|--------|
-| 1 | Reverse Proxy Headers (`X-Forwarded-Host`, etc.) |
+| 1 | Reverse Proxy Headers (`X-Forwarded-Host`, etc.), only from a trusted original TCP peer (PART 12 "Trusted Proxies"); then the request `Host` header under the rule of PART 8 "Resolution Order" |
 | 2 | `DOMAIN` env var |
 | 3 | `os.Hostname()` |
 | 4 | `$HOSTNAME` env var |
@@ -25685,7 +25685,13 @@ func GetHostFromRequest(r *http.Request, projectName string, devMode bool) strin
         }
     }
 
-    // 2. Fall back to static resolution
+    // 2. The request Host header, when it is a valid host name and DOMAIN is empty or lists it
+    // (PART 8 "Resolution Order": the request Host header rule)
+    if host := allowedRequestHost(r); host != "" {
+        return host
+    }
+
+    // 3. Fall back to static resolution
     return GetFQDN(projectName, devMode)
 }
 
@@ -36405,14 +36411,14 @@ Admin clicks "Invite New Admin"
 1. User authenticates with OIDC/LDAP/SAML provider
 2. Server retrieves user's group memberships (SAML: from the mapped groups assertion attribute)
 3. If user is in `admin_groups` → create/update local admin record
-4. Admin credentials synced to local database
+4. A new admin's local fallback password is set at first login (PART 34 "First-login rule for Server Admins"); the provider never supplies one
 5. On next login, even if OIDC/LDAP/SAML is down, local credentials work
 
 **Local Sync Fields (`admins` table):**
 | Field | Description |
 |-------|-------------|
 | `username` | Final local admin username (claim-derived, admin-chosen on first login, or from the previously linked local admin record) |
-| `password` | Argon2id hash (synced or set locally) |
+| `password` | Argon2id hash of the local fallback password the admin set at first login (changed later with the normal password change); never taken from the provider |
 | `source` | `local`, `oidc:{provider}`, `ldap:{provider}`, `saml:{provider}` |
 | `external_id` | Provider's user ID |
 | `groups` | JSON array of cached group memberships |
@@ -67369,6 +67375,7 @@ auth:
 | Candidate collides with existing Server Admin username | Suggest the same base plus random numeric digits that do not clash, then let the admin edit it |
 | Candidate collides with an admin section name (for example `settings` or `backup`; see `validAdminRootPaths`) | Suggest the same base plus random numeric digits that do not clash, then let the admin edit it |
 | Candidate fails admin username validation | Show validation error and require another choice or another generated suggestion |
+| The local fallback password is missing, the two entries differ or it fails the password rules | Show a validation error and create nothing; the pre-auth session stays valid for another attempt |
 
 **First-login rule for Server Admins:**
 - If external authentication is creating a new local admin record, complete external authentication first, store the identity in a short-lived pre-auth session, then send the admin to `/server/auth/external/username`
@@ -67380,6 +67387,7 @@ auth:
   - no collision with admin section names (`validAdminRootPaths`)
   - the normal syntax/length rules for admin usernames
 - Server Admin usernames remain exempt from the public username blocklist, but they are NOT exempt from route-collision checks
+- The same form collects the local fallback password, entered twice, validated by the same password rules as the Server Admin invite acceptance form, so every external admin keeps working credentials when the provider is unavailable (PART 17 "OIDC/LDAP/SAML Admin Sync"); the account is created only when the username and the password both validate, and the password is stored as an Argon2id hash, never as an unusable placeholder
 - The chosen username is written once when the local admin record is created; after that, OIDC/LDAP/SAML admin login matches by `external_id`, not by re-deriving username every time
 
 ### Local Sync Rules for Regular Users
@@ -68311,7 +68319,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/server/auth/saml/{provider}/metadata` | SP metadata XML (public/enabled by default) |
 | `/server/auth/saml/{provider}/slo` | SP-initiated Single Logout |
 | `/server/auth/saml/{provider}/slo/callback` | IdP-initiated logout + SP-initiated logout response (GET/POST protocol endpoint, not a page) |
-| `/server/auth/external/username` | First-login username confirmation page after successful OIDC/LDAP/SAML auth when a new user/admin record is being created |
+| `/server/auth/external/username` | First-login username confirmation page after successful OIDC/LDAP/SAML auth when a new user/admin record is being created (a new admin also sets the local fallback password there) |
 
 **Auth web actions (HTML, no JavaScript).** Every row is a CSRF-protected form `POST` (`application/x-www-form-urlencoded`) that calls the same service as its paired API route and answers `303` to the next page (or re-renders the form with `200` and the field errors); a wrong code, password or token gives the same generic message as the API.
 
