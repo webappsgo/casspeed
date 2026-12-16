@@ -1536,7 +1536,7 @@ For complete details, see AI.md PART 0, 1
 - ✅ Full admin panel with ALL settings
 - ✅ WCAG 2.1 AA accessibility
 - ✅ Touch targets minimum 44x44px
-- ✅ /server/about content from IDEA.md (name, description, features; the tagline is the optional `branding.tagline`)
+- ✅ /server/about content from IDEA.md (description, features, links; the name is `branding.title`, whose default is the IDEA.md project name; the tagline is the optional `branding.tagline`)
 - ✅ /server/help content from IDEA.md (real endpoints, real examples)
 - ✅ All pages fully functional - no "coming soon" or placeholder pages
 - ✅ All routes this specification or the project's IDEA.md defines are implemented - no 501 Not Implemented responses
@@ -1546,7 +1546,7 @@ For complete details, see AI.md PART 0, 1
 ## PAGE CONTENT SOURCING
 | Page | Content Source |
 |------|----------------|
-| /server/about | IDEA.md → name, description, features, links; the tagline is the optional `branding.tagline`, shown only when set |
+| /server/about | IDEA.md → description, features, links; the name is `branding.title` (default: the IDEA.md project name); the tagline is the optional `branding.tagline`, shown only when set |
 | /server/help | IDEA.md → real endpoints, real curl examples, real FAQ |
 | /server/privacy | Built-in privacy text (project data), extended by `branding.content.privacy`; `privacy.*` holds the behavior switches (consent, `data.sold`) AND the deployment facts the page shows (`data.sharing`, `retention`, `cookies`, `third_party`); the other sections are built-in text |
 | /server/terms | Config → customizable, default template |
@@ -5791,7 +5791,7 @@ curl -L https://api.example.com/server/healthz
 | **No AI/ML** | Smart logic only, no machine learning |
 | **Concise Responses** | Short, descriptive, and helpful |
 | **Everything Configurable** | ALL settings MUST be configurable via admin WebUI |
-| **Live Reload** | Configuration changes apply without restart (file-watch hot-reload), except the restart-required settings of "Smart Config Reload" (listen port and address, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `db.*`, the directory keys (`config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir`, `cli.binary_download.dir`), `server.daemonize`, `server.pid`, `log.audit.group`, `log.audit.file`), which the admin panel reports and which apply at the next start |
+| **Live Reload** | Configuration changes apply without restart (file-watch hot-reload), except the restart-required settings of "Smart Config Reload" (listen port and address, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `db.*`, the directory keys (`config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir`, `cli.binary_download.dir`), `server.mode` (fixed at start), `server.daemonize`, `server.pid`, `log.audit.group`, `log.audit.file`), which the admin panel reports and which apply at the next start |
 | **Closed catalogue** | Every configuration key and every event named anywhere in this document has ONE definition: its schema (type and allowed values), default, validation and reload rule, consumer, and delivery policy (log level, and the email opt-in key with its default). An example, a matrix, a template list or a locale file never introduces a key or an event and never contradicts that definition; a project that finds one that does, logs it against the template and does not implement it until the template is reconciled |
 | **Built-in Scheduler** | NEVER use cron, Task Scheduler, or external schedulers (PART 19) |
 
@@ -5839,7 +5839,7 @@ Not every project needs admin UI extensions - it depends on the project's nature
 | **Hot reload** | Application watches for config changes and reloads |
 | **Graceful** | In-flight requests complete before new config applies |
 | **Feedback** | User sees confirmation that changes are active |
-| **Exceptions** | The restart-required settings of "Smart Config Reload" (`server.port`, `server.address`, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `server.daemonize`, `server.pid`, the directory keys (`config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir`, `cli.binary_download.dir`), `db.*`, `log.audit.group`, `log.audit.file`) apply at the next start, with a clear warning; the graceful-reload settings apply without downtime |
+| **Exceptions** | The restart-required settings of "Smart Config Reload" (`server.port`, `server.address`, `ssl.*` (the TLS listener keys, not `ssl.letsencrypt.*`), `server.mode` (fixed at start), `server.daemonize`, `server.pid`, the directory keys (`config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir`, `cli.binary_download.dir`), `db.*`, `log.audit.group`, `log.audit.file`) apply at the next start, with a clear warning; the graceful-reload settings apply without downtime |
 
 **What MUST live reload:**
 - Branding (title, tagline, description)
@@ -5856,6 +5856,7 @@ Not every project needs admin UI extensions - it depends on the project's nature
 **What requires restart (with warning), exactly the "Requires Restart" list of "Smart Config Reload":**
 - Listen address and port number
 - `ssl.*` (the TLS listener keys: `enabled`, `cert`, `key`, `min_version`; the `ssl.letsencrypt.*` settings apply without a restart, the ACME client reads them at its next issuance or renewal)
+- `server.mode` (the app mode is fixed at start; `--maintenance mode` writes it for the next start)
 - `server.daemonize`
 - `server.pid` (PID file creation and checking)
 - `config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir`, `cli.binary_download.dir` (resolved and created once at start; a change of the FILES inside the CLI directory is detected live, only a change of its PATH needs the restart)
@@ -8421,7 +8422,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | `scheduler_history` / `srv_scheduler_history` | Task execution history |
 | `backups` / `srv_backups` | Backup metadata |
 
-**User Tables (usr_* prefix in remote DB, or users.db in SQLite):** the schemas of this PART are written with the SQLite names (`totp_secrets`, `passkeys`, ...). In ONE shared remote database each table carries its prefix (`usr_totp_secrets`, `usr_passkeys`, ...) and every query resolves the table through one name function, so the schema, the repository queries and the migration rules are the same in both layouts. Authentication state is ONE set of tables per database, shared by admins and users through `user_type`; it is never split by account kind.
+**User Tables (usr_* prefix in remote DB, or users.db in SQLite):** the schemas of this PART are written with the SQLite names (`totp_secrets`, `passkeys`, ...). In ONE shared remote database each table carries its prefix (`usr_totp_secrets`, `usr_passkeys`, ...) and every query resolves the table through one name function, so the schema, the repository queries and the migration rules are the same in both layouts. The credential and proof tables (TOTP, passkeys, recovery keys, reauthentication proofs, trusted devices) are ONE set of tables per database, shared by admins and users through `user_type`, never split by account kind. Sessions are the one deliberate exception: `admin_sessions` (keyed by `admin_id`, in the Server list) and `user_sessions` (keyed by `user_id`, in the User list) are two tables with their own schemas, because an admin session lives with the server state and a user session with the user data.
 
 | Table | Purpose |
 |-------|---------|
@@ -8448,7 +8449,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 
 | Store | Tables (SQLite name; the remote name adds the store's prefix) |
 |-------|--------|
-| Server list (`srv_`) | `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens` and `cluster_state` exist only in a shared remote database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens` and `srv_cluster_state` (PART 34) |
+| Server list (`srv_`) | `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens` and `cluster_state` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens` and `srv_cluster_state` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
 | User list (`usr_`) | `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `user_activations`, and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
 
 ## Boolean Handling
@@ -8830,7 +8831,7 @@ metrics:
 - Keys follow "Key Layout and Examples": up to four levels, short singular sections, a group for related settings, `_` only inside one setting's name.
 - Secrets (`*.password`, `*.token`, `*.api_key`, `*_secret_key`, `security.encryption_key`, `ssl.letsencrypt.dns_credentials`) belong in `secrets.yml`, which uses the same key paths.
 - Client keys are defined in "Client Configuration Key Reference" (`cli.yml`) and "Agent Configuration Key Reference" (`agent.yml`), both in PART 33, never in these tables.
-- Reload: every key is live-reloadable except the restart-required settings of "Smart Config Reload" (a listener: `server.port`, `server.address` and the TLS listener keys `ssl.enabled`, `ssl.cert`, `ssl.key` and `ssl.min_version`, while `ssl.letsencrypt.*` reloads live; a directory, the database connection, and the process-level keys `server.daemonize`, `server.pid`, `log.audit.group` and `log.audit.file`), which apply at the next start.
+- Reload: every key is live-reloadable except the restart-required settings of "Smart Config Reload" (a listener: `server.port`, `server.address` and the TLS listener keys `ssl.enabled`, `ssl.cert`, `ssl.key` and `ssl.min_version`, while `ssl.letsencrypt.*` reloads live; a directory, the database connection, and the process-level keys `server.mode` (fixed at start), `server.daemonize`, `server.pid`, `log.audit.group` and `log.audit.file`), which apply at the next start.
 
 #### `server.*`: Server identity
 
@@ -8926,6 +8927,7 @@ metrics:
 | `log.access.file` | `access.log` | Access log file name inside `log.dir` |
 | `log.error.file` | `error.log` | Error log file name inside `log.dir` |
 | `log.custom` | `""` | Format string of the ACCESS log when `log.access.type` is `custom` (`custom` is accepted for the access log only; every other kind keeps the formats of its own row in "Log Files", and a `type: custom` set on another kind is invalid and ignored with one warning, the kind keeping its default). `log.access.custom` wins over this key. When the type is `custom` and both are empty, the access log uses its default layout, `apache`, with ONE warning; a configuration is never rejected for it ("Startup Never Fails") |
+| `log.access.custom` | `""` | The access log's own format string, used when `log.access.type` is `custom`; it wins over `log.custom`; an empty value falls back to `log.custom`, and when both are empty the access log uses `apache` with ONE warning |
 | `log.rotate` | `weekly,50MB` | Rotation policy for every log: any combination the "Rotation Options" table lists (`never`, `daily`, `weekly`, `monthly`, `yearly`, a size alone such as `50MB` or `1GB`, or a time and a size joined by a comma, whichever comes first) |
 | `log.keep` | `none` | Rotated files kept: `none` deletes each file right after rotation, `N` keeps N files, `Nd`, `Nw` and `Nm` keep files for N days, weeks or months, `forever` never deletes ("Retention Options") |
 | `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
@@ -9673,7 +9675,7 @@ These values are constants in code, never settings. A key of this name in a conf
 | Legacy key | Becomes |
 |------------|---------|
 | `ssl.letsencrypt.dns_credentials_{NAME}` (one flat key per credential) | the entry `NAME` of the `ssl.letsencrypt.dns_credentials` map; when both define the same `NAME` the map entry wins and the flat key is dropped with one warning that names it |
-| `server.{section}.…` (every key of the previous layout) | the new key: `{section}.…` for every section except the process identity keys, which stay `server.{key}` (`server.tor.enabled` → `tor.enabled`); renamed sections `logs` → `log`, `database` → `db`, `rate_limit` and `limits` → `limit`, `notifications` → `notify`, `users` → `user`, `orgs` → `org`, `pages` → `page`, `tokens` → `token`, `trusted_proxies` → `proxy`; `{kind}.format` → `{kind}.type` and `{kind}.filename` → `{kind}.file` under `log`; `logs.loki.*` → `metrics.loki.*` (`push_url` → `url`, `tenant_id` → `tenant`, `auth_bearer_token` → `token.push`); `metrics.auth.tokens.{service}` → `metrics.{service}.token` (`metrics.loki.token.pull` for `loki`); `server.pidfile` → `server.pid`; `server.cors` → `web.cors`; `server.csrf.*` → `web.csrf.*`; a key of more than three levels joins its tail with underscores |
+| `server.{section}.…` (every key of the previous layout) | the new key: `{section}.…` for every section except the process identity keys, which stay `server.{key}` (`server.tor.enabled` → `tor.enabled`); renamed sections `logs` → `log`, `database` → `db`, `rate_limit` and `limits` → `limit`, `notifications` → `notify`, `users` → `user`, `orgs` → `org`, `pages` → `page`, `tokens` → `token`, `trusted_proxies` → `proxy`; `{kind}.format` → `{kind}.type` and `{kind}.filename` → `{kind}.file` under `log`; `logs.loki.*` → `metrics.loki.*` (`push_url` → `url`, `tenant_id` → `tenant`, `auth_bearer_token` → `token.push`); `metrics.auth.tokens.{service}` → `metrics.{service}.token` (`metrics.loki.token.pull` for `loki`); `server.pidfile` → `server.pid`; `server.cors` → `web.cors`; `server.csrf.*` → `web.csrf.*`; **precedence and the tail rule:** a more specific row of this table always wins over this general row (the specific row is applied alone); otherwise the `server.` prefix is dropped, the renamed section is applied, and a key that is then deeper than FOUR levels keeps its first three levels and joins the rest with `_` as the fourth (a key with no row of its own, such as `server.web.cache.static.max.age`, becomes `web.cache.static.max_age`); a key of four levels or fewer is unchanged apart from the rename |
 | `server.email.smtp.host`, `.port`, `.username`, `.tls` and `server.notifications.email.smtp.host`, `.port`, `.username`, `.tls` (these SMTP rows win over the general `server.{section}` row above, which would give a wrong key) | `notify.email.smtp_host`, `.smtp_port`, `.smtp_username`, `.smtp_tls` (the value is kept; a canonical destination value wins) |
 | `server.email.smtp.password`, `server.notifications.email.smtp.password` | `notify.email.smtp_password`, renamed in the file where it was found; the secret rule ("Operator-set values") then moves it to `secrets.yml` at the same start |
 | `server.email.from_name`, `.from_email` and `server.notifications.email.from_name`, `.from_email` | `notify.email.from_name`, `notify.email.from_email` (the value is kept; a canonical destination value wins) |
@@ -17812,13 +17814,13 @@ X-Request-ID: <per-request UUID — a response header only: the JSON error envel
 Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
 ```
 
-**On logout / account-delete / password-change responses (and on any response that revokes a session), also include:**
+**On logout / account-delete / password-change responses (and on any response that revokes a session), also include, while the matching key is `true` (the default):**
 
 ```
 Clear-Site-Data: "cache", "storage"
 ```
 
-The `"cookies"` directive is never used: it would erase the theme, language and consent cookies, which a token revocation keeps. The owner cookie itself is removed with an explicit `Set-Cookie` of the same name and attributes with `Max-Age=0`.
+**The three `web.headers.clear_site_data_on_*` keys are real switches.** `clear_site_data_on_logout` governs the logout, password-change and every other session-revoking response, `clear_site_data_on_account_delete` the account-deletion response and `clear_site_data_on_consent_withdrawal` the consent-withdrawal response. `true` (the default) sends the header; an explicit `false` omits it for that response type only: the session is still revoked, the owner cookie is still expired and the action is still audited, so `false` changes nothing but what the browser clears. The `"cookies"` directive is never used: it would erase the theme, language and consent cookies, which a token revocation keeps. The owner cookie itself is removed with an explicit `Set-Cookie` of the same name and attributes with `Max-Age=0`.
 
 **On consent-withdrawal responses (a decline, or a save that removes a category) include `Clear-Site-Data: "cache", "storage"` and never `"cookies"`:** the response itself stores the new `cookie_consent` value, and clearing cookies would erase that choice (the banner would come back) and the session cookie. The server expires the cookies of the withdrawn categories with their own `Set-Cookie` headers instead.
 
@@ -18678,7 +18680,7 @@ Redirect to         │                    │
 
 | Tier | Entries | Rule |
 |------|---------|------|
-| **Required** (every project, no toggle) | `security.txt`, `llms.txt` | Always served; never disabled by config; an operator file in `{data_dir}/web/.well-known/` may replace the generated body of the SAME entry, but the entry itself cannot be turned off |
+| **Required** (every project, no toggle) | `security.txt`, `llms.txt` | Always served; never disabled by config; an operator file in `{data_dir}/web/.well-known/` may replace the generated body of the SAME entry for clearnet requests, but the entry itself cannot be turned off; over Tor the operator file is never served ("Tor Privacy Rules"), the generated Tor variant answers |
 | **Feature-gated** (exists automatically with its feature) | `pgp-key.asc`, `acme-challenge/{token}`, and where password accounts exist `change-password` | Present exactly while the feature exists and `404` otherwise; there is no separate toggle, because the feature IS the toggle |
 | **Optional** (present when defined) | `webfinger`, `nodeinfo`, `openid-configuration`, `oauth-protected-resource`, `oauth-authorization-server`, `assetlinks.json`, `apple-app-site-association`, `mta-sts.txt`, `gpc.json`, `openpgpkey/`, `est/`, `autoconfig/mail/config-v1.1.xml` | Present only when the matching feature is defined in `IDEA.md` or project config (Optional-entry rule); there is no runtime switch: once present it is always served, and a project that does not define the feature has no such route (it answers `404` like any unknown entry) |
 
@@ -20577,8 +20579,8 @@ When compliance standards are enabled, password policy automatically upgrades:
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/security/tokens` | GET | List only the authenticated Server Admin's API tokens |
-| `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | DELETE | Revoke one of the authenticated Server Admin's API tokens |
-| `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | POST | Rotate one of the authenticated Server Admin's API tokens |
+| `/api/{api_version}/server/{admin_path}/security/tokens/{token_id}` | DELETE | Revoke one of the authenticated Server Admin's API tokens |
+| `/api/{api_version}/server/{admin_path}/security/tokens/{token_id}/rotate` | POST | Rotate one of the authenticated Server Admin's API tokens |
 
 **Token API ownership:** all three routes require an authenticated Server Admin and are scoped to that admin's token owner ID. GET returns only that admin's token metadata (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at` and `expires_at`); it never returns a plaintext token or another admin's records. DELETE revokes only a matching token owned by the caller and returns `204`. Rotation invalidates only the caller-owned token and returns the replacement plaintext exactly once with its metadata; the replacement preserves the token's name, scopes, and expiry policy. A missing ID and an ID owned by another admin both return the same `404`, so this API cannot enumerate other admins' token IDs. There is no administrator-wide exception to the privacy rule.
 
@@ -21196,6 +21198,7 @@ These rules apply to **all responses** when the request is detected as a Tor req
 | **Personal email on public pages** | A user's opted-in public-profile email is suppressed on Tor responses: `tor.contact_email` stays the only address shown |
 | **CORS** | The onion address is added to the CORS allow-list automatically when `tor.onion_address` is set. The clearnet origin must NOT appear in Tor response CORS headers. |
 | **OAuth / external auth** | Redirect URIs must use the onion address. If the OAuth provider does not support `.onion` redirect URIs, that provider is disabled for Tor requests with a `503` error. |
+| **Operator override file** | An operator file that replaces the `security.txt` (or `llms.txt`) body applies to clearnet requests only. Over Tor it is bypassed and the generated Tor variant answers (onion URLs, `tor.contact_email`, no clearnet identifier), because a hand-written body cannot be checked for a clearnet host name |
 | **`Preferred-Languages`** | Omitted from `security.txt` served over Tor — locale selection leaks fingerprinting information. |
 
 ### Tor Variant of `/.well-known/security.txt`
@@ -22856,7 +22859,7 @@ type StatsInfo struct {
 | **Aggregation** | `error` on `database` or `disk` → `unhealthy`. `error` on `cache` from an unavailable optional external backend → `degraded` while `features.cache.fallback` is true and local rate-limit counters serve; cache failure alone never makes the service `unhealthy`. A dataset check at `degraded` → `degraded`, whether or not it is `critical`. A dataset check at `error` → `degraded`, unless it was registered `critical` (the app cannot do its core job without it; downloaded datasets such as GeoIP, blocklists and CVE data and third-party upstreams such as search engines are never critical, "Startup Never Fails"), which makes the service `unhealthy` |
 | **Overlay networks** | A Tor or I2P check at `degraded` → overall `degraded`. It is never `critical` and never makes the overall status `unhealthy` (see "Overlay Network Health") |
 | **Stable keys** | `{kind}_{id}` is a stable snake_case identifier — NEVER a file path, URL, or filename (public-safe; see Security) |
-| **Order** | Core checks first (`database`, `cache`, `disk`, `scheduler`), then `tor`, `i2p`, then dataset checks in registration order. JSON emits keys in exactly this order (custom marshaller — never an unordered map) |
+| **Order** | Core checks first (`database`, `cache`, `disk`, `scheduler`), then `cluster` (only in Cluster Mode), then `tor`, `i2p`, then dataset checks in registration order; the struct, the JSON example and the HTML table all use this one order. JSON emits keys in exactly this order (custom marshaller — never an unordered map) |
 | **Cost** | `/server/healthz` reads CACHED results. The scheduler re-runs dataset checks at most every 60 seconds and after every data-set reload/update; a request NEVER triggers a probe, disk scan, parse, or network fetch |
 | **Freshness** | Each data set declares a `max_age` (e.g. 21 days for GeoIP, 72 hours for every blocklist source, fixed, not configurable per source (each source's own last-update time is a stored `{id}.last_updated` file, PART 17); the GeoIP update itself runs weekly, so 21 days is three missed runs, and each database uses its own `{data_dir}/security/geoip/{database}.last_updated` marker); each check compares that database’s last successful replacement against its max age |
 | **Public-safe** | `ok` / `degraded` / `error` only — no paths, URLs, sizes, record counts, versions, or error text |
@@ -22920,7 +22923,7 @@ type StatsInfo struct {
 |------|--------|
 | **Applies to** | `/server/healthz` and `/healthz` in HTML AND text (curl). The API routes (`/api/**`) and JSON keep machine values |
 | **Uptime** | `format.Duration()` → `3 days 10 hours` (never `3d 10h 37m`) |
-| **Timestamps** | `timestamp` and `build.date` render as `%B %d, %Y at %H:%M:%S %Z` (`November 10, 2026 at 22:24:04 UTC`); HTML keeps the ISO value in `<time datetime="...">` |
+| **Timestamps** | In the HTML page, `timestamp` and `build.date` use the one user-facing timestamp contract ("Footer timestamp format"): `%B %d, %Y at %H:%M:%S %Z` is its `en` rendering (`November 10, 2026 at 22:24:04 UTC`), the layout is the locale's `format.datetime` and the zone is the one resolved per request (Tor `UTC`, then the user's timezone, then the server timezone, so not always UTC); the page keeps the ISO value in `<time datetime="...">`. The JSON payload keeps RFC 3339 |
 | **Build commit** | the short hash is shown as-is (it is an identifier, not a value to format) |
 | **Counts** | thousands separators (`22,087`) |
 | **Features** | ONE per line / one `<li>` each; address on the same entry (HTML: nested copy block) |
@@ -23101,11 +23104,11 @@ type StatsInfo struct {
             <tr><td>💾 Cache</td><td><span class="status status-ok">✅ OK</span></td></tr>
             <tr><td>💿 Disk</td><td><span class="status status-ok">✅ OK</span></td></tr>
             <tr><td>⏰ Scheduler</td><td><span class="status status-ok">✅ OK</span></td></tr>
+            <tr><td>🔗 Cluster</td><td><span class="status status-ok">✅ OK</span></td></tr>
             <!-- Dataset & dependency rows (see "Dataset & Dependency Checks"): one row per registered check, grouped after the core rows -->
             <tr><td>🌍 GeoIP country</td><td><span class="status status-ok">✅ OK</span></td></tr>
             <tr><td>🛡️ Blocklist: ads</td><td><span class="status status-ok">✅ OK</span></td></tr>
             <tr><td>📄 Data: countries</td><td><span class="status status-warning">⚠️ Degraded</span></td></tr>
-            <tr><td>🔗 Cluster</td><td><span class="status status-ok">✅ OK</span></td></tr>
           </tbody>
         </table>
       </div>
@@ -23339,7 +23342,7 @@ Statistics
 | **One feature per line** | `{Label}: {status}` plus ` - {hostname}` when the feature has an address. Never one line per sub-field (`enabled`/`running`/`status`/`hostname` are NOT separate lines) |
 | **Status words** | `healthy`, `starting`, `disabled`, `error: {short message}` (from `features.*.status`, for non-overlay features only: Tor and I2P use their fixed status words and never free text, and a Tor or I2P failure is the word `unavailable` in JSON, text and CLI output alike, with the reason in the log only); a boolean feature shows `enabled` / `disabled` |
 | **Durations** | `format.Duration()` — `2 days 5 hours`, never `2d 5h 30m` or raw seconds |
-| **Timestamps** | `%B %d, %Y at %H:%M:%S %Z` — never ISO 8601, never `Z`-suffixed machine form |
+| **Timestamps** | The same user-facing timestamp contract as the HTML page ("Footer timestamp format": `%B %d, %Y at %H:%M:%S %Z` is the `en` rendering, locale `format.datetime`, request-resolved zone) — never ISO 8601 and never the `Z`-suffixed machine form in the text output |
 | **Counts** | thousands separators (`1,234,567`) |
 | **Labels** | translated (i18n keys), aligned in columns |
 
@@ -23763,8 +23766,8 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 | `PATCH /api/{api_version}/users` | `POST /users` (form) | Update user profile |
 | `GET /api/{api_version}/users/tokens` | `GET /users/tokens` | List tokens |
 | `POST /api/{api_version}/users/tokens` | `POST /users/tokens` (form) | Create token |
-| `DELETE /api/{api_version}/users/tokens/{id}` | `POST /users/tokens/{id}/delete` | Delete token |
-| `POST /api/{api_version}/users/tokens/{id}/rotate` | `POST /users/tokens/{id}/rotate` | Rotate token |
+| `DELETE /api/{api_version}/users/tokens/{token_id}` | `POST /users/tokens/{token_id}/delete` | Delete token |
+| `POST /api/{api_version}/users/tokens/{token_id}/rotate` | `POST /users/tokens/{token_id}/rotate` | Rotate token |
 | `DELETE /api/{api_version}/users/security/sessions/{session_id}` | `POST /users/security/sessions/{session_id}/revoke` | Revoke one session |
 | `DELETE /api/{api_version}/users/security/passkeys/{passkey_id}` | `POST /users/security/passkeys/{passkey_id}/revoke` | Revoke one passkey |
 | `POST /api/{api_version}/users/security/2fa/start` | `POST /users/security/2fa/start` (form: `current_password`; answers `200` on the same page with the secret, the QR code and the code field, so no secret travels in a URL) | Start TOTP enrollment |
@@ -28066,7 +28069,8 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | Replaces | Feature | Status to check before use |
 |----------|---------|----------------------------|
 | Accordion, single open | `<details name="group">` | widely available |
-| Modal, menu, tooltip | `<dialog>`, `popover` with `popovertarget` | widely available |
+| Modal | `<dialog>` opened with `showModal()` (JavaScript) or shown by `:target` (no JavaScript); never `popover` | widely available |
+| Menu, tooltip, non-modal popover | `popover` with `popovertarget` | widely available |
 | Exit and enter animation of a toast or dialog | `@starting-style`, `transition-behavior: allow-discrete` | newly available: the fallback is no animation |
 | Light dismiss of a dialog | `closedby="any"` | limited (no Safari): keep the backdrop click handler of `app.js` |
 | Button that opens a dialog without script | `commandfor` and `command` | newly available: keep the `app.js` handler |
@@ -28415,7 +28419,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Badge | `.badge` | `-ok`, `-warning`, `-error`, `-info`, `-neutral`, `-production`, `-development`, `-debug` | `sm`, `lg` | none |
 | Alert | `.alert`, `.alert-title` | `-info`, `-success`, `-warning`, `-error` | none | none |
 | Toast | `.toast-container`, `.toast`, `.toast-icon`, `.toast-message`, `.toast-progress`, `.toast-close` | `-success`, `-info`, `-warning`, `-error` | none | `.toast-removing` (the exit animation, set by `app.js` just before the toast is removed) |
-| Modal, popover | `.modal`, `.modal-body`, `.modal-actions` on `<dialog>` or `[popover]` | none | none | `[open]`, `:popover-open` |
+| Modal, popover | `.modal`, `.modal-body`, `.modal-actions` on a `<dialog>` (a MODAL) or on a `[popover]` element (a NON-modal popover only) | none | none | `[open]`, `:popover-open` |
 | Table | `.table-wrapper`, `.data-table` | none | `sm` | `[aria-sort]` |
 | Navigation | `.nav-links`, `.nav-link`, and the drawer: `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox`, `.nav-close` | none | none | `[aria-current]`, `[aria-expanded]` |
 | Header, footer | `.site-header`, `.site-brand`, `.site-header-actions`, `.site-header-link`, `.site-footer`, `.footer-onion`, `.footer-i2p` | none | none | none |
@@ -28561,7 +28565,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 | Cookie banner | `.cookie-banner` (in flow inside `.banner-dock`, never `position: fixed` itself), `.cookie-banner-content`, `.cookie-message`, `.cookie-buttons`, `.policy-link` (both links of the message: the policy and Manage Preferences; links, never buttons); the decline and accept buttons are the catalog `.btn btn-secondary btn-sm` and `.btn btn-primary btn-sm` | Cookie banner section |
 | Navigation drawer | `.nav-panel`, `.nav-toggle`, `.nav-overlay`, `.nav-checkbox`, and `.nav-collapsed` (the state class `app.js` sets on `<html>` when the links overflow a wide viewport; the drawer selectors rely on that ancestor) | Navigation section |
 | Menus | `.menu` (the `<details>` overflow menu of per-item actions), `.dropdown`, `.dropdown-content` | Per-item actions and CSS-First Patterns |
-| Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner`, `.auto-refresh` | Status and health sections |
+| Status | `.status`, `.status-ok`, `.status-info`, `.status-warning`, `.status-error`, `.status-neutral`, `.status-banner`, `.status-text`, `.spinner`, `.auto-refresh`, `.status-icon` (the icon span inside a `.status` or a status banner) | Status and health sections |
 | Code and copy | `.code-block`, `.code-content`, `.code-block-multi`, `.code-header`, `.code-lang`, `.copy-btn` (state `.is-copied`), `.copy-icon`, `.copy-text`, `.copy-value`, `.long-string`, `.onion-address`, `.i2p-address`, `.monospace-data`, `.ip-address`, `.uuid`, `.api-token`, `.hash` | Code Elements, Long Strings and URL Lists sections |
 | Stats and lists | `.feature-list`, `.feature-enabled`, `.feature-disabled`, `.node-list`, `.node-item` | Health page (`/server/healthz`) and cluster sections |
 | Admin shell | `.topbar`, `.sidebar`, `.admin-footer`, `.dropdown-item`, `.notification-bell`, `.profile-menu`, `.avatar`, `.admin-footer-content`, `.admin-footer-separator`, `.bell-button`, `.notification-dropdown`, `.dropdown-header`, `.mark-all-read`, `.notification-list`, `.notification-item` (with the state class `.unread`), `.notification-dot`, `.notification-icon`, `.notification-content`, `.notification-title`, `.notification-message`, `.notification-time`, `.dropdown-footer`, `.profile-button`, `.profile-dropdown`, `.dropdown-divider`, `.status-indicator` | Admin panel section |
@@ -29119,6 +29123,8 @@ window.addEventListener('pageshow', (event) => {
 | Escape key pressed | Close immediately |
 | Backdrop clicked | Close immediately |
 | Form with unsaved changes | Warn before closing |
+
+**Modal versus popover.** A MODAL (focus trap, backdrop, the page inert, Escape) is a `<dialog>` opened with `showModal()`; `[popover]` is for NON-modal surfaces only (menus, tooltips, a light-dismiss panel) and never satisfies the modal contract below. Without JavaScript a modal is the `:target` form: the `.modal` element is shown over the page by `.modal:target` and closed by a link to `#`, with the `role`, `aria-modal` and label attributes of the table below, but without the focus trap and the inert page, which only `showModal()` provides; `app.js` upgrades it to `showModal()` when JavaScript runs.
 
 **Modal Features:**
 - Focus trap (Tab stays within modal)
@@ -37057,8 +37063,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/security/allowlist` | `cidr`, `description` (optional) | `POST /api/{api_version}/server/{admin_path}/security/allowlist` |
 | `POST /server/{admin_path}/security/allowlist/{id}/delete` | none | `DELETE /api/{api_version}/server/{admin_path}/security/allowlist/{id}` |
 | `POST /server/{admin_path}/security/locked-accounts/{kind}/{id}/unlock` | none | `DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` |
-| `POST /server/{admin_path}/security/tokens/{id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/security/tokens/{id}` |
-| `POST /server/{admin_path}/security/tokens/{id}/rotate` | none (the new value is shown once) | `POST /api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` |
+| `POST /server/{admin_path}/security/tokens/{token_id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/security/tokens/{token_id}` |
+| `POST /server/{admin_path}/security/tokens/{token_id}/rotate` | none (the new value is shown once) | `POST /api/{api_version}/server/{admin_path}/security/tokens/{token_id}/rotate` |
 | `POST /server/{admin_path}/admins/invite` | `expires_at` (optional RFC 3339), `max_uses` (optional, default 1, `0` = unlimited) | `POST /api/{api_version}/server/{admin_path}/admins/invite` |
 | `POST /server/{admin_path}/admins/invites/{id}/revoke` | none (only the caller's own invite) | `DELETE /api/{api_version}/server/{admin_path}/admins/invites/{id}` |
 | `POST /server/{admin_path}/admins/manage` | `username` (typed: another admin is reached only by knowing the name, never by a list, "Server Admin Privacy"), `action` (`disable`, `enable` or `delete`), `reason` (10-500 characters; `disable` and `enable`) and, for `delete`, `confirm` (the username typed again) | by `action`: `POST /api/{api_version}/server/{admin_path}/admins/{username}/disable`, `POST /api/{api_version}/server/{admin_path}/admins/{username}/enable` or `DELETE /api/{api_version}/server/{admin_path}/admins/{username}`; an unknown username gives the same generic "no such admin or not allowed" message as a forbidden target |
@@ -40440,7 +40446,7 @@ Every project MUST include these scheduled tasks:
 | `ssl_renewal` | Daily at 03:00 | Renew `{config_dir}/ssl/letsencrypt/{fqdn}/` certs when 30 days or fewer remain (the 30-day window is fixed; the run time is `scheduler.ssl_renewal.schedule`) | No |
 | `geoip_update` | Weekly (Sunday 03:00) | Download/update ip-location-db GeoIP databases | Yes |
 | `blocklist_update` | Daily at 04:00 | Download/update IP/domain blocklists | Yes |
-| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), and delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation | No |
+| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), and delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, and delete pre-migration database snapshots older than 7 days | No |
 | `keyserver_retry` | Every 15 minutes | Retry only persisted pending submissions whose `next_attempt` has passed (PGP publishing, PART 11); skip without a public key or pending publish state, and do nothing when no attempt is due | No |
 | `cve_update` | Daily at 05:00 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 (`scheduler.cookie_key_rotation.schedule`) | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
@@ -66818,6 +66824,8 @@ PATCH /api/{api_version}/users/avatar
 | View account status | Active, suspended, 2FA enabled, etc. |
 | View last login | Timestamp only |
 
+**The out-of-band identity check, and what the software enforces.** The check itself (the account owner proving who they are through a channel the operator already holds, such as the support ticket system) happens OUTSIDE the application, so the template cannot verify it; it makes the action accountable instead. Disabling a user's 2FA needs a Server Admin with the moderation role, fresh authentication (sensitive operation), the typed username and a `reason` of 10–500 characters that MUST say how the identity was verified (the channel and a ticket or reference number, never the evidence itself such as a document or an answer). The audit event `user.mfa_disabled` records the actor, the target and that reason, every session of the account is revoked and the user gets the `2fa_disabled` email. The evidence stays in the operator's support system; each disable is verified for that one request, so there is no standing approval and no freshness window to track.
+
 **What Server Admin CANNOT do:**
 | Action | Reason |
 |--------|--------|
@@ -67454,7 +67462,7 @@ auth:
 **Role precedence (OIDC, LDAP and SAML alike).** `admin_groups` and `role_mapping` are independent. A match in `admin_groups` grants the Server Admin account; the account's regular-user role is still resolved from `role_mapping`. When several `role_mapping` roles match, the highest wins in the fixed order `admin`, `moderator`, `user`, and an account with no match gets `user`. Both are re-evaluated at every external login, so a group removed at the provider demotes the account at its next login.
 
 **OIDC logout behavior:**
-- **RP-initiated logout:** when `rp_initiated_logout: true` and the provider publishes an `end_session_endpoint` in discovery, local logout ends the local session AND redirects to the IdP end-session endpoint (with `id_token_hint` + `post_logout_redirect_uri`) so the IdP session is also ended. If the provider lacks the endpoint, only the local session is ended and this is noted in the `oidc.logout` audit event.
+- **RP-initiated logout:** when `rp_initiated_logout: true` and the provider publishes an `end_session_endpoint` in discovery, local logout ends the local session AND redirects to the IdP end-session endpoint (with `client_id` and `post_logout_redirect_uri`; `id_token_hint` is RECOMMENDED by the specification, not required, and this server never stores an ID token: the session rows hold only `idp_sid` and `idp_sub`, so a provider that insists on the hint shows its own confirmation page and still ends its session) so the IdP session is also ended. If the provider lacks the endpoint, only the local session is ended and this is noted in the `oidc.logout` audit event.
 - **Back-channel logout:** off by default (`backchannel_logout: false`) because it needs a publicly reachable receiver, which conflicts with "first-run works with zero config." A session records the IdP's `sid` and `sub` (`idp_sid`, `idp_sub`) at login. When `backchannel_logout: true`, the server exposes the receiver below; a validated logout token revokes the matching local sessions server-side even if the browser never returns.
 
 **OIDC Back-Channel Logout receiver.** `POST /server/auth/oidc/{provider}/backchannel-logout`, `Content-Type: application/x-www-form-urlencoded`, one field `logout_token` (a JWT). The route is unauthenticated and carries no cookie: the signed token is the credential, so it is exempt from CSRF for that reason and is not part of MCP, the page inventory or the admin panel; it is listed in the route inventory and the OpenAPI document (`x-mounted-when`: the provider has `backchannel_logout: true`). It is rate limited like every other `/server/auth/` route.
@@ -68650,8 +68658,8 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | Web action | Form fields | Paired API route |
 |-----|-----|-----|
 | `POST /users/tokens` | `name`, `scope` (`global`, `read-write` or `read`; `agent` only through "Create agent"), `expires_in` (`never`, `7d`, `1m`, `6m`, `1y` or `custom`) and, for `custom`, `expires_at` | `POST /api/{api_version}/users/tokens`; answers `200` with the page that shows the new value ONCE (never in a URL, so no redirect) |
-| `POST /users/tokens/{id}/rotate` | none (CSRF only; the token's owner) | `POST /api/{api_version}/users/tokens/{id}/rotate`; answers `200` with the page that shows the new value ONCE |
-| `POST /users/tokens/{id}/delete` | none (CSRF only; the token's owner) | `DELETE /api/{api_version}/users/tokens/{id}`; `303` back to `/users/tokens` |
+| `POST /users/tokens/{token_id}/rotate` | none (CSRF only; the token's owner) | `POST /api/{api_version}/users/tokens/{token_id}/rotate`; answers `200` with the page that shows the new value ONCE |
+| `POST /users/tokens/{token_id}/delete` | none (CSRF only; the token's owner) | `DELETE /api/{api_version}/users/tokens/{token_id}`; `303` back to `/users/tokens` |
 
 ### Orgs (`/orgs/`)
 
@@ -70401,7 +70409,7 @@ When using remote database, the same tables are created but with appropriate typ
 | `use_count` | Integer | Current use count |
 | `status` | String | `active`, `used` (single-use and consumed, or `use_count` reached `max_uses`), `revoked` or `expired`; rows are kept after use or revocation so the list shows history |
 | `revoked_at` | Timestamp | Set by revocation; NULL otherwise |
-| `expires_at` | Timestamp | Expiration (NULL = the configured default was applied at creation, never "no expiry" for a `user` invite) |
+| `expires_at` | Timestamp | Expiration. A `user` invite always has a value: when the request gives none, creation stores `created_at` plus the lifetime configured at that moment (`user.registration.invite_expiration`), so a later change of the setting never moves an existing invite. A legacy `user` row with `NULL` (it did not record the lifetime that was configured) is migrated once, idempotently, to `created_at` plus `7d`, the default; a row that this makes past stays `expired`, never revived. `NULL` is valid only for a `server_admin` invite created with no expiry |
 | `created_by` | Integer | Admin who created |
 | `created_at` | Timestamp | Creation time |
 
@@ -74072,8 +74080,12 @@ After each significant change:
 2. All schema changes are idempotent and applied on startup using `CREATE TABLE IF NOT EXISTS` for new tables, plus a guarded `ALTER TABLE ADD COLUMN` for new columns — the guard catches and ignores the "duplicate column" error on re-run (PostgreSQL 9.6+ can use `ADD COLUMN IF NOT EXISTS` directly; see PART 10 § Schema Updates)
 3. No `migration/` directory, no migration tool, no SQL migration files, no version tracking — the schema bootstrap runs every startup and is a no-op when already current
 4. Test schema bootstrap on backup data first
-5. Forward-only — schema changes must remain backward-compatible with the previous binary release (additive columns, never destructive). A transactional rebuild is permitted only to widen an existing constraint, to normalize a foreign-key delete action to canonical `NO ACTION`, or to tighten the column the same migration has just added and backfilled (`users.role_id`: added nullable, backfilled after the roles are seeded, then constrained `NOT NULL REFERENCES server_roles(id)`; SQLite does it by this rebuild, PostgreSQL, MySQL/MariaDB and MSSQL by `ALTER`, so an upgraded schema never keeps a nullable `role_id`): take a pre-migration backup, create a replacement table with the canonical schema, copy every row and preserve indexes/triggers, validate row counts and all foreign keys, then swap tables in one transaction. A failure rolls back the swap and starts in degraded maintenance state; never discard rows or require an operator command.
+5. Forward-only — schema changes must remain backward-compatible with the previous binary release (additive columns, never destructive). A transactional rebuild is permitted only to widen an existing constraint, to normalize a foreign-key delete action to canonical `NO ACTION`, or to tighten the column the same migration has just added and backfilled (`users.role_id`: added nullable, backfilled after the roles are seeded, then constrained `NOT NULL REFERENCES server_roles(id)`; SQLite does it by this rebuild, PostgreSQL, MySQL/MariaDB and MSSQL by `ALTER`, so an upgraded schema never keeps a nullable `role_id`): take the pre-migration snapshot (below), create a replacement table with the canonical schema, copy every row and preserve indexes/triggers, validate row counts and all foreign keys, then swap tables in one transaction. A failure rolls back the swap and starts in degraded maintenance state; never discard rows or require an operator command.
+
 6. Document breaking schema changes
+
+
+**The pre-migration snapshot (the backup a table rebuild takes first).** It is NOT a full archive of PART 22 and does not use its naming, encryption or retention: it is a standalone, consistent copy of the one SQLite database file that holds the table to rebuild (`VACUUM INTO`, taken inside the migration step, before the rebuild begins), written to `{backup_dir}/premigration/{file}.{UTC timestamp}.db` with mode `0600` in a `0700` directory, never encrypted and never leaving the host (a transient safety copy, not a backup of record; a compliance retention rule applies to the PART 22 archives, not to it). It is verified before the rebuild: `PRAGMA integrity_check` returns `ok` on the copy and its row count of the table to rebuild equals the source's. If creating or verifying it fails, the rebuild does NOT run: one ERROR names the table and the cause, the schema step stops and the server starts in degraded maintenance state, exactly as for a failed swap. A successful migration keeps the snapshot for 7 days; the daily `security_cleanup` task deletes older ones. A remote database has no such file: the rebuild-by-`ALTER` engines need no snapshot, and the operator's own database backup is the safety copy.
 
 ---
 
