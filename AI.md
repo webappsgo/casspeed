@@ -64984,6 +64984,10 @@ Agent both sends data AND receives commands. Full two-way communication.
 | Apply configurations pulled from server | **Receive Only** | Puppet, CFEngine |
 | Both apply config AND report detailed state | **Bidirectional** | Salt, Ansible+callback |
 
+### Agent identity in project tables
+
+**An agent has ONE identity: `agents.id` (the UUID the registration created), the same value as `agent_id` in every signed instruction.** The template defines no host, machine or workspace table. A project table that refers to an agent (a host record, a workspace assignment such as a `host_id` column) stores `agents.id` in that column, as a logical reference across the split SQLite files and a real foreign key only in a single remote database, like `token_id` above, and it validates an assignment by sending a signed instruction to that `agent_id` ("Server-to-Agent Instructions"). A project that needs a host record of its own declares that table in IDEA.md, and the record then holds `agent_id` as a column; it is never a second agent identifier. Whether the column is optional is the project's choice in IDEA.md, and an empty value means no agent is assigned, so no instruction is sent.
+
 ### Server-to-Agent Instructions (signed, declarative, bounded)
 
 **Applies to every instruction the server delivers, so in practice when the direction is `receive` or `both`.** A `send`-only agent has no instruction types: `{base}/policy` exists for every agent and answers an empty list, and the agent never accepts or runs anything ("What this template builds"). Anything the server delivers to an agent that changes what the agent does (a policy, a schedule, a configuration) is a SIGNED, DECLARATIVE instruction: values from a closed schema, never a script, a shell command or code, and never a task queue ("Tasks" above). TLS carries it, in addition to the signature and never instead of it.
