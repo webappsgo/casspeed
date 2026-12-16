@@ -3960,7 +3960,7 @@ Dockerfile                         docker/Dockerfile
 ```bash
 # Create standard directories
 mkdir -p src/{config,mode,paths,scheduler,server,service,ssl}
-mkdir -p docker .github/workflows binaries
+mkdir -p docker .github/workflows
 
 # Create required files
 touch AI.md README.md LICENSE.md Makefile go.mod
@@ -4882,7 +4882,7 @@ db.Query("SELECT * FROM users WHERE email = '" + email + "'")
 | **Rate limited** | "Too many attempts. Try again in 5 minutes" | "Rate limit hit: login, IP 1.2.3.4" | `rate_limit: endpoint=/server/auth/login, ip=1.2.3.4, limit=5/15m` |
 | **Database error** | "An error occurred. Please try again" | "Database connection failed" | `db_error: connection refused, host=db.local:5432, err=[full error]` |
 | **Permission denied** | "Access denied" | "User lacks permission: admin.settings" | `authz_failure: user_id=123, resource=admin.settings, action=write` |
-| **Internal panic** | "An unexpected error occurred" | "Internal error - check logs" | `panic: [full stack trace], request_id=abc123` |
+| **Internal panic** | "An unexpected error occurred" | "Internal error - check logs" | The log file only: `panic: [full stack trace], request_id=abc123` (never the response, in any mode) |
 
 **Console Output (Development):**
 ```
@@ -8457,7 +8457,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 
 | Store | Tables (SQLite name; the remote name adds the store's prefix) |
 |-------|--------|
-| Server list (`srv_`) | `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens` and `cluster_state` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens` and `srv_cluster_state` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
+| Server list (`srv_`) | `delivery_views`, `security_allowlist`, `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens` and `cluster_state` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens` and `srv_cluster_state` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
 | User list (`usr_`) | `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `user_activations`, and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
 
 ## Boolean Handling
@@ -8938,6 +8938,7 @@ metrics:
 | `log.access.custom` | `""` | The access log's own format string, used when `log.access.type` is `custom`; it wins over `log.custom`; an empty value falls back to `log.custom`, and when both are empty the access log uses `apache` with ONE warning |
 | `log.rotate` | `weekly,50MB` | Rotation policy for every log: any combination the "Rotation Options" table lists (`never`, `daily`, `weekly`, `monthly`, `yearly`, a size alone such as `50MB` or `1GB`, or a time and a size joined by a comma, whichever comes first) |
 | `log.keep` | `none` | Rotated files kept: `none` deletes each file right after rotation, `N` keeps N files, `Nd`, `Nw` and `Nm` keep files for N days, weeks or months, `forever` never deletes ("Retention Options") |
+| `log.compress` | `false` | Compress rotated files of every log kind with gzip (only useful when `log.keep` is not `none`); a kind's own `{kind}.compress` (for example `log.audit.compress`) wins |
 | `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
 | `log.server.type` | `text` | Server log format |
 | `log.error.type` | `text` | Error log format |
@@ -9386,7 +9387,7 @@ metrics:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backup.dir` | `{backup_dir}` | Backup directory (`--backup`, then `BACKUP_DIR`, then this key) |
-| `backup.encryption.enabled` | `true` | `true` exactly when a backup password is set (derived, read-only) |
+| `backup.encryption.enabled` | `false` | Derived and read-only: `true` exactly when a backup password is set, so it is `false` until the operator sets one (the password is optional) |
 | `backup.retention.max_backups` | `1` | Most backups kept (1-365) |
 | `backup.retention.keep_weekly` | `0` | Weekly backups kept (0-52) |
 | `backup.retention.keep_monthly` | `0` | Monthly backups kept (0-12) |
@@ -9690,6 +9691,7 @@ These values are constants in code, never settings. A key of this name in a conf
 | `metrics.loki.token` (the earlier single token) | `metrics.loki.token.push`; a `metrics.loki.token.pull` is generated when none is set |
 | `server.logging.*` | `log.*` (`access_format` becomes `log.access.type`, `level` becomes `log.level`; the per-kind `filename` becomes `file` and `format` becomes `type`, as in the `{kind}` row above, while `rotate` and `keep` keep their names) |
 | `server.schedule.{id}` scalar schedule | `scheduler.{id}.schedule`; preserve the exact schedule value and all other task fields. A canonical destination value wins; otherwise copy the legacy value. Unknown IDs or malformed values remain in the `.bak` of their file, are not silently discarded, and produce one warning. |
+| `scheduler.log_rotation.compress` (the task-wide switch of earlier versions) | `log.compress` (it applied to every log, so it becomes the global default and never only the audit key; a canonical `log.compress` or `{kind}.compress` value wins) |
 | `server.auth.email_verify_ttl`, `auth.email_verify_ttl` | `user.registration.email_verify_ttl` (the value is kept; a canonical destination value wins) |
 | `server.auth.password_reset_ttl`, `auth.password_reset_ttl` | `user.password_reset_ttl` (the value is kept; a canonical destination value wins) |
 | `server.web.*` | `web.*` |
@@ -10678,7 +10680,7 @@ Before proceeding, confirm you understand:
 | Debug endpoints | **Disabled** (use `--debug` to enable) |
 | pprof endpoints | **Disabled** (use `--debug` to enable) |
 | Error messages | Detailed (stack traces in logs) |
-| Panic recovery | Verbose (full stack in response) |
+| Panic recovery | The full stack trace is written to the log file only; the response is the themed generic 500 page (or the standard JSON error), with the request ID, in every mode |
 | Template caching | Config-driven (default: disabled for hot reload) |
 | Static file caching | Config-driven (default: disabled for hot reload) |
 | Rate limiting | Enforced with the same configured thresholds as every other mode; development mode does not disable or relax abuse controls |
@@ -16883,6 +16885,8 @@ func (u *User) SetDisplayName(name string) {
 
 **When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: `NULL` for a nullable column, the column's empty value (`''`, `0`) for a `NOT NULL` one, so no constraint changes and no table is rebuilt. **Which legacy columns, exactly:** on `admins` and on `users`, a legacy secret column is whichever of `totp_secret` or `two_factor_secret` exists, and its enabled flag is whichever of `totp_enabled` or `two_factor_enabled` exists (an older template named them either way). **Mapping to `totp_secrets`:** `user_type` is `admin` or `user` and `user_id` the row's `id`; a non-empty secret with a true (nonzero) flag becomes `state = 'active'` with `pending_expires_at` NULL; a non-empty secret with a false flag was an unfinished setup and is NOT copied (it is only emptied), so that account simply has no TOTP and enrolls again; a plaintext secret is encrypted into the `enc:v1:` form under `security.encryption_key` on the way in, an `enc:v1:` value is copied as it is. The flag column is set to `0` and the secret column emptied only after its row is copied. Legacy recovery-code columns (`totp_recovery_codes`, `two_factor_recovery_codes`, `totp_backup_codes`) are NOT migrated and NOT emptied: their format is not `recovery_keys`, no code reads them, and the account generates new recovery keys the next time it enables or re-enrolls TOTP. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
 
+**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the relying-party ID the server uses at that start, the one RP ID such a deployment has, with ONE log line naming that value; a row whose value does not parse is left unmigrated with ONE WARN and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
+
 **Legacy MFA tables (an installation whose MFA lives in per-kind tables such as `admin_totp_*`, `usr_totp_*`, `admin_webauthn_users` and `usr_webauthn_users` instead of the canonical ones):** a source table is recognized by its SCHEMA, never by its name alone: a per-kind legacy table has no `user_type` column. In a remote database the canonical tables carry the `usr_` prefix, so `usr_webauthn_users` with `user_type` and `rp_id` columns IS the canonical table there and never a migration source; in SQLite the canonical names are unprefixed, so any `admin_webauthn_users` or `usr_webauthn_users` is legacy. The same step migrates them in place, idempotently, in ONE transaction per source table, never dropping a table or a column and never reading the legacy tables afterward. **TOTP:** a row with `enabled` true becomes a `totp_secrets` row with `state = 'active'` and the secret (an `enc:v1:` value as it is, a plaintext one encrypted on the way in); a row with only a `pending_secret` and `enabled` false was an unfinished setup and is not copied. **Recovery codes:** unused codes stored as a SHA-256 hex digest become `recovery_keys` rows of ONE active set per account (`state = 'active'`, `used_at` set for a used one); codes stored in any other form are not migrated, the account keeps its TOTP and is asked to generate a new set at its next login (`recovery_acknowledged` false needs no mapping: an active credential never waits for an acknowledgement). **Passkeys:** each legacy credential becomes a `passkeys` row with its `rp_id`, its serialized `credential_json`, `state = 'active'` and its signature counter and transports copied, and each legacy per-account handle becomes a `webauthn_users` row. Its `rp_id` is the source row's own RP-ID column when it has one; otherwise it is the `rp_id` of that account's legacy passkeys. An account with no legacy passkey gets no row (a handle is created at its next registration, and no credential depends on the old one). An account whose legacy passkeys span several RP IDs keeps the handle for the RP ID of its most recently used passkey (a handle is unique, so it cannot be copied twice); its passkeys of the other RP IDs are not migrated, are logged once, and the user is asked to register them again. A handle that cannot be recovered is regenerated only for an account with NO passkey. A row already present in the canonical table (same `credential_id`, or same `user_type` and `user_id` for TOTP) is skipped, so a repeated start finds nothing left to copy; a failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy rows in place for the next start, so no credential is stranded or silently discarded.
 
 ### Canonical Column Renames (names this specification defines)
@@ -18645,7 +18649,7 @@ Redirect to         │                    │
 | Path | Purpose |
 |------|---------|
 | `/.well-known/acme-challenge/` | Let's Encrypt HTTP-01 challenge |
-| `/.well-known/change-password` | Password change URL (redirects to `/users/security/password` if logged in, `/server/auth/password/forgot` if not) |
+| `/.well-known/change-password` | Password change URL (redirects a logged-in account to its own password page, `/users/security/password` for a Regular User or `/server/{admin_path}/{admin_username}/profile` for a Server Admin, and to `/server/auth/password/forgot` if not logged in) |
 
 ### Well-Known Namespace Contract
 
@@ -18689,7 +18693,7 @@ Redirect to         │                    │
 | Tier | Entries | Rule |
 |------|---------|------|
 | **Required** (every project, no toggle) | `security.txt`, `llms.txt` | Always served; never disabled by config; an operator file in `{data_dir}/web/.well-known/` may replace the generated body of the SAME entry for clearnet requests, but the entry itself cannot be turned off; over Tor the operator file is never served ("Tor Privacy Rules"), the generated Tor variant answers |
-| **Feature-gated** (exists automatically with its feature) | `pgp-key.asc`, `acme-challenge/{token}`, and where password accounts exist `change-password` | Present exactly while the feature exists and `404` otherwise; there is no separate toggle, because the feature IS the toggle |
+| **Feature-gated** (exists automatically with its feature) | `pgp-key.asc`, `acme-challenge/{token}`, and `change-password` (present exactly while the auth routes are mounted, which is every SERVER project, because the Server Admin account has a password) | Present exactly while the feature exists and `404` otherwise; there is no separate toggle, because the feature IS the toggle |
 | **Optional** (present when defined) | `webfinger`, `nodeinfo`, `openid-configuration`, `oauth-protected-resource`, `oauth-authorization-server`, `assetlinks.json`, `apple-app-site-association`, `mta-sts.txt`, `gpc.json`, `openpgpkey/`, `est/`, `autoconfig/mail/config-v1.1.xml` | Present only when the matching feature is defined in `IDEA.md` or project config (Optional-entry rule); there is no runtime switch: once present it is always served, and a project that does not define the feature has no such route (it answers `404` like any unknown entry) |
 
 ### Well-Known Support Matrix
@@ -18700,7 +18704,7 @@ Redirect to         │                    │
 | `/.well-known/llms.txt` | Always | All projects | Generated from config + routes | `text/plain; charset=utf-8` | AI agent discovery file (also served at `/llms.txt`) |
 | `/.well-known/pgp-key.asc` | With its feature | Project security-report PGP keypair exists | Generated from stored public key | `application/pgp-keys` or `text/plain; charset=utf-8` | Public key download for secure report submission |
 | `/.well-known/acme-challenge/{token}` | With its feature | Let's Encrypt `http-01` is active | Dynamic handler only | `text/plain; charset=utf-8` | ACME challenge response; no auth, no HTML |
-| `/.well-known/change-password` | With its feature | Auth routes exist | Dynamic handler | Redirect response with no-store headers | If logged in, send user to `/users/security/password`; otherwise send to `/server/auth/password/forgot` |
+| `/.well-known/change-password` | With its feature | Auth routes exist | Dynamic handler | Redirect response with no-store headers | If logged in, send the account to its own password page (`/users/security/password` for a Regular User, `/server/{admin_path}/{admin_username}/profile` for a Server Admin); otherwise send to `/server/auth/password/forgot` |
 | `/.well-known/webfinger` | When defined | Project publishes `acct:`-style identities or federation in `IDEA.md` | Dynamic handler | `application/jrd+json` | Resolve account/resource discovery; otherwise 404 |
 | `/.well-known/nodeinfo` | When defined | Project federates (present together with `webfinger`) | Dynamic handler | `application/json` | NodeInfo discovery: a `links` array pointing at the project's NodeInfo document route, which the project defines in `IDEA.md` |
 | `/.well-known/oauth-protected-resource` | When defined | Project enables OAuth for MCP or its API (PART 11 → "MCP Endpoint") | Dynamic handler, built per request | `application/json` | RFC 9728 resource metadata: `resource` (the canonical MCP URL), `authorization_servers` (the project's configured issuer URLs) and `bearer_methods_supported: ["header"]`; the `401` challenge's `resource_metadata` parameter points here |
@@ -19282,6 +19286,32 @@ Successful health-check requests are excluded from EVERY request log output (`ac
 2024-10-10T13:55:40-04:00 [security] Rate limit exceeded from 192.168.1.100
 ```
 
+**Fail2ban support (the application never changes Fail2ban or the firewall).** The server only WRITES the `fail2ban` format to `security.log` and documents the rules; it never edits a Fail2ban filter, jail or action, never talks to Fail2ban, and never changes a firewall or any other system setting. The project documentation ships a ready filter and jail the operator copies and enables themselves, for example:
+
+```
+# filter.d/{internal_name}.conf
+[Definition]
+failregex = ^\S+ \[security\] Failed login attempt from <HOST> for user .*$
+            ^\S+ \[security\] Rate limit exceeded from <HOST>$
+
+# jail.d/{internal_name}.local
+[{internal_name}]
+enabled  = true
+filter   = {internal_name}
+logpath  = {log_dir}/security.log
+maxretry = 5
+```
+
+**Log settings, export, Fail2ban rules and format test (admin API of SERVER and HYBRID projects).** All routes are Server Admin routes (`adm_` token or admin session), JSON in the standard envelope, and every one has an admin page action; a failure is the standard error body.
+
+| Route | Contract |
+|-------|----------|
+| `GET /api/{api_version}/server/{admin_path}/logs/settings` | The log format settings: for each kind the `type`, the `custom` format strings (`log.custom`, `log.access.custom`) and `log.syslog.*` without any file path of a secret (a TLS file key is returned as its name inside `{config_dir}/ssl/`), plus the allowed `type` values of each kind |
+| `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | A partial update of exactly those keys; every value is validated against the key table (a kind's `type` must be one of its own formats, `custom` only for the access log, a syslog `address` valid when `log.syslog.enabled`): `422 VALIDATION_FAILED` names the key and changes nothing. A valid write is saved to the configuration, applies by hot reload without a restart, and writes the audit event `config.updated` (the changed keys, never a secret). The page form is `POST /server/{admin_path}/logs/settings` |
+| `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` | A filtered export of one log as a download: query `format` (`json` or `text`; `cef` for the security log), `since` and `until` (UTC RFC 3339), `q` and `limit` (at most 100,000 entries); streamed with `Content-Disposition: attachment`, `Cache-Control: no-store`, at most 100 MiB (`413` beyond it, narrow the filter); `404` for an unknown type; the audit log is exportable like any log. The audit event `log.exported` records the type, the filters and the entry count |
+| `GET /api/{api_version}/server/{admin_path}/logs/security/fail2ban` | Generates the two Fail2ban files for this server from the Fail2ban support block (`{log_dir}`, `{internal_name}` and the `security.log` path filled in): `200` with `{ "filter": { "file": "{internal_name}.conf", "install_to": "/etc/fail2ban/filter.d/", "content": "…" }, "jail": { "file": "{internal_name}.local", "install_to": "/etc/fail2ban/jail.d/", "content": "…" } }`; query `part=filter` or `part=jail` returns that one file as `text/plain` with `Content-Disposition: attachment`. It only GENERATES text: there is no write route, the server never installs, reloads or edits anything of Fail2ban or the firewall, and the operator copies the files and configures Fail2ban themselves. Answers `409 CONFLICT` when `log.security.type` is not `fail2ban` (the rules match only that format) |
+| `POST /api/{api_version}/server/{admin_path}/logs/test-format` | `{ "type": "fail2ban\|syslog\|cef\|json\|text\|apache\|nginx\|custom", "custom": "…" }` renders ONE built-in sample entry in that format (a fixed fake event with the documentation address `192.0.2.1`) and answers `200 { "line": "…" }`; nothing is written to any log and no sink is contacted; `422` for an invalid type or a `custom` string that fails the variable validation |
+
 ### Custom Format Variables
 
 When using `format: custom`, these variables are available:
@@ -19343,6 +19373,7 @@ log:
   #   custom: access log format string (used only when access.type=custom)
   #   rotate: rotation policy
   #   keep: retention policy
+  #   compress: gzip rotated files (true or false)
   # A kind's own value always wins. Every kind also accepts an optional `file`
   # (a bare file name inside {log_dir}), default {kind}.log (access.log, server.log, error.log,
   # audit.log, security.log, debug.log); it is omitted below when default.
@@ -20242,7 +20273,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
-`POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. If the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred; never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction that also clears the request row's `user_id` (keeping `subject_ref`) and writes the outbox rows of everything outside the database: when no outbox row was needed the same transaction sets the request `completed`, otherwise it stays `processing` until the worker has drained the outbox ("Ownership inventory and the deletion boundary") and only then becomes `completed`, so `completed` always means every owned record is gone; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
+`POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. When the project implements PART 35 and the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred (a project without PART 35 has no organizations and no such check); never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction that also clears the request row's `user_id` (keeping `subject_ref`) and writes the outbox rows of everything outside the database: when no outbox row was needed the same transaction sets the request `completed`, otherwise it stays `processing` until the worker has drained the outbox ("Ownership inventory and the deletion boundary") and only then becomes `completed`, so `completed` always means every owned record is gone; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
 
 **Identity proof contract:** `POST /api/{api_version}/users/reauthenticate` accepts `{ "password": "…", "second_factor": { "type": "totp|recovery_key|passkey", "proof": "…", "challenge_id": "…" } }`; `challenge_id` is required only for `passkey` and forbidden for other types. For `passkey`, `proof` is a WebAuthn assertion response object, not an arbitrary string or credential ID. First issue a five-minute, single-use challenge via `POST /api/{api_version}/users/reauthenticate/passkey/challenge`; it returns `{ "challenge_id": "<opaque handle>", "public_key": { ...WebAuthn request options... } }`. Bind the challenge server-side to the account, session or token fingerprint, origin, and RP ID. The assertion request MUST include that exact `challenge_id` alongside the assertion in `second_factor`; consume the stored challenge atomically and verify the assertion against its stored challenge and bindings, including signature, origin, RP ID, user-verification, and credential checks. A successful proof is bound to the authenticated account and exact session or token fingerprint, stored server-side for 15 minutes, and returns `{ "verified": true, "expires_at": "<RFC3339 UTC>" }`; it cannot be transferred to another session or credential. When MFA is enrolled, omitting second-factor proof fails. Proof is single-use for export, delete, or cancellation; replay, expiry, and invalid proof return the same `401 REAUTHENTICATION_REQUIRED`. Passwords and proofs are never logged or retained after verification.
 
@@ -20682,6 +20713,8 @@ type AllowlistEntry struct {
 | `/api/{api_version}/server/{admin_path}/security/allowlist` | POST | Add IP/CIDR with optional description; reject a duplicate normalized CIDR with `409` so its canonical ID identifies exactly one entry |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | DELETE | Remove the entry whose `id` is base64url (no padding) of its normalized CIDR string; decode, normalize, and compare exact CIDR values |
 | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | GET | Check if an IP is allowlisted: `200` `{ "allowlisted": true, "cidr": "…", "description": "…" }` or `{ "allowlisted": false }`; the page form is `POST /server/{admin_path}/security/allowlist/check` |
+
+**Allowlist storage.** Admin-added entries live in the server-list table `security_allowlist` (`cidr` unique and normalized, `description`, `added_at`, `added_by`), so they survive a restart and are shared by every node. Entries seeded from `security.allowlist` in the configuration are read-only: they are listed with `added_by` set to `config`, are merged with the table rows (a CIDR present in both is listed once, as `config`), and are not written to the table. `DELETE` removes only table rows and answers `409 CONFLICT` for a `config` entry. Every add and remove is audited (`security.ip_allowlisted`, `security.ip_allowlist_removed`).
 
 **Middleware:**
 
@@ -21200,6 +21233,7 @@ These rules apply to **all responses** when the request is detected as a Tor req
 | Rule | Requirement |
 |------|-------------|
 | **Email** | Show `tor.contact_email` only; if unset, omit email entirely from all responses (security.txt, contact pages, error pages, footers). Never fall back to the clearnet contact email. |
+| **I2P email** | I2P responses carry NO email address at all: no I2P contact key exists, so `security.txt`, contact pages, error pages and footers served on the `.b32.i2p` host omit every email contact, and the clearnet contact email (and a user's public-profile email) is never shown there either, exactly as on Tor when `tor.contact_email` is unset |
 | **URLs** | All absolute URLs in responses must use `tor.onion_address`. Never embed clearnet FQDN. Applies to: `security.txt`, `llms.txt`, OpenAPI `servers[0].url`, GraphQL endpoint, OAuth redirect URIs, email verification links, pagination links. |
 | **Clearnet links** | Any link that would normally point to the clearnet site must use the onion address or be omitted entirely. |
 | **Third-party and user-authored links** | An operator- or user-authored external link (a privacy-policy URL, a profile website, a Markdown link) is rendered as plain text without a link, and an external avatar (Gravatar included) is replaced by the built-in default avatar, so a Tor visitor's browser never contacts a clearnet host. `/api/autodiscover` answers a Tor request with an empty `urls` (never a clearnet origin) and the onion address only in its dedicated `onion` field, and only when `tor.expose` is `true`: overlay addresses are never in `urls`. A personal-data export keeps the stored values: it is a download, not a page. |
@@ -22882,7 +22916,7 @@ type StatsInfo struct {
 | **Check label** | Every registered check key has a label in EVERY shipped language, with its emoji (`🌍 GeoIP country`, `🛡️ Blocklist: ads`, `📄 Data: countries`). A key from a FINITE set (`database`, `cache`, `geoip_country`, `cve_nvd`) has its own translation `health.check.{key}`. A key whose id is open-ended or operator-defined (`blocklist_{id}` for an `extra_sources` entry, `data_{id}`, `{kind}_{id}`) uses the translated category template `health.check_kind.{kind}` with the id as its `{id}` value (`health.check_kind.blocklist` is `🛡️ Blocklist: {id}`), where `{kind}` is the part of the key before the first `_` that the registry declares; a built-in id may still add its own `health.check.{key}`, which wins. The `health.check.unknown` text is the last fallback for a key that matches neither, and seeing it on a rendered page is a DEFECT, not a design: the conformance test fails on it. A key with a number in it (`public_ip_1`, `public_ip_2`) is never a stable key: one dependency is one key, and the row count never depends on how many items it loaded |
 | **Status cell** | Every row ends in `<span class="status status-ok|status-warning|status-error">` holding the icon and the word (`✅ OK`, `⚠️ Degraded`, `❌ Error`); a bare word without the icon or the class is a defect |
 | **Statistics** | One `<dl class="info-list stats-grid">` with a `<dt>` per figure (an emoji and the label without a colon: `📥 Total Requests`, `📅 Requests (24 hours)`, `🔌 Active Connections`) and its `<dd>` |
-| **Refresh line** | `<p class="auto-refresh">Auto-refreshing in <span id="countdown">{n}</span>s</p>` and the `Last checked` line with a `<time datetime>` element |
+| **Refresh** | A plain `Refresh` link and the `Last checked` line with a `<time datetime>` element always; with JavaScript also `<p class="auto-refresh">Auto-refreshing in <span id="countdown">{n}</span>s</p>` and a `Pause` button ("Refresh contract"); never a `<meta>` refresh |
 
 
 #### Frontend Display Order
@@ -23204,10 +23238,10 @@ type StatsInfo struct {
 }
 ```
 
-**Auto-refresh (optional):**
-- Page may auto-refresh every 30-60 seconds
-- Use `<meta http-equiv="refresh" content="30">` or JavaScript
-- Show countdown or "Auto-refreshing in Xs" indicator
+**Refresh contract (accessible, and the one definition of the countdown).** WCAG 2.2.1 and 2.2.2 fail a timed refresh the visitor cannot stop, so the page NEVER uses `<meta http-equiv="refresh">`.
+- **Always (no JavaScript):** a plain `Refresh` link to the same URL, beside the `Last checked` line. That is the working baseline.
+- **With JavaScript (an `app.js` enhancement, never required):** the page refreshes in place every 30 seconds and shows the `p.auto-refresh` line (`Auto-refreshing in {n}s`) with a `Pause` button (`aria-pressed`, label switching to `Resume`); a paused or reduced-motion visitor (`prefers-reduced-motion: reduce`) starts paused, and the countdown text is not a live region (it is not announced every second).
+- **Without JavaScript** the `p.auto-refresh` line is not rendered, so the conformance assertion for the line applies only to the JavaScript run of the test.
 
 #### JSON (Accept: application/json)
 
@@ -27355,7 +27389,7 @@ body {
 | **Opaque surfaces** | Modals, drawers, dropdowns and popovers have solid backgrounds; page content never shows through |
 | **No overlap, no touching** | No two text-bearing or interactive elements overlap; boxes may intersect only for an intended overlay (modal, drawer, toast, popover, a badge on a tile). Sibling cards and sections are separated by `--space-6`, form groups by `--space-4`, and a button row is followed by `--space-6`: two adjacent blocks with a gap of 0 are a defect |
 | **Controls render as designed** | A custom control (toggle, tile picker, segmented control, custom select) renders every part at its declared size and inside its container; no absolutely positioned part (a thumb, a check mark, a badge) overlaps the control's own label. Every `[role="switch"]`, `[role="radio"]` and `[role="tab"]` has a visible, non-collapsed visual and a hit area of at least 44 x 44 px |
-| **No raw keys or placeholders** | Visible text never matches a translation-key shape (`^([a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`) and never contains `undefined`, `null`, `NaN`, `[object Object]`, `{{`, `}}` or `TODO` |
+| **No raw keys or placeholders** | Visible text never matches a translation-key shape (`^([a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`; a valid `.onion` or `.b32.i2p` hostname, a host name, a file name or a URL is data, not a key, and is exempt when it is rendered in a `<code>` element or carries the `literal` marker) and never contains `undefined`, `null`, `NaN`, `[object Object]`, `{{`, `}}` or `TODO` |
 | **Clickable looks clickable** | A link in running text is underlined or otherwise distinguishable beyond color; a link list entry (hub, nav, table action) shows an underline or a chevron; every interactive element has hover and `:focus-visible` states; a disabled control looks disabled and says why (help text or `title`) |
 | **One alignment per column** | Headings, labels, descriptions and controls of a column share one start edge and are start-aligned (`text-align: start`); centered text is for hero blocks, empty states and the footer only. A centered paragraph inside a left-aligned card is a defect |
 | **Icons are sized** | Every `<svg>` is sized by the base rule or a size class ("Icons and SVG"); none renders larger than `--icon-hero` unless it is an `.illustration`; the main content (the form or result the page exists for) starts within the first viewport |
@@ -33838,6 +33872,7 @@ Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the po
 | CORS Origins | Text input | Comma-separated list of allowed origins |
 | Allow All | Toggle | Quick toggle for `*` (all origins) |
 | Root `/healthz` alias | Toggle | Enables `healthz.root.enabled` for compatibility with tools that require `/healthz` |
+| Clear-Site-Data | Toggles | The `web.headers.clear_site_data_on_*` switches and `clear_site_data_execution_contexts` (the `clear_site_data_on_*` switches paragraph of the security header contract): this page and its API own them, so the bounded `/security/settings` API gains no key |
 | Preview | Read-only | Shows resulting CORS headers |
 
 ## CSRF Protection
@@ -34104,8 +34139,8 @@ When an admin edits `branding.content.footer` (or any other page content), show:
   </p>
   {{ end }}
 
-  <!-- I2P address (only shown if I2P is enabled, running, and a .b32.i2p address is published) -->
-  {{ if and .I2PEnabled .I2PRunning .I2PAddress }}
+  <!-- I2P address (only shown if I2P is enabled, running, a .b32.i2p address is published and `i2p.expose` is true: .I2PExpose mirrors i2p.expose) -->
+  {{ if and .I2PEnabled .I2PRunning .I2PAddress .I2PExpose }}
   <p class="footer-i2p">
     <a href="/server/help#i2p-access" aria-label="I2P Support">🔗</a>
     <code class="i2p-address">{i2p_address}</code>
@@ -34741,11 +34776,31 @@ func trackingScript(r *http.Request) template.HTML {
 
 ### Token Fields (any page that shows or needs a token)
 
-**A page never asks a signed-in user to paste a token, and never shows a raw token except at creation.** Account sessions identify the user, so no form takes a token as input. A token the user already has is shown masked with its last 4 characters (`usr_••••••••••••••••••••••••XXXX`, plain text in `.copy-value`, never a disabled `<input>`), with its Manage link; a newly created token is shown once, in full, on the page the creating action ends on (a `.section-card` "Your token" with Copy, "Shown once, on this page load", `Cache-Control: no-store`, delivered through a one-use view cookie that names the token and never contains it). A token control carries no `placeholder`, and its wording never says "paste". Where a help page shows a request (`Authorization: Bearer {token}`), the placeholder is the literal `{token}`, never a real value. Account passwords and the operator token use their own login fields (`type="password"`, no placeholder, never prefilled).
+**A page never asks a signed-in user to paste a token, and never shows a raw token except at creation.** Account sessions identify the user, so no form takes a token as input. A token the user already has is shown masked with its last 4 characters (`usr_••••••••••••••••••••••••XXXX`, plain text in `.copy-value`, never a disabled `<input>`), with its Manage link; a newly created token is shown once, in full, on the page the creating action ends on (a `.section-card` "Your token" with Copy, "Shown once, on this page load", `Cache-Control: no-store`, delivered through the one-use delivery record below, whose cookie holds only an opaque id). A token control carries no `placeholder`, and its wording never says "paste". Where a help page shows a request (`Authorization: Bearer {token}`), the placeholder is the literal `{token}`, never a real value. Account passwords and the operator token use their own login fields (`type="password"`, no placeholder, never prefilled).
+
+**One-use delivery records (how a created token or invite code is shown once on the redirected page, on any node).** Only the SHA-256 of a token or invite code is stored, so the raw value cannot be re-read from the token row; the action that creates it keeps it for ONE page load in the table `delivery_views`:
+
+```sql
+CREATE TABLE IF NOT EXISTS delivery_views (
+    -- SHA-256 of the opaque cookie value; the cookie value itself is never stored
+    id_hash    TEXT PRIMARY KEY,
+    -- admin or user, and the account id: only that account's session can read the row
+    owner_type TEXT NOT NULL,
+    owner_id   INTEGER NOT NULL,
+    -- The raw token or invite code, encrypted with security.encryption_key (`enc:v1:`)
+    value_enc  TEXT NOT NULL,
+    -- The path of the page the redirect lands on; the cookie takes it as its Path
+    page_path  TEXT NOT NULL,
+    -- Unix timestamp: creation plus 60 seconds
+    expires_at INTEGER NOT NULL
+);
+```
+
+The creating `POST` inserts the row and sets the cookie `{project_name}_delivery` (`HttpOnly`, `Secure` (omitted on an I2P request), `SameSite=Strict`, `Path={page_path}`, `Max-Age=60`) whose value is 32 random bytes in base64url, then answers `303` to the page (the value never travels in a URL). The next `GET` of that page, in ONE `Write` transaction, selects the row by the cookie's hash AND the signed-in owner, deletes it (the use is consumed there, so a second request, a reload or another node finds nothing), decrypts the value, clears the cookie (`Max-Age=0`) and renders it once with `Cache-Control: no-store`. A missing cookie, an expired row or a row of another owner adds nothing to the page. The table is in the shared database in Cluster Mode, so the redirect works on any node; the `token_cleanup` task deletes rows past `expires_at`; the API mirrors have no redirect and return the value in the response body. The raw value is therefore at rest only encrypted, for at most 60 seconds, and never after its first display.
 
 **Polish standard (what "uniform and professional" means, all measurable):** spacing only from the `--space-*` tokens and corners from the `--radius-*` tokens; one type scale; prose lines at most `70ch`; the same card padding, border and radius everywhere; destructive actions visually separate from safe ones and always behind a confirmation popover; sentence-case labels without trailing punctuation; the same word for the same thing on every page ("token", "revoke", "sync"); no layout shift on load; visible focus rings; contrast from the token pairs only; phone, tablet and desktop layouts defined per page type (one column on phones, content never wider than its container modifier).
 
-**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; no install wording or install control appears on any page except the `#install` card of `/server/help`; a sub-page has exactly one breadcrumb link to its hub and a hub has none. The same test asserts the `<body>` child order of "Body and Page-Chrome Conformance", that every header and drawer name of header rule 9 exists in the markup and has a CSS rule, that every drawer selector matches a rendered element, that no stylesheet selects a bare `header`, `footer`, `nav` or `main` element, and that no page is wider than a 320 px viewport. For a data page it also asserts the three side-column, label and command-block rules of the layout contract at 1024, 1200 and 1440 px. **The test works from the rendered page, never from a description or a screenshot:** it requests every registered page over HTTP (and in a headless browser for layout) and compares what comes back with the HTML example of the template section that defines the page, so a person never has to supply a screenshot for a defect to be found. For `/server/healthz` it asserts the "Health page rendering contract" (no `health.check.unknown` text, every finite key with its `health.check.{key}` and every dynamic kind with its `health.check_kind.{kind}`, no label without its emoji, every status cell with its icon and `status-*` class, the `dl.info-list` statistics, the `auto-refresh` line); for every page it asserts the footer rows of "Default Application Footer" with their exact link labels (`About`, `Privacy`, `Terms`, `Help`, `API`, `Preferences`, the language name), and that an address row's icon link lies on the same line as its address, to its left in a left-to-right language, at 320, 768 and 1280 px.
+**Page conformance test (required, runs in CI).** For every registered page (see below) and every error page the test renders the HTML and asserts: exactly one `<main>` and one `<h1>`; the skip links come first; no inline `style` attribute, no `<style>` element, no executable `<script>` body (the one exception is the `<script type="application/ld+json">` structured-data block, which is data and is never executed), and no `on*` attribute; every `<img>` has `alt`; every form control has a label; every `POST` form carries `csrf_token`; every `<table>` has a `<thead>` and sits in `.table-wrapper`; every internal link resolves; the header contains only the elements allowed by "Header and Navigation Conformance"; no install wording or install control appears on any page except the `#install` card of `/server/help`; a sub-page has exactly one breadcrumb link to its hub and a hub has none. The same test asserts the `<body>` child order of "Body and Page-Chrome Conformance", that every header and drawer name of header rule 9 exists in the markup and has a CSS rule, that every drawer selector matches a rendered element, that no stylesheet selects a bare `header`, `footer`, `nav` or `main` element, and that no page is wider than a 320 px viewport. For a data page it also asserts the three side-column, label and command-block rules of the layout contract at 1024, 1200 and 1440 px. **The test works from the rendered page, never from a description or a screenshot:** it requests every registered page over HTTP (and in a headless browser for layout) and compares what comes back with the HTML example of the template section that defines the page, so a person never has to supply a screenshot for a defect to be found. For `/server/healthz` it asserts the "Health page rendering contract" (no `health.check.unknown` text, every finite key with its `health.check.{key}` and every dynamic kind with its `health.check_kind.{kind}`, no label without its emoji, every status cell with its icon and `status-*` class, the `dl.info-list` statistics, the `Refresh` link and, in the JavaScript run, the `auto-refresh` line with its `Pause` button, and no `<meta http-equiv="refresh">`); for every page it asserts the footer rows of "Default Application Footer" with their exact link labels (`About`, `Privacy`, `Terms`, `Help`, `API`, `Preferences`, the language name), and that an address row's icon link lies on the same line as its address, to its left in a left-to-right language, at 320, 768 and 1280 px.
 
 ### Preferences and Help Hubs (page registry)
 
@@ -34926,7 +34981,7 @@ Language is detected automatically and changed in Preferences. It is never a hea
 
 **Note:** Tor address is NOT shown here. Tor access is available via:
 - **Footer**: "Tor Support" link → `/server/help#tor-access` (shown when Tor is enabled)
-- **Footer**: "I2P Support" link → `/server/help#i2p-access` (shown when I2P is enabled and running)
+- **Footer**: "I2P Support" link → `/server/help#i2p-access` (shown under the footer's I2P row condition: enabled, running, an address and `i2p.expose` true)
 - **`/server/help`**: Tor Access section with .onion address, copy button, and setup instructions
 - **`/server/healthz`**: Tor status and .onion address (technical/status view)
 
@@ -35557,9 +35612,9 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
 {{ end }}
 ```
 
-**I2P Access section (only shown if I2P is enabled, running, and a `.b32.i2p` address is published):**
+**I2P Access section (only shown if I2P is enabled, running, a `.b32.i2p` address is published and `i2p.expose` is `true`, the same condition as the footer row):**
 ```html
-{{ if and .I2PEnabled .I2PRunning .I2PAddress }}
+{{ if and .I2PEnabled .I2PRunning .I2PAddress .I2PExpose }}
 <section id="i2p-access" class="i2p-access">
   <h3>I2P Access</h3>
   <p>This application is available as an I2P eepsite for enhanced privacy.</p>
@@ -36829,7 +36884,7 @@ Admin Panel Header:
 - No links to the public site of its own: the login page is not a shell exception, so it carries the shared header and footer (including the shell's brand link to `/`), and the card adds no further public links
 - Version number at bottom (small)
 - No standing "Forgot password" link on the page: the only place the link appears is the generic failed-login message (see "Generic Errors"), and only when the project implements PART 34 (admins recover with their recovery keys or the CLI)
-- The operator-token form submits only by POST with CSRF protection after initial setup. It sends only the `server_token` field; account-credential fields and `server_token` are mutually exclusive, and ambiguous or invalid submissions receive the same generic login error. The field is cleared after every response and its value is never echoed, logged, or stored in browser storage. A valid token creates the persistent server-side admin session; refreshes never re-submit it.
+- The operator-token form submits only by POST with CSRF protection after initial setup. It sends only the `server_token` field; account-credential fields and `server_token` are mutually exclusive, and ambiguous or invalid submissions receive the same generic login error. The field is cleared after every response and its value is never echoed, logged, or stored in browser storage. A valid token with NO two-factor configured creates the persistent server-side admin session; with two-factor configured (a TOTP secret or a passkey) the server creates the shared `Partial-session` instead and sends the browser to `/server/auth/2fa` (the API login answers `data.requires_2fa` and `data.partial_token`), and only a successful second factor creates the session, exactly as for a password login; refreshes never re-submit it.
 
 ### Dashboard (`/server/{admin_path}`)
 
@@ -36911,6 +36966,7 @@ Admin Panel Header:
 | `/server/{admin_path}/scheduler` | GET | Scheduler | View/edit scheduled tasks |
 | `/server/{admin_path}/email` | GET | Email | SMTP settings, templates |
 | `/server/{admin_path}/logs` | GET | Logs | View access, error, audit logs |
+| `/server/{admin_path}/database` | GET | Database | The connection settings, Test Connection and Save ("Method 2: Admin WebUI"); a change applies at the next start |
 | `/server/{admin_path}/security/auth` | GET | Authentication | Password, MFA, sessions, OIDC/LDAP/SAML provider overview |
 | `/server/{admin_path}/security/tokens` | GET | API Tokens | List, revoke and rotate the admin's own tokens (a new token comes from the profile-token action on the admin profile; there is no named-token creation) |
 | `/server/{admin_path}/security/ratelimit` | GET | Rate Limiting | Configure rate limits |
@@ -36990,6 +37046,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | Route | Method | Download | Description |
 |-------|--------|----------|-------------|
 | `/server/{admin_path}/logs/{type}/download` | GET | Log File | The log file as an attachment (`Content-Disposition: attachment`) |
+| `/server/{admin_path}/logs/{type}/export` | GET | Log Export | The filtered export of one log as an attachment (the query of the API route; `Content-Disposition: attachment`) |
+| `/server/{admin_path}/logs/security/fail2ban` | GET | Fail2ban Rules | The generated filter and jail files with Copy and download controls, and the line that the operator installs and enables them (the page changes nothing) |
 | `/server/{admin_path}/security/blocked-ips/export` | GET | Blocked IPs Export | The current blocks as a `csv` or `json` attachment (`?format=`) |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/report` | GET | Authority Report | The authority report draft download (`?authority=&format=`) |
 | `/server/{admin_path}/compliance/report/{report_id}` | GET | Compliance Report | The completed compliance snapshot as an attachment; while the report is still being generated the route answers `202` with `Retry-After` and no body |
@@ -36997,6 +37055,25 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 #### Admin web actions (HTML, no JavaScript)
 
 **Every row is a form `POST` from an admin session** (cookie `admin_session`, CSRF token, `application/x-www-form-urlencoded` unless the row says `multipart/form-data`), answers `303` back to the page (a preview row, the first step of the TOTP and passkey flows, the TOTP code step and the operator-token regeneration answer `200` with the page instead, so no secret travels in a URL; the backup restore row answers `202` with a rendered "Restoring" page, "Restore while serving"), and calls the same service as the paired API route. A settings form is a `POST` to the same path as its `GET` page and submits the setting keys of that page's Settings table verbatim as field names; a toggle is a checkbox preceded by a hidden `0` field of the same name. A destructive row (one that deletes data that cannot be recreated: a delete, purge, restore or reset) carries a typed `confirm` field; a revoke of a token, invitation or session is not destructive in that sense (a new one can be issued), so its row has no fields beyond CSRF. A password confirmation field is named `confirm_password` in every form and API body; when present it must equal the password it confirms (`422` otherwise), and an API body does not require it. Sections whose feature contract has its own web-action table (Setup, Tor and I2P, Updates, Nodes, Moderation, Invites, Organizations, compliance standards and breaches, profile security) keep those rows there; together they are the action registry, and a form with no row in any of them must not be mounted. A `{kind}` in a web row stands for three rows, one each for `oidc`, `ldap` and `saml`, and in its paired API path for the three concrete API routes of the inventory (`/api/{api_version}/server/{admin_path}/security/auth/oidc/providers`, `/api/{api_version}/server/{admin_path}/security/auth/ldap/providers`, `/api/{api_version}/server/{admin_path}/security/auth/saml/providers` and their `/{provider}`, `/test` forms); the route drift test expands `{kind}` over those three values and compares each result with the API inventory. **Refusals.** The `303` describes success only: a refused action (a validation failure, a missing authorization or a rule such as the compliance refusal of `POST /server/{admin_path}/backup/password/remove`, `409 COMPLIANCE_REQUIRES_ENCRYPTION`) never redirects: it re-renders the same page with the translated error message and the status of the paired API error (`400`, `403`, `409` or `422`) and changes nothing.
+
+**Refusal statuses (Profile, Compliance, Scheduler).** One contract for the page and the API, with the codes of the standard error table (PART 9):
+
+| Action | Refusal | Status and code |
+|--------|---------|-----------------|
+| `scheduler/{id}` (schedule) | Preset or cron expression not valid, or an interval below one minute | `400` `VALIDATION_FAILED` |
+| `scheduler/{id}`, `/run`, `/enable`, `/disable` | No task with that id | `404` `NOT_FOUND` |
+| `scheduler/{id}/run` | The task is already running | `409` `CONFLICT` |
+| `scheduler/{id}/enable`, `/disable` | The task is already in that state | `409` `CONFLICT` |
+| `compliance/standards` | `standard` is not one of the fixed ids, or `enabled` is not a boolean | `400` `VALIDATION_FAILED` |
+| `compliance/report` | A report is already being generated | `409` `CONFLICT` |
+| Profile actions that take `current_password` | The password is wrong | `403` `FORBIDDEN` |
+| Profile TOTP actions | The `totp_code` or `recovery_key` is wrong | `401` `2FA_INVALID` |
+| Profile TOTP disable | Both or neither of `totp_code` and `recovery_key` | `400` `VALIDATION_FAILED` |
+| Profile passkey `rename`, `delete` | No passkey with that id on this account | `404` `NOT_FOUND` |
+| Profile passkey `delete` | It is the last second factor while the account requires one | `409` `CONFLICT` |
+| Profile passkey `register` | The `challenge_id` is unknown, expired or used | `400` `BAD_REQUEST` |
+
+The page shows the translated message of that code with the same status, and an action not listed here follows the general rule above.
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
@@ -37069,6 +37146,10 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
+| `POST /server/{admin_path}/logs/settings` | the `log.*` format keys and `log.syslog.*` of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
+| `POST /server/{admin_path}/logs/test-format` | `type` and, for `custom`, `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
+| `POST /server/{admin_path}/database` | `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `ssl_mode` (a secret left empty is unchanged) | `PUT /api/{api_version}/server/{admin_path}/settings/database`; `303` back with "restart required" |
+| `POST /server/{admin_path}/database/test` | the same fields | `POST /api/{api_version}/server/{admin_path}/settings/database/test`; the page answers `200` with a result notice |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
 | `POST /server/{admin_path}/security/policy` | `policy` (Markdown, at most 65,536 bytes) | `PUT /api/{api_version}/server/{admin_path}/security/policy` |
 | `POST /server/{admin_path}/security/policy/reset` | none | `DELETE /api/{api_version}/server/{admin_path}/security/policy` |
@@ -37091,7 +37172,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 | `POST /server/{admin_path}/{admin_username}/profile/token` | `current_password` and, when two-factor is on, ONE second factor the account has: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the recovery-keys action below) (an admin has at most one profile token, the `adm_` token named `profile`: the action creates it when absent and otherwise regenerates it in place with the same scopes and expiry; the value is shown once; the admin's other tokens are never touched) | `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
 | `POST /server/{admin_path}/{admin_username}/profile/token/existing` | `existing_token`, `current_password` and, when two-factor is on, ONE second factor the account has: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the recovery-keys action below) (use an existing token as the profile token: the pasted value is trimmed and must be an active `adm_` token of this same admin, found by a constant-time hash lookup, not expired, not revoked and not scope `agent`; the operator token `server.token` is never accepted. It becomes the admin's `profile` token: the row is renamed `profile` with its value, scope and expiry unchanged and nothing is shown. A different existing `profile` token is revoked first, and pasting the current profile token changes nothing. Any other value gives one generic error, is not echoed, never reveals whether the token exists, and counts as a failed authentication attempt) | N/A (web only: an API request authenticates with a token it already holds, and a credential never travels in a request body) |
 | `POST /server/{admin_path}/{admin_username}/preferences` | the preference fields of the page | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
-| `POST /server/{admin_path}/security/token/regenerate` | `current_password` (a password session) or `server_token` (an operator-token session), and, when two-factor is on, ONE second factor the account has when two-factor is on: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the profile token action) | N/A (admin panel only: the value is never returned by an API response); answers `200` with the new value shown once, then the page |
+| `POST /server/{admin_path}/security/token/regenerate` | `current_password` (a password session) or `server_token` (an operator-token session), and, when two-factor is on, ONE second factor the account has: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the profile token action) | N/A (admin panel only: the value is never returned by an API response); answers `200` with the new value shown once, then the page |
 | `POST /server/{admin_path}/security/secrets/{name}/rotate` | `password`, `confirm` (the typed word `ROTATE`) and `reason` (10–500 characters); `{name}` is `installation_secret` or `encryption_key` | N/A (admin panel only; the CLI `--maintenance secret rotate {name}` calls the same service) |
 | `POST /server/{admin_path}/security/keypair/generate` | none (only while no keypair exists, otherwise `409`: use rotate) | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/publish` | none (sends the public key to each configured keyserver) | N/A (admin panel only) |
@@ -38161,7 +38242,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/{api_version}/server/{admin_path}/web` | GET | Get web settings |
+| `/api/{api_version}/server/{admin_path}/web` | GET | Get web settings: `web.cors`, `healthz.root.enabled` and the `web.headers.clear_site_data_*` keys |
 | `/api/{api_version}/server/{admin_path}/web` | PATCH | Update web settings |
 | `/api/{api_version}/server/{admin_path}/announcements` | GET | Get the announcements (`{ "web": { "announcements": { "enabled", "messages" } } }`, "Announcements API contract") |
 | `/api/{api_version}/server/{admin_path}/announcements` | PATCH | Replace the announcements with a `{ "web": { "announcements": { ... } } }` body (the message list is replaced as a whole; invalid value `422`; returns the stored object) |
@@ -38249,6 +38330,13 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first log entries; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
 | `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download log file |
 | `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate the log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
+| `/api/{api_version}/server/{admin_path}/logs/settings` | GET | The log format and syslog settings ("Log settings, export, Fail2ban rules and format test") |
+| `/api/{api_version}/server/{admin_path}/logs/settings` | PATCH | Update them (validated; the page form is `POST /server/{admin_path}/logs/settings`) |
+| `/api/{api_version}/server/{admin_path}/logs/{type}/export` | GET | A filtered export of one log as a download |
+| `/api/{api_version}/server/{admin_path}/logs/security/fail2ban` | GET | Generate the Fail2ban filter and jail files for this server (text only; the operator installs and configures them) |
+| `/api/{api_version}/server/{admin_path}/logs/test-format` | POST | Render one sample entry in a chosen format; writes nothing |
+| `/api/{api_version}/server/{admin_path}/settings/database` | PUT | Replace the `db.*` connection settings (typed fields, write-only secrets); `200 { "saved": true, "restart_required": true, "driver": "…" }`; the change applies at the next start ("Method 2: Admin WebUI") |
+| `/api/{api_version}/server/{admin_path}/settings/database/test` | POST | Test a submitted connection without saving; `200 { "ok": true }` or `422` |
 
 ## Agent Management (OPTIONAL - When Agent is Enabled)
 
@@ -40482,7 +40570,7 @@ Every project MUST include these scheduled tasks:
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
 | `database_check` | Every minute (`@every 1m`; `scheduler.database_check.schedule`) | Database connection probe, the same as `checks.database` in `/server/healthz`; drives the `database_error` notification ("Database Connection Problem") and, with a remote database, the switch to the local mirror (PART 8 → "Local SQLite Mirror") | No |
 | `disk_check` | Every 5 minutes (`scheduler.disk_check.schedule`) | Disk space low check (PART 18 → "Disk Space Low") | Yes |
-| `token_cleanup` | Every 15 minutes | Remove expired tokens, and used or expired simple-captcha challenges | No |
+| `token_cleanup` | Every 15 minutes | Remove expired tokens, used or expired simple-captcha challenges, and expired `delivery_views` rows | No |
 | `log_rotation` | Daily at 00:00 | Rotate and compress old logs | No |
 | `backup_daily` | Daily at 02:00 | Full backup + daily incremental (2 files per run and 3 on disk; the first run has no previous full, so it creates only the full backup, "Incremental Backup Contract") | Yes |
 | `backup_hourly` | Hourly | Hourly incremental (disabled by default) | Yes |
@@ -61678,11 +61766,10 @@ CLI receives --user flag
 ├─► --user NAME provided
 │   ├─► Prefix @? → Use /api/{api_version}/users/{name}/{resource}
 │   ├─► Prefix +? → Use /api/{api_version}/orgs/{name}/{resource}
-│   └─► No prefix → CLI auto-detects:
-│       ├─► Query server for name type
-│       ├─► User? → /api/{api_version}/users/{name}/{resource}
-│       ├─► Org? → /api/{api_version}/orgs/{name}/{resource}
-│       └─► Neither → Error: not found
+│   └─► No prefix → CLI resolves ("Name Resolution"; the server has no detection route):
+│       ├─► Try the user route: /api/{api_version}/users/{name}/{resource}
+│       ├─► On 404, try the org route: /api/{api_version}/orgs/{name}/{resource}
+│       └─► Both 404 → Error: not found
 │
 └─► Server validates token has access to resource
     ├─► User resource: token owner or public profile
@@ -64940,6 +65027,9 @@ Does your server need to:
 
 **What this template builds.** The template implements the Send Only pattern plus ONE inbound channel: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and may poll signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. The Receive Only and Bidirectional rows and the examples below (CI/CD runners, remote management, orchestration, backup, SIEM) describe what a project MAY define for itself in IDEA.md and SPEC.md, with the requirements listed for bidirectional agents; the template builds none of them. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
 
+**Agent listeners.** The agent opens no listener by default. Only a project whose IDEA.md `### Agent` subsection declares an inbound protocol gets one. That listener has its own address and port keys, the `--address` and `--port` flags and an environment variable (for example `SMTP_PORT` where IDEA.md declares an SMTP listener), follows the server listener rules, and serves `/healthz` and `/api/{api_version}/healthz`.
+
+
 | Pattern | Direction | Description |
 |---------|-----------|-------------|
 | **Send Only** | Agent → Server | Agent pushes data to server (metrics, logs, status) |
@@ -65197,7 +65287,7 @@ The connection line is the state when the banner prints; a later connection or d
 | Server Flag | Agent | Reason |
 |-------------|-------|--------|
 | `--port` | ❌ No | Agent doesn't serve HTTP |
-| `--address` | ❌ No | Agent doesn't listen for connections |
+| `--address` | ⚠️ Only with a listener | The agent opens no listener by default; the flag exists only when IDEA.md `### Agent` declares an inbound protocol |
 | `--config` | ✅ Yes | Same config directory |
 | `--data` | ✅ Yes | Same data directory |
 | `--status` | ✅ Yes | Health check (exit 0=healthy, 1=degraded or unhealthy) |
@@ -68338,11 +68428,11 @@ PATCH /api/{api_version}/users/settings/privacy
 |-----|-----|-----|-----|
 | `POST /server/{admin_path}/moderation/users/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/disable` | `user.disabled` |
 | `POST /server/{admin_path}/moderation/users/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/enable` | `user.enabled` |
-| `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": true, "username": "{confirm}", "reason": "{reason}" }`: a soft delete (status `deleted`, login disabled, every session revoked) answering `202` with `purge_after` 30 days later, when the daily cleanup task purges the account. Like the user's own deletion ("Data Request Lifecycle and Subject Inventory"), it never auto-transfers or deletes an organization: when the user owns one, it answers `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` with the owned org slugs and changes nothing, until each of those organizations has been transferred by its owner (`POST /api/{api_version}/orgs/{slug}/transfer`) or deliberately deleted by the admin through org moderation; a soft-deleted account therefore never owns an organization when the purge runs | `user.deleted` |
+| `POST /server/{admin_path}/moderation/users/{id}/delete` | `confirm` (the username, typed) and `reason` (10–500 characters) | `DELETE /api/{api_version}/server/{admin_path}/moderation/users/{id}` with body `{ "confirm": true, "username": "{confirm}", "reason": "{reason}" }`: a soft delete (status `deleted`, login disabled, every session revoked) answering `202` with `purge_after` 30 days later, when the daily cleanup task purges the account. Like the user's own deletion ("Data Request Lifecycle and Subject Inventory"), it never auto-transfers or deletes an organization: when the project implements PART 35 and the user owns one, it answers `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` with the owned org slugs (without PART 35 there is no such check) and changes nothing, until each of those organizations has been transferred by its owner (`POST /api/{api_version}/orgs/{slug}/transfer`) or deliberately deleted by the admin through org moderation; a soft-deleted account therefore never owns an organization when the purge runs | `user.deleted` |
 | `POST /server/{admin_path}/moderation/users/{id}/sessions/revoke` | none | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/sessions/revoke`: `200` with `{ "revoked": 3 }` (the number of sessions ended; `0` is a success) | `user.sessions_revoked` |
 | `POST /server/{admin_path}/moderation/users/{id}/role` | `role` (an existing role name) | `PUT /api/{api_version}/server/{admin_path}/moderation/users/{id}/role` with `{ "role": "name" }` | `user.role_changed` (old role, new role, changed by) |
 | `POST /server/{admin_path}/moderation/users/{id}/password-reset` | `reason` (10–500 characters, for the audit log) | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/password-reset` with `{ "reason": "…" }`: `202` with `{ "sent": true }`; sends the `password_reset_admin` email with a single-use 1-hour link ("Admin Password Reset Flow") and returns neither the link nor a password; a user without a verified email answers `409 EMAIL_NOT_VERIFIED` | `user.password_reset_sent` (actor, reason) |
-| `POST /server/{admin_path}/moderation/users/{id}/2fa/disable` | `confirm` (the username, typed), `reason` (10–500 characters, for the audit log) and the acting admin's own reauthentication: `current_password` (or `server_token` in an operator-token session) and, when the admin has two-factor, ONE second factor the account has when two-factor is on: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the profile token action) | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/2fa/disable` with `{ "confirm": true, "username": "{confirm}", "reason": "{reason}", "current_password": "…" }` plus the same second-factor fields as the form (`totp_code`, or `challenge_id` and `credential`): only after the out-of-band identity check of "Server Admin Limitations"; removes the TOTP secret and the recovery keys (passkeys stay), revokes every session, sends the `2fa_disabled` notification to the account email (it names what was removed and says how many passkeys remain) and answers `200` with `{ "totp_enabled": false, "passkey_count": N, "mfa_enabled": N > 0 }`, the account's remaining MFA state; a user with neither TOTP nor recovery keys answers `409 MFA_NOT_ENABLED` | `user.mfa_disabled` (actor, reason, disabled by `admin`) |
+| `POST /server/{admin_path}/moderation/users/{id}/2fa/disable` | `confirm` (the username, typed), `reason` (10–500 characters, for the audit log) and the acting admin's own reauthentication: `current_password` (or `server_token` in an operator-token session) and, when the admin has two-factor, ONE second factor the account has: `totp_code` or, for a passkey-only account, a passkey assertion (`challenge_id` and `credential` from a `reauth` WebAuthn challenge, as for the profile token action) | `POST /api/{api_version}/server/{admin_path}/moderation/users/{id}/2fa/disable` with `{ "confirm": true, "username": "{confirm}", "reason": "{reason}", "current_password": "…" }` plus the same second-factor fields as the form (`totp_code`, or `challenge_id` and `credential`): only after the out-of-band identity check of "Server Admin Limitations"; removes the TOTP secret and the recovery keys (passkeys stay), revokes every session, sends the `2fa_disabled` notification to the account email (it names what was removed and says how many passkeys remain) and answers `200` with `{ "totp_enabled": false, "passkey_count": N, "mfa_enabled": N > 0 }`, the account's remaining MFA state; a user with neither TOTP nor recovery keys answers `409 MFA_NOT_ENABLED` | `user.mfa_disabled` (actor, reason, disabled by `admin`) |
 
 
 ### /server/{admin_path}/users/roles (Role Management)
@@ -68684,7 +68774,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 
 | Web action | Form fields | Paired API route |
 |-----|-----|-----|
-| `POST /users/tokens` | `name`, `scope` (`global`, `read-write` or `read`; `agent` only through "Create agent"), `expires_in` (`never`, `7d`, `1m`, `6m`, `1y` or `custom`) and, for `custom`, `expires_at` | `POST /api/{api_version}/users/tokens`; answers `200` with the page that shows the new value ONCE (never in a URL, so no redirect) |
+| `POST /users/tokens` | `name`, `scope` (`global`, `read-write` or `read`; `agent` only through "Create agent"), `expires_in` (`never`, `7d`, `1m`, `6m`, `1y` or `custom`) and, for `custom`, `expires_at` (the API takes an RFC 3339 UTC timestamp; the form's date field `YYYY-MM-DD` is read as the end of that day, 23:59:59 UTC; the value must be in the future, and one beyond the applicable maximum, `security.tokens.max_expiry` when it is set, answers `422 VALIDATION_FAILED` and is never silently capped) | `POST /api/{api_version}/users/tokens`; answers `200` with the page that shows the new value ONCE (never in a URL, so no redirect) |
 | `POST /users/tokens/{token_id}/rotate` | none (CSRF only; the token's owner) | `POST /api/{api_version}/users/tokens/{token_id}/rotate`; answers `200` with the page that shows the new value ONCE |
 | `POST /users/tokens/{token_id}/delete` | none (CSRF only; the token's owner) | `DELETE /api/{api_version}/users/tokens/{token_id}`; `303` back to `/users/tokens` |
 
@@ -69091,7 +69181,7 @@ User registration invite codes (multi-user apps only).
 
 | Web action | Form fields | Paired API route | Result |
 |-----|-----|-----|-----|
-| `POST /server/{admin_path}/users/invites` | `username`, `expires_at` (optional RFC 3339), `role` (a select of the regular-user roles, default `user`) | `POST /api/{api_version}/server/{admin_path}/users/invites` | `303` back to the page; the raw invite code is shown ONCE on that page load (the one-use view cookie of "Token delivery") and only its SHA-256 is stored |
+| `POST /server/{admin_path}/users/invites` | `username`, `expires_at` (optional RFC 3339), `role` (a select of the regular-user roles, default `user`) | `POST /api/{api_version}/server/{admin_path}/users/invites` | `303` back to the page; the raw invite code is shown ONCE on that page load (the one-use delivery record of "One-use delivery records") and only its SHA-256 is stored |
 | `POST /server/{admin_path}/users/invites/{id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/users/invites/{id}` | `303`; a revoked or used code stops working at once and the row stays for the audit trail |
 
 ### Admin - Server Admins (`/api/{api_version}/server/{admin_path}/admins/`)
@@ -69567,17 +69657,21 @@ On restart, the application:
 | Element | Type | Description |
 |---------|------|-------------|
 | Current Driver | Read-only | Shows current database driver |
-| Driver | Dropdown | sqlite, postgres, mysql |
-| Host | Text input | Database host (shown when not sqlite) |
+| Driver | Dropdown | Every `db.driver` value: `sqlite`, `libsql`, `postgres`, `mysql` (also MariaDB) and `mssql` |
+| URL | Text input | The connection URL (the form for `libsql`; optional for the others, "Connection Strings") |
+| Token | Password input | The libSQL auth token (`db.token`), shown only for `libsql`, write-only |
+| Host | Text input | Database host (shown for `postgres`, `mysql` and `mssql`) |
 | Port | Number input | Database port |
 | Database Name | Text input | Database name |
 | Username | Text input | Database username |
-| Password | Password input | Database password |
-| SSL Mode | Dropdown | disable, require, verify-full |
-| Test Connection | Button | Verify connection before saving |
-| Migrate & Switch | Button | Migrate data and switch to remote |
+| Password | Password input | Database password (`db.password`), write-only |
+| SSL Mode | Dropdown | disable, require, verify-full (not for `libsql`, "Connection Strings") |
+| Test Connection | Button | Verify the connection before saving; changes nothing |
+| Save | Button | Validate and save the settings; the running database does NOT change until the next start |
 
-**Migration Process (automatic on driver change):**
+**Saving never migrates and never switches live.** The page action `POST /server/{admin_path}/database` and `PUT /api/{api_version}/server/{admin_path}/settings/database` take the typed fields above (`driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `ssl_mode`) as a REPLACEMENT of the `db.*` connection settings: a secret field (`password`, `token`) that is omitted or empty is unchanged and `null` clears it, and a secret is never returned by any response. Validation is the key table's (`422 VALIDATION_FAILED` naming the field; a failed `Test Connection` answers `422 VALIDATION_FAILED` with a generic message, never the credential); a valid save writes the keys (the password and token to `secrets.yml`), writes the audit event `config.updated` (the key names only) and answers `200 { "saved": true, "restart_required": true, "driver": "…" }`. `POST /api/{api_version}/server/{admin_path}/settings/database/test` tests a submitted connection without saving. The migration of "Storage Backend Switching (Automatic)" runs at the NEXT start, exactly as a hand-edited `db.driver` does; there is no "Migrate & Switch" button and no migration while the server runs.
+
+**Migration Process (automatic at the next start after a driver change):**
 
 ```
 1. Test connection to remote database
@@ -69610,7 +69704,7 @@ On restart, the application:
 | **Remote → SQLite** | Change config, restart | Auto-exports remote data to SQLite files |
 
 **How it works:**
-1. Change `db.driver` in config (or via WebUI)
+1. Change `db.driver` in config (or save it on the Database page)
 2. Restart the application
 3. Application detects driver change
 4. If target is empty: auto-migrates data from source
@@ -70275,7 +70369,7 @@ On confirm:
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
-| `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/tokens`: the join token is shown ONCE on the redirected page load (the one-use view cookie of "Token delivery") |
+| `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/tokens`: the join token is shown ONCE on the redirected page load (the one-use delivery record of "One-use delivery records") |
 | `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `primary_admin_path` (optional, default `administration`: the existing node's configurable `{admin_path}`, which no discovery endpoint reveals), `join_token` (the joining node's own page: it sends the node's `POST /api/{api_version}/server/{primary_admin_path}/nodes/join` request to the existing node, with the `{api_version}` of its own binary: nodes of one cluster run the same release, and the existing node's `version` check refuses any other; the page that shows a new token on the existing node also shows the `primary_url` and `primary_admin_path` to enter) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
 | `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
 | `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
