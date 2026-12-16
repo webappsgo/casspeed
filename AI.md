@@ -9208,7 +9208,7 @@ metrics:
 | `user.profile.allow_avatar` | `true` | Allow users to upload avatars |
 | `user.profile.allow_display_name` | `true` | Allow users to set display name |
 | `user.profile.allow_bio` | `true` | Allow users to set bio |
-| `user.auth.require_2fa` | `false` | Require 2FA for all users |
+| `user.auth.require_2fa` | `false` | Require 2FA for all users ("While MFA is required") |
 | `user.auth.allow_2fa` | `true` | Allow 2FA (user choice) |
 | `user.roles.permissions_readonly` | `- read` | Permissions of a read-only role |
 | `user.username_blocklist_extra` | `[]` | Extra reserved user names (list) |
@@ -11446,7 +11446,7 @@ security:
 | Domain match targets | A `domain` source is matched against exactly these values, never the request `Host` (that is this server's own name) and never a reverse DNS lookup of the client: (1) the host of the `Origin` header, else of the `Referer` header; (2) the domain of an email address the request submits (the contact and security forms); (3) the host of every URL the request asks the server to fetch or store (webhook targets, link destinations, any `url` field). A match on any target rejects the request with `403 FORBIDDEN` before the handler runs and counts against `blocklist_{id}` |
 | Domain normalization | Before matching and when loading: trim, lowercase, convert to ASCII (IDNA A-labels), drop a trailing dot, a port and userinfo, and ignore a request value that is an IP literal (the IP lists cover those). An entry `example.com` matches that name only; `*.example.com` matches every subdomain at a label boundary but not `example.com` itself, so list both to cover both. A wildcard over a public suffix (`*.com`, `*.co.uk`) is skipped and counted at load |
 
-**NVD (`cve_update`):** the API is paged. Request `resultsPerPage=2000` and advance `startIndex` until `totalResults` is reached. The first run downloads everything; later runs ask only for changes (`lastModStartDate` and `lastModEndDate`, a window of at most 120 days; a longer gap is walked in 120-day windows). Stay at or below 5 requests per 30 seconds without a key and 50 with `data.cve.api_key` set. Each NVD page request, including its response-body read, has a 5-minute timeout; only the configured scheduler task deadline bounds the full update. Records are stored as the API's `cve` objects in `nvd.json` (a JSON array); an incremental update replaces records with the same CVE `id`. Transient network timeouts, body-read failures or short bodies, `5xx`, `403`, and `429` are retryable. When `scheduler.cve_update.retry_on_fail` is true, the scheduler retries at most three times in that task run, after 5, 10, and 20 minutes; after exhaustion, the next daily scheduled run starts a fresh retry budget. When it is false, the scheduler does not retry. A failed attempt never commits temporary pages or merged state. Download pages into temporary state and validate the complete response and merged JSON before atomically replacing `nvd.json`; any timeout, short body, parse error, or incomplete pagination keeps the previous file untouched. A first download that never succeeds leaves no partial file. Startup never fails; health is `degraded` while serving a last-known-good file and `error` only when no valid file has ever loaded (never `critical`).
+**NVD (`cve_update`):** the API is paged. Request `resultsPerPage=2000` and advance `startIndex` until `totalResults` is reached. The first run downloads everything; later runs ask only for changes (`lastModStartDate` and `lastModEndDate`, a window of at most 120 days; a longer gap is walked in 120-day windows). Stay at or below 5 requests per 30 seconds without a key and 50 with `data.cve.api_key` set. Each NVD page request, including its response-body read, has a 5-minute timeout; only the configured scheduler task deadline bounds the full update. Records are stored as the API's `cve` objects in `nvd.json` (a JSON array); an incremental update replaces records with the same CVE `id`. Transient network timeouts, body-read failures or short bodies, `5xx`, `403`, and `429` are retryable. When `scheduler.cve_update.retry_on_fail` is true, the scheduler retries at most three times in that task run, after 5, 10, and 20 minutes; after exhaustion, the next daily scheduled run starts a fresh retry budget. When it is false, the scheduler does not retry. A failed attempt never commits temporary pages or merged state. Download pages into temporary state and validate the complete response and merged JSON before atomically replacing `nvd.json`; any timeout, short body, parse error, or incomplete pagination keeps the previous file untouched. A first download that never succeeds leaves no partial file. Startup never fails; health is `degraded` while serving a last-known-good file and `error` only when no valid file has ever loaded (never `critical`). **Timestamps:** NVD returns `published` and `lastModified` in UTC with no zone suffix (`1988-10-01T04:00:00.000`), which is not RFC 3339. Parse a value without a suffix as UTC and also accept one that carries `Z` or an offset. A record that cannot be parsed is skipped and counted, with ONE WARN per run giving the count and the first CVE `id`; it never fails the run. The run fails only when a non-empty page yields no valid record.
 
 **Trivy DB (`cve_update`, when `data.trivy.enabled`):** pull `data.trivy.source` with an OCI registry client, read the `application/vnd.aquasec.trivy.db.layer.v1.tar+gzip` layer and extract its `trivy.db` and `metadata.json` into `trivy/`. The pull is skipped while `NextUpdate` in the stored `metadata.json` is still in the future.
 
@@ -14645,7 +14645,10 @@ CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status
 -- Upgrade: an existing privacy_subjects table whose primary key is user_id is NEVER rebuilt. The server adds
 -- subject_ref with ALTER TABLE ... ADD COLUMN, fills every row, then creates
 -- CREATE UNIQUE INDEX IF NOT EXISTS idx_privacy_subjects_ref ON privacy_subjects(subject_ref);
--- that table keeps its old primary key ("Existing key types stay") and code addresses rows only by subject_ref
+-- that table keeps its old primary key ("Existing key types stay").
+-- The only lookups by user_id are request creation and the deletion transaction: creation reads the row for the account
+-- and inserts it when absent, in its own transaction, so every request of an account shares one subject_ref.
+-- All other access is by subject_ref
 CREATE TABLE IF NOT EXISTS privacy_subjects (
     subject_ref   TEXT PRIMARY KEY,
     user_id       INTEGER NOT NULL UNIQUE,
@@ -16890,9 +16893,11 @@ func (u *User) SetDisplayName(name string) {
 
 **When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: `NULL` for a nullable column, the column's empty value (`''`, `0`) for a `NOT NULL` one, so no constraint changes and no table is rebuilt. **Which legacy columns, exactly:** on `admins` and on `users`, a legacy secret column is whichever of `totp_secret` or `two_factor_secret` exists, and its enabled flag is whichever of `totp_enabled` or `two_factor_enabled` exists (an older template named them either way). **Mapping to `totp_secrets`:** `user_type` is `admin` or `user` and `user_id` the row's `id`; a non-empty secret with a true (nonzero) flag becomes `state = 'active'` with `pending_expires_at` NULL; a non-empty secret with a false flag was an unfinished setup and is NOT copied (it is only emptied), so that account simply has no TOTP and enrolls again; a plaintext secret is encrypted into the `enc:v1:` form under `security.encryption_key` on the way in, an `enc:v1:` value is copied as it is. The flag column is set to `0` and the secret column emptied only after its row is copied. Legacy recovery-code columns (`totp_recovery_codes`, `two_factor_recovery_codes`, `totp_backup_codes`) are NOT migrated and NOT emptied: their format is not `recovery_keys`, no code reads them, and the account generates new recovery keys the next time it enables or re-enrolls TOTP. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
 
-**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the relying-party ID the server uses at that start, the one RP ID such a deployment has, with ONE log line naming that value; a row whose value does not parse cannot authenticate and cannot be given the required columns, so it is deleted in the same transaction with ONE WARN naming its id and user (never the credential), and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
+**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the host of the startup-resolved URL (`BuildStartupURL`, "Relying-party ID"), the one RP ID such a deployment has, with ONE log line naming that value (when no URL resolves or its host is an IP address, this migration does not run: the table is left as it is, ONE WARN says so, passkey login is unavailable and the next start tries again); a row whose value does not parse cannot authenticate and cannot be given the required columns, so it is deleted in the same transaction with ONE WARN naming its id and user (never the credential), and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
 
 **Legacy MFA tables (an installation whose MFA lives in per-kind tables such as `admin_totp_*`, `usr_totp_*`, `admin_webauthn_users` and `usr_webauthn_users` instead of the canonical ones):** a source table is recognized by its SCHEMA, never by its name alone: a per-kind legacy table has no `user_type` column. In a remote database the canonical tables carry the `usr_` prefix, so `usr_webauthn_users` with `user_type` and `rp_id` columns IS the canonical table there and never a migration source; in SQLite the canonical names are unprefixed, so any `admin_webauthn_users` or `usr_webauthn_users` is legacy. The same step migrates them in place, idempotently, in ONE transaction per source table, never dropping a table or a column and never reading the legacy tables afterward. **TOTP:** a row with `enabled` true becomes a `totp_secrets` row with `state = 'active'` and the secret (an `enc:v1:` value as it is, a plaintext one encrypted on the way in); a row with only a `pending_secret` and `enabled` false was an unfinished setup and is not copied. **Recovery codes:** unused codes stored as a SHA-256 hex digest become `recovery_keys` rows of ONE active set per account (`state = 'active'`, `used_at` set for a used one); codes stored in any other form are not migrated, the account keeps its TOTP and is asked to generate a new set at its next login (`recovery_acknowledged` false needs no mapping: an active credential never waits for an acknowledgement). **Passkeys:** each legacy credential becomes a `passkeys` row with its `rp_id`, its serialized `credential_json`, `state = 'active'` and its signature counter and transports copied, and each legacy per-account handle becomes a `webauthn_users` row. Its `rp_id` is the source row's own RP-ID column when it has one; otherwise it is the `rp_id` of that account's legacy passkeys. An account with no legacy passkey gets no row (a handle is created at its next registration, and no credential depends on the old one). An account whose legacy passkeys span several RP IDs keeps the handle for the RP ID of its most recently used passkey (a handle is unique, so it cannot be copied twice); its passkeys of the other RP IDs are not migrated, are logged once, and the user is asked to register them again. A handle that cannot be recovered is regenerated only for an account with NO passkey. A row already present in the canonical table (same `credential_id`, or same `user_type` and `user_id` for TOTP) is skipped, so a repeated start finds nothing left to copy; a failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy rows in place for the next start, so no credential is stranded or silently discarded.
+
+**Legacy sources the specification cannot name.** The names, columns and types of a table that the project's own earlier releases created (per-kind MFA tables, a data-request table under another name) are the project's own. Its migration code declares, per source table it recognizes, the columns and types it reads and the canonical column each maps to, taken from the schemas those releases created (their git history), never guessed at run time. Tables and columns are discovered as in "Canonical Column Renames". The migration follows the rules of this section: in place, idempotent, one transaction per source table, no table or column dropped. A table or row that no declaration covers (unknown shape, unmappable state, conflicting history) is left untouched with ONE ERROR naming the table and what is missing. A data-request table maps into `privacy_requests` this way: each account gets ONE `subject_ref` (legacy per-request subject IDs stay only in the old table), a one-time status capability keeps its SHA-256 hash, expiry and used state so it still works, and `completed` is written only for a row whose old state proves every record was deleted.
 
 ### Canonical Column Renames (names this specification defines)
 
@@ -17965,13 +17970,12 @@ web:
 
 ## Sec-Fetch-* Request Validation
 
-**The spec uses the `Sec-Fetch-*` family as a defense-in-depth layer against CSRF and clickjacking. These are browser-set request headers (not response headers) — the binary validates them on FRONTEND requests only (never `/api/**` or compatibility-layer routes): `Sec-Fetch-Site` on state-changing requests, `Sec-Fetch-Dest` on media and document endpoints, `Sec-Fetch-User` on the sensitive navigations in the table. An ABSENT header always passes through (see the browser-support fallback below); only a PRESENT value that is wrong is rejected.**
+**The spec uses the `Sec-Fetch-*` family as a defense-in-depth layer against CSRF and clickjacking. These are browser-set request headers (not response headers) — the binary validates them on FRONTEND requests only (never `/api/**` or compatibility-layer routes): `Sec-Fetch-Site` on state-changing requests, `Sec-Fetch-Dest` on frontend documents. An ABSENT header always passes through (see the browser-support fallback below); only a PRESENT value that is wrong is rejected.**
 
 | Header | Validated on | Reject if |
 |--------|--------------|-----------|
 | `Sec-Fetch-Site` | POST/PUT/PATCH/DELETE | `cross-site` AND frontend route (never `/api/**` or a compatibility-layer route) AND no Bearer token AND path is not in CSRF `exempt_paths` |
-| `Sec-Fetch-Dest` | media/document endpoints | `iframe` for endpoints not in `frame-ancestors` allow-list |
-| `Sec-Fetch-User` | authenticated state-changers | present with a value showing the navigation was not user-initiated (`?0`) on a sensitive admin flow; an absent header passes |
+| `Sec-Fetch-Dest` | every frontend page | `iframe` or `frame` on a page whose effective CSP `frame-ancestors` is `'none'` (every other page leaves framing to the browser's `frame-ancestors` enforcement) |
 
 **Why a separate layer when CSRF tokens already exist:** CSRF tokens defend against cross-origin form POSTs from attacker-controlled pages. `Sec-Fetch-Site=cross-site` catches the same class earlier (before token validation runs), and also catches subresource fetches that don't carry tokens. Both layers stay enabled — see PART 11 → "Public Endpoint Safety Principle" → defense in depth.
 
@@ -18174,7 +18178,7 @@ Sends `Content-Security-Policy-Report-Only` instead of the enforcing header. Vio
 
 Server-side handling:
 - Accept `application/csp-report` (legacy) and `application/reports+json` (Reporting API)
-- Log to `security.log` as `security.csp_violation` (see PART 11 → security log events)
+- Log CSP violations as `security.csp_violation` and every other accepted report as `security.browser_report`, each in the log the "Logging" row of "Public Reports Scope" names, with only the sanitized fields of its type (see PART 11 → security log events)
 - Rate-limit per-IP to prevent flooding
 - Respond `204 No Content` to keep the browser happy
 - NEVER return user-controlled fields back in the response body
@@ -19374,17 +19378,14 @@ log:
   # Global log level: debug, info, warn, error. Empty follows the mode (production info, development and debug debug); a value set here overrides the mode
   level: ""
 
-  # Defaults every log kind inherits when it does not set the key itself:
-  #   custom: access log format string (used only when access.type=custom)
-  #   rotate: rotation policy
-  #   keep: retention policy
-  #   compress: gzip rotated files (true or false)
-  # A kind's own value always wins. Every kind also accepts an optional `file`
-  # (a bare file name inside {log_dir}), default {kind}.log (access.log, server.log, error.log,
-  # audit.log, security.log, debug.log); it is omitted below when default.
+  # custom, rotate and keep below apply to every log kind unless that kind has its own key in
+  # "Configuration Key Reference" (the kind's key then wins). compress applies to every kind; only
+  # log.audit.compress overrides it. `access`, `error` and `audit` also accept an optional `file`
+  # (a bare file name inside {log_dir}), default {kind}.log; it is omitted below when default.
   custom: ""
   rotate: weekly,50MB
   keep: none
+  compress: false
 
   # Each kind lists only what differs from the defaults
   access:
@@ -19405,8 +19406,8 @@ log:
     # Format: json only (text not supported for audit - must be machine-parseable)
     type: json
     rotate: daily
-    # Compress rotated logs (only useful if keep > 0)
-    compress: false
+    # true or false; empty follows log.compress (only useful when keep is not none)
+    compress: ""
 
   security:
     # Format: fail2ban, syslog, cef, json, text
@@ -19709,6 +19710,7 @@ metrics:
 | `security.ip_allowlisted` | IP/CIDR added to allowlist | CIDR, description, added_by |
 | `security.ip_allowlist_removed` | IP/CIDR removed from allowlist | CIDR, removed_by |
 | `security.csp_violation` | CSP violation report received | IP, blocked-uri, violated-directive |
+| `security.browser_report` | Non-CSP browser report received (NEL, frontend error, deprecation, intervention, crash; a `default` report is logged as the type it carries) | IP, route name, report type and the sanitized allow-listed fields of that type ("Public Reports Scope"); written to the log that section names, never a raw body |
 | `security.security_id_invalid` | Invalid/expired security.txt id used | IP, user-agent, SHA-256 prefix of the supplied id (never the raw id) |
 | `security.report_received` | Security vulnerability report received | tracking_id, `notified` (`true` or `false`), severity, sanitized affected-component |
 | `security.private_key_exported` | PGP private key exported | Admin, IP, reason |
@@ -19843,7 +19845,7 @@ log:
     rotate: daily
     # none, N, Nd, Nw, Nm
     keep: none
-    compress: false
+    compress: ""
     # system mode only: an EXISTING group that may read audit.log (the server never creates groups); empty = no group; ignored in user mode
     group: ""
 
@@ -20274,7 +20276,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 `POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` (stamping `claimed_at`, `claimed_by` and an `attempts` counter) to `ready` or `failed`; a request still `processing` 15 minutes after `claimed_at` is considered abandoned by a crashed worker and the `privacy_request_worker` task re-queues it (at most 3 attempts, then `failed` with reason `worker_lost`); repeated requests for the same subject and kind while one is active return the existing request.
 
-**Ownership inventory and the deletion boundary.** Subject data is exactly the rows keyed by `user_id` (or by a declared foreign key to `user.id`); `tenant_id` and organization-owned rows belong to the organization and are never deleted with an account (an owner of an organization is refused with `409` until ownership is transferred). Every feature that stores subject data registers it in ONE ownership registry (table or store, owner column, database, and for files or an external provider the cleanup action), and a test fails when a table with a `user_id` column or a declared owner foreign key is neither registered nor exempted with a written reason. The registry drives both the export and the deletion. The one deletion transaction covers every registered table of the database that holds `users` (`users.db`, or the `usr_*` tables of a shared remote database) plus the `privacy_subjects` row, and in the same transaction writes one outbox row for each thing it cannot reach: another database file (`server.db`), a file, or an external provider. The worker drains the outbox idempotently with bounded retries, and the request stays `processing` until the outbox is empty, then becomes `completed`. A subject table therefore belongs in `users.db`; data a project keeps elsewhere needs a registry entry with its cleanup action, and is deleted by the outbox, never silently left behind.
+**Ownership inventory and the deletion boundary.** Subject data is exactly the rows keyed by `user_id` (or by a declared foreign key to `user.id`); `tenant_id` and organization-owned rows belong to the organization and are never deleted with an account (an owner of an organization is refused with `409` until ownership is transferred). Every feature that stores subject data registers it in ONE ownership registry (table or store, owner column, database, and for files or an external provider the cleanup action), and a test fails when a table with a `user_id` column or a declared owner foreign key is neither registered nor exempted with a written reason. The registry drives both the export and the deletion. The one deletion transaction covers every registered table of the database that holds `users` (`users.db`, or the `usr_*` tables of a shared remote database) plus the `privacy_subjects` row, and in the same transaction writes one outbox row for each thing it cannot reach: another database file (`server.db`), a file, or an external provider. The worker drains the outbox idempotently with bounded retries, and the request stays `processing` until the outbox is empty, then becomes `completed`. An outbox row is never dropped: after 3 failed attempts it stays, the request stays `processing` with `error_code` `cleanup_failed` (shown on the admin Data Requests page), ONE ERROR names the store or provider, and the worker retries it once a day until it succeeds. A subject table therefore belongs in `users.db`; data a project keeps elsewhere needs a registry entry with its cleanup action, and is deleted by the outbox, never silently left behind.
 
 Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
@@ -26533,7 +26535,7 @@ Setup URL: {url}/server/{admin_path}/setup
 
 | Output | Icons | ASCII Art | Colors | Format |
 |--------|-------|-----------|--------|--------|
-| **Startup banner** | ✅ Responsive (none when stdout is not a TTY) | ❌ Never (a box at x-large only) | ✅ Yes (TTY only) | The lines of "Responsive Startup Banner", by console width |
+| **Startup banner** | ✅ Responsive (Plain when stdout is not a TTY) | ❌ Never (a box at x-large only) | ✅ Yes (TTY only) | The lines of "Responsive Startup Banner", by console width |
 | **Interactive console** | ✅ Yes | ✅ Yes | ✅ Yes | Pretty |
 | **Log files** | ❌ Never | ❌ Never | ❌ Never | Raw text |
 | **Log output (stdout)** | ❌ Never | ❌ Never | ❌ Never | Raw text |
@@ -36639,9 +36641,11 @@ Admin clicks "Invite New Admin"
 
 **MFA for Server Admins:**
 - Every project MUST support TOTP and Passkeys for Server Admins
-- MFA is optional but STRONGLY recommended - admin chooses to enable
+- MFA is optional but STRONGLY recommended - admin chooses to enable, unless `security.mfa.enabled` requires it
 - This applies even to simple apps without regular users (e.g., `jokes`, `airports`)
 - Admin panel shows clear prompts encouraging MFA setup
+
+**While MFA is required** (`security.mfa.enabled` for Server Admins, `user.auth.require_2fa` for Regular Users), an account satisfies it with a verified TOTP secret or a registered passkey (either one; an unverified enrollment and recovery keys alone do not count). An account without one still signs in, but every request of its sessions and tokens answers `403 MFA_ENROLLMENT_REQUIRED` with a link to its security page, except that security page, its enrollment, acknowledgement and reauthentication routes (page and API), CSRF refresh and logout. The last factor cannot be removed (`409 MFA_REQUIRED`), and an account that turns a requirement on needs a factor of its own first (`409 OWN_2FA_REQUIRED`). The operator's `server.token` and a configuration-file edit are not accounts and are never blocked.
 
 **No exceptions.** Additional admins do not get weaker security than the Primary Admin.
 
@@ -39897,6 +39901,8 @@ Sent when an administrator creates an account: the account stays `pending_activa
 
 **Suppression:** `scheduler_error` fires only for tasks that have no dedicated failure event of their own. It is suppressed when a subsystem emits a more specific failure notification for the same execution: `backup_failed` suppresses it for backup tasks; `ssl_renewal_failed` suppresses it for SSL renewal tasks. Tasks with no dedicated failure event (`session_cleanup`, `token_cleanup`, `log_rotation`, `update_check`) still fire `scheduler_error` normally.
 
+**Repeat limit for scheduled task failures.** A task that keeps failing sends one email when it starts failing, then at most one every 24 hours while it keeps failing (a fixed interval, not a config key). This covers `scheduler_error` and the `backup_failed` and `ssl_renewal_failed` messages of scheduled runs, each counted per task. A successful run resets it, so the next failure emails at once. Retries never send their own email. Every run is still recorded in `scheduler_history`, the audit log and the server log. The state is held in memory, so a restart, or a cluster task moving to another node, may send one more.
+
 ### breach_notification
 
 **Compliance-Aware Template:** This email template automatically adjusts content based on enabled compliance standards.
@@ -40036,6 +40042,8 @@ notify:
 | Invalid syntax | `Invalid template syntax at line 5` |
 
 Every row of this table is a BLOCKING error: the template is not loaded (the embedded default stays in use) and `--dry-run` exits `65`. Only the warnings below never block.
+
+**No literal placeholders are ever sent.** Every variable a template lists gets a value when the message is rendered; one with no value at that moment renders as `n/a`, never as `{name}`. This applies to every channel, test sends included, and a test renders each template with no event variables and asserts that no `{` placeholder remains.
 
 **Warnings (non-blocking):**
 - Using a deprecated variable: `Deprecated variable: {old}. Use {new}.` This template deprecates none; a project that renames a variable keeps the old name working and lists each pair (old, replacement, version) in IDEA.md `## Business logic`, which is the set the validator warns about
@@ -40599,6 +40607,8 @@ Task activity is logged to log files only — the scheduler NEVER prints to the 
 | **Timezone** | `scheduler.timezone` is an IANA name. The binary embeds the zone database (Go: `import _ "time/tzdata"` or the `timetzdata` build tag; Rust: `chrono-tz`), so a scratch or minimal image works without tzdata files. An unknown name logs ONE warning that names the key and the default, and the default is used; if the default itself cannot load, the scheduler uses `UTC` and the warning says so. A message such as `invalid scheduler.timezone "X", using default "X"` is a bug |
 | **DST** | Cron expressions are evaluated in that timezone. A local time that does not exist (the spring-forward gap) runs once at the first valid instant after the gap; a local time that occurs twice (the autumn overlap) runs once, at its first occurrence. `@every` and UTC schedules are unaffected |
 
+**Self health check (`healthcheck_self`):** one `GET` of `{baseurl}/api/{api_version}/server/healthz` over loopback to the port the server has actually bound (the HTTPS listener when there is one, without certificate verification; `127.0.0.1` or `::1` for a wildcard bind, matching its address family), with no proxy and a fixed 10-second timeout. `200` succeeds, as does the `503` of maintenance mode (maintenance sends its own notification). Anything else fails the run. The handler reads only cached results ("Health Checks"), including before the first `health_probe` run, so this request never waits on a probe.
+
 ### Task Configuration
 
 ```yaml
@@ -40842,7 +40852,7 @@ Execute task
            ▼
            Update: last_status=failed, last_error, fail_count++
            Record the run in scheduler_history and audit scheduler.task_failed (unless a subsystem event covers it)
-           Send notification (if configured)
+           Send notification (if configured; email is repeat-limited)
            Schedule retry (if retryable)
 ```
 
@@ -45495,6 +45505,16 @@ exec /usr/local/bin/{project_name} 2>&1
 #!/bin/sh
 exec svlogd -tt /var/log/{internal_org}/{internal_name}
 ```
+
+The service is enabled by linking it into the scan directory of the running system `runsvdir`: that process's first non-option argument (`/proc/{pid}/cmdline`), or, when it cannot be read, the first of `/var/service`, `/etc/service` and `/service` that exists. `{scandir}` below is that directory. Both `run` scripts are mode `0755`.
+
+| Action | Commands |
+|--------|----------|
+| Install and enable | write the directory, `ln -s /etc/sv/{internal_name} {scandir}/{internal_name}`, then wait up to 10 seconds for `{scandir}/{internal_name}/supervise/ok` (`runsvdir` rescans every 5 seconds and starts the service) |
+| Start / stop / restart | `sv up` / `sv down` / `sv restart` `{scandir}/{internal_name}` |
+| Status | `sv status {scandir}/{internal_name}` |
+| Disable | `sv down {scandir}/{internal_name}`, then remove the link |
+| Uninstall | disable, then remove `/etc/sv/{internal_name}` |
 
 ### s6 (Linux)
 
@@ -67166,6 +67186,8 @@ User receives the `password_reset_admin` email (PART 18):
 
 **Admin passkey ceremony:** `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/setup` verifies the current password, creates a single-use server-side WebAuthn challenge bound to the admin and expected origin/RP ID, and returns options plus an opaque challenge ID (five-minute expiry). `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/register` consumes that challenge, validates attestation, origin, RP ID, user verification and credential uniqueness, stores the credential as `pending_ack`, and returns a fresh recovery-key set and opaque `acknowledgement_id` ONCE. The passkey cannot authenticate until the admin acknowledges saving the keys at `POST /server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` (CSRF-protected web form) or `POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` (Bearer-authenticated API); the pending credential expires after 15 minutes. Invalid, expired, replayed, or mismatched challenges fail closed.
 
+**Relying-party ID.** `rp_id` is the host name of the request's resolved URL (the URL builder, without the port) and the expected origin is that resolved origin; a credential authenticates only for the `rp_id` it was registered under. An IP address is no valid RP ID: the security page then says passkeys need a host name, no passkey ceremony starts and TOTP stays available. Code that runs without a request uses the host of `BuildStartupURL`.
+
 
 **Pending credential acknowledgement contract:** Each account may have one pending MFA enrollment at a time; starting another invalidates the earlier pending ceremony. TOTP verification and passkey registration return recovery keys once plus a random, single-use `acknowledgement_id`. The server stores only its hash, bound to the account, the exact pending credential and a digest of that recovery-key set; it expires with the pending credential after 15 minutes. The acknowledgement route of each flow (`POST /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack`, `POST /api/{api_version}/users/security/recovery-keys/ack` and `POST /api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` (setup)) accepts `{ "acknowledgement_id": "…", "acknowledged": true }`; it consumes the ID once and activates only the bound credential. Recovery keys are never sent back in the acknowledgment request. Invalid, expired, replayed, mismatched, or false acknowledgments fail closed and leave the credential inactive. Browser forms and Bearer API calls use the same server-side pending state and service operation; the browser includes the ID in a CSRF-protected hidden field, not a separate session or state machine.
 
@@ -71869,6 +71891,8 @@ Each route is scoped by both authenticated organization membership and `{slug}`;
 ## Verification Flow
 
 **Ownership is proven with a TXT record: the server issues a verification token and the owner publishes it at `_verify.{domain}`. TXT verification proves control of the domain and works behind CDNs and proxies.** Routing records (CNAME or A/AAAA) direct traffic to the server but are not the ownership proof.
+
+**Every project feature that proves domain ownership** (for example a hosting-domain claim declared in IDEA.md) uses this same TXT contract: the `_verify.{domain}` record, the issued token, the lookup and the failure answers. No other proof method (an HTTP file, an e-mail) is added.
 
 ### Step 1: User Adds Domain
 
