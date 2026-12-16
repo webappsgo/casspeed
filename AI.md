@@ -776,7 +776,7 @@ if cacheSize > 1024*1024*1024 {
 |------|-------------|
 | **NEVER use Makefile in CI** | Workflows have explicit commands with all env vars |
 | **GitHub/Gitea/Jenkins must match** | Same platforms, same env vars, same logic |
-| **VERSION precedence** | CI release = pushed tag with `v` stripped; CI devel = short commit id; CI beta = `YYYYMMDDHHMMSS-beta`; CI never reads `release.txt`; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
+| **VERSION precedence** | CI release = the pushed stable tag (`MAJOR.MINOR.PATCH`, optional leading `v` or `V`) with that letter stripped; CI beta = the pushed `-beta` tag (`YYYYMMDDHHMMSS-beta`, or `MAJOR.MINOR.PATCH-beta` with an optional leading `v` or `V`) with that letter stripped; CI devel = short commit id; CI never reads `release.txt`; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
 | **Generated text is fully expanded** | Release notes, release names and descriptions, asset names and links, labels and any other text a workflow generates MUST contain real values, never a literal `${VAR}`, `${{ … }}` or a spec placeholder such as `{project_name}`. Shell: build a file with an unquoted heredoc or `printf` (a quoted heredoc is only for text that must stay literal). GitHub/Gitea/Forgejo YAML values use `${{ env.X }}`; shell `${X}` is not expanded there. GitLab keywords outside `script:` (`release:` name, description and assets, `artifacts:paths`) expand only `$VAR` / `${VAR}`, never `${VAR:0:7}` or `${VAR#v}`: compute the value in an upstream job and pass it with a dotenv report. Jenkins: Groovy `"…"` strings interpolate, `'…'` strings do not. Any workflow that builds its own notes or description file runs the guard step below before publishing |
 | **LDFLAGS** | `-s -w -X 'main.Version=...' -X 'main.CommitID=...' -X 'main.BuildEpoch=...' -X 'main.OfficialSite=...'` (BuildDate is NOT an ldflag — derived from BuildEpoch in `init()`) |
 | **Docker builds on every non-documentation push to `main`** | A non-documentation push to `main` builds the Docker image; version tags and `*-beta` tags build it too. No other branch is ever pushed (branches are local and temporary) |
@@ -945,7 +945,7 @@ CI workflows reference the image directly: `container: image: casjaysdev/go:late
 
 **GitLab CI**: security jobs run in the `security` stage (parallel by default in the same stage). Release stage has `rules: - if: $CI_COMMIT_TAG`.
 
-**Jenkins**: `Security` stage uses `parallel {}` block. `Release` stage uses `when { tag 'v*' }`.
+**Jenkins**: `Security` stage uses `parallel {}` block. `Release` stage uses `when { tag pattern: '^[vV]?[0-9]+\\.[0-9]+\\.[0-9]+$', comparator: 'REGEXP' }`.
 
 CI MUST fail on all providers when tests, coverage gates, secret scans, dependency checks, or release validation fail. Never accept a weaker gate on one provider than another.
 
@@ -979,7 +979,7 @@ Always write messages so a developer reading only the step name + message unders
 
 ### Release Pre-flight Validation
 
-The GitHub Releases API returns HTTP 422 `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a release tag (`v*`) and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job).
+The GitHub Releases API returns HTTP 422 `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a stable release tag and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job).
 
 The `release` job already has `contents: write` to push assets — this covers tag push as well.
 
@@ -993,10 +993,14 @@ The `release` job already has `contents: write` to push assets — this covers t
   run: |
     ref="${{ github.ref }}"
     if [[ "$ref" != refs/tags/* ]]; then
-      echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
+      echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
       exit 1
     fi
     tag="${ref#refs/tags/}"
+    if ! [[ "$tag" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "::error::Tag '$tag' is not a stable release tag (MAJOR.MINOR.PATCH, optional leading v or V; a -beta tag belongs to beta.yml)."
+      exit 1
+    fi
     if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
       echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
       exit 1
@@ -8938,14 +8942,14 @@ metrics:
 | `log.access.custom` | `""` | The access log's own format string, used when `log.access.type` is `custom`; it wins over `log.custom`; an empty value falls back to `log.custom`, and when both are empty the access log uses `apache` with ONE warning |
 | `log.rotate` | `weekly,50MB` | Rotation policy for every log: any combination the "Rotation Options" table lists (`never`, `daily`, `weekly`, `monthly`, `yearly`, a size alone such as `50MB` or `1GB`, or a time and a size joined by a comma, whichever comes first) |
 | `log.keep` | `none` | Rotated files kept: `none` deletes each file right after rotation, `N` keeps N files, `Nd`, `Nw` and `Nm` keep files for N days, weeks or months, `forever` never deletes ("Retention Options") |
-| `log.compress` | `false` | Compress rotated files of every log kind with gzip (only useful when `log.keep` is not `none`); a kind's own `{kind}.compress` (for example `log.audit.compress`) wins |
+| `log.compress` | `false` | Compress rotated files of every log kind with gzip (only useful when `log.keep` is not `none`); `log.audit.compress` is the only per-kind override (when it is `true` or `false` it wins for the audit log; the other kinds always follow `log.compress`) |
 | `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
 | `log.server.type` | `text` | Server log format |
 | `log.error.type` | `text` | Error log format |
 | `log.audit.enabled` | `true` | Write the audit log |
 | `log.audit.type` | `json` | Audit log format |
 | `log.audit.rotate` | `daily` | Rotation policy of the audit log |
-| `log.audit.compress` | `false` | Compress rotated logs (only useful if keep > 0) |
+| `log.audit.compress` | `""` | `true` or `false` for the audit log; empty follows `log.compress` (only useful when `log.audit.keep` is not `none`) |
 | `log.security.type` | `fail2ban` | Security log format |
 | `log.debug.enabled` | `false` | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | `text` | Debug log format |
@@ -9691,7 +9695,7 @@ These values are constants in code, never settings. A key of this name in a conf
 | `metrics.loki.token` (the earlier single token) | `metrics.loki.token.push`; a `metrics.loki.token.pull` is generated when none is set |
 | `server.logging.*` | `log.*` (`access_format` becomes `log.access.type`, `level` becomes `log.level`; the per-kind `filename` becomes `file` and `format` becomes `type`, as in the `{kind}` row above, while `rotate` and `keep` keep their names) |
 | `server.schedule.{id}` scalar schedule | `scheduler.{id}.schedule`; preserve the exact schedule value and all other task fields. A canonical destination value wins; otherwise copy the legacy value. Unknown IDs or malformed values remain in the `.bak` of their file, are not silently discarded, and produce one warning. |
-| `scheduler.log_rotation.compress` (the task-wide switch of earlier versions) | `log.compress` (it applied to every log, so it becomes the global default and never only the audit key; a canonical `log.compress` or `{kind}.compress` value wins) |
+| `scheduler.log_rotation.compress` (the task-wide switch of earlier versions) | `log.compress` (it applied to every log, so it becomes the global default and never only the audit key; a canonical `log.compress` or `log.audit.compress` value wins) |
 | `server.auth.email_verify_ttl`, `auth.email_verify_ttl` | `user.registration.email_verify_ttl` (the value is kept; a canonical destination value wins) |
 | `server.auth.password_reset_ttl`, `auth.password_reset_ttl` | `user.password_reset_ttl` (the value is kept; a canonical destination value wins) |
 | `server.web.*` | `web.*` |
@@ -16885,7 +16889,7 @@ func (u *User) SetDisplayName(name string) {
 
 **When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: `NULL` for a nullable column, the column's empty value (`''`, `0`) for a `NOT NULL` one, so no constraint changes and no table is rebuilt. **Which legacy columns, exactly:** on `admins` and on `users`, a legacy secret column is whichever of `totp_secret` or `two_factor_secret` exists, and its enabled flag is whichever of `totp_enabled` or `two_factor_enabled` exists (an older template named them either way). **Mapping to `totp_secrets`:** `user_type` is `admin` or `user` and `user_id` the row's `id`; a non-empty secret with a true (nonzero) flag becomes `state = 'active'` with `pending_expires_at` NULL; a non-empty secret with a false flag was an unfinished setup and is NOT copied (it is only emptied), so that account simply has no TOTP and enrolls again; a plaintext secret is encrypted into the `enc:v1:` form under `security.encryption_key` on the way in, an `enc:v1:` value is copied as it is. The flag column is set to `0` and the secret column emptied only after its row is copied. Legacy recovery-code columns (`totp_recovery_codes`, `two_factor_recovery_codes`, `totp_backup_codes`) are NOT migrated and NOT emptied: their format is not `recovery_keys`, no code reads them, and the account generates new recovery keys the next time it enables or re-enrolls TOTP. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
 
-**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the relying-party ID the server uses at that start, the one RP ID such a deployment has, with ONE log line naming that value; a row whose value does not parse is left unmigrated with ONE WARN and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
+**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the relying-party ID the server uses at that start, the one RP ID such a deployment has, with ONE log line naming that value; a row whose value does not parse cannot authenticate and cannot be given the required columns, so it is deleted in the same transaction with ONE WARN naming its id and user (never the credential), and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
 
 **Legacy MFA tables (an installation whose MFA lives in per-kind tables such as `admin_totp_*`, `usr_totp_*`, `admin_webauthn_users` and `usr_webauthn_users` instead of the canonical ones):** a source table is recognized by its SCHEMA, never by its name alone: a per-kind legacy table has no `user_type` column. In a remote database the canonical tables carry the `usr_` prefix, so `usr_webauthn_users` with `user_type` and `rp_id` columns IS the canonical table there and never a migration source; in SQLite the canonical names are unprefixed, so any `admin_webauthn_users` or `usr_webauthn_users` is legacy. The same step migrates them in place, idempotently, in ONE transaction per source table, never dropping a table or a column and never reading the legacy tables afterward. **TOTP:** a row with `enabled` true becomes a `totp_secrets` row with `state = 'active'` and the secret (an `enc:v1:` value as it is, a plaintext one encrypted on the way in); a row with only a `pending_secret` and `enabled` false was an unfinished setup and is not copied. **Recovery codes:** unused codes stored as a SHA-256 hex digest become `recovery_keys` rows of ONE active set per account (`state = 'active'`, `used_at` set for a used one); codes stored in any other form are not migrated, the account keeps its TOTP and is asked to generate a new set at its next login (`recovery_acknowledged` false needs no mapping: an active credential never waits for an acknowledgement). **Passkeys:** each legacy credential becomes a `passkeys` row with its `rp_id`, its serialized `credential_json`, `state = 'active'` and its signature counter and transports copied, and each legacy per-account handle becomes a `webauthn_users` row. Its `rp_id` is the source row's own RP-ID column when it has one; otherwise it is the `rp_id` of that account's legacy passkeys. An account with no legacy passkey gets no row (a handle is created at its next registration, and no credential depends on the old one). An account whose legacy passkeys span several RP IDs keeps the handle for the RP ID of its most recently used passkey (a handle is unique, so it cannot be copied twice); its passkeys of the other RP IDs are not migrated, are logged once, and the user is asked to register them again. A handle that cannot be recovered is regenerated only for an account with NO passkey. A row already present in the canonical table (same `credential_id`, or same `user_type` and `user_id` for TOTP) is skipped, so a repeated start finds nothing left to copy; a failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy rows in place for the next start, so no credential is stranded or silently discarded.
 
@@ -19306,11 +19310,11 @@ maxretry = 5
 
 | Route | Contract |
 |-------|----------|
-| `GET /api/{api_version}/server/{admin_path}/logs/settings` | The log format settings: for each kind the `type`, the `custom` format strings (`log.custom`, `log.access.custom`) and `log.syslog.*` without any file path of a secret (a TLS file key is returned as its name inside `{config_dir}/ssl/`), plus the allowed `type` values of each kind |
-| `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | A partial update of exactly those keys; every value is validated against the key table (a kind's `type` must be one of its own formats, `custom` only for the access log, a syslog `address` valid when `log.syslog.enabled`): `422 VALIDATION_FAILED` names the key and changes nothing. A valid write is saved to the configuration, applies by hot reload without a restart, and writes the audit event `config.updated` (the changed keys, never a secret). The page form is `POST /server/{admin_path}/logs/settings` |
-| `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` | A filtered export of one log as a download: query `format` (`json` or `text`; `cef` for the security log), `since` and `until` (UTC RFC 3339), `q` and `limit` (at most 100,000 entries); streamed with `Content-Disposition: attachment`, `Cache-Control: no-store`, at most 100 MiB (`413` beyond it, narrow the filter); `404` for an unknown type; the audit log is exportable like any log. The audit event `log.exported` records the type, the filters and the entry count |
+| `GET /api/{api_version}/server/{admin_path}/logs/settings` | The log format settings in the standard envelope. `data` is `{ "log": { ... }, "allowed_types": { ... } }`: `log` is the YAML nesting of the keys, each key's path split at the dots (`log.access.type` is `log.access.type`, `log.custom` is `log.custom`, `log.syslog.enabled` is `log.syslog.enabled`), holding `access.type`, `access.custom`, `custom`, `server.type`, `error.type`, `audit.type`, `security.type`, `debug.type`, `compress` and the `syslog` object, without any file path of a secret (a TLS file key is returned as its name inside `{config_dir}/ssl/`); `allowed_types` maps each kind (`access`, `server`, `error`, `audit`, `security`, `debug`) to the array of `type` values it accepts |
+| `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | A partial update of exactly those keys. The body is the same `{ "log": { ... } }` object with only the keys to change (for example `{ "log": { "access": { "type": "json" }, "syslog": { "enabled": true, "address": "logs.example.com:514" } } }`); an unknown key answers `422 VALIDATION_FAILED` naming it, and the `200` response is the same `data` as the GET after the change. every value is validated against the key table (a kind's `type` must be one of its own formats, `custom` only for the access log, a syslog `address` valid when `log.syslog.enabled`): `422 VALIDATION_FAILED` names the key and changes nothing. A valid write is saved to the configuration, applies by hot reload without a restart, and writes the audit event `config.updated` (the changed keys, never a secret). The page form is `POST /server/{admin_path}/logs/settings` |
+| `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` | A filtered export of one log as a download: query `format` (`json`, `text`, or `cef` for the security log only when `log.security.type` is `cef`, else `422`), `since` and `until` (UTC RFC 3339), `q` (a case-sensitive substring of the raw line) and `limit` (at most 100,000 entries). The serialization is one entry per line and never reformats a stored line: `text` is `text/plain; charset=utf-8` with the raw lines exactly as stored, `cef` the same lines, `json` is `application/x-ndjson` with one object per line, `{ "time": "RFC 3339 UTC", "line": "the raw stored line" }` (a line whose kind is stored as `json` keeps its own fields under `"entry"` instead of `"line"`); the file name is `{internal_name}-{type}-{YYYYMMDDHHMMSS}.log` (`.ndjson` for `json`); streamed with `Content-Disposition: attachment`, `Cache-Control: no-store`, at most 100 MiB (`413` beyond it, narrow the filter); `404` for an unknown type; the audit log is exportable like any log. The audit event `log.exported` records the type, the filters and the entry count |
 | `GET /api/{api_version}/server/{admin_path}/logs/security/fail2ban` | Generates the two Fail2ban files for this server from the Fail2ban support block (`{log_dir}`, `{internal_name}` and the `security.log` path filled in): `200` with `{ "filter": { "file": "{internal_name}.conf", "install_to": "/etc/fail2ban/filter.d/", "content": "…" }, "jail": { "file": "{internal_name}.local", "install_to": "/etc/fail2ban/jail.d/", "content": "…" } }`; query `part=filter` or `part=jail` returns that one file as `text/plain` with `Content-Disposition: attachment`. It only GENERATES text: there is no write route, the server never installs, reloads or edits anything of Fail2ban or the firewall, and the operator copies the files and configures Fail2ban themselves. Answers `409 CONFLICT` when `log.security.type` is not `fail2ban` (the rules match only that format) |
-| `POST /api/{api_version}/server/{admin_path}/logs/test-format` | `{ "type": "fail2ban\|syslog\|cef\|json\|text\|apache\|nginx\|custom", "custom": "…" }` renders ONE built-in sample entry in that format (a fixed fake event with the documentation address `192.0.2.1`) and answers `200 { "line": "…" }`; nothing is written to any log and no sink is contacted; `422` for an invalid type or a `custom` string that fails the variable validation |
+| `POST /api/{api_version}/server/{admin_path}/logs/test-format` | `{ "kind": "access\|server\|error\|audit\|security\|debug", "type": "fail2ban\|syslog\|cef\|json\|text\|apache\|nginx\|custom", "custom": "…" }`: `kind` selects whose entry schema is rendered and `type` must be one of that kind's allowed types (`422` otherwise; `custom` only for `access`). It renders ONE built-in sample entry of that kind in that format (a fixed fake event with the documentation address `192.0.2.1`) and answers `200 { "kind": "…", "type": "…", "line": "…" }`; nothing is written to any log and no sink is contacted; `422` for an invalid type or a `custom` string that fails the variable validation |
 
 ### Custom Format Variables
 
@@ -23530,7 +23534,7 @@ When not in cluster mode:
 | `restart_reason` | Settings that changed (only with `pending_restart`) |
 | `degraded_reasons` | Present only while `status` is `degraded` for a reason no component check carries: `server_token_invalid` (a malformed operator token), `secrets_unreadable` (an unparseable `secrets.yml`), `config_conflict` (two legacy aliases of one key hold different values and no canonical value exists, so the migration of that key was skipped: "Legacy Keys"; the keys themselves are named in the log, never in the response), `config_migration_failed` (a legacy value could not be migrated and was kept in place, unmigrated: today the encrypted DNS credentials of "Legacy Keys" when the provider, decryption, JSON or merge validation fails; the key is named in the log, never in the response); JSON carries it as an array, plain text prints it as `degraded_reasons: a, b` after `status`, and the HTML page lists each reason under the status with its human label, under the heading `health.degraded_reasons_title`; the label is the string `health.degraded_reasons.{reason}` of the locale catalog (the map `health.degraded_reasons` holds only reasons, and every reason and the heading exist in every shipped locale) |
 | `maintenance` | Present only while `status` is `maintenance`, right after the restart fields: `reason`, `message`, `since` (RFC 3339 UTC) and `self_healing` (`enabled`, `exhausted`, `attempts`, and `last_attempt` / `next_attempt`, always present and `null` before the first attempt and once the attempts are exhausted); the shape of the maintenance example in PART 5 |
-| `version` | The version `--version` reports: SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build (`devel` only for a local build outside git that has no release, beta or commit identity, "Health Output Invariants") |
+| `version` | The version `--version` reports: SemVer for a release, `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta` for a beta, the short commit id for a devel build (`devel` only for a local build outside git that has no release, beta or commit identity, "Health Output Invariants") |
 | `mode` | production, development, debug |
 | `uptime` | Compact uptime `{d}d {h}h {m}m` (zero leading units dropped, `45s` under a minute); the frontend shows `format.Duration()` |
 | `timestamp` | RFC 3339, UTC, whole seconds (`2026-11-20T17:21:53Z`) |
@@ -23604,7 +23608,7 @@ When not in cluster mode:
 |-----------|------|
 | **Key order** | JSON keys follow the struct order of this specification, written by a custom marshaller. Alphabetical or map order is a bug. A golden-order test covers JSON and both text formats |
 | **Always present** | `project`, `status`, `version`, `go_version`, `build`, `uptime`, `mode`, `timestamp`, `cluster`, `features`, `checks` and `stats` are in every response. In a single instance `cluster` is `{"enabled": false}` |
-| **`version`** | Exactly what `--version` prints as `{project_version}`: SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build, `devel` only when the build has none of these (a local build outside git). A build with a commit identity never reports the word `devel` |
+| **`version`** | Exactly what `--version` prints as `{project_version}`: SemVer for a release, `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta` for a beta, the short commit id for a devel build, `devel` only when the build has none of these (a local build outside git). A build with a commit identity never reports the word `devel` |
 | **`timestamp`, `build.date`** | RFC 3339, UTC, whole seconds, `Z` suffix (`2026-11-20T17:21:53Z`); never nanoseconds |
 | **`uptime` (JSON, API text)** | Compact `{d}d {h}h {m}m`: the leading zero units are dropped and seconds appear only under one minute. `45s`, `24m`, `2h 16m`, `1d 1h 4m`. Never `0h 10m 57s` |
 | **`uptime` (frontend)** | `format.Duration()`: `2 hours 16 minutes`, `1 day 1 hour` ("Frontend Human-Readable Rules") |
@@ -23669,22 +23673,22 @@ When not in cluster mode:
 - Never reuse version numbers
 - Pre-release versions use suffix: `1.0.0-rc1`, `1.0.0-alpha`
 - No leading zeros: `1.0.1` (NOT `1.0.01`)
-- No `v` prefix in version string: `1.0.0` (NOT `v1.0.0`)
-- Git tags add `v` prefix: `v1.0.0`
+- No `v` or `V` prefix in the version string: `1.0.0` (NOT `v1.0.0`); the version is always the tag with that letter stripped
+- A git tag may carry the letter or not: `v1.0.0`, `V1.0.0` and `1.0.0` all give the version `1.0.0`
 
 ### Format
 
 - Stable: Semantic versioning `MAJOR.MINOR.PATCH` (e.g., `1.0.0`)
-- Beta: `YYYYMMDDHHMMSS-beta` (e.g., `20251205143022-beta`)
+- Beta: a `-beta` tag in one of two forms, `YYYYMMDDHHMMSS-beta` (e.g., `20251205143022-beta`) or `MAJOR.MINOR.PATCH-beta` (e.g., `0.0.9-beta`, which may precede the first stable release); the version is the tag with a leading `v` or `V` stripped
 - Devel: short commit id (e.g., `a1b2c3d`) - the devel release's identity is the commit, not a timestamp
 
 ### Sources (Priority Order)
 
 **CI/CD** (workflows never read `release.txt` or the `VERSION` env var):
 
-1. Release (tag push): the tag with a leading `v` stripped (a stable release tag is `v` plus SemVer only, so `v1.2.3` gives `1.2.3`; a tag without the `v` is not a release tag)
+1. Release (tag push): the tag with a leading `v` or `V` stripped (a stable release tag is `MAJOR.MINOR.PATCH` with or without that letter, so `v1.2.3`, `V1.2.3` and `1.2.3` all give `1.2.3`; a tag ending in `-beta` is a beta, never a release)
 2. Devel: `git rev-parse --short=7 HEAD` (the rolling `devel` tag carries no identity)
-3. Beta: the `YYYYMMDDHHMMSS-beta` tag version
+3. Beta: the `-beta` tag with a leading `v` or `V` stripped (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`)
 
 **Local builds** (Makefile only — testing and debugging):
 
@@ -37021,6 +37025,7 @@ Pages that live under a page of the table above. Every row is an HTML `GET` page
 
 | Route | Method | Page | Description |
 |-------|--------|------|-------------|
+| `/server/{admin_path}/logs/security/fail2ban` | GET | Fail2ban Rules | A rendered page (never a file): the generated filter and jail files with Copy controls and links to the two downloads, and the line that the operator installs and enables them (the page changes nothing); `409` with the explanation when `log.security.type` is not `fail2ban` |
 | `/server/{admin_path}/logs/{type}` | GET | Log View | Newest-first entries of one log type, with the filters of the API route |
 | `/server/{admin_path}/security/reports/{tracking_id}` | GET | Report Detail | One security report (triage controls) |
 | `/server/{admin_path}/{admin_username}/profile/security` | GET | Admin Profile Security | Two-factor, passkeys, recovery keys and the admin's own sessions |
@@ -37047,7 +37052,7 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 |-------|--------|----------|-------------|
 | `/server/{admin_path}/logs/{type}/download` | GET | Log File | The log file as an attachment (`Content-Disposition: attachment`) |
 | `/server/{admin_path}/logs/{type}/export` | GET | Log Export | The filtered export of one log as an attachment (the query of the API route; `Content-Disposition: attachment`) |
-| `/server/{admin_path}/logs/security/fail2ban` | GET | Fail2ban Rules | The generated filter and jail files with Copy and download controls, and the line that the operator installs and enables them (the page changes nothing) |
+| `/server/{admin_path}/logs/security/fail2ban/download` | GET | Fail2ban File | One generated Fail2ban file as an attachment: `?part=filter` (`{internal_name}.conf`) or `?part=jail` (`{internal_name}.local`); the API route with the same `part` |
 | `/server/{admin_path}/security/blocked-ips/export` | GET | Blocked IPs Export | The current blocks as a `csv` or `json` attachment (`?format=`) |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/report` | GET | Authority Report | The authority report draft download (`?authority=&format=`) |
 | `/server/{admin_path}/compliance/report/{report_id}` | GET | Compliance Report | The completed compliance snapshot as an attachment; while the report is still being generated the route answers `202` with `Retry-After` and no body |
@@ -37147,7 +37152,7 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
 | `POST /server/{admin_path}/logs/settings` | the `log.*` format keys and `log.syslog.*` of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
-| `POST /server/{admin_path}/logs/test-format` | `type` and, for `custom`, `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
+| `POST /server/{admin_path}/logs/test-format` | `kind`, `type` and, for `custom`, `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
 | `POST /server/{admin_path}/database` | `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `ssl_mode` (a secret left empty is unchanged) | `PUT /api/{api_version}/server/{admin_path}/settings/database`; `303` back with "restart required" |
 | `POST /server/{admin_path}/database/test` | the same fields | `POST /api/{api_version}/server/{admin_path}/settings/database/test`; the page answers `200` with a result notice |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
@@ -37421,7 +37426,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `update.auto_install` | Toggle | Off | No | Run the full `--update yes` flow from the `update_check` task for eligible releases. Off = notify only; never touches the binary |
 | `update.defer_days` | Number | `0` | No | 0-365. A release is eligible for the scheduled task only once it is this many days old; manual `--update check` / `--update yes` ignore it. See Defer Semantics for per-channel behavior |
 | `update.cli_min_version` | Text | (empty) | No | Minimum CLI version the server accepts, using the active channel's version format (a value in another format answers `422`); returned verbatim as `cli_min_version` by `/api/autodiscover`. Empty means no minimum is enforced. Never derived from the server version |
-| `update.agent_min_version` | Text | (empty) | No | Minimum agent version the server accepts, using the active channel's version format (the format `update.branch` selects: stable SemVer `MAJOR.MINOR.PATCH`, beta `YYYYMMDDHHMMSS-beta`), compared with that format's ordering; a devel build is identified by its short commit ID, which has no order, so the `devel` channel has no minimum: there the value must be empty (any other value answers `422`) and nothing is enforced; a value in another format answers `422`, and changing the branch never rewrites the stored value. Returned verbatim as `agent_min_version` by `/api/autodiscover`; empty means no minimum is enforced. Never derived from the server version |
+| `update.agent_min_version` | Text | (empty) | No | Minimum agent version the server accepts, using the active channel's version format (the format `update.branch` selects: stable SemVer `MAJOR.MINOR.PATCH`, beta `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`), compared with that format's ordering; a devel build is identified by its short commit ID, which has no order, so the `devel` channel has no minimum: there the value must be empty (any other value answers `422`) and nothing is enforced; a value in another format answers `422`, and changing the branch never rewrites the stored value. Returned verbatim as `agent_min_version` by `/api/autodiscover`; empty means no minimum is enforced. Never derived from the server version |
 
 **Update page routes.** The page is `GET`; its settings and actions are paired web forms (CSRF, admin session, `303` back to the page, no JavaScript needed) and API routes (admin token):
 
@@ -43637,11 +43642,11 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 
 | Branch | Release Type | Tag Pattern | Example |
 |--------|--------------|-------------|---------|
-| `stable` (default) | Release | `v*` | `v1.0.0` |
-| `beta` | Pre-release | `*-beta` | `20251205143022-beta` |
+| `stable` (default) | Release | `MAJOR.MINOR.PATCH`, optional leading `v` or `V` | `v1.0.0`, `1.0.0` |
+| `beta` | Pre-release | `*-beta` | `20251205143022-beta`, `0.0.9-beta` |
 | `devel` | Pre-release | `devel` (rolling tag, deleted and recreated nightly) | `devel` |
 
-**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted only for the server updater's `--update branch` command and `update.branch`; they are normalized to `devel` before the value is persisted, so stored configuration is always `stable`, `beta`, or `devel`. `cli.yml` has no channel setting: the client CLI follows the channel published by the server it contacts in `/api/autodiscover` and cannot override it. `stable` follows the stable `v*` release tags (`v1.0.1`); versions are compared without the `v` prefix (`1.0.1`); `beta` follows the `*-beta` tags.
+**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted only for the server updater's `--update branch` command and `update.branch`; they are normalized to `devel` before the value is persisted, so stored configuration is always `stable`, `beta`, or `devel`. `cli.yml` has no channel setting: the client CLI follows the channel published by the server it contacts in `/api/autodiscover` and cannot override it. `stable` follows the stable release tags (`MAJOR.MINOR.PATCH`, with or without a leading `v` or `V`: `v1.0.1`, `1.0.1`); versions are compared without that letter (`1.0.1`); `beta` follows the `*-beta` tags (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`).
 
 ### Examples
 
@@ -43684,12 +43689,12 @@ update:
 
 | Channel | Considers | Selection |
 |---------|-----------|-----------|
-| `stable` (default) | Full releases only (`v*`) | Newest stable |
-| `beta` | Beta pre-releases (`*-beta`) + all stable releases | Highest stable SemVer and newest beta timestamp, then later `published_at` (stable wins ties) |
+| `stable` (default) | Full releases only (stable tags) | Newest stable |
+| `beta` | Beta pre-releases (`*-beta`) + all stable releases | Highest stable SemVer and newest beta, then later `published_at` (stable wins ties) |
 | `devel` | Rolling `devel` release (rebuilt nightly) + beta + stable | Newest candidate by GitHub `published_at` after comparison with the running build |
 
 
-**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `vMAJOR.MINOR.PATCH` and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta` and are ordered by their UTC timestamp. For `beta`, select the highest stable SemVer candidate and newest beta timestamp candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running stable or beta tag is current (those tags are immutable); the rolling `devel` tag is not, because it is recreated nightly: a `devel` candidate is compared by `published_at` with the running release's `published_at`, or with the embedded `BUILD_EPOCH` when no matching release metadata exists, and is newer only when later by more than 1 hour (a release is published after the build that produced it, so a build never offers itself). When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer (a `devel` candidate must be later by more than 1 hour, whatever format the running build has); missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
+**Release ordering (normative for scheduled and manual server updates):** stable tags are strict SemVer `MAJOR.MINOR.PATCH` with an optional leading `v` or `V` (the letter is never part of the version, so `v1.2.3` and `1.2.3` are the same release) and are ordered with SemVer precedence, never by string or publication order. Beta tags are `YYYYMMDDHHMMSS-beta`, ordered by their UTC timestamp, or `MAJOR.MINOR.PATCH-beta` with an optional leading `v` or `V`, ordered by SemVer precedence of the version before `-beta`; two betas of the same form compare with that form's order and a timestamp beta and a SemVer beta compare by `published_at`. For `beta`, select the highest stable SemVer candidate and the newest beta candidate, then choose the one with the later GitHub `published_at`; an exact publication-time tie selects stable. For `devel`, include the rolling `devel` release and choose the newest eligible candidate by `published_at` from that set. A candidate with the exact running stable or beta tag is current (those tags are immutable); the rolling `devel` tag is not, because it is recreated nightly: a `devel` candidate is compared by `published_at` with the running release's `published_at`, or with the embedded `BUILD_EPOCH` when no matching release metadata exists, and is newer only when later by more than 1 hour (a release is published after the build that produced it, so a build never offers itself). When candidate and running tags use the same stable or beta format, compare with that format's ordering. When formats differ, compare candidate `published_at` with the running release's exact GitHub `published_at`; if the running build has no matching release metadata (including `devel`), compare with its embedded `BUILD_EPOCH`. Offer an update only when the candidate is strictly newer (a `devel` candidate must be later by more than 1 hour, whatever format the running build has); missing current-release metadata never makes a cross-format candidate automatically newer. `defer_days` filters candidates before selection for scheduled stable/beta checks only; manual checks bypass that age filter.
 
 ### Defer Semantics (`defer_days`)
 
@@ -45659,7 +45664,7 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 
 - Single-line version for local Makefile builds (see PART 13); optional, empty or missing means the devel rule
 - Semantic versioning: `MAJOR.MINOR.PATCH` (e.g., `1.2.3`)
-- `make release` builds with the version the rule resolves (`VERSION` env override, then `release.txt`, then the devel commit id) and never tags or publishes; the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job
+- `make release` builds with the version the rule resolves (`VERSION` env override, then `release.txt`, then the devel commit id) and never tags or publishes; the stable and beta tags are pushed by the maintainer, and the releases and all publishing are CI/CD's job
 - Read only by the Makefile for local testing and debugging, when present and non-empty; empty or missing means the devel rule (short commit id); CI/CD never reads it; an explicitly set `VERSION` env var overrides it (user only, AI never sets it)
 
 ### Official Site File: `site.txt` (Optional)
@@ -45686,14 +45691,15 @@ https://api.example.com
 **Rule: Add `v` prefix ONLY if tag is a NUMBER (semantic version X.Y.Z), NEVER if it's TEXT.**
 
 **When creating git tags:**
-- ✓ Numeric versions: `git tag v1.2.0` (always created with the `v`: a tag pushed as `1.2.0` is not a release tag and releases nothing; the helper below only normalizes a version typed into a script before it creates the tag)
+- ✓ Numeric versions: `git tag v1.2.0` (a tag may be created with or without the `v` or `V`: `v1.2.0`, `V1.2.0` and `1.2.0` are the same release with version `1.2.0`; the helper below only normalizes a version typed into a script to the lowercase `v` form before it creates the tag)
 - ✓ Text versions: `git tag dev` or `git tag beta` (stay as dev, beta - NO v)
 - ✗ NEVER create: `git tag vdev`, `git tag vbeta` (wrong!)
 
 **When extracting VERSION variable from tag:**
-- Git tag `v1.2.3` → VERSION=`1.2.3` (strip v for internal use)
+- Git tag `v1.2.3`, `V1.2.3` or `1.2.3` → VERSION=`1.2.3` (strip a leading v or V for internal use)
+- Git tag `v0.0.9-beta` or `0.0.9-beta` → VERSION=`0.0.9-beta` (a beta: the `-beta` suffix is kept, a leading v or V is stripped)
 - Git tag `devel` (rolling) → VERSION=short commit id of the built commit, not the tag name
-- Git tag `YYYYMMDDHHMMSS-beta` → VERSION=`YYYYMMDDHHMMSS-beta` (same string, no v to strip)
+- Git tag `YYYYMMDDHHMMSS-beta` → VERSION=`YYYYMMDDHHMMSS-beta` (same string, no v to strip; the timestamp form never carries one)
 
 | Tag Input | Type | Add `v`? | Display As | Why |
 |-----------|------|----------|------------|-----|
@@ -45701,6 +45707,7 @@ https://api.example.com
 | `1.2.3` | Number (semver) | ✓ YES | `v1.2.3` | Numeric version gets v |
 | `v1.2.0` | Number (has v) | ✗ NO | `v1.2.0` | Already has v |
 | `1.2.3-rc1` | Number (semver+suffix) | ✓ YES | `v1.2.3-rc1` | Numeric version gets v |
+| `0.0.9-beta` | Number (semver+beta) | ✓ YES | `v0.0.9-beta` | Numeric version gets v; a beta, version `0.0.9-beta` |
 | `dev` | Text | ✗ NO | `dev` | Text version NO v |
 | `beta` | Text | ✗ NO | `beta` | Text version NO v |
 | `devel` | Text | ✗ NO | `devel` | Text version NO v |
@@ -45725,8 +45732,8 @@ https://api.example.com
 format_version_tag() {
     local tag="$1"
 
-    # Step 1: If already starts with v, return as-is (prevents vv1.3.0)
-    if [[ "$tag" == v* ]]; then
+    # Step 1: If already starts with v or V, return as-is (prevents vv1.3.0)
+    if [[ "$tag" == [vV]* ]]; then
         echo "$tag"
         return
     fi
@@ -45755,9 +45762,9 @@ format_version_tag() {
 
 **CI/CD** (workflows never read `release.txt` or the `VERSION` env var):
 
-1. Release (tag push): the tag with a leading `v` stripped (a stable release tag is `v` plus SemVer only, so `v1.2.3` gives `1.2.3`; a tag without the `v` is not a release tag)
+1. Release (tag push): the tag with a leading `v` or `V` stripped (a stable release tag is `MAJOR.MINOR.PATCH` with or without that letter, so `v1.2.3`, `V1.2.3` and `1.2.3` all give `1.2.3`; a tag ending in `-beta` is a beta, never a release)
 2. Devel: `git rev-parse --short=7 HEAD` (the rolling `devel` tag carries no identity)
-3. Beta: the `YYYYMMDDHHMMSS-beta` tag version
+3. Beta: the `-beta` tag with a leading `v` or `V` stripped (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`)
 
 **Local builds** (Makefile only — testing and debugging):
 
@@ -46155,7 +46162,7 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 3. Production build: `-s -w` (symbols stripped), `-trimpath`, optimized, `CGO_ENABLED=0` static binaries, Version, CommitID, BuildEpoch and OfficialSite embedded via `-ldflags`
 4. Writes `$PROJECT_TMP_DIR/go/release/version.txt` with the current version (unprefixed)
 5. Creates the source archive (excludes `.git`, `.github`, `.gitea`, `binaries/`, `releases/`) and generates `sha256.txt` / `sha512.txt` for every other staged release asset; neither manifest includes itself or the other manifest
-6. **Builds only: it never tags, pushes or creates a release.** CI/CD tags, builds and publishes (`v{version}` for a stable release), so `$PROJECT_TMP_DIR/go/release/` is for checking the production artifacts locally
+6. **Builds only: it never tags, pushes or creates a release.** CI/CD tags, builds and publishes (a stable release from the pushed `MAJOR.MINOR.PATCH` tag, with or without a leading `v` or `V`), so `$PROJECT_TMP_DIR/go/release/` is for checking the production artifacts locally
 7. All builds via Docker (`casjaysdev/go:latest`), in ONE container
 
 ### `make docker`
@@ -46340,8 +46347,8 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 
 | Release Type | version.txt Content |
 |--------------|---------------------|
-| Stable | `1.2.3` (semver without `v` prefix) |
-| Beta | `20251205143022-beta` (timestamp-beta) |
+| Stable | `1.2.3` (the tag with a leading `v` or `V` stripped) |
+| Beta | `20251205143022-beta` (timestamp-beta) or `0.0.9-beta` (SemVer-beta, a leading `v` or `V` stripped) |
 | Devel | `a1b2c3d` (short commit id - the devel release's identity is the commit, not a timestamp) |
 
 ## Release Types
@@ -46350,30 +46357,31 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 
 | Property | Value |
 |----------|-------|
-| Trigger | Git tag push with semver pattern (`v*`) |
+| Trigger | Git tag push of `MAJOR.MINOR.PATCH`, with or without a leading `v` or `V` (a tag ending in `-beta` is a beta, never a stable release) |
 | Version format | Semantic (`X.Y.Z`) - NUMBERS only |
-| Git tag | `v1.2.3`, `v1.2.0` (always with `v`: the release trigger is `v*`, and a bare `1.2.3` is not a release tag) |
-| Release name | `v{version}` (always with v: `v1.2.3`, `v1.2.0`) |
-| version.txt | `{version}` (without `v`: `1.2.3`, `1.2.0`) |
+| Git tag | `v1.2.3`, `V1.2.3` or `1.2.3` (the letter is optional and is never part of the version) |
+| Release name | The tag as pushed (`v1.2.3`, `V1.2.3` or `1.2.3`) |
+| version.txt | `{version}` (the tag without the letter: `1.2.3`, `1.2.0`) |
 | GitHub release | Yes, marked as latest |
 
 **Examples:**
 - Git tag `v1.2.3` → Release `v1.2.3`, version.txt `1.2.3`
-- Git tag `1.2.0` (no `v`) → not a release tag: no release and no version.txt
+- Git tag `1.2.0` (no `v`) → Release `1.2.0`, version.txt `1.2.0`
 
 ### Beta Release
 
 | Property | Value |
 |----------|-------|
-| Trigger | Push of a `YYYYMMDDHHMMSS-beta` tag (created by the maintainer with `git tag` and `git push origin refs/tags/{tag}`); there is no beta branch |
-| Version format | `{YYYYMMDDHHMMSS}-beta` - TEXT, NO `v` prefix |
-| Release name | `{YYYYMMDDHHMMSS}-beta` (e.g., `20251205143022-beta`) |
-| version.txt | `{YYYYMMDDHHMMSS}-beta` |
+| Trigger | Push of a `-beta` tag, `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta` with an optional leading `v` or `V` on the SemVer form (created by the maintainer with `git tag` and `git push origin refs/tags/{tag}`); there is no beta branch |
+| Version format | `{YYYYMMDDHHMMSS}-beta` (TEXT, no `v`) or `{MAJOR.MINOR.PATCH}-beta` (the tag without a leading `v` or `V`) |
+| Release name | The tag as pushed (e.g., `20251205143022-beta`, `0.0.9-beta`, `v0.0.9-beta`) |
+| version.txt | The version (`{YYYYMMDDHHMMSS}-beta` or `{MAJOR.MINOR.PATCH}-beta`) |
 | GitHub release | Yes, marked as pre-release |
 
 **Example:**
 - Beta build → Release `20251205143022-beta`, version.txt `20251205143022-beta`
-- NO `v` prefix (not a semantic version)
+- Beta tag `v0.0.9-beta` → Release `v0.0.9-beta`, version.txt `0.0.9-beta`
+- The timestamp form never has a `v` (it is not a semantic version)
 
 ### Devel Build
 
@@ -46399,8 +46407,8 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 
 | Release Type | Git Tag | Has `v` Prefix? | Release Name | version.txt |
 |--------------|---------|-----------------|--------------|-------------|
-| **Stable** | `v1.2.3` | ✓ YES (numbers) | `v1.2.3` | `1.2.3` |
-| **Beta** | `20251205143022-beta` (tag push) | ✗ NO (timestamp) | `20251205143022-beta` | `20251205143022-beta` |
+| **Stable** | `v1.2.3`, `V1.2.3` or `1.2.3` | Optional | The tag as pushed | `1.2.3` |
+| **Beta** | `20251205143022-beta` or `0.0.9-beta` (tag push) | ✗ NO for the timestamp form, optional for the SemVer form | The tag as pushed | `20251205143022-beta` or `0.0.9-beta` |
 | **Devel** | (branch push) | ✗ NO (commit id) | `devel` | `a1b2c3d` |
 | **Dev** | `dev` | ✗ NO (text) | `dev` | `dev` |
 
@@ -46422,8 +46430,8 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 
 | Type | Method | Version Example | Max Releases |
 |------|--------|-----------------|--------------|
-| Stable | CI/CD (tag `v{version}`) | `1.2.3` | Unlimited |
-| Beta | CI/CD only | `20251205143022-beta` | Unlimited |
+| Stable | CI/CD (tag `{version}`, with or without a leading `v` or `V`) | `1.2.3` | Unlimited |
+| Beta | CI/CD only | `20251205143022-beta`, `0.0.9-beta` | Unlimited |
 | Devel | CI/CD only | `20251218060432` | **1** (rolling) |
 
 **Note:** `make release` only builds the production artifacts locally and never publishes. Every published release uses CI/CD: GitHub Actions, Gitea Actions, Forgejo Actions, GitLab CI or Jenkins, depending on the git provider (every provider has the same release equivalence, see the CI/CD Equivalence table).
@@ -48151,7 +48159,7 @@ networks:
 | File | Trigger | Purpose |
 |------|---------|---------|
 | `ci.yml` | Code push, PR to default branch; markdown-only/documentation-only branch events are filtered; security jobs also run on weekly cron | Build + test + lint + coverage + secret scanning + image scanning + workflow-policy |
-| `release.yml` | Tag push (`v*`) | Production releases |
+| `release.yml` | Tag push (a stable tag, with or without a leading `v` or `V`) | Production releases |
 | `beta.yml` | Push of a `*-beta` tag | Beta releases |
 | `devel.yml` | Daily at 3am UTC + eligible code-changing push to main (documentation-only pushes filtered) | Devel builds |
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
@@ -48160,7 +48168,7 @@ networks:
 
 **Tag release auto-cancel policy:** Tag-only release workflows like `release.yml` MUST also use workflow concurrency, but only per exact tag ref. A newer run for `refs/tags/v1.2.3` should cancel the older `refs/tags/v1.2.3` run. A run for `v1.2.4` must NOT cancel `v1.2.3`.
 
-**Pull requests and merges:** a pull request (from a fork or a bot branch, the only kind there is) with code or non-documentation changes runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy); markdown-only/documentation-only PRs are filtered and start no workflow — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is simply a push to that branch, so code-changing merges trigger `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed tag `YYYYMMDDHHMMSS-beta` (created by the maintainer), a stable release is a pushed `v*` tag, and neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other.
+**Pull requests and merges:** a pull request (from a fork or a bot branch, the only kind there is) with code or non-documentation changes runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy); markdown-only/documentation-only PRs are filtered and start no workflow — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is simply a push to that branch, so code-changing merges trigger `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed `-beta` tag (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, created by the maintainer), a stable release is a pushed `MAJOR.MINOR.PATCH` tag with or without a leading `v` or `V`, and neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other.
 
 **Markdown-only changes start no branch workflow.** The branch triggers of `ci.yml`, `devel.yml`, `docker.yml` and `docker-aio.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`; therefore markdown-only/documentation-only pushes and pull requests skip the entire workflow, including build, test, workflow-policy and secret-scan jobs. Tag pushes, `workflow_dispatch` and scheduled runs are not filtered, so the weekly full-history secret scan remains the backstop; a commit that also changes code still runs CI. GitLab CI and Jenkins have no negated path filter, so markdown-only commit messages end with `[skip ci]`, which GitHub, Gitea, Forgejo and GitLab honor natively and Jenkins honors through the SCM Skip plugin. A project that syncs its spec from a template therefore adds no CI load. This only skips provider workflows; local test and lint gates remain mandatory for every task and commit, regardless of the files changed.
 
@@ -48170,7 +48178,7 @@ All workflows MUST set these environment variables:
 
 ```yaml
 # Set in "Set build info" step, NOT as static env:
-#   VERSION per channel: release = "${GITHUB_REF_NAME#v}", devel = "$(git rev-parse --short=7 HEAD)", beta = "${GITHUB_REF_NAME}" (the tag YYYYMMDDHHMMSS-beta is the version) (never release.txt)
+#   VERSION per channel: release = "${GITHUB_REF_NAME#[vV]}", devel = "$(git rev-parse --short=7 HEAD)", beta = "${GITHUB_REF_NAME#[vV]}" (the -beta tag without a leading v or V is the version) (never release.txt)
 #   echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
 #   BUILD_EPOCH=$(date -u +%s); echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITHUB_ENV
 #   echo "BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
@@ -48338,7 +48346,9 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
+      - '!*-beta'
   workflow_dispatch: {}
 
 concurrency:
@@ -48387,7 +48397,7 @@ jobs:
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          echo "VERSION=${GITHUB_REF_NAME#[vV]}" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITHUB_ENV
@@ -48502,10 +48512,14 @@ jobs:
         run: |
           ref="${{ github.ref }}"
           if [[ "$ref" != refs/tags/* ]]; then
-            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
+            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
             exit 1
           fi
           tag="${ref#refs/tags/}"
+          if ! [[ "$tag" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not a stable release tag (MAJOR.MINOR.PATCH, optional leading v or V; a -beta tag belongs to beta.yml)."
+            exit 1
+          fi
           if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
             echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
             exit 1
@@ -48527,7 +48541,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           # VERSION for version.txt (strip v if present)
-          echo "VERSION=${TAG#v}" >> $GITHUB_ENV
+          echo "VERSION=${TAG#[vV]}" >> $GITHUB_ENV
           # RELEASE_TAG: a stable tag already starts with v (the trigger is v*); a beta tag is kept as written
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
@@ -48580,7 +48594,7 @@ name: Beta Release
 
 on:
   push:
-    # A beta is published by pushing the tag YYYYMMDDHHMMSS-beta (created by the maintainer); there is no beta branch
+    # A beta is published by pushing a -beta tag, YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta (created by the maintainer); there is no beta branch
     tags:
       - '*-beta'
   workflow_dispatch:
@@ -48607,12 +48621,13 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run selects that existing tag as its ref and never computes a new stamp
-          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; STAMP="${GITHUB_REF_NAME%-beta}"
-          VERSION="${STAMP}-beta"
+          # The pushed -beta tag carries the version; a manual run selects that existing tag as its ref and never computes a new stamp
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; if ! [[ "${GITHUB_REF_NAME}" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then echo "::error::a beta tag is YYYYMMDDHHMMSS-beta, or MAJOR.MINOR.PATCH-beta with an optional leading v or V" >&2; exit 1; fi
+          BASE="${GITHUB_REF_NAME%-beta}"
+          VERSION="${BASE#[vV]}-beta"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          # Release tag is always the timestamped beta form - the update channel matches the -beta suffix
-          echo "tag=${STAMP}-beta" >> "$GITHUB_OUTPUT"
+          # The release tag is the beta tag as pushed (the update channel matches the -beta suffix); the version is the tag without a leading v or V
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: [version]
@@ -49061,7 +49076,7 @@ jobs:
 |---------|---------------|-----------------|
 | **Eligible code-changing push to main** | `{commit_id}` | `{commit_id}-aio` |
 | Push of a `*-beta` tag | `beta`, `{commit_id}` | `beta-aio`, `{commit_id}-aio` |
-| Version tag (`v*`) | `{version}`, `latest`, `{yymm}` | `{version}-aio`, `latest-aio`, `{yymm}-aio` |
+| Version tag (a stable tag, with or without a leading `v` or `V`) | `{version}`, `latest`, `{yymm}` | `{version}-aio`, `latest-aio`, `{yymm}-aio` |
 
 **Notes:**
 - `{commit_id}` = short SHA (7 characters) from `git rev-parse --short=7 HEAD`
@@ -49087,7 +49102,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
@@ -49142,10 +49158,11 @@ jobs:
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
           if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
-            echo "VERSION=${VERSION#v}" >> $GITHUB_ENV
+            echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
           elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
-            echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+            BETA_TAG="${GITHUB_REF#refs/tags/}"
+            echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
@@ -49342,7 +49359,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   workflow_dispatch:
 
@@ -49394,10 +49412,11 @@ jobs:
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
           if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
-            echo "VERSION=${VERSION#v}" >> $GITHUB_ENV
+            echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
           elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
-            echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+            BETA_TAG="${GITHUB_REF#refs/tags/}"
+            echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
@@ -49536,7 +49555,7 @@ For self-hosted runners, change `runs-on: ubuntu-26.04` to your runner label.
 | File | Trigger | Purpose |
 |------|---------|---------|
 | `ci.yml` | Code pushes and pull requests; markdown-only/documentation-only branch events are filtered; weekly schedule for security jobs | Build, test, lint, coverage, security jobs |
-| `release.yml` | Tag push (`v*`) | Production releases |
+| `release.yml` | Tag push (a stable tag, with or without a leading `v` or `V`) | Production releases |
 | `beta.yml` | Push of a `*-beta` tag | Beta releases |
 | `devel.yml` | Daily at 3am UTC + eligible code-changing push to main (documentation-only pushes filtered) | Devel builds |
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
@@ -49678,7 +49697,9 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
+      - '!*-beta'
   workflow_dispatch: {}
 
 concurrency:
@@ -49727,7 +49748,7 @@ jobs:
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${GITEA_REF_NAME#v}" >> $GITEA_ENV
+          echo "VERSION=${GITEA_REF_NAME#[vV]}" >> $GITEA_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITEA_ENV
@@ -49837,10 +49858,14 @@ jobs:
         run: |
           ref="${{ gitea.ref }}"
           if [[ "$ref" != refs/tags/* ]]; then
-            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
+            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
             exit 1
           fi
           tag="${ref#refs/tags/}"
+          if ! [[ "$tag" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not a stable release tag (MAJOR.MINOR.PATCH, optional leading v or V; a -beta tag belongs to beta.yml)."
+            exit 1
+          fi
           if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
             echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid tag name."
             exit 1
@@ -49862,7 +49887,7 @@ jobs:
         run: |
           TAG="${GITEA_REF_NAME}"
           # VERSION for version.txt (strip v if present)
-          echo "VERSION=${TAG#v}" >> $GITEA_ENV
+          echo "VERSION=${TAG#[vV]}" >> $GITEA_ENV
           # RELEASE_TAG: a stable tag already starts with v (the trigger is v*); a beta tag is kept as written
           echo "RELEASE_TAG=$TAG" >> $GITEA_ENV
 
@@ -49912,7 +49937,7 @@ name: Beta Release
 
 on:
   push:
-    # A beta is published by pushing the tag YYYYMMDDHHMMSS-beta (created by the maintainer); there is no beta branch
+    # A beta is published by pushing a -beta tag, YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta (created by the maintainer); there is no beta branch
     tags:
       - '*-beta'
   workflow_dispatch:
@@ -49939,12 +49964,13 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          # The pushed tag YYYYMMDDHHMMSS-beta carries the stamp; a manual run selects that existing tag as its ref and never computes a new stamp
-          if [[ "${GITEA_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; STAMP="${GITEA_REF_NAME%-beta}"
-          VERSION="${STAMP}-beta"
+          # The pushed -beta tag carries the version; a manual run selects that existing tag as its ref and never computes a new stamp
+          if [[ "${GITEA_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi; if ! [[ "${GITEA_REF_NAME}" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then echo "::error::a beta tag is YYYYMMDDHHMMSS-beta, or MAJOR.MINOR.PATCH-beta with an optional leading v or V" >&2; exit 1; fi
+          BASE="${GITEA_REF_NAME%-beta}"
+          VERSION="${BASE#[vV]}-beta"
           echo "version=$VERSION" >> "$GITEA_OUTPUT"
-          # Release tag is always the timestamped beta form - the update channel matches the -beta suffix
-          echo "tag=${STAMP}-beta" >> "$GITEA_OUTPUT"
+          # The release tag is the beta tag as pushed (the update channel matches the -beta suffix); the version is the tag without a leading v or V
+          echo "tag=${GITEA_REF_NAME}" >> "$GITEA_OUTPUT"
 
   build:
     needs: [version]
@@ -50378,7 +50404,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
@@ -50444,10 +50471,11 @@ jobs:
           if [[ "${{ gitea.ref }}" == refs/tags/* && "${{ gitea.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITEA_REF_NAME}"
             # Strip 'v' prefix
-            echo "VERSION=${VERSION#v}" >> $GITEA_ENV
+            echo "VERSION=${VERSION#[vV]}" >> $GITEA_ENV
             echo "IS_TAG=true" >> $GITEA_ENV
           elif [[ "${{ gitea.ref }}" == refs/tags/*-beta ]]; then
-            echo "VERSION=${GITEA_REF_NAME}" >> $GITEA_ENV
+            BETA_TAG="${GITEA_REF_NAME}"
+            echo "VERSION=${BETA_TAG#[vV]}" >> $GITEA_ENV
             echo "IS_TAG=false" >> $GITEA_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
@@ -50656,7 +50684,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   workflow_dispatch:
 
@@ -50716,10 +50745,11 @@ jobs:
           echo "YYMM=$(date +"%y%m")" >> $GITEA_ENV
           if [[ "${{ gitea.ref }}" == refs/tags/* && "${{ gitea.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITEA_REF_NAME}"
-            echo "VERSION=${VERSION#v}" >> $GITEA_ENV
+            echo "VERSION=${VERSION#[vV]}" >> $GITEA_ENV
             echo "IS_TAG=true" >> $GITEA_ENV
           elif [[ "${{ gitea.ref }}" == refs/tags/*-beta ]]; then
-            echo "VERSION=${GITEA_REF_NAME}" >> $GITEA_ENV
+            BETA_TAG="${GITEA_REF_NAME}"
+            echo "VERSION=${BETA_TAG#[vV]}" >> $GITEA_ENV
             echo "IS_TAG=false" >> $GITEA_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
@@ -50900,7 +50930,7 @@ stages:
   before_script:
     # NOTE: all tooling (git, bash, govulncheck, cyclonedx-gomod, etc.) is pre-installed
     # in casjaysdev/go:latest — never `apk add` or `go install` inside a CI job.
-    - export VERSION="${CI_COMMIT_TAG#v}"
+    - export VERSION="${CI_COMMIT_TAG#[vV]}"
     - export COMMIT_ID="${CI_COMMIT_SHA:0:7}"
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")"
@@ -51024,7 +51054,7 @@ build:check:
     - if: $CI_COMMIT_BRANCH == "main"
 
 # =============================================================================
-# RELEASE BUILDS (Tag Push: v* or semver)
+# RELEASE BUILDS (stable tag push: MAJOR.MINOR.PATCH with an optional leading v or V)
 # =============================================================================
 
 build:linux-amd64:
@@ -51045,7 +51075,7 @@ build:linux-amd64:
     # dotenv (via `needs:`) reaches it - so RELEASE_VERSION is exported here,
     # in a build job the release job needs, scoped to tag pipelines by this
     # job's own rules below
-    - echo "RELEASE_VERSION=${CI_COMMIT_TAG#v}" > release.env
+    - echo "RELEASE_VERSION=${CI_COMMIT_TAG#[vV]}" > release.env
   artifacts:
     paths:
       - ${PROJECT_NAME}-linux-amd64*
@@ -51054,7 +51084,7 @@ build:linux-amd64:
       dotenv: release.env
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:linux-arm64:
   <<: *go-build
@@ -51071,7 +51101,7 @@ build:linux-arm64:
       - ${PROJECT_NAME}-linux-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:darwin-amd64:
   <<: *go-build
@@ -51088,7 +51118,7 @@ build:darwin-amd64:
       - ${PROJECT_NAME}-darwin-amd64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:darwin-arm64:
   <<: *go-build
@@ -51105,7 +51135,7 @@ build:darwin-arm64:
       - ${PROJECT_NAME}-darwin-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:windows-amd64:
   <<: *go-build
@@ -51122,7 +51152,7 @@ build:windows-amd64:
       - ${PROJECT_NAME}-windows-amd64*.exe
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:windows-arm64:
   <<: *go-build
@@ -51139,7 +51169,7 @@ build:windows-arm64:
       - ${PROJECT_NAME}-windows-arm64*.exe
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:freebsd-amd64:
   <<: *go-build
@@ -51156,7 +51186,7 @@ build:freebsd-amd64:
       - ${PROJECT_NAME}-freebsd-amd64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 build:freebsd-arm64:
   <<: *go-build
@@ -51173,7 +51203,7 @@ build:freebsd-arm64:
       - ${PROJECT_NAME}-freebsd-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 # =============================================================================
 # TEST
@@ -51191,9 +51221,9 @@ test:
     - PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
     - if [ "$PCT" -lt 60 ]; then echo "coverage ${PCT}% is below the 60% threshold"; exit 1; fi
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
     - if: $CI_COMMIT_BRANCH == "main"
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
     - if: $CI_PIPELINE_SOURCE == "schedule"
 
 # =============================================================================
@@ -51217,7 +51247,7 @@ release:
     - echo "Creating release ${CI_COMMIT_TAG}"
     # RELEASE_VERSION comes from build:linux-amd64's dotenv (via `needs:`) -
     # the declarative `release:` block below can't shell-expand
-    # ${CI_COMMIT_TAG#v} itself, and a job's own dotenv report is never
+    # ${CI_COMMIT_TAG#[vV]} itself, and a job's own dotenv report is never
     # visible to that same job's declarative fields (dotenv only flows
     # downstream to jobs that `needs:` the exporting job) - so the export
     # must live upstream, not here
@@ -51278,10 +51308,10 @@ release:
         - name: "version.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/version.txt?job=release"
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
 
 # =============================================================================
-# BETA BUILDS (push of a YYYYMMDDHHMMSS-beta tag)
+# BETA BUILDS (push of a -beta tag: YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta)
 # =============================================================================
 
 build:beta:
@@ -51289,7 +51319,7 @@ build:beta:
   stage: build
   before_script:
     # all tooling is pre-installed in casjaysdev/go:latest — never `apk add` inside a CI job
-    - export VERSION="${CI_COMMIT_TAG}"
+    - export VERSION="${CI_COMMIT_TAG#[vV]}"
     - export COMMIT_ID="${CI_COMMIT_SHA:0:7}"
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")"
@@ -51348,7 +51378,7 @@ build:beta:
       dotenv: release.env
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
 
 release:beta:
   stage: release
@@ -51415,7 +51445,7 @@ release:beta:
         - name: "version.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/version.txt?job=release:beta"
   rules:
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
 
 # =============================================================================
 # DEVEL BUILDS (daily schedule + eligible code-changing main push) - All 8 platforms
@@ -51589,10 +51619,10 @@ docker:build:
     - |
       # Determine version and tags based on trigger
       if [ "${CI_COMMIT_TAG%-beta}" != "$CI_COMMIT_TAG" ]; then
-        VERSION="${CI_COMMIT_TAG}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         TAGS="-t $CI_REGISTRY_IMAGE:beta -t $CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
       elif [ -n "$CI_COMMIT_TAG" ]; then
-        VERSION="${CI_COMMIT_TAG#v}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         YYMM=$(date +%y%m)
         TAGS="-t $CI_REGISTRY_IMAGE:$VERSION -t $CI_REGISTRY_IMAGE:latest -t $CI_REGISTRY_IMAGE:$YYMM -t $CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
       else
@@ -51651,9 +51681,9 @@ docker:build:
         --push \
         .
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
     - if: $CI_COMMIT_BRANCH == "main"
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
 
 docker:build-aio:
   stage: docker
@@ -51671,10 +51701,10 @@ docker:build-aio:
       # AIO uses same repo with -aio tag suffix: {repo}:{tag}-aio
       IMAGE="${CI_REGISTRY_IMAGE}"
       if [ "${CI_COMMIT_TAG%-beta}" != "$CI_COMMIT_TAG" ]; then
-        VERSION="${CI_COMMIT_TAG}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         TAGS="-t ${IMAGE}:beta-aio -t ${IMAGE}:${CI_COMMIT_SHA:0:7}-aio"
       elif [ -n "$CI_COMMIT_TAG" ]; then
-        VERSION="${CI_COMMIT_TAG#v}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         YYMM=$(date +%y%m)
         TAGS="-t ${IMAGE}:${VERSION}-aio -t ${IMAGE}:latest-aio -t ${IMAGE}:${YYMM}-aio -t ${IMAGE}:${CI_COMMIT_SHA:0:7}-aio"
       else
@@ -51733,9 +51763,9 @@ docker:build-aio:
         --push \
         .
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
     - if: $CI_COMMIT_BRANCH == "main"
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
 
 # =============================================================================
 # DEVEL IMAGE (dedicated job — never folded into docker:build)
@@ -51961,14 +51991,14 @@ pipeline {
             steps {
                 script {
                     // Determine build type and version
-                    if ((env.TAG_NAME ?: '') ==~ /^\d{14}-beta$/) {
-                        // Beta build (tag YYYYMMDDHHMMSS-beta) - matches beta.yml
+                    if ((env.TAG_NAME ?: '') ==~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/) {
+                        // Beta build (a -beta tag: YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta) - matches beta.yml
                         env.BUILD_TYPE = 'beta'
-                        env.VERSION = env.TAG_NAME
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.TAG_NAME) {
                         // Release build (tag push) - matches release.yml
                         env.BUILD_TYPE = 'release'
-                        env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.BRANCH_NAME == 'main') {
                         // Devel build - matches devel.yml
                         // Devel identity is the commit, not a timestamp - the devel
@@ -53034,7 +53064,7 @@ Before proceeding, confirm you understand:
 | Feature | GitHub Actions | Gitea/Forgejo | GitLab CI | Jenkins |
 |---------|----------------|---------------|-----------|---------|
 | Stable release | `release.yml` | `release.yml` | `rules: tag` | `BUILD_TYPE == 'release'` |
-| Beta release | `beta.yml` | `beta.yml` | `rules: if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/` | `BUILD_TYPE == 'beta'` |
+| Beta release | `beta.yml` | `beta.yml` | `rules: if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/` | `BUILD_TYPE == 'beta'` |
 | Devel release | `devel.yml` | `devel.yml` | `rules: schedule` | `BUILD_TYPE == 'devel'` |
 | Docker images | `docker.yml` | `docker.yml` | `docker:build` | Docker stage |
 | Self-hosted | No | Yes | Yes | Yes |
@@ -61591,7 +61621,7 @@ The CLI never adds URLs that weren't in the health response's `cluster.nodes` �
 | 5. Atomic swap | Same platform-specific `replaceBinary()` from PART 23. The CLI is user-installed (typically `/usr/local/bin/` or `~/bin/`) — if the user lacks write permission to the install path, CLI prints "you do not have permission to update {binary_path}; ask your admin or move the binary to a writable path" and exits cleanly. |
 | 6. Re-exec | After successful replace, CLI `exec`s the new binary with the original argv to continue the in-progress command. (Server / agent restart via service manager; CLI just re-execs since it's foreground.) |
 
-**Channel-aware version comparison:** the CLI follows the server's published channel. For `stable`, parse `X.Y.Z` as numeric SemVer and compare major, minor, then patch; for `beta`, require the fixed-width UTC format `YYYYMMDDHHMMSS-beta` and compare the 14-digit timestamps numerically; for `devel`, short commit IDs have no ordering, so a different published ID means an update is available and `cli_min_version` is an exact required-ID match. A non-empty `cli_min_version` must use the active channel's format; invalid or cross-channel values are rejected as configuration errors. Never lexically or numerically order a devel commit ID. A CLI whose OWN version is not in the server channel's format (a devel build talking to a stable server, a stable build talking to a beta server) cannot be ordered against `cli_min_version`: it is not refused by the minimum, it prints one warning (`this CLI is on another channel than the server; the minimum version cannot be checked`) and is offered the update to the server's channel as in step 2.
+**Channel-aware version comparison:** the CLI follows the server's published channel. For `stable`, parse `X.Y.Z` as numeric SemVer and compare major, minor, then patch; for `beta`, parse `YYYYMMDDHHMMSS-beta` (fixed-width UTC) and compare the 14-digit timestamps numerically, or `MAJOR.MINOR.PATCH-beta` and compare the version before `-beta` as numeric SemVer; betas of different forms are incomparable, so a CLI on the other beta form is offered the update to the server's published artifact as in step 2; for `devel`, short commit IDs have no ordering, so a different published ID means an update is available and `cli_min_version` is an exact required-ID match. A non-empty `cli_min_version` must use the active channel's format; invalid or cross-channel values are rejected as configuration errors. Never lexically or numerically order a devel commit ID. A CLI whose OWN version is not in the server channel's format (a devel build talking to a stable server, a stable build talking to a beta server) cannot be ordered against `cli_min_version`: it is not refused by the minimum, it prints one warning (`this CLI is on another channel than the server; the minimum version cannot be checked`) and is offered the update to the server's channel as in step 2.
 
 **Configuration (`cli.yml`):**
 
