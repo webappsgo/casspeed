@@ -20320,13 +20320,13 @@ The application does **not** implement database-level encryption. This is intent
 For 2FA secrets and other server-encrypted data:
 
 ```yaml
-# Auto-generated on first run, stored in server.yml
+# Auto-generated on first run and stored in secrets.yml (0600), never in server.yml or a drop-in
 security:
   encryption_key: "base64-encoded-32-byte-random-key"
 ```
 
 - Generated automatically on first run (32 bytes from crypto/rand)
-- Stored in config file (protected by file permissions)
+- Stored in `secrets.yml` (mode `0600`), never in `server.yml` or a drop-in ("Secrets File"); a copy of the key found in `server.yml` is moved to `secrets.yml` at the next start
 - Used to encrypt 2FA secrets and similar sensitive data
 - If lost, users must re-enroll 2FA
 
