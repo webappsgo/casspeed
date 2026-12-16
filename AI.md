@@ -11942,13 +11942,14 @@ func GetThemePalette(themeMode string) ThemePalette {
 
 ### Banner Package
 
-**One renderer for every binary's startup banner (server, CLI client and agent).** `src/common/banner` draws the layouts of "Responsive Startup Banner": small, medium, large and x-large by console width; Plain when stdout is not a TTY (`docker logs`, journald, a service manager, a pipe or a file), under a non-empty `NO_COLOR`, under `TERM=dumb`, or with `output.emoji: false`; the box only at x-large and only when it fits. It never draws ASCII art or a logo, writes the whole banner with ONE write while holding the console lock, and reads the width when it prints (the resize watcher keeps it current: SIGWINCH on Unix, polling on Windows). A binary supplies only its lines; it never prints a banner of its own. `{binary_name}` is the ACTUAL executable name (a renamed binary shows its new name).
+**One renderer for the startup banner of every binary that has one (the server and the agent; the CLI client has none).** `src/common/banner` draws the layouts of "Responsive Startup Banner": small, medium, large and x-large by console width; Plain when stdout is not a TTY (`docker logs`, journald, a service manager, a pipe or a file), under a non-empty `NO_COLOR`, under `TERM=dumb`, or with `output.emoji: false`; the box only at x-large and only when it fits. It never draws ASCII art or a logo, writes the whole banner with ONE write while holding the console lock, and reads the width when it prints (the resize watcher keeps it current: SIGWINCH on Unix, polling on Windows). A binary supplies only its lines; it never prints a banner of its own. `{binary_name}` is the ACTUAL executable name (a renamed binary shows its new name).
 
 | Binary | Lines, in order (`/` separates the groups the box divides) | Small layout |
 |--------|---------------------------------------------------------------|--------------|
 | Server (`{project_name}`) | "Responsive Startup Banner" lines 1-10 (the first-run token is its line 9) | `{app_name} {first URL}` |
-| CLI client (`{project_name}-cli`) | 🚀 `{binary_name}: {project_version}` / 📡 `server: {server_url}` and, only where the project has accounts and one is signed in, 👤 `signed in as: {username}`. Printed only when the TUI or GUI starts; a one-shot command prints no banner, only its result. The TUI header shows these same lines and never ASCII art | `{binary_name} {server_url}` |
-| Agent (`{project_name}-agent`, only where PART 33 enables it) | 🚀 `{binary_name}: {project_version}` / 🔒 or 🔧 `mode: {app_mode}` / 👤 `running as: {user} {group}` / 📡 `server: {server_url}`, 🏷️ `hostname: {hostname}`, 🏷️ `tags: {tags}` (only when tags are set) / ✅ `connected to server` or ⏳ `waiting for server (retrying)` (the state when the banner prints; the banner never waits for the connection), ✅ `started on {startup_datetime}` | `{binary_name} {hostname} → {server_url}` |
+| Agent (`{project_name}-agent`, only where PART 33 enables it) | The server's banner with the agent's own middle lines: 🚀 `{binary_name}: {project_version}` / 🔒 or 🔧 `mode: {app_mode}` / 👤 `running as: {user} {group}` / 📡 `server: {server_url}`, 🏷️ `hostname: {hostname}`, 🏷️ `tags: {tags}` (only when tags are set) / ✅ `connected to server` or ⏳ `waiting for server (retrying)` (the state when the banner prints; the banner never waits for the connection), ✅ `started on {startup_datetime}` | `{binary_name} {hostname} → {server_url}` |
+
+**The CLI client prints no startup banner**, in any mode: a one-shot command prints only its result, and a TUI or GUI opens straight into its interface, as command-line programs do. A TUI or GUI draws its own title bar (`{binary_name}`, `{project_version}` and the server it talks to) as part of the screen with the TUI toolkit, never through this package and never as ASCII art.
 
 ```go
 // src/common/banner/banner.go
@@ -26147,7 +26148,7 @@ After the banner, in the same single write, on first run only: ONE line `Setup U
 
 The box is drawn only when it fits, so a border never wraps; a long URL in the other layouts wraps instead of being cut. **Resize (SIGWINCH):** the width is read at the moment the banner prints, the value the resize watcher keeps current ("Resize Handling": `SIGWINCH` on Unix, polling on Windows), so a resize before the banner takes effect; the banner is printed once and is never redrawn after a later resize.
 
-**Every binary uses this contract.** The CLI client and the agent (where enabled) print their startup banners through the same renderer ("Banner Package"): the same four widths, the same Plain rule, the same box, the same single write and the same resize handling; only their lines differ, as listed there. No binary prints ASCII art or a logo anywhere: not in a banner, a TUI header, `--version` or `--help`. Icons: 🚀 and 📦 on line 1, 🔒 (production) or 🔧 (development) on line 2, 🧅 Tor, 🔗 I2P, 📧 SMTP, 📡 Listening on, ✅ Server started on. `--color` changes ANSI color only, never the layout.
+**Every binary that prints a banner uses this contract.** The server and the agent (where enabled) print their startup banners through the same renderer ("Banner Package"): the same four widths, the same Plain rule, the same box, the same single write and the same resize handling; only their lines differ, as listed there. No binary prints ASCII art or a logo anywhere: not in a banner, a TUI header, `--version` or `--help`. Icons: 🚀 and 📦 on line 1, 🔒 (production) or 🔧 (development) on line 2, 🧅 Tor, 🔗 I2P, 📧 SMTP, 📡 Listening on, ✅ Server started on. `--color` changes ANSI color only, never the layout.
 
 ```go
 // src/server/banner/banner.go
@@ -73884,7 +73885,7 @@ make docker
 
 ### Responsive Startup Banner (Server, Client, Agent)
 
-- [ ] Every binary prints its banner through the one renderer ("Banner Package"): the server the lines of "Responsive Startup Banner", the client and agent their lines from "Banner Package", in that order and nothing else (no logo, no ASCII art anywhere, no separate Debug line)
+- [ ] Every binary prints its banner through the one renderer ("Banner Package"): the server the lines of "Responsive Startup Banner", the agent its lines from "Banner Package" and the CLI client none, in that order and nothing else (no logo, no ASCII art anywhere, no separate Debug line)
 - [ ] x-large (≥80 cols): the box with icons, sized to its widest line; the large layout when it does not fit
 - [ ] large (60-79 cols): the lines with icons, no box
 - [ ] medium (40-59 cols): the lines without icons, no box
