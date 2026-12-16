@@ -8925,7 +8925,7 @@ metrics:
 | `log.access.type` | `apache` | Access log layout: `apache`, `nginx`, `json` or `custom` |
 | `log.access.file` | `access.log` | Access log file name inside `log.dir` |
 | `log.error.file` | `error.log` | Error log file name inside `log.dir` |
-| `log.custom` | `""` | Format string used when a kind's `type` is `custom`: the kind's own `{kind}.custom` wins, otherwise this one. When both are empty the `custom` type has no format, so that kind logs in its default layout (`apache` for the access log, `text` for the others) and ONE warning names the kind; a configuration is never rejected for it ("Startup Never Fails") |
+| `log.custom` | `""` | Format string of the ACCESS log when `log.access.type` is `custom` (`custom` is accepted for the access log only; every other kind accepts `text` or `json`, and a `type: custom` set on another kind is invalid and ignored with one warning, the kind keeping its default). `log.access.custom` wins over this key. When the type is `custom` and both are empty, the access log uses its default layout, `apache`, with ONE warning; a configuration is never rejected for it ("Startup Never Fails") |
 | `log.rotate` | `weekly,50MB` | Rotation policy for every log: any combination the "Rotation Options" table lists (`never`, `daily`, `weekly`, `monthly`, `yearly`, a size alone such as `50MB` or `1GB`, or a time and a size joined by a comma, whichever comes first) |
 | `log.keep` | `none` | Rotated files kept: `none` deletes each file right after rotation, `N` keeps N files, `Nd`, `Nw` and `Nm` keep files for N days, weeks or months, `forever` never deletes ("Retention Options") |
 | `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
@@ -9369,7 +9369,7 @@ metrics:
 | `maintenance.cleanup.disk_threshold` | `90` | Start cleanup above this used-disk percent |
 | `maintenance.cleanup.log_retention_days` | `7` | Days of logs kept by cleanup |
 | `maintenance.notify.on_enter` | `true` | Email when maintenance mode starts (the `maintenance_entered` template, to `contact.admin.email`; needs email configured) |
-| `maintenance.notify.on_exit` | `true` | Notify when maintenance mode ends |
+| `maintenance.notify.on_exit` | `true` | The one switch of the `maintenance_recovered` email, sent to `contact.admin.email` when the server leaves maintenance mode (needs email configured); it gates no other notification, and the `server.maintenance_exited` audit event is written either way |
 
 #### `backup.*`: Backup
 
@@ -14144,7 +14144,7 @@ See **PART 10: DATABASE & CLUSTER** for full cluster configuration.
 **Automatic Detection:**
 
 ```go
-// If database.url provided → remote, otherwise SQLite
+// If db.url provided → remote, otherwise SQLite
 func OpenDatabase(cfg *Config) (*Database, error) {
     if cfg.DB.URL != "" {
         return openRemoteDB(cfg.DB.Driver, cfg.DB.URL)
@@ -18240,6 +18240,8 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 | **Scope** | `global`, `read-write`, `read`, `agent` | `global` |
 | **Expiration** | Never, 7 days, 1 month, 6 months, 1 year, custom | Never |
 
+**Login tokens are not named tokens.** The token that `POST /api/{api_version}/server/auth/login` returns (named `login`, 24-hour expiry, "API login") is issued by the login itself, one per successful API login; it is not created through the token form, it does not count toward the admin's one named `profile` token or toward any `token.max_*` limit, it is listed in the token list marked as a login token, and it is revocable like any token and removed by `token_cleanup` after it expires. The MCP guidance for an admin-only project may use it for a short session or use the `profile` token.
+
 **Scope definitions:**
 - `global` - Every method (read, write and delete) that the owner's role allows, on every route its prefix reaches (the Allowed Routes table of "Server-Side Context from URL"): it is unrestricted by method inside that route set and never widens the route set itself (an `org_` token stays inside its one organization, a `usr_` token stays out of `/server/{admin_path}/*`), and it grants nothing the owner's role lacks. `read-write` and `read` narrow it by method
 - `read-write` - Read and write operations (no delete, no admin actions)
@@ -18540,7 +18542,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/username/forgot` | GET/POST | Request a username reminder (CSRF-protected form, field `email`; sends email when SMTP works, the same answer either way) |
 | `/server/auth/passkey` | GET | Passkey sign-in page: WebAuthn is a browser JavaScript API, so without JavaScript the page says so and links the password form |
 | `/server/auth/passkey/challenge` | POST | Same-origin `fetch` from the passkey page (CSRF header, empty body): issue a WebAuthn assertion challenge through the same service as `POST /api/{api_version}/server/auth/passkey/challenge`, answering its JSON |
-| `/server/auth/passkey/verify` | POST | Same-origin `fetch` (CSRF header, JSON `{ "challenge_id": "…", "credential": { … } }`): verify the assertion through the same service as `POST /api/{api_version}/server/auth/passkey/verify`, then set the session cookie and answer `{ "redirect": "…" }`; a failure gives the login's generic message |
+| `/server/auth/passkey/verify` | POST | Same-origin `fetch` (CSRF header, JSON `{ "challenge_id": "…", "credential": { … } }`): verify the assertion through the same service as `POST /api/{api_version}/server/auth/passkey/verify`, then set the session cookie and answer `200` with `{ "redirect": "…" }`; a failure answers `401` with the login's generic message and sets no cookie. One route pair serves Server Admins and Regular Users: the account type comes from the credential's stored owner, never from the request, and the cookie is `admin_session` or `user_session` accordingly. A passkey is itself the second factor, so there is no `Partial-session` step; the API route (`POST /api/{api_version}/server/auth/passkey/verify`) uses the same service and answers `data.token` with no cookie. Both routes are rate limited and CSRF-checked only on the page route |
 | `/server/auth/invite/server/{token}` | GET | Admin invite acceptance |
 | `/server/auth/invite/server/{token}` | POST | Complete the invite from the web form (username, email and password; CSRF-protected; `303` to the login page) |
 | `/server/auth/oidc/{provider}` | GET | Start OIDC login for user/admin auth |
@@ -18797,7 +18799,7 @@ web:
     report_url: "https://github.com/{project_org}/{project_name}/security/advisories/new"
     # The secondary/CC contact email is `contact.security.email` (PART 12, Contact Configuration); there is no key for it here
     # The security PGP public key is served at /.well-known/pgp-key.asc and as the Encryption: line of security.txt for as long as a keypair exists; there is no switch
-    # Keyservers the public key is published to: a list of bare host names (no scheme or path), validated at load; [] publishes nowhere. Stored in the config files only
+    # Keyservers the public key is published to: a list of bare host names (no scheme or path), validated at load; [] publishes nowhere. An ordinary key: in the config files on a single instance, shared through `srv_config` in Cluster Mode like every other key
     keyservers:
       - keys.openpgp.org
     # Auto-calculated 1 year from generation
@@ -19328,7 +19330,7 @@ log:
   level: ""
 
   # Defaults every log kind inherits when it does not set the key itself:
-  #   custom: custom format string (used when format=custom)
+  #   custom: access log format string (used only when access.type=custom)
   #   rotate: rotation policy
   #   keep: retention policy
   # A kind's own value always wins. Every kind also accepts an optional `file`
@@ -33763,7 +33765,7 @@ web:
 | Header | Value |
 |--------|-------|
 | `Access-Control-Allow-Origin` | Configured origin(s) or `*` |
-| `Access-Control-Allow-Methods` | `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS` |
+| `Access-Control-Allow-Methods` | The methods registered for the requested route plus `OPTIONS` (the matched route decides; there is no methods setting), always a subset of `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS`; a preflight for a path that matches no route answers `404` with no CORS headers |
 | `Access-Control-Allow-Headers` | `Content-Type, Accept, X-Requested-With, Authorization, X-CSRF-Token, X-XSRF-Token, MCP-Protocol-Version, Mcp-Method, Mcp-Name` |
 | `Access-Control-Allow-Credentials` | `true` (only when specific origin, not `*`) |
 | `Access-Control-Max-Age` | `86400` (24 hours) |
@@ -68379,7 +68381,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | `Verify token` | one-shot URL param (`/server/auth/verify/{token}`) | hashed in `email_verifications` table; single-use; expires per `user.registration.email_verify_ttl` (default 48h) | sent via email on registration / email change |
 | `Invite token` | one-shot URL param (`/server/auth/invite/{user|server}/{token}`) | hashed in `invites` table; single-use by default (`max_uses` = 1; 0 = unlimited exists only for the generic Server Admin invite, while user and org invites are bound to one account or address and are always single-use); expires per `user.registration.invite_expiration` for user invites (default `7d`, one of `1h`, `6h`, `24h`, `48h`, `7d`) and per `org.invites.expiration_days` for org invites (`1`, `7`, `14` or `30` days, default `7`) | admin issues from `/server/{admin_path}/admins` (server invite) or user from `/orgs/{slug}/invites` (org invite) |
 | `Tracking token` | one-shot URL param (`/server/security/report/{tracking_id}?token=…`) | per-tracking-id token; single-use-per-day (researcher can refresh by re-clicking the email link); expires 30 days after report closes | sent via email when researcher submits a security report (PART 11 → "Security Reports") |
-| `Partial-session` | short-lived cookie issued mid-flow (post-password-correct, pre-2FA) | `partial_sessions` table; consumed when 2FA / recovery completes; expires per `user.auth.partial_session_ttl` (default `5m`, allowed `1m` to `15m`, single use) | `/server/auth/login` flow when 2FA is required |
+| `Partial-session` | short-lived single-use credential issued mid-flow (post-password-correct, pre-2FA): ONE server-side record whose value the browser carries in a cookie and the API carries as the body field `partial_token` (the API sets no cookie, "API login"); both transports are the same record with the same lifetime | `partial_sessions` table; consumed when 2FA / recovery completes; expires per `user.auth.partial_session_ttl` (default `5m`, allowed `1m` to `15m`, single use) | `/server/auth/login` flow when 2FA is required |
 
 **API login.** `POST /api/{api_version}/server/auth/login` sets no cookie. A successful login returns `data.token`, a Bearer API token (`adm_` for a Server Admin, `usr_` for a Regular User) named `login`, with the account's own scope and a 24-hour expiry, revocable like any token; scripts and tests send it as `Authorization: Bearer`. A login that still needs 2FA returns `data.requires_2fa: true` and `data.partial_token` (the single-use `Partial-session` value, 5 minutes). There is no field called `session_token`.
 
