@@ -2432,7 +2432,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 - Generated on first-run if no active admin exists in the database
 - Only the SHA-256 hash is stored in an owner-only file written atomically; disclose plaintext once on an interactive operator TTY. If unavailable, root may rotate the pending token with `--maintenance setup-token`, which requires an interactive TTY, replaces the hash atomically, invalidates the previous token immediately, and prints the replacement once. Never persist plaintext in a file, log, journal, or service-manager output.
 - Token invalidated (file deleted) after successful setup completion
-- **Lifecycle (the persisted state).** Setup is PENDING while `{config_dir}/setup_token.txt` exists and no ACTIVE primary admin exists; the pending admin that the `account` step writes does not count, because it is not an account until `complete`. It is COMPLETE once the single `complete` transaction has activated the admin row, and the token file is deleted right after that commit. No other flag exists, except that the file's first line may be `recovery:` (followed by the hash): the RECOVERY-PENDING state, written by a restore to a new server ("Primary Admin Re-Setup on Restore") or by `--maintenance setup`, while an ACTIVE primary admin exists and keeps its credentials. A crash between the commit and the deletion leaves an active primary admin plus a stray file WITHOUT that prefix: startup deletes the stray file and treats setup as complete; a `recovery:` file is never a stray file and is never deleted or regenerated at startup, so the token survives every restart until it is verified. A first run whose file is missing while no active admin exists (deleted by hand) generates a new token and hash at startup, and the pending admin and the earlier step results stay. `--maintenance setup-token` reads this state first: pending or recovery-pending, it rotates (keeping the `recovery:` prefix); complete, it refuses with a one-line error (`setup is already complete`) and the usage exit code of the shared Exit Codes table (PART 8), changing nothing.
+- **Lifecycle (the persisted state).** Setup is PENDING while `{config_dir}/setup_token.txt` exists and no ACTIVE primary admin exists; the pending admin that the `account` step writes does not count, because it is not an account until `complete`. It is COMPLETE once the single `complete` transaction has activated the admin row, and the token file is deleted right after that commit. No other flag exists, except that the file's first line may be `recovery:{scope}:` followed by the hash: the RECOVERY-PENDING state, while an ACTIVE primary admin exists. The scope is `restore` (written by a restore to a new server, "Primary Admin Re-Setup on Restore"; the admin keeps its credentials and only re-authenticates) or `credentials` (written by `--maintenance setup` with the `credentials` scope; the admin sets a new password and receives a new `profile` token, "Credentials recovery"). A first line `recovery:` followed directly by the hash, written by an earlier version, is the `restore` scope. The file holds ONE scope: selecting `credentials` while `restore` is pending replaces it, and completing it also performs the restore verification. A crash between the commit and the deletion leaves an active primary admin plus a stray file WITHOUT that prefix: startup deletes the stray file and treats setup as complete; a `recovery:` file is never a stray file and is never deleted or regenerated at startup, so the token survives every restart until it is verified. A first run whose file is missing while no active admin exists (deleted by hand) generates a new token and hash at startup, and the pending admin and the earlier step results stay. `--maintenance setup-token` reads this state first: pending or recovery-pending, it rotates (keeping the marker and its scope); complete, it refuses with a one-line error (`setup is already complete`) and the usage exit code of the shared Exit Codes table (PART 8), changing nothing.
 - File-based because database may not exist yet on first run
 
 **Key distinction:** Server serves web pages for setup (browser-based). CLI has a built-in interactive wizard (TUI/GUI). Agent has no wizard (uses connection string).
@@ -5569,6 +5569,8 @@ if cfg.Server.Healthz.Root.Enabled {
 ### Docker (Recommended)
 
 ```bash
+# Run from a dedicated deployment directory, never from a source checkout
+mkdir -p /opt/{project_name} && cd /opt/{project_name}
 docker run -d \
   --name {project_name} \
   -p 172.17.0.1:64580:80 \
@@ -5580,6 +5582,8 @@ docker run -d \
 ### Docker Compose
 
 ```bash
+# Run from a dedicated deployment directory, never from a source checkout
+mkdir -p /opt/{project_name} && cd /opt/{project_name}
 curl -q -LSsf -O {PLATFORM_RAW_URL}/docker/docker-compose.yml
 docker compose up -d
 ```
@@ -8194,11 +8198,11 @@ While the dashboard is served without a session it uses the `admin.tmpl` layout 
 | Disk space | `df -h` | Usage % |
 | Large files | `du -sh /var/log/*` | Oversized logs |
 | Old backups | Check backup directory | Old files to delete |
-| Temp files | Check /tmp | Cleanup candidates |
+| Temp files | Check `{cache_dir}/tmp/` (never `/tmp`) | Cleanup candidates |
 
 **Auto-cleaned:**
 - Logs older than retention policy
-- Temp files older than 24 hours
+- Temporary files older than 24 hours in `{cache_dir}/tmp/`, the application's own temporary directory (it creates every temporary file of its own there, named with the prefix `{internal_name}-`). The cleanup removes only a regular file in that directory, or below it, that has that prefix and a modification time more than 24 hours old; it never follows a symbolic link, never leaves that directory and never touches `/tmp`, another application's file or an operator's file
 - Old backup files beyond the configured retention (`backup.retention`, PART 22): the disk-pressure cleanup applies that policy, never a fixed count
 
 **Permission Denied:**
@@ -8449,6 +8453,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 |-------|---------|
 | `srv_config` | Configuration key-value pairs (Cluster Mode remote DB only; single-instance has no config table) |
 | `srv_config_meta` | Config version tracking (Cluster Mode remote DB only) |
+| `srv_secrets` | The shared `secrets.yml` keys of the cluster (Cluster Mode remote DB only, PART 5 "Secrets File"; one name, no SQLite table: a single instance keeps its secrets in `secrets.yml`), written by the nodes and distributed by the join and the encryption key rotation (PARTs 11, 34) |
 | `admin_sessions` / `srv_admin_sessions` | Admin web sessions |
 | `rate_limits` / `srv_rate_limits` | Rate limiting counters |
 | `audit_log` / `srv_audit_log` | Admin actions, config changes |
@@ -8484,7 +8489,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | Store | Tables (SQLite name; the remote name adds the store's prefix) |
 |-------|--------|
 | Server list (`srv_`) | `delivery_views`, `security_allowlist`, `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens`, `cluster_state`, `outbox` and `replica_acks` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens`, `srv_cluster_state`, `srv_outbox` and `srv_replica_acks` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
-| User list (`usr_`) | `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `user_activations`, and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
+| User list (`usr_`) | `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `privacy_cleanup_outbox`, `user_activations`, and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
 
 ## Boolean Handling
 
@@ -9716,7 +9721,7 @@ These values are constants in code, never settings. A key of this name in a conf
 | `server.email.smtp.host`, `.port`, `.username`, `.tls` and `server.notifications.email.smtp.host`, `.port`, `.username`, `.tls` (these SMTP rows win over the general `server.{section}` row above, which would give a wrong key) | `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_tls` (the value is kept; a canonical destination value wins) |
 | `server.email.smtp.password`, `server.notifications.email.smtp.password` | `notify.email.smtp_password`, renamed in the file where it was found; the secret rule ("Operator-set values") then moves it to `secrets.yml` at the same start |
 | `server.email.from_name`, `.from_email` and `server.notifications.email.from_name`, `.from_email` | `notify.email.from_name`, `notify.email.from_email` (the value is kept; a canonical destination value wins) |
-| `metrics.loki.token` (the earlier single token) | `metrics.loki.token.push`; a `metrics.loki.token.pull` is generated when none is set |
+| `metrics.loki.token` (the earlier single token) | `metrics.loki.token.push`, renamed IN PLACE first like every row; because the push token is a credential, the credential rule of "Secrets File" then moves it to `secrets.yml` in the same start (the one move the server makes between files). On a directory that cannot be written both steps are skipped and the key is READ as `metrics.loki.token.push` for that run with the one warning. A `metrics.loki.token.pull` is generated when none is set |
 | `server.logging.*` | `log.*` (`access_format` becomes `log.access.type`, `level` becomes `log.level`; the per-kind `filename` becomes `file` and `format` becomes `type`, as in the `{kind}` row above, while `rotate` and `keep` keep their names) |
 | `server.schedule.{id}` scalar schedule | `scheduler.{id}.schedule`; preserve the exact schedule value and all other task fields. A canonical destination value wins; otherwise copy the legacy value. Unknown IDs or malformed values remain in the `.bak` of their file, are not silently discarded, and produce one warning. |
 | `scheduler.log_rotation.compress` (the task-wide switch of earlier versions) | `log.compress` (it applied to every log, so it becomes the global default and never only the audit key; a canonical `log.compress` or `log.audit.compress` value wins) |
@@ -11162,9 +11167,12 @@ go tool pprof http://localhost:64580/debug/pprof/block
 # Mutex contention (requires runtime.SetMutexProfileFraction)
 go tool pprof http://localhost:64580/debug/pprof/mutex
 
-# Execution trace (download and view)
-curl -q -LSsf -o trace.out http://localhost:64580/debug/pprof/trace?seconds=5
-go tool trace trace.out
+# Execution trace (download into a disposable run directory outside the checkout, view, then delete it)
+mkdir -p "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs"
+RUN=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/trace-XXXXXX")
+curl -q -LSsf -o "$RUN/trace.out" "http://localhost:64580/debug/pprof/trace?seconds=5"
+go tool trace "$RUN/trace.out"
+rm -rf "$RUN"
 
 # WebUI for profiles
 go tool pprof -http=:8081 http://localhost:64580/debug/pprof/heap
@@ -13778,6 +13786,7 @@ The app automatically watches config files and hot-reloads what it can. Settings
 | Logging level | `log.level` |
 | Notification settings | `notify.*` (including its `email.smtp.*`) |
 | Security headers | `web.headers.*`; the retained `server.security.headers.clear_site_data.*` compatibility alias (the legacy dotted form: `.{name}` becomes `_{name}`; a legacy name with no canonical setting in this template is discarded with the other legacy keys) is normalized to `web.headers.clear_site_data_*` before reload classification; other legacy keys are discarded during migration |
+| Any setting that is the mount condition of a route (`x-mounted-when`), for example `third_party.maps.proxy` for `/server/maps/tiles/{z}/{x}/{y}` | The router and the served OpenAPI document evaluate the condition on every request against the live configuration, so the route starts or stops answering (`404`) and its `x-mounted-when` entry appears or disappears at the next request; no route is re-registered |
 
 **Requires Graceful Reload (no downtime):**
 
@@ -14441,7 +14450,7 @@ CREATE TABLE IF NOT EXISTS admins (
     -- OIDC/LDAP/SAML sync fields (null for local accounts)
     -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
     source      TEXT NOT NULL DEFAULT 'local',
-    -- Provider's user ID
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
     external_id TEXT,
     -- JSON array of group memberships
     groups      TEXT,
@@ -14453,6 +14462,8 @@ CREATE TABLE IF NOT EXISTS admins (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username ON admins(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_email ON admins(lower(email)) WHERE email IS NOT NULL;
+-- The exact (source, external_id) match of an external admin login; not UNIQUE, because every local admin has a NULL external_id and MSSQL allows one NULL in a unique index
+CREATE INDEX IF NOT EXISTS idx_admins_source_external ON admins(source, external_id);
 
 -- ----------------------------------------------------------------------------
 -- Admin Preferences (settings storage for Server Admins)
@@ -14563,7 +14574,7 @@ CREATE TABLE IF NOT EXISTS users (
     -- OIDC/LDAP/SAML sync fields (null for local accounts)
     -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
     source      TEXT NOT NULL DEFAULT 'local',
-    -- Provider's user ID
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
     external_id TEXT,
     -- JSON array of cached group memberships
     groups      TEXT,
@@ -14577,6 +14588,8 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);
+-- The exact (source, external_id) match of an external user login (same reason as idx_admins_source_external)
+CREATE INDEX IF NOT EXISTS idx_users_source_external ON users(source, external_id);
 
 -- ----------------------------------------------------------------------------
 -- User Preferences (settings storage for users)
@@ -14679,6 +14692,31 @@ CREATE TABLE IF NOT EXISTS privacy_subjects (
     user_id       INTEGER NOT NULL UNIQUE,
     created_at    INTEGER NOT NULL
 );
+
+-- Privacy deletion outbox: the cleanup the deletion transaction cannot do itself. One row for each thing outside users.db
+-- (a row in server.db, a file, an external provider resource), written in the deletion transaction and removed when its cleanup succeeded.
+-- Distinct from srv_outbox, the replication outbox of Cluster Mode (PART 34). No foreign key and no user_id: a row outlives the account and is
+-- keyed by the opaque subject_ref. Every timestamp is Unix seconds supplied by the application.
+CREATE TABLE IF NOT EXISTS privacy_cleanup_outbox (
+    id              TEXT PRIMARY KEY,
+    request_id      TEXT NOT NULL,
+    subject_ref     TEXT NOT NULL,
+    target_kind     TEXT NOT NULL CHECK (target_kind IN ('database', 'file', 'provider')),
+    -- The ownership registry entry that produced the row (its store, table or provider name), at most 255 characters
+    target          TEXT NOT NULL,
+    -- The cleanup action the registry names for that entry
+    action          TEXT NOT NULL,
+    -- What the action needs (a row key, a file path or a provider resource reference), an enc:v1: value under security.encryption_key;
+    -- re-encrypted when that key rotates (PART 11 "Rotation contract"), so a pending cleanup never becomes unreadable
+    reference_enc   TEXT NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    last_error_code TEXT,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_outbox_due ON privacy_cleanup_outbox(next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_outbox_request ON privacy_cleanup_outbox(request_id);
 
 -- Trigger to create preferences row when user is created
 -- (Or handle in application code - create on first access)
@@ -17814,6 +17852,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 | Previous value | Kept in the primary database as the rows `app_secrets.{name}_previous` and `app_secrets.{name}_previous_until` (a UTC timestamp: the rotation time plus the grace period: 7 days for `installation_secret` and `cookie_signing_key`, 30 days for `encryption_key`). A previous `encryption_key` is stored AES-256-GCM-wrapped under the new key, never in plaintext. In a cluster the previous-value rows travel with the key through the same propagation as `encryption_key_version` |
 | Order | (0) write the audit intent `app_secrets.{name}_rotation_audit` (actor, reason, source IP or `local`, start time) in the same transaction as the previous-value rows (the `encryption_key` rotation writes it in a transaction of its own BEFORE the staged key exists: see its order below), (1) write the previous-value rows (the `encryption_key` rotation may first stage the new key in `secrets.yml.new`, which is not active until the wrapped previous key is durable: see its order below), (2) generate the new value and persist it (a config file is written to a temp file and atomically renamed), (3) re-encrypt or re-base every dependent row EAGERLY, in batches, (4) write the audit event from the intent and delete the intent. A row is decrypted with the current key first and the previous key second, so a re-run skips rows that are already done |
 | Failure | The previous value is stored before the new one is used, so a crash or a failed step loses nothing. At the next start the server finishes any unfinished re-encryption: a row readable only with the previous key is re-encrypted then, and it writes the rotation's audit event from the surviving intent (same actor, reason and source, plus `recovered` true) before deleting it, so a crash between the re-encryption and the audit write never loses the actor or the reason. A second rotation while a previous value still exists is refused until every row is readable under the current key |
+| Dependent rows (`encryption_key`) | Every column that holds an `enc:v1:` value under `security.encryption_key` is re-encrypted by step (3): the TOTP secrets, the security report bodies and contacts, the DNS credentials and `privacy_cleanup_outbox.reference_enc`, so an account deletion whose cleanup is still pending stays retryable across a rotation. A feature that adds such a column adds it to this re-encryption |
 | Reads during grace | A value that fails under the current key is tried with the previous key; a success also re-encrypts that row under the current key |
 | Degraded | Refused while the remote database is unreachable (PART 8 → "Local SQLite Mirror"), and in Cluster Mode while any node reports `degraded`: the admin panel and `--maintenance secret rotate` answer an error naming the cause and automatic rotation waits for its next run, so every server keeps the same secret versions |
 | Retirement | The daily cleanup task deletes `{name}_previous` and `{name}_previous_until` once `_until` has passed. A row that still needs the retired value fails closed and logs `security.decrypt_failed` with the table and row id, never any content |
@@ -19252,7 +19291,7 @@ All three coexist under the admin tree. The admin-panel UI groups them under a s
 
 **Cluster Mode.** All nodes serve the same keypair (one fingerprint in `security.txt`). The primary stores the encrypted private key and the public key as the `app_secrets` rows `pgp_priv_enc` and `pgp_pub` (the private key stays encrypted with the key derived from `installation_secret`), every node writes its `{config_dir}/security/pgp.priv.asc.enc` and `pgp.pub.asc` files from those rows at start and whenever the row version changes, and a joining node reads them from the shared database after it connects, like every other `app_secrets` row (the join payload carries no `app_secrets` row: "Join Cluster Flow"). Files are never copied between nodes, and a rotation updates the rows in one transaction with the version bump.
 
-**Restore behavior:** restoring a backup re-installs the keypair and `keyservers.state`, then submits the public key only to the configured keyservers that the restored state does not already list for this fingerprint (a keyserver added since the backup, or a different fingerprint). A keyserver already listed is not contacted again, and a submission that does happen is idempotent because keyservers de-duplicate by fingerprint. The `installation_secret` is restored from the same backup, so the encrypted private key decrypts correctly.
+**Restore behavior:** the keypair rows `pgp_priv_enc` and `pgp_pub` are `app_secrets` rows, so a restore treats them exactly as PART 22 → "Backup Contents" treats `app_secrets.json`. A restore into SQLite writes them back with the files `pgp.priv.asc.enc` and `pgp.pub.asc`. A restore into a remote database installs the archived keypair only when the live `app_secrets` rows are absent (the node then writes the files from the rows and every other node follows the row version, as above), and otherwise KEEPS the live keypair: no row changes, no node reloads it, and the archive's two key files are not written to `{config_dir}/security/` but to `{data_dir}/restore-skipped/{UTC timestamp}/` (`0700`, never loaded, named in the restore report; the operator deletes it). When the archived keypair becomes the live one, the restore also re-installs `keyservers.state` and then submits the public key only to the configured keyservers that the restored state does not already list for this fingerprint (a keyserver added since the backup, or a different fingerprint); when the live keypair is kept, the live `keyservers.state` is kept too and nothing is submitted. A keyserver already listed is not contacted again, and a submission that does happen is idempotent because keyservers de-duplicate by fingerprint. The `installation_secret` is restored together with an archived keypair (or kept together with the live one), so the encrypted private key decrypts correctly in both cases.
 
 **Operator UX:** running `{project_name} --maintenance backup` and `{project_name} --maintenance restore` covers the security keypair without any extra steps. Admin panel "Test Backup" verifies a backup without touching live data: it uses the newest backup in `{backup_dir}` unless the admin picks one, asks for the backup password in a field when the backup is encrypted; when encrypted, it authenticates and decrypts the ciphertext first (the manifest is inside it); then extracts into a temporary directory and verifies every content file against `manifest.json` `sha256`, decrypts `pgp.priv.asc.enc` with the `installation_secret` found in that same backup, compares the fingerprint of the decrypted key with `pgp.pub.asc`, reports each result, and removes the temporary directory.
 
@@ -20307,7 +20346,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 `POST /users/data/export` creates a UUID request in `queued` state and returns `202` with `request_id` and `status_url`. The worker transitions it through `processing` (stamping `claimed_at`, `claimed_by` and an `attempts` counter) to `ready` or `failed`; a request still `processing` 15 minutes after `claimed_at` is considered abandoned by a crashed worker and the `privacy_request_worker` task re-queues it (at most 3 attempts, then `failed` with reason `worker_lost`); repeated requests for the same subject and kind while one is active return the existing request.
 
-**Ownership inventory and the deletion boundary.** Subject data is exactly the rows keyed by `user_id` (or by a declared foreign key to `user.id`); `tenant_id` and organization-owned rows belong to the organization and are never deleted with an account (an owner of an organization is refused with `409` until ownership is transferred). Every feature that stores subject data registers it in ONE ownership registry (table or store, owner column, database, and for files or an external provider the cleanup action), and a test fails when a table with a `user_id` column or a declared owner foreign key is neither registered nor exempted with a written reason. The registry drives both the export and the deletion. The one deletion transaction covers every registered table of the database that holds `users` (`users.db`, or the `usr_*` tables of a shared remote database) plus the `privacy_subjects` row, and in the same transaction writes one outbox row for each thing it cannot reach: another database file (`server.db`), a file, or an external provider. The worker drains the outbox idempotently with bounded retries, and the request stays `processing` until the outbox is empty, then becomes `completed`. An outbox row is never dropped: after 3 failed attempts it stays, the request stays `processing` with `error_code` `cleanup_failed` (shown on the admin Data Requests page), ONE ERROR names the store or provider, and the worker retries it once a day until it succeeds. A subject table therefore belongs in `users.db`; data a project keeps elsewhere needs a registry entry with its cleanup action, and is deleted by the outbox, never silently left behind.
+**Ownership inventory and the deletion boundary.** Subject data is exactly the rows keyed by `user_id` (or by a declared foreign key to `user.id`); `tenant_id` and organization-owned rows belong to the organization and are never deleted with an account (an owner of an organization is refused with `409` until ownership is transferred). Every feature that stores subject data registers it in ONE ownership registry (table or store, owner column, database, and for a file or an external provider the reference column of that same table that holds the path or the provider resource reference, plus the cleanup action), and a test fails when a table with a `user_id` column or a declared owner foreign key is neither registered nor exempted with a written reason. The registry drives both the export and the deletion. The deletion transaction discovers every file and provider reference by reading the registry's reference column of the subject's rows BEFORE it deletes them, and writes one outbox row for each distinct reference; a provider resource whose reference is stored in no registered table cannot be cleaned, so the registry test fails for a feature that talks to a provider about a subject without storing that reference. An append-only table (a billing audit log, a ledger) is registered with the action `anonymize`: it is never deleted from and never rewritten, except that the deletion transaction replaces its subject column with `subject_ref` (the one change its append-only guard permits); it is a retained data class that IDEA.md declares (class, standard, reason, retention end date), and no other record of the subject is exempt. The one deletion transaction covers every registered table of the database that holds `users` (`users.db`, or the `usr_*` tables of a shared remote database) plus the `privacy_subjects` row, and in the same transaction writes one row of the `privacy_cleanup_outbox` table (users.db tables; not the replication outbox `srv_outbox`) for each thing it cannot reach: another database file (`server.db`), a file, or an external provider. The row carries the request, the opaque `subject_ref`, the registry entry and its cleanup action, the attempt counter, the next attempt time and, encrypted in `reference_enc`, the reference the action needs; it never carries `user_id`, an email or a name. The worker drains the outbox idempotently with bounded retries and deletes each row when its cleanup succeeded, and the request stays `processing` until no row of it is left, then becomes `completed`. An outbox row is never dropped: after 3 failed attempts it stays, the request stays `processing` with `error_code` `cleanup_failed` (shown on the admin Data Requests page), ONE ERROR names the store or provider, and the worker retries it once a day until it succeeds. A subject table therefore belongs in `users.db`; data a project keeps elsewhere needs a registry entry with its cleanup action, and is deleted by the outbox, never silently left behind.
 
 Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
@@ -21274,7 +21313,7 @@ These rules apply to **all responses** when the request is detected as a Tor req
 | **I2P email** | I2P responses carry NO contact email address of the project, its operator or a user: no I2P contact key exists, so `security.txt`, contact pages, error pages and footers served on the `.b32.i2p` host omit every email contact, and the clearnet contact email (and a user's public-profile email) is never shown there either, exactly as on Tor when `tor.contact_email` is unset. An address a visitor types into the contact form is the visitor's own input, not a contact address: the form works on the I2P host and shows that address back on the review page and in the JSON response of that one submission |
 | **URLs** | All absolute URLs in responses must use `tor.onion_address`. Never embed clearnet FQDN. Applies to: `security.txt`, `llms.txt`, OpenAPI `servers[0].url`, GraphQL endpoint, OAuth redirect URIs, email verification links, pagination links. |
 | **Clearnet links** | Any link that would normally point to the clearnet site must use the onion address or be omitted entirely. |
-| **Third-party and user-authored links** | An operator- or user-authored external link (a privacy-policy URL, a profile website, a Markdown link, a link inside an operator page body such as `branding.content`) is rendered as plain text without a link, and an external avatar (Gravatar included) is replaced by the built-in default avatar, so a Tor visitor's browser never contacts a clearnet host. `/api/autodiscover` answers a Tor request with an empty `urls` (never a clearnet origin) and the onion address only in its dedicated `onion` field, and only when `tor.expose` is `true`: overlay addresses are never in `urls`. A personal-data export keeps the stored values: it is a download, not a page. |
+| **Third-party and user-authored links** | An operator- or user-authored external CLEARNET link (a privacy-policy URL, a profile website, a Markdown link, a link inside an operator page body such as `branding.content`) is rendered as plain text without a link, while a relative link and a link to the same overlay address stay links, and an external avatar (Gravatar included) is replaced by the built-in default avatar, so a Tor visitor's browser never contacts a clearnet host. `/api/autodiscover` answers a Tor request with an empty `urls` (never a clearnet origin) and the onion address only in its dedicated `onion` field, and only when `tor.expose` is `true`: overlay addresses are never in `urls`. A personal-data export keeps the stored values: it is a download, not a page. |
 | **Personal email on public pages** | A user's opted-in public-profile email is suppressed on Tor responses: `tor.contact_email` stays the only address shown |
 | **CORS** | The onion address is added to the CORS allow-list automatically when `tor.onion_address` is set. The clearnet origin must NOT appear in Tor response CORS headers. |
 | **OAuth / external auth** | Redirect URIs must use the onion address. If the OAuth provider does not support `.onion` redirect URIs, that provider is disabled for Tor requests with a `503` error. |
@@ -21294,6 +21333,7 @@ Expires: {expiry_date}
 ```
 
 - `{tor_contact_line}` = `Contact: mailto:{tor.contact_email}` — **omitted entirely if `tor.contact_email` is unset**; never falls back to the clearnet contact email
+- The first `Contact` line is the onion contact form, which exists only while `page.contact.enabled` is `true`. When the form is disabled the line is omitted, and `{tor_contact_line}` is then the only `Contact` line; when `tor.contact_email` is unset too, the file would have no `Contact` (RFC 9116 requires one), so the server answers `404` for the Tor `/.well-known/security.txt` instead of serving an invalid file, and never falls back to a clearnet contact
 - All URLs use `http://` and `tor.onion_address` — no clearnet FQDN appears anywhere in this file
 - `Preferred-Languages:` line is **omitted** (locale fingerprinting risk on Tor), whatever `i18n.available_languages` holds; the Tor variant has no other language-dependent content, so it is byte-identical for every request language
 - Served per-request via `BuildURL(r, path)`; never cached or frozen at startup
@@ -21392,7 +21432,7 @@ limit:
 | Password reset | 3 req / 1 hr | 3600s | Per IP, no email hint on exceed |
 | Registration | 5 req / 1 hr | 3600s | Per IP |
 
-The Login, Password reset and Registration rows have no keys of their own (there is no `limit.auth.*`); failed logins also count in `limit.auth_failures`.
+The Login, Password reset and Registration rows have no keys of their own (there is no `limit.auth.*`); failed logins also count in `limit.auth_failures`. These three budgets count only the credential-submission requests: the `POST` of the login, forgot-password or reset and registration forms and their API counterparts. A `GET` that renders one of those pages (or an activation or recovery page) never consumes them and counts in the Read class, so ordinary visits cannot exhaust the small budgets.
 
 **Bucket identity.** Anonymous requests count per client IP. A request with a valid Bearer token counts per token. A request with an authenticated cookie session (a browser signed in as an administrator or a user) counts per ACCOUNT: one bucket per account across all of its sessions, separate from the token buckets, so pages and APIs throttle the same way. Failed authentications always count per IP (`auth_failures`), and the `strict` class keeps its own rule (per owner when authenticated, per IP otherwise).
 
@@ -31685,7 +31725,7 @@ type Route struct {
 }
 ```
 
-`registry.Add(Route{...})` is the only way to mount an API, PAGE or INTERNAL route; it registers the route only when `MountedWhen` is empty or its named condition is true. The build-time OpenAPI document is the full API-route superset and carries each `MountedWhen` as `x-mounted-when`; startup filters that superset by the same predicate used by the router. `Internal` controls visibility only and does not imply a mount condition. Swagger builds request and response schemas from `Request` and `Response`, llms.txt lists the `Listed` routes by `Summary`, and the text serializer reads `Response`, `Primary` and `Message`.
+`registry.Add(Route{...})` is the only way to mount an API, PAGE or INTERNAL route; it answers the route only while `MountedWhen` is empty or its named condition is true, evaluated on every request against the live configuration (a hot reload of the setting takes effect without re-registering anything). The build-time OpenAPI document is the full API-route superset and carries each `MountedWhen` as `x-mounted-when`; the document served at runtime filters that superset by the same predicate the router evaluates, on every request, so the router and the document change together. `Internal` controls visibility only and does not imply a mount condition. Swagger builds request and response schemas from `Request` and `Response`, llms.txt lists the `Listed` routes by `Summary`, and the text serializer reads `Response`, `Primary` and `Message`.
 
 **Page registry composition:** a global PageRegistry records every rendered PAGE route and its page metadata; the Help and Preferences hub registries are child registries composed into it. RouteRegistry remains authoritative for HTTP methods and mounting, while PageRegistry marks which PAGE routes render pages and drives page navigation, sitemap exclusions and conformance checks. State-changing routes are in RouteRegistry but never in PageRegistry.
 
@@ -35961,7 +36001,7 @@ page:
 | `/api/{api_version}/server/about` | GET | About page (JSON, no auth): `title`, `content` (the source of `branding.content.about` for the request's language after placeholder substitution, never rendered HTML; the built-in About text derived from IDEA.md (name, description, features, and the `branding.tagline` when set, links) as Markdown when there is no entry) and `format` (`markdown`, `html` or `text`, from its `format`; `markdown` when there is no entry) |
 | `/api/{api_version}/server/privacy` | GET | Privacy policy (JSON) |
 | `/api/{api_version}/server/contact` | GET | Contact form description (JSON, no auth): `fields` (list of `{name, type, required, max_length, required_when, max_length_when}`, see "Length limits"), `captcha` (`{provider: "simple", captcha_id, question}` for `simple`; `{provider, site_key, fallback}` for `recaptcha` and `hcaptcha`, where `fallback` is the same `{provider: "simple", captcha_id, question}` object; a new challenge on every call), `security_url`, `abuse_email`. Nothing else about recipients |
-| `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge") |
+| `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus, on the FIRST call only, ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge"); the second call sends no captcha proof, because its `review_token` proves the first call passed it |
 | `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator`, `owner` or, where the project has accounts, `user`), `401` otherwise. An `agent`-scope token is accepted here (the one route outside `agents/*` open to it): it answers `200` with its owner's `kind` and `scope: "agent"`, so the CLI wizard can validate any supplied token. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
 | `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error`; uses route-specific media types (`csp`: `application/csp-report` or `application/reports+json`; `error`: `application/json`; other names: `application/reports+json`), answers `204 No Content` for supported media types, rate-limited per IP (PART 11, "Reporting API") |
 | `/api/{api_version}/server/help` | GET | Help page (JSON, no auth): `title`, `content` (Markdown source of `page.help.content` in the resolved request language, falling back as above), `format` (always `markdown`) and `pages` (the registered help pages, each `{title, path}`, in hub order) |
@@ -38274,6 +38314,7 @@ The admin panel MUST include a scheduler section with:
 | `/api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` | POST | Acknowledge saved recovery keys and activate the pending TOTP credential |
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
+| `/api/{api_version}/server/{admin_path}/setup/recovery` | POST | Recover the primary admin's password and `profile` token (recovery-pending `credentials` scope only) |
 
 **Setup state and token acknowledgement.** Setup keeps no session. The setup Bearer token authenticates every call and each step writes its result durably as soon as it succeeds (the admin row, the hash of the generated token, the configuration values, the pending security choices), so the progress is derived from stored data: `GET /api/{api_version}/server/{admin_path}/setup` returns `{ "ok": true, "data": { "steps": { "account": "done", "token": "pending", "config": "pending", "security": "pending", "services": "pending" } } }` (each step `done` or `pending`; there is no `is_complete` or `current_step` field, the first `pending` step is the current one, and `complete` has no entry because it ends setup), a step whose earlier steps are not done answers `409 SETUP_STEP_ORDER`, a completed `account` step is not repeated, the `token` step is the one intentional repeat (it may be called again until its token is acknowledged, below), and `config`, `security` and `services` may be saved again until `complete`. The generated token is disclosed once, in the response of `POST /api/{api_version}/server/{admin_path}/setup/token`; a lost response or a missing acknowledgement never shows the same value again: repeating `POST /api/{api_version}/server/{admin_path}/setup/token` revokes the unacknowledged token and returns a replacement (again once), so at most one unacknowledged setup token exists and acknowledgement is always possible.
 
@@ -38293,6 +38334,7 @@ The admin panel MUST include a scheduler section with:
 | `POST /server/{admin_path}/setup/totp/recovery-keys/ack` | the acknowledgement ID | `POST /api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` |
 | `POST /server/{admin_path}/setup/services` | the service toggles | `POST /api/{api_version}/server/{admin_path}/setup/services` |
 | `POST /server/{admin_path}/setup/complete` | none | `POST /api/{api_version}/server/{admin_path}/setup/complete` |
+| `POST /server/{admin_path}/setup/recovery` | `password`, `confirm_password` (recovery-pending `credentials` scope only) | `POST /api/{api_version}/server/{admin_path}/setup/recovery`; the new `profile` token is rendered ONCE in this response and the file is deleted after the commit ("Credentials recovery") |
 
 Setup writes every choice to the file that supplies that key, which on a fresh install is `server.yml` (PART 5 → "Configuration Files").
 
@@ -39040,7 +39082,7 @@ Email templates allow Server Admins to customize ALL notification messages, incl
 4. If fail → email disabled, log warning, continue running
 5. Retry on next startup
 
-**Canonical availability:** There is no global `notify.email.enabled` configuration key. The email subsystem exposes a runtime transport-availability check: it is true only after the configured SMTP endpoint or an auto-detected endpoint passes the SMTP handshake. A successful auto-detection makes email available even while `smtp.host` remains empty in configuration; a missing relay or failed handshake makes it unavailable. All email send paths use this runtime state and do not test a nonexistent enabled flag or require a nonempty configured host. Each send can still fail after the probe; report that delivery failure to the caller and do not queue it.
+**Canonical availability:** There is no global `notify.email.enabled` configuration key. The email subsystem exposes a runtime transport-availability check: it is true only after the configured SMTP endpoint or an auto-detected endpoint passes the SMTP handshake. A successful auto-detection makes email available even while `notify.email.smtp_host` remains empty in configuration; a missing relay or failed handshake makes it unavailable. All email send paths use this runtime state and do not test a nonexistent enabled flag or require a nonempty configured host. Each send can still fail after the probe; report that delivery failure to the caller and do not queue it.
 #### SMTP TLS Mode `auto`
 
 **`tls: auto` (the default) is decided per connection by the port; implicit TLS is never tried on a plain-SMTP port.** Port 25 is plain SMTP, so a `tls: first record does not look like a TLS handshake` error means the client sent a TLS hello to a plain port: a bug.
@@ -39121,7 +39163,7 @@ notify:
 | `Message-ID` | Unique, `<{random}@{fqdn}>`, generated per message |
 | `MIME-Version` | `1.0` |
 | Body | `multipart/alternative` with a non-empty `text/plain; charset=UTF-8` part first and the `text/html; charset=UTF-8` part second; transfer encoding `quoted-printable` or `base64` |
-| `Auto-Submitted` | `auto-generated` on every notification and system email (RFC 3834: the server generated it and it answers no received message; a web form or an API call is not a message). A message sent in direct response to a received email uses `auto-replied`; a DSN or MDN follows RFC 3464 or RFC 3798 and never carries `auto-generated`; a Sieve notification (RFC 5436) exists only in a project that implements Sieve, which then uses `auto-notified` with its `owner-email` or `owner-token` parameter |
+| `Auto-Submitted` | `auto-generated` on every notification and system email except a Sieve notification (RFC 3834: the server generated it and it answers no received message; a web form or an API call is not a message). A message sent in direct response to a received email uses `auto-replied`; a DSN or MDN follows RFC 3464 or RFC 3798 and never carries `auto-generated`; a Sieve notification (RFC 5436) exists only in a project that implements Sieve and carries `auto-notified` with its `owner-email` or `owner-token` parameter INSTEAD of `auto-generated`, so every message has exactly one value |
 | Line format | CRLF line endings, no line over 998 octets (wrap at 78 where the encoding allows) |
 | Header safety | Any value taken from user input is rejected if it contains CR or LF — header injection is never possible |
 
@@ -43677,7 +43719,9 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 **What Requires Re-Setup:**
 - Initial setup token verification (one-time)
 
-**Restore verification (the recovery-pending state).** A restore to a new server writes `{config_dir}/setup_token.txt` with the `recovery:` first line (the "Lifecycle" rule of the setup flow, PART 2) and discloses the plaintext token once on the interactive operator TTY of the restore command; without a TTY only the hash is kept and root rotates the token with `--maintenance setup-token`. The restored primary admin row, password, two-factor state and API token are not touched. While the state lasts, a password or token login of the PRIMARY admin answers the generic login failure and `GET /server/{admin_path}` shows the token form instead of the dashboard; additional admins and users sign in normally. The primary admin enters the token in that form (`POST /server/{admin_path}/setup`, paired with `POST /api/{api_version}/server/{admin_path}/setup/verify` and its Bearer token): the server compares it in constant time, deletes the file atomically, records the audit event `admin.restore_verified` and answers `303` to `/server/auth/login`; no session is created and no credential changes, so the admin then signs in with the existing password.
+**Restore verification (the recovery-pending state).** A restore to a new server writes `{config_dir}/setup_token.txt` with the `recovery:restore:` first line (the "Lifecycle" rule of the setup flow, PART 2) and discloses the plaintext token once on the interactive operator TTY of the restore command; without a TTY only the hash is kept and root rotates the token with `--maintenance setup-token`. The restored primary admin row, password, two-factor state and API token are not touched. While the state lasts, a password or token login of the PRIMARY admin answers the generic login failure and `GET /server/{admin_path}` shows the token form instead of the dashboard; additional admins and users sign in normally. The primary admin enters the token in that form (`POST /server/{admin_path}/setup`, paired with `POST /api/{api_version}/server/{admin_path}/setup/verify` and its Bearer token): the server compares it in constant time, deletes the file atomically, records the audit event `admin.restore_verified` and answers `303` to `/server/auth/login`; no session is created and no credential changes, so the admin then signs in with the existing password. That is the `restore` scope; under the `credentials` scope the same form validates the token, keeps the file and continues to the recovery form ("Credentials recovery").
+
+**Credentials recovery (the `credentials` scope).** `--maintenance setup` with the `credentials` scope writes `recovery:credentials:{hash}` and discloses the token as above. The primary admin enters it at `POST /server/{admin_path}/setup` (or `POST /api/{api_version}/server/{admin_path}/setup/verify`); under this scope the server compares it in constant time, keeps the file, and the `200` page is the recovery form. The form posts to `POST /server/{admin_path}/setup/recovery` (CSRF-protected, with the hidden `setup_token` and the fields `password` and `confirm_password`), paired with `POST /api/{api_version}/server/{admin_path}/setup/recovery` (`Authorization: Bearer <setup-token>`, body `{ "password": "…" }`); both validate the token on every call, apply the password policy and call one service, and answer `409 SETUP_STEP_ORDER` when no `credentials` marker exists. In ONE transaction the service replaces the primary admin's password hash, revokes every session and every `profile` token of that account and stores the hash of a new `profile` token; nothing else of the account changes (its `id`, username, email and MFA state stay, and MFA is reset only by its own recovery action). After the commit it deletes the marker file and records `admin.credentials_recovered` (and `admin.restore_verified` when it replaced a `restore` marker). The new token is disclosed ONCE: in the API response `{ "ok": true, "data": { "token": "…" } }` (the disclosure is the acknowledgement) or rendered once on the `200` page with a copy control and a link to `/server/auth/login`. No session is created. A lost response is never shown again: root runs `--maintenance setup` again. A crash between the commit and the deletion leaves the marker, so the recovery can simply be repeated.
 
 ### Additional Admins on Restore
 
@@ -45854,7 +45898,7 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 
 # PART 26: MAKEFILE
 
-**Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`). DO NOT ADD MORE.** `clean` is a housekeeping target that removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` and builds nothing; `help` lists the targets, builds nothing and is the default goal. There is no `all` target and none is required. A CI job named `lint` (or `secret-scan`, `vuln-scan`) is a job of the CI file and runs its tools directly in the toolchain container: it is not a Makefile target and adds none.
+**Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`). DO NOT ADD MORE.** `clean` is a housekeeping target that removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` and builds nothing; `help` lists the targets, builds nothing and is the default goal. There is no `all` target and none is required. A CI job named `lint` (or `secret-scan`, `vuln-scan`) is a job of the CI file and runs its tools directly in the toolchain container: it is not a Makefile target and adds none. A restricted build helper or scanner data that a project's `SPEC.md` requires is built by `make build` (a step of its recipe, output under `$PROJECT_TMP_DIR`), never by a seventh target such as `build-helper`.
 
 ## Targets
 
@@ -68069,7 +68113,7 @@ A provider whose `backchannel_logout` is turned on after users signed in has `NU
 | `groups` | Cached external groups/roles from last successful login (OIDC/LDAP groups or SAML group-attribute values) |
 | `last_sync` | Last successful OIDC/LDAP/SAML sync timestamp |
 
-**Matching rule:** for OIDC/LDAP/SAML-backed regular users, the stable identity key is `external_id` + provider source, NOT mutable username/email.
+**Matching rule:** for OIDC/LDAP/SAML-backed regular users, the stable identity key is `external_id` + provider source, NOT mutable username/email. The match is exact on both values, `external_id` is at most 255 characters (the indexed-column limit every driver shares), and a provider value longer than that refuses that sign-in with the generic login failure and one ERROR naming the provider.
 
 ### Server Admin Group Mapping
 
@@ -69183,7 +69227,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/about` | GET | About information |
 | `/api/{api_version}/server/privacy` | GET | Privacy policy |
 | `/api/{api_version}/server/contact` | GET | Contact form description (JSON, no auth): `fields` (list of `{name, type, required, max_length, required_when, max_length_when}`, see "Length limits"), `captcha` (`{provider: "simple", captcha_id, question}` for `simple`; `{provider, site_key, fallback}` for `recaptcha` and `hcaptcha`, where `fallback` is the same `{provider: "simple", captcha_id, question}` object; a new challenge on every call), `security_url`, `abuse_email`. Nothing else about recipients |
-| `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge") |
+| `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus, on the FIRST call only, ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge"); the second call sends no captcha proof, because its `review_token` proves the first call passed it |
 | `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator`, `owner` or, where the project has accounts, `user`), `401` otherwise. An `agent`-scope token is accepted here (the one route outside `agents/*` open to it): it answers `200` with its owner's `kind` and `scope: "agent"`, so the CLI wizard can validate any supplied token. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
 | `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error`; uses route-specific media types (`csp`: `application/csp-report` or `application/reports+json`; `error`: `application/json`; other names: `application/reports+json`), answers `204 No Content` for supported media types, rate-limited per IP (PART 11, "Reporting API") |
 | `/api/{api_version}/server/help` | GET | Help content |
@@ -69402,6 +69446,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/server/{admin_path}/setup/security` | POST | Security settings - backup password, 2FA (Step 4) |
 | `/api/{api_version}/server/{admin_path}/setup/services` | POST | Configure services (Step 5) |
 | `/api/{api_version}/server/{admin_path}/setup/complete` | POST | Complete setup wizard (Step 6) |
+| `/api/{api_version}/server/{admin_path}/setup/recovery` | POST | Recover the primary admin's password and `profile` token (recovery-pending `credentials` scope only) |
 | `/api/{api_version}/server/{admin_path}/settings` | GET | Get server settings |
 | `/api/{api_version}/server/{admin_path}/settings` | PATCH | Update server settings |
 | `/api/{api_version}/server/{admin_path}/status` | GET | Server status (detailed, admin-only) |
@@ -73436,7 +73481,7 @@ make docker
 - [ ] System status dashboard
 
 **PART 18: Email & Notifications**
-- [ ] `Auto-Submitted` is `auto-generated` on every notification and system email, `auto-replied` on a direct answer to a received email, and never `auto-generated` on a DSN or MDN
+- [ ] `Auto-Submitted` is `auto-generated` on every notification and system email, `auto-replied` on a direct answer to a received email, `auto-notified` (never `auto-generated`) on a Sieve notification of a project that implements Sieve, and never `auto-generated` on a DSN or MDN
 - [ ] SMTP configuration in admin
 - [ ] Email disabled gracefully if no SMTP
 - [ ] Customizable email templates
