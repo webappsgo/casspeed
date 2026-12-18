@@ -2425,7 +2425,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 |------|------------|
 | **Server Web Setup** | Web-based setup flow at `/server/{admin_path}/setup` (HTML pages served by server, accessed in browser) - creates Primary Admin, customizes branding |
 | **CLI Setup Wizard** | Built-in TUI/GUI wizard in CLI binary - prompts for server URL, tests connection, saves config (CLI is the ONLY binary with a built-in wizard) |
-| **Setup Token** | 32-char hex token generated on first run and required for web setup. It is valid until setup completes: redeeming it does not consume it (setup resumes across restarts with the same token), `--maintenance setup-token` replaces it, and completion invalidates it; disclose the plaintext only once on an interactive operator TTY, never through logs, files, service-manager capture, or non-interactive stdout; only its SHA-256 hash is stored (`{config_dir}/setup_token.txt`) |
+| **Setup Token** | 32-char hex token generated on first run and required for web setup. It is valid until setup completes: redeeming it does not consume it (setup resumes across restarts with the same token), `--maintenance setup-token` replaces it, and completion invalidates it; it has no time-based expiry, and the token of a `recovery:` marker ("Lifecycle" of the setup flow) follows the same rule; disclose the plaintext only once on an interactive operator TTY, never through logs, files, service-manager capture, or non-interactive stdout; only its SHA-256 hash is stored (`{config_dir}/setup_token.txt`) |
 
 **Setup Token Storage (file-based):**
 - File: `{config_dir}/setup_token.txt` (contains SHA-256 hash of token)
@@ -39313,7 +39313,7 @@ notify:
 | Password reset | 1 hour (`user.password_reset_ttl`, default `1h`) | Yes |
 | Email verification | 48 hours | Yes |
 | Account recovery | 1 hour | Yes |
-| Setup token | 24 hours | No (security) |
+| Setup token and recovery token | No time limit: valid until the setup completes or the recovery is verified ("Setup Token"); only completion or `--maintenance setup-token` ends or replaces it | No (security) |
 
 **MFA Reminder Schedule:**
 | Recipient | First Reminder | Repeat | Stop When |
@@ -43807,7 +43807,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 |---------------|-------------|
 | **Requires authorization** | Root with typed confirmation to select the recovery scope (`credentials` or `mfa`); a valid one-time setup token completes the `credentials` flow |
 | **Console access required** | Setup token only displayed in terminal |
-| **One-time token** | Token expires after use or after 24 hours |
+| **One-time token** | "One-time" means one setup or recovery: the token has no time limit, stays valid across restarts (redeeming it does not consume it) until that setup completes or that recovery is verified, and `--maintenance setup-token` replaces it |
 | **Logged** | Action logged to audit log (if available) |
 | **Service should be stopped** | Recommended to stop service first |
 
