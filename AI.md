@@ -745,7 +745,7 @@ if cacheSize > 1024*1024*1024 {
 | **No HTTP reverse proxy** | Never route raw protocols through nginx/Caddy HTTP vhosts; the only acceptable middle layer is a transparent TCP/stream proxy (nginx `stream`, HAProxy `mode tcp`) |
 | **No HTTP middleware** | Raw listeners bypass the HTTP middleware chain entirely (no HTTP logging/security-header/rate-limit middleware); each protocol implements its own logging and abuse protection |
 | **TLS variants on their own ports** | Implicit-TLS listeners use their standard port (SMTPS 465, POP3S 995, IMAPS 993, NNTPS 563); STARTTLS stays on the plain port where the RFC defines it; certificates come from the same TLS config as HTTPS |
-| **Per-protocol config** | Each listener gets its own `{proto}.enabled`, `{proto}.address` and `{proto}.port` config keys + `{PROTO}_PORT` env override, defaulting to the standard port. These keys are read by the early config peek (PART 8 step 8e), so a privileged raw port is bound with its configured address BEFORE the privilege drop; changing them needs a restart |
+| **Per-protocol config** | Each listener gets its own `{proto}.enabled`, `{proto}.address` and `{proto}.port` config keys + `{PROTO}_PORT` env override, defaulting to the standard port. A protocol with more than one standard port (the "Standard ports" table) has one listener PER PROFILE ("Listener profiles" below): its keys are `{proto}.{profile}.enabled`, `{proto}.{profile}.address` and `{proto}.{profile}.port` and its override is `{PROTO}_{PROFILE}_PORT`. A port that cannot be bound is a startup error naming the profile, never a fallback to another profile's port or to a random one. These keys, every profile's included, are read by the early config peek (PART 8 step 8e), so a privileged raw port is bound with its configured address BEFORE the privilege drop; changing them needs a restart |
 | **Independent enable/disable** | Every raw listener is individually toggleable in config, disabled by default unless it IS the project's core function; the HTTP admin/API listener keeps following the HTTP rules above |
 | **Custom raw services** | Projects exposing a non-IANA raw port (termbin-style netcat paste service, etc.) document the port and its configuration key (a project-specific key, "Configuration Key Reference") in IDEA.md; once shipped that port is the published interface — treat it as stable like `{internal_name}` |
 | **Privileged ports** | Binding <1024 inside the container is fine (container has the capability); bare-host deploys follow Privileged Port Binding (<1024) in PART 5 — service-install escalation with bind-then-drop |
@@ -767,6 +767,16 @@ if cacheSize > 1024*1024*1024 {
 | NNTP | 119 | 563 (NNTPS) | 119 |
 | DNS | 53 (tcp+udp) | 853 (DoT) | — |
 | FTP | 21 (+ passive range) | 990 (FTPS) | 21 |
+
+**Listener profiles.** A project serves one listener per row of this table that it needs, each with its own TLS and authentication rule. SMTP has three profiles:
+
+| Profile | Default port | TLS | AUTH |
+|---------|--------------|-----|------|
+| `mx` | 25 | STARTTLS offered, never required; certificate from the HTTPS TLS config | None: anonymous delivery for the project's own domains, never an open relay |
+| `submission` | 587 | STARTTLS required before AUTH | Required |
+| `smtps` | 465 | Implicit TLS | Required |
+
+The keys are `smtp.mx.*`, `smtp.submission.*` and `smtp.smtps.*` and the overrides are `SMTP_MX_PORT`, `SMTP_SUBMISSION_PORT` and `SMTP_SMTPS_PORT` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME` and `SMTP_TLS` stay the OUTBOUND mail settings of `notify.email.*`). Any other protocol with two standard ports (POP3, IMAP, NNTP, FTP, DNS) has the profiles `plain` (the plain port, and STARTTLS where the RFC defines it) and `tls` (the implicit-TLS port): `imap.plain.port`, `imap.tls.port`, `IMAP_PLAIN_PORT`, `IMAP_TLS_PORT`; a protocol with one standard port keeps `{proto}.*`. Every profile is enabled on its own ("Independent enable/disable"), is bound by the early config peek before the privilege drop, and its log lines name the profile.
 
 **Protocol behavior itself must be fully RFC-compliant — see RFC-Based Applications (CRITICAL - NON-NEGOTIABLE).**
 
@@ -4765,11 +4775,11 @@ go build -o binary/{project_name} ./src
 | **Fail Secure** | On error, deny access rather than grant it |
 | **Secure by Default** | Safe defaults, user opts-in to less secure options |
 | **Internet-Facing Baseline** | Server apps are assumed exposed to hostile public networks unless the user explicitly defines a private/internal deployment |
-| **Suggest, Don't Block** | Recommend security features (MFA), never force them |
+| **Suggest, Don't Block** | Recommend security features (MFA) by default and never force them on anyone; an explicit operator policy (`security.mfa.enabled`, `user.auth.require_2fa`) is the one way to require enrollment, and only for the accounts it names |
 | **Friction-Free Security** | Security should enhance, not impede, the user experience |
 | **Usability Through Safe Automation** | Reduce operator effort by automating secure behavior, not by weakening controls |
 
-**Security suggestions (not requirements):**
+**Security suggestions (not requirements: this is the default, and enrollment is required instead only where an operator policy requires MFA):**
 
 *For Server Admins (all projects):*
 - First admin login: prompt to enable TOTP/Passkey (can skip)
@@ -6090,7 +6100,7 @@ This software includes the following third-party libraries:
 | github.com/redis/go-redis/v9 | {version} | BSD-2-Clause | 2012-2024 The go-redis Authors |
 | modernc.org/sqlite | {version} | BSD-3-Clause | 2017 The Sqlite Authors |
 | golang.org/x/crypto | {version} | BSD-3-Clause | 2009 The Go Authors |
-| github.com/charmbracelet/bubbletea | {version} | MIT | 2020-2024 Charmbracelet Inc. |
+| charm.land/bubbletea/v2 | {version} | MIT | 2020-2024 Charmbracelet Inc. |
 
 BSD-3-Clause: neither the names of the copyright holders nor the names of their contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
@@ -8315,7 +8325,7 @@ maintenance:
 
 | Rule | Behavior |
 |------|----------|
-| **Node-local and shared keys** | NODE-LOCAL keys: `server.port`, `server.address`, `server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`, `server.pid`, `server.daemonize`, `debug.*` (the debug SETTINGS), `database`, `cache`, `ssl`, `trusted_proxies`, and exactly three keys of the `cluster.*` section, the node's own identity and membership (`cluster.node_id`, `cluster.display_name`, `cluster.public_url`): they belong to that node and are never taken from the database, so a shared value can never overwrite a node's distinct ID. `cluster.enabled` is not a setting at all: topology is selected solely by the primary database (a shared remote database makes a node a cluster member), and `cluster.enabled` in the health output is that derived, read-only status. Every other key is SHARED, including `cluster.prune_after` and any other `cluster.*` key a project defines. Credentials (`secrets.yml`) are not part of this sync: they are shared through the separate encrypted secrets sync ("Secrets File" → Cluster Mode) |
+| **Node-local and shared keys** | NODE-LOCAL keys: `server.port`, `server.address`, `server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`, `server.pid`, `server.daemonize`, `debug.*` (the debug SETTINGS), `db.*` (the node's own connection to the shared database and its local mirror), `cache.*`, `ssl.*`, `proxy.*` (the trusted proxies and the client IP header), and exactly three keys of the `cluster.*` section, the node's own identity and membership (`cluster.node_id`, `cluster.display_name`, `cluster.public_url`): they belong to that node and are never taken from the database, so a shared value can never overwrite a node's distinct ID. `cluster.enabled` is not a setting at all: topology is selected solely by the primary database (a shared remote database makes a node a cluster member), and `cluster.enabled` in the health output is that derived, read-only status. Every other key is SHARED, including `cluster.prune_after` and any other `cluster.*` key a project defines. Credentials (`secrets.yml`) are not part of this sync: they are shared through the separate encrypted secrets sync ("Secrets File" → Cluster Mode) |
 | **`server.d/cluster.yml`** | Generated by the node from the database: every shared key, written atomically (temporary file, fsync, rename), `0600`, starting with the fixed comment `# Generated from the cluster database. Do not edit: change shared settings in the admin panel, the CLI or the API.` It is applied after every other drop-in whatever its name sorts as, so a shared value is the same on every node. A shared key that a node-local file (`server.yml` or a hand-written drop-in) also sets is shadowed by it: the startup log names each such key once (warning), and changing it there has no effect |
 | **Initialization** | The first node to reach an EMPTY database takes the initialization lock (an advisory lock in PostgreSQL and MySQL, `sp_getapplock` with `@LockOwner = 'Session'` in MSSQL; SQLite is Single Instance and has no `srv_config`, so it has no initialization lock) and writes its running, merged value of every SHARED key into the `srv_config` table, one row per dotted key (`updated_by: node:{id}`), then releases the lock. Every other node finds the table filled, so all nodes start from the same settings |
 | **Changes** | The admin panel, the CLI and the API write a SHARED key to the database first; then every node regenerates its `server.d/cluster.yml` ("Sync to file"). A NODE-LOCAL key is written to the node's own file that supplies it (PART 5 → "Configuration Files"). Every shared key always has its row (the initialization writes one for each), so resetting a shared key writes its default value to the row and never deletes it: the generated `server.d/cluster.yml` therefore lists every shared key and a lower local layer never shows through a shared value. Only the mirrored `assets.{name}` rows have tombstones |
@@ -8461,7 +8471,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 
 | Store | Tables (SQLite name; the remote name adds the store's prefix) |
 |-------|--------|
-| Server list (`srv_`) | `delivery_views`, `security_allowlist`, `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens` and `cluster_state` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens` and `srv_cluster_state` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
+| Server list (`srv_`) | `delivery_views`, `security_allowlist`, `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens`, `cluster_state`, `outbox` and `replica_acks` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens`, `srv_cluster_state`, `srv_outbox` and `srv_replica_acks` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
 | User list (`usr_`) | `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `user_activations`, and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
 
 ## Boolean Handling
@@ -8814,7 +8824,7 @@ web:
 
 metrics:
   loki:
-    url: https://loki.example.com
+    url: https://loki.example.com/loki/api/v1/push
     token:
       push: ""
 ```
@@ -8980,7 +8990,7 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `metrics.loki.url` | `""` | Loki push URL; empty = no Loki forwarding |
+| `metrics.loki.url` | `""` | Full Loki push URL, which MUST end in `/loki/api/v1/push` ("Loki sink"); empty = no Loki forwarding |
 | `metrics.loki.token.push` | `""` | Bearer token sent to Loki on every push (secret, set by the operator, never generated) |
 | `metrics.loki.token.pull` | `""` | Token that protects `/server/metrics/loki` (secret, generated into `secrets.yml` when unset) |
 | `metrics.loki.enabled` | `false` | Forward logs to Loki; requires a valid `metrics.loki.url` |
@@ -9068,9 +9078,9 @@ metrics:
 | `web.headers.honor_sec_gpc` | `true` | Treat a `Sec-GPC: 1` request as an opt-out of sale and sharing |
 | `web.headers.honor_dnt` | `false` | DNT is dead in modern browsers — off by default |
 | `web.headers.sec_fetch_validation` | `true` | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
-| `web.headers.server_timing_in_debug_only` | `true` | never emit Server-Timing in production |
+| `web.headers.server_timing_in_debug_only` | `true` | `true`: Server-Timing is emitted in debug mode only; `false`: it is never emitted, not even in debug mode. The production prohibition is absolute and no value of this key lifts it ("Server-Timing (Debug Mode Only)") |
 | `web.headers.clear_site_data_on_logout` | `true` | Send `Clear-Site-Data` on logout |
-| `web.headers.clear_site_data_on_account_delete` | `true` | Send `Clear-Site-Data` on account deletion |
+| `web.headers.clear_site_data_on_account_delete` | `true` | Send `Clear-Site-Data` on the `202` response that queues an account deletion |
 | `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
 | `web.headers.clear_site_data_execution_contexts` | `false` | `true`: token-revocation responses also send `executionContexts`, which reloads open SPA tabs (Forget, which revokes nothing, never does) |
 | `web.headers.nel_enabled` | `true` | Send Network Error Logging headers |
@@ -9086,6 +9096,7 @@ metrics:
 | `web.security.report_url` | `"https://github.com/{project_org}/{project_name}/security/advisories/new"` | Primary contact — GitHub private vulnerability reporting |
 | `web.security.keyservers` | `- keys.openpgp.org` | PGP keyservers the security key is published to |
 | `web.security.expires` | `"{1year}"` | Auto-calculated 1 year from generation |
+| `web.security.policy` | `""` | Disclosure policy page body (Markdown, at most 65,536 bytes); empty (or whitespace only) uses the built-in safe-harbor text ("Disclosure policy storage") |
 | `web.llms.include_endpoints` | `true` | Auto-generate endpoint list from routes |
 | `web.llms.include_schemas` | `false` | Include request/response schemas (verbose) |
 | `web.llms.custom_sections` | `[]` | Sections appended after the generated ones, in this order |
@@ -9120,6 +9131,7 @@ metrics:
 | `security.blocklists.extra_sources` | `[]` | Blocklist sources the operator adds (the built-in firehol_level1 is always on) |
 | `security.encryption_key` | `""` | Base64 key (32 bytes) for data at rest; empty = generated at first run (secret) |
 | `security.encryption_key_version` | `1` | Version of the at-rest key, raised by each rotation; kept in `secrets.yml` next to the key (not a secret itself) |
+| `security.encryption_key_rotated_at` | `""` | RFC 3339 UTC time of the last encryption key rotation, written with the new version in the same `secrets.yml` write; empty until the first rotation (not a secret itself; the Encryption Key page shows it) |
 | `security.account_lockout.soft_lock_attempts` | `5` | Failed attempts that start a soft lock |
 | `security.account_lockout.soft_lock_window` | `15m` | Window in which failures count toward a soft lock |
 | `security.account_lockout.soft_lock_duration` | `15m` | Soft lock length |
@@ -9150,7 +9162,7 @@ metrics:
 | `security.ip_block.history_retention_days` | `90` | Days released and expired blocks stay in the history (1-3650) |
 | `security.reports.retention_days` | `365` | Days closed security reports are kept |
 | `security.mfa.enabled` | `false` | Require two-factor authentication for administrators |
-| `security.mfa.methods` | `totp` | Allowed two-factor methods |
+| `security.mfa.methods` | `[totp, passkey]` | Allowed two-factor methods: a YAML list (a JSON array in the API) of `totp` and `passkey`, at least one; only a listed method can be enrolled and counts toward the requirement of `security.mfa.enabled`; an empty list or another value is invalid |
 
 #### `import.*`: Archive import
 
@@ -9670,7 +9682,7 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Area | Fixed values |
 |------|--------------|
-| Tor | 32 circuits pending, startup timeout 60 s, circuit build timeout 60 s, bootstrap timeout 180 s, safe logging on, 100 streams per circuit with the circuit closed at the limit, bandwidth 1 MB/s with a 2 MB/s burst, monthly cap 100 GB, 3 introduction points, virtual port 80 |
+| Tor | 32 circuits pending, startup timeout 60 s, circuit build timeout 60 s, bootstrap timeout 180 s, safe logging on, 100 streams per circuit with the circuit closed at the limit, bandwidth 1 MB/s with a 2 MB/s burst, monthly cap 100 GB (Tor's own accounting for its process only, never a project bandwidth cap: an aggregate cap shared by several services is a project-specific key that IDEA.md `## Business logic` defines with its own key name, unit and default, never a `tor.*` key), 3 introduction points, virtual port 80 |
 | I2P | virtual port 80, tunnel length 3 inbound and outbound, 5 tunnels inbound and outbound, signature type 7 (EdDSA-SHA512-Ed25519), bootstrap timeout 300 s |
 | Audit log | every event category is recorded (authentication, configuration, security, tokens, users, backup, server, cluster); the per-token usage events are off |
 | Loki | batch 1000 lines, flush every 1 s, queue 10,000, the `service` label is `{project_name}`; authentication follows what is set (`metrics.loki.token.push` is a bearer token, `metrics.loki.username` with `metrics.loki.password` is Basic) |
@@ -9737,7 +9749,7 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Rule | Behavior |
 |------|----------|
-| **Keys** | Only these, for every one the project has: `server.token`; `security.encryption_key` and `security.encryption_key_version`; `notify.email.smtp_password`; `cache.password`; `builds.egress_proxy_token`; `db.password` and `db.token`; `db.url` and `cache.url` (each only while the URL carries a credential); `page.contact.captcha_secret_key`; `ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `backup.encryption.password`; `metrics.{prometheus,grafana}.token` and `metrics.loki.token.pull`; `metrics.loki.token.push`, `metrics.loki.username` and `metrics.loki.password`; every webhook URL `contact.{role}.webhooks_{transport}` and its `contact.{role}.webhooks_{transport}_secret`; `auth.ldap.providers[].bind_password`; `agents.signing_key` (the Ed25519 key that signs server-to-agent instructions, "Server-to-Agent Instructions"); `auth.saml.providers[].sp_private_key_pem` and its staged `sp_private_key_pem_next` during a rotation overlap (the SAML SP private key the server GENERATES when the provider has `auto_generate_cert: true`, stored encrypted at rest as `enc:v1:` and included in backups; with `auto_generate_cert: false` the operator's key stays in the file named by `sp_key_path` and nothing is stored under this key); `auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). Token policy (`security.tokens.*`, `user.tokens.*`, `org.tokens.*`) is not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
+| **Keys** | Only these, for every one the project has: `server.token`; `security.encryption_key`, `security.encryption_key_version` and `security.encryption_key_rotated_at`; `notify.email.smtp_password`; `cache.password`; `builds.egress_proxy_token`; `db.password` and `db.token`; `db.url` and `cache.url` (each only while the URL carries a credential); `page.contact.captcha_secret_key`; `ssl.letsencrypt.dns_credentials`; `data.cve.api_key`; `backup.encryption.password`; `metrics.{prometheus,grafana}.token` and `metrics.loki.token.pull`; `metrics.loki.token.push`, `metrics.loki.username` and `metrics.loki.password`; every webhook URL `contact.{role}.webhooks_{transport}` and its `contact.{role}.webhooks_{transport}_secret`; `auth.ldap.providers[].bind_password`; `agents.signing_key` (the Ed25519 key that signs server-to-agent instructions, "Server-to-Agent Instructions"); `auth.saml.providers[].sp_private_key_pem` and its staged `sp_private_key_pem_next` during a rotation overlap (the SAML SP private key the server GENERATES when the provider has `auto_generate_cert: true`, stored encrypted at rest as `enc:v1:` and included in backups; with `auto_generate_cert: false` the operator's key stays in the file named by `sp_key_path` and nothing is stored under this key); `auth.oidc.providers[].client_secret` (each written as an entry that holds the provider's `name` and the secret field; "Configuration Files" → Merge joins it to the provider by `name`); and every PROJECT-SPECIFIC server-level credential (a billing provider key, a notification channel token, an OAuth client secret, a third-party API key) under its own dotted key, which the project lists as a secret key in IDEA.md `## Business logic`, so it gets every rule of this table. `secrets.yml` holds SERVER settings only: credentials that belong to a user or an organization (their tokens, their own webhooks and channel settings) are never in it; they live in the database, encrypted at rest (PART 11). Token policy (`security.tokens.*`, `user.tokens.*`, `org.tokens.*`) is not a secret. Every other key may live in `server.yml` or any drop-in ("Configuration Files"); a non-credential key found in `secrets.yml` is ignored with ONE warning naming it (it never overrides a drop-in or `server.yml`) and is left in the file for the operator to move |
 | **Generated** | When one of these keys is empty or missing at start, the server generates it BEFORE it serves anything (`agents.signing_key` is the one exception: it is generated the first time it is needed, below), writes it to `secrets.yml` (atomic, `0600`) and records `config.secret_generated` (the key name only) in `audit.log`: `server.token`; `security.encryption_key` (with `encryption_key_version: 1`); `metrics.prometheus.token`, `metrics.grafana.token` and `metrics.loki.token.pull`; `agents.signing_key`, the exception to the before-serving rule, generated the first time the server needs it (the first agent registration or the first signed instruction), with the same atomic write, `0600` mode and audit event, stored encrypted as `enc:v1:` ("Signing key" in PART 33); and a `contact.{role}.webhooks_{transport}_secret` whenever its webhook URL `contact.{role}.webhooks_{transport}` is set. A nonempty `server.token` that fails the exact required `adm_` plus 32 random base62 characters format is preserved, never replaced automatically, and the server still starts: operator authentication fails closed and health is `degraded` with `server_token_invalid` in `degraded_reasons`; the log names the key, never the value. To repair, the operator removes only that key from `secrets.yml` and restarts, which generates and discloses a replacement once. `server.token` is an `adm_` token and each metrics service token an `mtr_` token, each plus 32 random base62 characters ("Token Catalogue") and the encryption key is 32 random bytes. Only `server.token` is printed, once, to the console at first creation ("First-start disclosure") and never logged; every other value is read from `secrets.yml` |
 | **Never generated** | Credentials that someone else issues stay empty until the operator sets them: `notify.email.smtp_password`, `cache.password`, `builds.egress_proxy_token`, `db.password` and `db.token`, `db.url` and `cache.url` with a credential in them, `page.contact.captcha_secret_key`, `ssl.letsencrypt.dns_credentials`, `data.cve.api_key`, `backup.encryption.password`, the LDAP bind password, the OIDC client secret, the webhook URLs and every project-specific credential; remote Loki credentials (`metrics.loki.token.push`, `metrics.loki.username` and `metrics.loki.password`) |
 | **Rotation** | Blank a generated key in `secrets.yml` and restart: a new value is generated. `--maintenance secret rotate {name}` rotates `installation_secret` or the encryption key with their grace periods (PART 11); those are the only two with a manual rotation, while `cookie_signing_key` and `csrf_token_secret` rotate automatically and any other name is rejected with a usage error |
@@ -9749,7 +9761,7 @@ These values are constants in code, never settings. A key of this name in a conf
 | **Reload** | The file watcher watches it with `server.yml`, `server.d/` and `{data_dir}/assets/`; a change re-merges everything under the rules of "Configuration Files" |
 | **Backup** | Included in every backup whenever it exists (PART 22 → "Backup Contents"), so a restore brings back the encryption key and other secrets. `server.token` and `backup.encryption.password` are blanked in the backup copy (PART 22); a restore keeps the target host's own token, or generates one (generated before serving and printed exactly once in the successful restore command output when it has none; subsequent output follows normal first-start redaction rules). Restore of an encrypted archive requires the operator to set a new scheduled-backup password, which is stored encrypted in `secrets.yml` |
 | **Never exposed** | Secret values are never logged, never printed by `--maintenance config show` (shown as `********`), and never returned by any API response (PART 11) |
-| **Cluster Mode** | EVERY key of `secrets.yml` is a server setting shared by the whole cluster, so all nodes hold the same secrets and any node can take over when the primary goes offline. The cluster database holds them in the table `srv_secrets` (`key` primary key, `value_enc`: the value encrypted with AES-256-GCM under `security.encryption_key` in the `enc:v1:` form, `version` increasing, `updated_at`, `updated_by` node id); a value is never stored there in plaintext. The ONE exception is `security.encryption_key` itself: it is never stored in the database and reaches a node only through the join payload (PART 34) and the encryption key rotation (PART 11). **Sync:** every node checks the `srv_secrets` version with the config version (every 5 seconds) and, on a change, decrypts the rows and rewrites ITS OWN `secrets.yml` (atomic, `0600`, comments kept), never `server.yml`, a drop-in or `_cache`. **Writes:** a change made through the admin panel, the CLI or the API is written to `srv_secrets` and so reaches every node's file; a HAND EDIT of one node's `secrets.yml` is picked up by that node's file watcher and written to `srv_secrets` as well, so it reaches every node. Each change is audited as `config.secret_changed` (key name and node, never the value); when two nodes change the same key, the higher `version` wins and the other change is logged. Config sync (`srv_config`, `server.d/cluster.yml`) never carries a secret. The node that initializes the cluster seeds `srv_secrets` from its `secrets.yml`; a joining node receives the encryption key in the join payload and reads every other secret from `srv_secrets`. **Summary, every secret is cluster-shared and none is node-local:** the `secrets.yml` keys travel by `srv_secrets` (join: encryption key from the payload, the rest from `srv_secrets`; change and rotation: written to `srv_secrets`, except the encryption key, which follows its own rotation in PART 11; removal: the removed node wipes them, "Removed-Node Local Cleanup"); the generated `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) live in the shared database itself and rotate under "Secret Rotation in a Cluster" |
+| **Cluster Mode** | EVERY key of `secrets.yml` is a server setting shared by the whole cluster, so all nodes hold the same secrets and any node can take over when the primary goes offline. The cluster database holds them in the table `srv_secrets` (`key` primary key, `value_enc`: the value encrypted with AES-256-GCM under `security.encryption_key` in the `enc:v1:` form, `version` increasing, `updated_at`, `updated_by` node id); a value is never stored there in plaintext. The ONE exception is `security.encryption_key` itself: it is never stored in the database and reaches a node only through the join payload (PART 34) and the encryption key rotation (PART 11). **Sync:** every node checks the `srv_secrets` version with the config version (every 5 seconds) and, on a change, decrypts the rows and rewrites ITS OWN `secrets.yml` (atomic, `0600`, comments kept), never `server.yml`, a drop-in or `_cache`. **Writes:** a change made through the admin panel, the CLI or the API is written to `srv_secrets` and so reaches every node's file; a HAND EDIT of one node's `secrets.yml` is picked up by that node's file watcher and written to `srv_secrets` as well, so it reaches every node. Each change is audited as `config.secret_changed` (key name and node, never the value); when two nodes change the same key, the higher `version` wins and the other change is logged. Config sync (`srv_config`, `server.d/cluster.yml`) never carries a secret. The node that initializes the cluster seeds `srv_secrets` from its `secrets.yml`; a joining node receives the encryption key in the join payload and reads every other secret from `srv_secrets`. `security.encryption_key_version` is not secret and is an ordinary `srv_secrets` row; the join payload carries it only so that the node starts at the cluster's current version. **Summary, every secret is cluster-shared and none is node-local:** the `secrets.yml` keys travel by `srv_secrets` (join: encryption key from the payload, the rest from `srv_secrets`; change and rotation: written to `srv_secrets`, except the encryption key, which follows its own rotation in PART 11; removal: the removed node wipes them, "Removed-Node Local Cleanup"); the generated `app_secrets` rows (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`) live in the shared database itself and rotate under "Secret Rotation in a Cluster" |
 ### Connection Strings (database and cache)
 
 **The database and the cache each accept ONE full connection string, so a container is configured with a single environment variable.** The URL form is complete on its own: scheme, credentials, host, port, name and TLS options.
@@ -11560,6 +11572,7 @@ func (e *DisplayEnv) autoDetectDisplayMode() DisplayMode {
     if e.TerminalType == "dumb" {
         return DisplayModeCLI
     }
+    // The environment allows a GUI: a client built without GUI support maps this result (PART 33 "Display Environment Detection (CLI-Specific)")
     if e.HasDisplay && !e.IsSSH && !e.IsMosh {
         return DisplayModeGUI
     }
@@ -11824,9 +11837,9 @@ go 1.xx
 require (
     // Terminal/TUI
     golang.org/x/term {version}
-    github.com/charmbracelet/bubbletea {version}
-    github.com/charmbracelet/bubbles {version}
-    github.com/charmbracelet/lipgloss {version}
+    charm.land/bubbletea/v2 {version}
+    charm.land/bubbles/v2 {version}
+    charm.land/lipgloss/v2 {version}
 
     // CLI
     github.com/spf13/cobra {version}
@@ -11959,7 +11972,7 @@ import (
     "os"
     "strings"
 
-    "github.com/charmbracelet/lipgloss"
+    "charm.land/lipgloss/v2"
     "golang.org/x/term"
 )
 
@@ -14140,7 +14153,7 @@ db:
 - Changes written to primary, synced to all replicas
 - Conflict resolution: primary wins (a replica never accepts application writes; the replicator overwrites any row that differs from the primary)
 - `read_only: true` means the application's own queries never write to that replica; the replicator is its only writer (it needs write permission); a per-replica `sync` that is omitted inherits `sync.enabled`, and `sync: false` leaves that replica as a manual copy
-- Valkey Streams are the durable ordered change log and source of truth for replication (PART 34 → "Mixed Mode Requirements"). The All-in-One Valkey service uses persistent AOF and `maxmemory-policy volatile-lru`; cache keys must have TTLs, while stream keys have no TTL and are trimmed by the configured acknowledged-consumer retention bound. This prevents cache eviction from deleting replication streams without requiring a second Valkey service. Pub/sub may only wake a publisher or replica early; losing a notification never loses an event because every replica resumes by acknowledged stream sequence and polls the stream.
+- The replication outbox in the primary database is the durable ordered change log and the source of truth for replication; the Valkey Stream carries the same events and is transport (PART 34 → "Mixed Mode Event Ordering and Publisher Ownership"). The All-in-One Valkey service uses persistent AOF and `maxmemory-policy volatile-lru`; cache keys must have TTLs, while the stream key and the publisher lease key have no TTL (the lease expires by age, the stream is trimmed to the acknowledged retention bound). This prevents cache eviction from deleting replication streams without requiring a second Valkey service. Pub/sub may only wake a publisher or replica early; losing a notification never loses an event because every replica resumes by acknowledged stream sequence and polls the stream.
 
 See **PART 12: SERVER CONFIGURATION** for Valkey/Redis setup.
 See **PART 10: DATABASE & CLUSTER** for full cluster configuration.
@@ -14209,8 +14222,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     -- The IdP session id (`sid` claim of the id_token) and subject (`sub`) of an oidc:{provider} session; NULL for every other session. Back-channel logout matches on these
     idp_sid     TEXT,
     idp_sub     TEXT,
-    -- password or server_token; distinguishes operator-token sessions for targeted revocation
-    auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token')),
+    -- password, server_token or passkey (a session whose only proof was a verified passkey assertion; a passkey used as the second factor after a password leaves `password`); distinguishes operator-token sessions for targeted revocation
+    auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token', 'passkey')),
     ip_address  TEXT NOT NULL,
     user_agent  TEXT,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -14900,8 +14913,8 @@ CREATE TABLE IF NOT EXISTS passkeys (
     -- such as backup eligibility and backup state, attestation, clone warning); read back unchanged for every assertion. The columns
     -- above are lookup copies; when they disagree with this JSON, the JSON wins
     credential_json TEXT NOT NULL,
-    -- pending_ack until the recovery keys are acknowledged (it cannot authenticate), then active
-    state           TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack', 'active')),
+    -- pending_ack until the recovery keys are acknowledged (it cannot authenticate), then active; unreadable only for a row an older release stored whose credential cannot be parsed (it cannot authenticate: the user revokes it and registers the passkey again)
+    state           TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack', 'active', 'unreadable')),
     -- Set while pending_ack (15 minutes), NULL once active; an expired pending passkey is deleted by token_cleanup
     pending_expires_at INTEGER,
     created_at      INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -16855,7 +16868,7 @@ func isColumnExistsError(err error) bool {
 | **Add only** | Add columns, add tables, add indexes |
 | **Defaults required** | New columns must have `DEFAULT` or be nullable |
 | **No renames of a project's own columns** | Add new column, migrate data in app code, deprecate old ("Handling Column Renames"). The one exception is a column this specification itself renames to its canonical name ("Canonical Column Renames") |
-| **Existing key types stay** | A primary key's type is never converted. A database created with another key type for a table (for example a text `scheduler_history.id`) keeps it; fresh databases use the canonical definition, and code treats such a key as an opaque value read through the driver, never as an integer it computes. A column that REFERENCES such a key (`password_resets.user_id`, `password_history.account_id`, a session's or token's owner id, every column that names an account) follows the referenced key: it is created with the stored key type of the table it references (TEXT in an upgraded database whose account key is TEXT, INTEGER in a fresh one, as the DDL shows) and stores the value unchanged. API contracts that name a numeric id (`user.id`, `admins.id`, `user_id`, a `{id}` path value) apply to the STORED key type: a JSON or path integer in a fresh database, the stored text value in an upgraded database whose key is TEXT; the server never converts a key, parses an id by the column's declared type and answers `404` for a value of the wrong shape |
+| **Existing key types stay** | A primary key's type is never converted. A database created with another key type for a table (for example a text `scheduler_history.id`) keeps it; fresh databases use the canonical definition, and code treats such a key as an opaque value read through the driver, never as an integer it computes. A column that REFERENCES such a key (`password_resets.user_id`, `password_history.account_id`, a session's or token's owner id, every column that names an account) follows the referenced key: it is created with the stored key type of the table it references (TEXT in an upgraded database whose account key is TEXT, INTEGER in a fresh one, as the DDL shows) and stores the value unchanged. API contracts that name a numeric id (`user.id`, `admins.id`, `user_id`, a `{id}` path value) apply to the STORED key type: a JSON or path integer in a fresh database, the stored text value in an upgraded database whose key is TEXT; the server never converts a key, parses an id by the column's declared type and answers `404` for a value of the wrong shape. **Polymorphic owner pairs** (`user_type` with `user_id`, `account_kind` with `account_id`: the MFA tables, `password_history` and every table that names an admin or a user by such a pair) point at two tables, so they follow the key of BOTH: INTEGER in a fresh database, and in an upgraded database where the admin key or the user key is stored as TEXT the column is created `TEXT` (`VARCHAR(255)` on a remote driver) and holds the integer's decimal text or the opaque text unchanged. Code takes the key from the owner row as an opaque value, binds that stored form and never casts in SQL |
 | **Order inside one migration run** | Create missing tables first, then `ADD COLUMN` for every column the canonical schema added to a table that already exists, and only then create indexes, constraints and anything else that names those columns. `CREATE TABLE IF NOT EXISTS` never alters an existing table, so a statement that names a new column (an index, a view, a default) before its `ADD COLUMN` fails with "no such column" on every upgraded database. Each step checks the table's column list before it acts, so the run is idempotent |
 | **Upgrades never need an operator command** | Every migration, including the legacy-key and rename migrations below, runs automatically in the schema step at every start and finishes on its own. Startup never refuses to start and never prints "run this command first": a container that exits on an upgrade restarts forever. A migration that truly cannot proceed logs ONE error naming the table and the statement, and the server starts degraded (`maintenance` status) rather than exiting. The one exception is the one-time adoption of an installation that predates this template ("Canonical Column Renames"): the adopting project writes it, the maintainer runs it ONCE by hand with the old binary STOPPED and before the first start of the new binary, and it lies outside this guarantee because no upgrade of a project built on this template ever needs it |
 | **Comments in code** | Note version that introduced each change |
@@ -16891,9 +16904,9 @@ func (u *User) SetDisplayName(name string) {
 
 ### Moving Data Between Tables (the TOTP example)
 
-**When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: `NULL` for a nullable column, the column's empty value (`''`, `0`) for a `NOT NULL` one, so no constraint changes and no table is rebuilt. **Which legacy columns, exactly:** on `admins` and on `users`, a legacy secret column is whichever of `totp_secret` or `two_factor_secret` exists, and its enabled flag is whichever of `totp_enabled` or `two_factor_enabled` exists (an older template named them either way). **Mapping to `totp_secrets`:** `user_type` is `admin` or `user` and `user_id` the row's `id`; a non-empty secret with a true (nonzero) flag becomes `state = 'active'` with `pending_expires_at` NULL; a non-empty secret with a false flag was an unfinished setup and is NOT copied (it is only emptied), so that account simply has no TOTP and enrolls again; a plaintext secret is encrypted into the `enc:v1:` form under `security.encryption_key` on the way in, an `enc:v1:` value is copied as it is. The flag column is set to `0` and the secret column emptied only after its row is copied. Legacy recovery-code columns (`totp_recovery_codes`, `two_factor_recovery_codes`, `totp_backup_codes`) are NOT migrated and NOT emptied: their format is not `recovery_keys`, no code reads them, and the account generates new recovery keys the next time it enables or re-enrolls TOTP. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
+**When this specification moves fields from one table to another (TOTP: from `totp_*` columns on `admins` or `users` into the one `totp_secrets` table), the schema step migrates in place, idempotently, and never drops a column.** At start, in ONE transaction per source table: for every row whose legacy columns hold a value and that has no row in the new table yet, copy the values (an `enc:v1:` secret is copied as it is, never decrypted), then empty the legacy columns: the enabled flag is always set to `0` (nullable or not: a flag is never left `NULL`), and every other legacy column becomes `NULL` when it is nullable and its empty value (`''`, `0`) when it is `NOT NULL`, so no constraint changes and no table is rebuilt. **Which legacy columns, exactly:** on `admins` and on `users`, a legacy secret column is whichever of `totp_secret` or `two_factor_secret` exists, and its enabled flag is whichever of `totp_enabled` or `two_factor_enabled` exists (an older template named them either way). **Mapping to `totp_secrets`:** `user_type` is `admin` or `user` and `user_id` the row's `id`; a non-empty secret with a true (nonzero) flag becomes `state = 'active'` with `pending_expires_at` NULL; a non-empty secret with a false flag was an unfinished setup and is NOT copied (it is only emptied), so that account simply has no TOTP and enrolls again; a plaintext secret is encrypted into the `enc:v1:` form under `security.encryption_key` on the way in, an `enc:v1:` value is copied as it is. The flag column is set to `0` and the secret column emptied only after its row is copied. Legacy recovery-code columns (`totp_recovery_codes`, `two_factor_recovery_codes`, `totp_backup_codes`) are NOT migrated and NOT emptied: their format is not `recovery_keys`, no code reads them, and the account generates new recovery keys the next time it enables or re-enrolls TOTP. A repeated start finds nothing left to copy. The legacy columns stay in the schema, empty, and no code reads or writes them ("Never drop a column"); a fresh install never creates them, so the canonical schema is the canonical tables plus, on an upgraded install only, these dormant columns. A failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy values in place for the next start.
 
-**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the host of the startup-resolved URL (`BuildStartupURL`, "Relying-party ID"), the one RP ID such a deployment has, with ONE log line naming that value (when no URL resolves or its host is an IP address, this migration does not run: the table is left as it is, ONE WARN says so, passkey login is unavailable and the next start tries again); a row whose value does not parse cannot authenticate and cannot be given the required columns, so it is deleted in the same transaction with ONE WARN naming its id and user (never the credential), and the user registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled, `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
+**An older canonical-named `passkeys` table (one without `rp_id` and `credential_json`, whose `public_key` column holds the serialized credential).** It is recognized by its schema, never by its name, and migrated in place, idempotently, in ONE transaction: the missing columns are added nullable, `credential_json` is copied from `public_key` when that value parses as the library's serialized credential, `credential_id` (when missing) is read from that credential's ID, and `rp_id` (which the old rows never recorded and cannot be derived from them) is set to the host of the startup-resolved URL (`BuildStartupURL`, "Relying-party ID"), the one RP ID such a deployment has, with ONE log line naming that value (when no URL resolves or its host is an IP address, this migration does not run: the table is left as it is, ONE WARN says so, passkey login is unavailable and the next start tries again); a row whose value does not parse cannot authenticate, but it is never deleted ("Never destructive"): in the same transaction its `credential_json` is set to the original `public_key` value unchanged, its `credential_id` (when it cannot be read from the credential) to its own `id`, and its `state` to `unreadable`, with ONE WARN naming its id and user (never the credential); the user revokes it from the passkey list and registers the passkey again. Each column is then tightened to `NOT NULL` by the transactional rebuild that the forward-only rule allows for a column the same migration has just added and backfilled (the same rebuild widens the `state` check to allow `unreadable`), `state` defaults to `'active'` for a row that existed before recovery keys, and a `webauthn_users` handle is created per account and RP ID as for the per-kind tables.
 
 **Legacy MFA tables (an installation whose MFA lives in per-kind tables such as `admin_totp_*`, `usr_totp_*`, `admin_webauthn_users` and `usr_webauthn_users` instead of the canonical ones):** a source table is recognized by its SCHEMA, never by its name alone: a per-kind legacy table has no `user_type` column. In a remote database the canonical tables carry the `usr_` prefix, so `usr_webauthn_users` with `user_type` and `rp_id` columns IS the canonical table there and never a migration source; in SQLite the canonical names are unprefixed, so any `admin_webauthn_users` or `usr_webauthn_users` is legacy. The same step migrates them in place, idempotently, in ONE transaction per source table, never dropping a table or a column and never reading the legacy tables afterward. **TOTP:** a row with `enabled` true becomes a `totp_secrets` row with `state = 'active'` and the secret (an `enc:v1:` value as it is, a plaintext one encrypted on the way in); a row with only a `pending_secret` and `enabled` false was an unfinished setup and is not copied. **Recovery codes:** unused codes stored as a SHA-256 hex digest become `recovery_keys` rows of ONE active set per account (`state = 'active'`, `used_at` set for a used one); codes stored in any other form are not migrated, the account keeps its TOTP and is asked to generate a new set at its next login (`recovery_acknowledged` false needs no mapping: an active credential never waits for an acknowledgement). **Passkeys:** each legacy credential becomes a `passkeys` row with its `rp_id`, its serialized `credential_json`, `state = 'active'` and its signature counter and transports copied, and each legacy per-account handle becomes a `webauthn_users` row. Its `rp_id` is the source row's own RP-ID column when it has one; otherwise it is the `rp_id` of that account's legacy passkeys. An account with no legacy passkey gets no row (a handle is created at its next registration, and no credential depends on the old one). An account whose legacy passkeys span several RP IDs keeps the handle for the RP ID of its most recently used passkey (a handle is unique, so it cannot be copied twice); its passkeys of the other RP IDs are not migrated, are logged once, and the user is asked to register them again. A handle that cannot be recovered is regenerated only for an account with NO passkey. A row already present in the canonical table (same `credential_id`, or same `user_type` and `user_id` for TOTP) is skipped, so a repeated start finds nothing left to copy; a failure rolls back that table's transaction, logs ONE ERROR and leaves the legacy rows in place for the next start, so no credential is stranded or silently discarded.
 
@@ -16903,7 +16916,9 @@ func (u *User) SetDisplayName(name string) {
 
 **When this specification renames one of its own columns to the canonical name (for example the scheduler tables: in `scheduler_tasks`, `task_id` becomes `id` and `task_name` becomes `name`; in `scheduler_history`, `ran_at` becomes `started_at` while its `task_id` stays, being the logical foreign key to `scheduler_tasks.id`), a database created with the old name is upgraded in place by the schema step.** The step runs `ALTER TABLE ... RENAME COLUMN old TO new` only when the table's column list shows the old name and not the new one, so it is idempotent. SQLite, libSQL, PostgreSQL and MySQL 8 / MariaDB 10.5 and later support `RENAME COLUMN` (SQL Server uses `sp_rename`); the column list comes from `PRAGMA table_info` on SQLite and libSQL and from `information_schema.columns` on the other databases. Data is kept, nothing is dropped and no alias or duplicate column remains, so "Canonical Terms Only" (PART 0) and "Never destructive" both hold. A column that is missing after the rename (for example `finished_at` on an old history table) is added with the plain `ADD COLUMN` rule. This exception covers only columns whose canonical name this specification defines; a project's own columns follow "Handling Column Renames".
 
-**A primary key is never converted by the schema step.** `admins.id` is `INTEGER PRIMARY KEY AUTOINCREMENT` from the first release of a project built on this template, so there is no type to migrate; the schema step never rebuilds a table, which keeps "Never destructive" true. An existing table keeps its key, and code treats `admins.id` as an opaque value it only compares. The ONLY exception to "No migration files" is a one-time adoption step for an installation that predates this template: the adopting project writes it in its own code (never in this template), the maintainer runs it ONCE, by hand, before the first start on the new binary (it is not part of startup, not versioned and never repeated), and it adopts the canonical key like this (it is NOT the schema step, so it MAY change the stored type of `admins.id` and rewrite every dependent foreign key column in the same transaction; once it has run, the schema step again preserves whatever type is stored): a backup first, then one transaction that creates the new table, copies every row with its references remapped, swaps the tables and re-checks the foreign keys (`PRAGMA foreign_key_check`).
+**A primary key is never converted by the schema step.** `admins.id` is `INTEGER PRIMARY KEY AUTOINCREMENT` from the first release of a project built on this template, so there is no type to migrate; the schema step never rebuilds a table, which keeps "Never destructive" true. An existing table keeps its key, and code treats `admins.id` as an opaque value it only compares. The ONLY exception to "No migration files" is a one-time adoption step for an installation that predates this template: the adopting project writes it in its own code (never in this template), the maintainer runs it ONCE, by hand, before the first start on the new binary (it is not part of startup, not versioned and never repeated), and it adopts the canonical key like this (it is NOT the schema step, so it MAY change the stored type of `admins.id` and rewrite every dependent foreign key column in the same transaction; once it has run, the schema step again preserves whatever type is stored): a backup first (the driver's own backup, a dump for a remote database), then the swap below: create the new table, copy every row with its references remapped, swap the tables and re-check the foreign keys, in ONE transaction wherever the driver's DDL is transactional ("One-time adoption on every driver").
+
+**One-time adoption on every driver.** The same steps run on SQLite, libSQL, PostgreSQL, MySQL/MariaDB and MSSQL; only the swap and the foreign-key check differ. (1) Create the new table under a temporary name with its canonical key and every canonical column, constraint and index name. (2) Copy every row with its references remapped, then compare the row count of the old and the new table. (3) Check every foreign key that points at the table with the portable query `SELECT COUNT(*) FROM {child} c LEFT JOIN {new} p ON c.{fk} = p.id WHERE c.{fk} IS NOT NULL AND p.id IS NULL`, which must be `0` for each. (4) Swap the names. A failed step before the swap drops the new table and leaves the old one untouched; the old table is dropped only after the swap and the checks succeed. SQLite and libSQL: `PRAGMA foreign_keys` is switched off BEFORE the transaction (it cannot change inside one) and back on after it; the swap is `DROP TABLE {old}` then `ALTER TABLE {new} RENAME TO {old}` in the transaction, and `PRAGMA foreign_key_check` runs before the commit. PostgreSQL and MSSQL: DDL is transactional, so steps 1 to 4 are one transaction; the rename is `ALTER TABLE ... RENAME TO` (PostgreSQL) or `sp_rename` (MSSQL), and indexes, constraints and sequences keep their old names until renamed explicitly, so the step renames them to the canonical names. MySQL and MariaDB: DDL commits implicitly, so only the copy is a transaction and the swap is the single atomic `RENAME TABLE {old} TO {old}_adopted, {new} TO {old}`; the `_adopted` table is dropped by the maintainer after the checks pass, never by the step. The one-time adoption that rebuilds a legacy `security_reports` table follows this contract too.
 
 ### Remote Database Updates
 
@@ -17740,7 +17755,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 | Key | `server.token` in `secrets.yml` (PART 5) |
 | Format | `adm_` prefix + 32 URL-safe random base62 chars: the operator token is an ADMIN token ("Token Catalogue") |
 | Generated | First start, when the key is absent or empty; written to `secrets.yml` (mode `0600`) and printed once, as the line right after the startup banner ("First-start disclosure") |
-| Storage | Never stored in the database or in any API token table. Only `SHA-256(server.token)` is cached in memory at startup; inbound tokens are hashed and compared with a constant-time compare |
+| Storage | Never stored in any API token table and never in plaintext outside `secrets.yml`. A single instance has no database copy; in Cluster Mode the only other copy is its `srv_secrets` row, encrypted (`enc:v1:`) like every other secret ("Secrets File" → Cluster Mode), which is how a rotated value reaches every node. Only `SHA-256(server.token)` is cached in memory at startup; inbound tokens are hashed and compared with a constant-time compare |
 | Logging | The raw value is never logged, and is printed only by the first-start disclosure, never returned by any API response, never included in a backup export (the backup copy of `secrets.yml` has `server.token` and `backup.encryption.password` blanked) or a support bundle |
 | Presented as | `Authorization: Bearer adm_...` |
 | Admin WebUI | Shown masked at `/server/{admin_path}/security` with a "Regenerate" action, the form `POST /server/{admin_path}/security/token/regenerate` ("Admin web actions"; sensitive operation per PART 5: require fresh authentication using the current session's method, which is `current_password` for a password session or the current `server_token` for an operator-token session, plus a second factor when the account has one; log `security.operator_token_regenerated` to `audit.log`). The new value is displayed once on screen; the previous value stops working immediately |
@@ -17778,14 +17793,14 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 | Key | Length | Storage | Purpose | Rotation |
 |-----|--------|---------|---------|----------|
-| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run), alongside a companion `security.encryption_key_version` integer (starts at 1) | At-rest encryption for ALL sensitive server data: 2FA secrets, security report bodies (used as the AES fallback when no PGP keypair exists, see PART 11 → "Security Reports"), and any future at-rest encrypted data. | Manual via admin panel (`/server/{admin_path}/security/encryption` → "Rotate Encryption Key"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): re-prompt the admin password, require typed confirmation and a reason, log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. `encryption_key_version` is incremented on every rotation and distributed to cluster nodes via the same propagation mechanism as the key itself. |
+| `security.encryption_key` | 32 bytes (AES-256-GCM), written as standard base64 (RFC 4648 section 4, `+/` alphabet, `=` padding: 44 characters); a value that does not decode to exactly 32 bytes is invalid | `secrets.yml` (auto-generated on first run), alongside the companion keys `security.encryption_key_version` (an integer, starts at 1) and `security.encryption_key_rotated_at` (a UTC timestamp, empty until the first rotation) | At-rest encryption for ALL sensitive server data: 2FA secrets, security report bodies (used as the AES fallback when no PGP keypair exists, see PART 11 → "Security Reports"), and any future at-rest encrypted data. | Manual via admin panel (`/server/{admin_path}/security/encryption` → "Rotate Encryption Key"). Sensitive-operation flow (PART 5 → "Sensitive Operations"): re-prompt the admin password, require typed confirmation and a reason, log to `audit.log` as `security.encryption_key_rotated`. 30-day grace for in-flight encrypted data. `encryption_key_version` is incremented on every rotation and distributed to cluster nodes via the same propagation mechanism as the key itself. |
 
 **Rotation contract (`installation_secret`, `encryption_key` and `cookie_signing_key`):**
 
 | Rule | Detail |
 |------|--------|
 | Previous value | Kept in the primary database as the rows `app_secrets.{name}_previous` and `app_secrets.{name}_previous_until` (a UTC timestamp: the rotation time plus the grace period: 7 days for `installation_secret` and `cookie_signing_key`, 30 days for `encryption_key`). A previous `encryption_key` is stored AES-256-GCM-wrapped under the new key, never in plaintext. In a cluster the previous-value rows travel with the key through the same propagation as `encryption_key_version` |
-| Order | (0) in the same transaction as the previous-value rows, write the audit intent `app_secrets.{name}_rotation_audit` (actor, reason, source IP or `local`, start time), (1) write the previous-value rows (the `encryption_key` rotation may first stage the new key in `secrets.yml.new`, which is not active until the wrapped previous key is durable: see its order below), (2) generate the new value and persist it (a config file is written to a temp file and atomically renamed), (3) re-encrypt or re-base every dependent row EAGERLY, in batches, (4) write the audit event from the intent and delete the intent. A row is decrypted with the current key first and the previous key second, so a re-run skips rows that are already done |
+| Order | (0) write the audit intent `app_secrets.{name}_rotation_audit` (actor, reason, source IP or `local`, start time) in the same transaction as the previous-value rows (the `encryption_key` rotation writes it in a transaction of its own BEFORE the staged key exists: see its order below), (1) write the previous-value rows (the `encryption_key` rotation may first stage the new key in `secrets.yml.new`, which is not active until the wrapped previous key is durable: see its order below), (2) generate the new value and persist it (a config file is written to a temp file and atomically renamed), (3) re-encrypt or re-base every dependent row EAGERLY, in batches, (4) write the audit event from the intent and delete the intent. A row is decrypted with the current key first and the previous key second, so a re-run skips rows that are already done |
 | Failure | The previous value is stored before the new one is used, so a crash or a failed step loses nothing. At the next start the server finishes any unfinished re-encryption: a row readable only with the previous key is re-encrypted then, and it writes the rotation's audit event from the surviving intent (same actor, reason and source, plus `recovered` true) before deleting it, so a crash between the re-encryption and the audit write never loses the actor or the reason. A second rotation while a previous value still exists is refused until every row is readable under the current key |
 | Reads during grace | A value that fails under the current key is tried with the previous key; a success also re-encrypts that row under the current key |
 | Degraded | Refused while the remote database is unreachable (PART 8 → "Local SQLite Mirror"), and in Cluster Mode while any node reports `degraded`: the admin panel and `--maintenance secret rotate` answer an error naming the cause and automatic rotation waits for its next run, so every server keeps the same secret versions |
@@ -17793,9 +17808,9 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 
 **Scheduled rotation of `cookie_signing_key`.** The built-in task `cookie_key_rotation` runs daily and rotates the key through the same rotation service as a manual rotation (same order, grace period, audit intent and recovery) when the age of the key, `now` minus `updated_at` of the `app_secrets` row `cookie_signing_key`, is 90 days or more. The row's own `updated_at` is the only schedule state: a rotation rewrites it, so the next one is due 90 days later, and a server that was off for weeks rotates at its next run. The task does nothing while a previous value still exists, and while the rotation is refused as `Degraded`; it writes no state in either case and tries again at its next daily run. A failed rotation logs one WARN with the cause and changes nothing the visitor sees (the old key keeps signing and verifying), and the next daily run retries it from the start; the recovery rules above finish a half-done rotation at the next start. The actor is `scheduler` and the reason is `scheduled 90-day rotation`; the audit event is `security.cookie_signing_key_rotated`. During the 7-day overlap the previous key still verifies, as the key row above says. In Cluster Mode the task is a Global Task: one node runs it, because the key row is shared and the rotation service refuses a second rotation while a previous value exists.
 
-**Encryption key rotation order and recovery.** The new key is generated in memory first and written to the staged file `secrets.yml.new` (`0600`, fsynced); the previous key is then wrapped under the new key into the `encryption_key_previous` rows in ONE `Write` transaction; last, `secrets.yml.new` is atomically renamed over `secrets.yml`. A crash is recovered at the next start: a leftover `secrets.yml.new` with missing or unwrapped previous rows resumes the sequence from the first incomplete step using the staged key, and previous rows without any staged or persisted new key are discarded (the operator repeats the rotation).
+**Encryption key rotation order and recovery.** The audit intent `app_secrets.encryption_key_rotation_audit` (actor, reason, source IP or `local`, start time; no key material) is written first, in a transaction of its own, so the actor and the reason are durable before any key exists on disk. The new key is then generated in memory and written to the staged file `secrets.yml.new` (`0600`, fsynced) together with the new `security.encryption_key_version` and `security.encryption_key_rotated_at`; the previous key is then wrapped under the new key into the `encryption_key_previous` rows in ONE `Write` transaction; last, `secrets.yml.new` is atomically renamed over `secrets.yml`. A crash is recovered at the next start: a leftover `secrets.yml.new` with missing or unwrapped previous rows resumes the sequence from the first incomplete step using the staged key, and previous rows without any staged or persisted new key are discarded (the operator repeats the rotation). An intent with no staged `secrets.yml.new` and no previous rows is deleted with no event, because no key changed. Once the staged file or the previous rows exist, the recovery writes the rotation's audit event from that intent like any other rotation ("Failure" above).
 
-**Encryption key rotation in Cluster Mode.** The current key is never stored in `srv_secrets`: the rotating node places the NEW key in the row `srv_secrets` `security.encryption_key_rotation` encrypted (`enc:v1:`) under the PREVIOUS key, with `version` equal to the new `security.encryption_key_version`, in the same `Write` transaction that wraps the previous key, so a database reader without a node's `secrets.yml` learns neither key. Every other node (it still holds the previous key) reads the row on its next check, decrypts it, writes the new key and the new version to its own `secrets.yml` (`secrets.yml.new`, then an atomic rename, as above) and reports the new `server_security_encryption_key_version` in its heartbeat. The rotating node deletes the row once every node that is not `offline` reports the new version, and the daily cleanup deletes it at the end of the 30-day grace period; a node that was offline for the whole grace period no longer holds a key that can decrypt it and rejoins with a fresh join payload (PART 34). A node that crashes between the two steps finds the row at its next start and resumes from the first incomplete step.
+**Encryption key rotation in Cluster Mode.** The current key is never stored in `srv_secrets`: the rotating node places the NEW key in the row `srv_secrets` `security.encryption_key_rotation` encrypted (`enc:v1:`) under the PREVIOUS key, with `version` equal to the new `security.encryption_key_version`, in the same `Write` transaction that wraps the previous key, so a database reader without a node's `secrets.yml` learns neither key. Every other node (it still holds the previous key) reads the row on its next check, decrypts it, writes the new key, the new version and the rotation time to its own `secrets.yml` (`secrets.yml.new`, then an atomic rename, as above) and reports the new `server_security_encryption_key_version` in its heartbeat. The rotating node deletes the row once every node that is not `offline` reports the new version, and the daily cleanup deletes it at the end of the 30-day grace period; a node that was offline for the whole grace period no longer holds a key that can decrypt it and rejoins with a fresh join payload (PART 34). A node that crashes between the two steps finds the row at its next start and resumes from the first incomplete step.
 
 **Two interfaces, one rotation service.** `installation_secret` and `encryption_key` can be rotated from the admin panel and from the CLI (`--maintenance secret rotate {name}`); both call the same service and follow the order, grace period and recovery above. Admin panel: the Sensitive Operations flow (the admin's current password re-entered, the typed word `ROTATE`, and a reason of 10–500 characters). CLI: root, or `server.token`, and a typed confirmation (the secret name typed at the prompt, or `--confirm {name}` when not interactive) and a required `--reason "…"` of the same length. Either interface writes the audit event (`security.installation_secret_rotated` or `security.encryption_key_rotated`) with the reason, the IP (`local` for the CLI) and the actor (the admin's username, or `cli:root` / `cli:server.token`), and either is refused while a previous value still exists (the second-rotation rule above).
 
@@ -17842,7 +17857,7 @@ Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
 Clear-Site-Data: "cache", "storage"
 ```
 
-**The three `web.headers.clear_site_data_on_*` keys are real switches.** `clear_site_data_on_logout` governs the logout, password-change and every other session-revoking response, `clear_site_data_on_account_delete` the account-deletion response and `clear_site_data_on_consent_withdrawal` the consent-withdrawal response. `true` (the default) sends the header; an explicit `false` omits it for that response type only: the session is still revoked, the owner cookie is still expired and the action is still audited, so `false` changes nothing but what the browser clears. **Response class to switch:** logout, password change, an admin- or system-driven session revocation and the web token revoke or rotate form → `clear_site_data_on_logout`; account deletion → `clear_site_data_on_account_delete`; consent withdrawal → `clear_site_data_on_consent_withdrawal`. A bearer-authenticated API revocation (`DELETE /api/.../tokens/{token_id}`) is not a browser response and sends no `Clear-Site-Data`. `clear_site_data_execution_contexts` is an add-on of the token-revocation (web form) responses ONLY: when `true` it adds `"executionContexts"` there, and it never changes logout, deletion or consent responses. The `"cookies"` directive is never used: it would erase the theme, language and consent cookies, which a token revocation keeps. The owner cookie itself is removed with an explicit `Set-Cookie` of the same name and attributes with `Max-Age=0`.
+**The three `web.headers.clear_site_data_on_*` keys are real switches.** `clear_site_data_on_logout` governs the logout, password-change and every other session-revoking response, `clear_site_data_on_account_delete` the `202` response of `POST /users/data/delete` (the request that queues an account deletion) and `clear_site_data_on_consent_withdrawal` the consent-withdrawal response. `true` (the default) sends the header; an explicit `false` omits it for that response type only: the session is still revoked, the owner cookie is still expired and the action is still audited, so `false` changes nothing but what the browser clears. **Response class to switch:** logout, password change, an admin- or system-driven session revocation and the web token revoke or rotate form → `clear_site_data_on_logout`; account deletion → `clear_site_data_on_account_delete`; consent withdrawal → `clear_site_data_on_consent_withdrawal`. A bearer-authenticated API revocation (`DELETE /api/.../tokens/{token_id}`) is not a browser response and sends no `Clear-Site-Data`. `clear_site_data_execution_contexts` is an add-on of the token-revocation (web form) responses ONLY: when `true` it adds `"executionContexts"` there, and it never changes logout, deletion or consent responses. The `"cookies"` directive is never used: it would erase the theme, language and consent cookies, which a token revocation keeps. The owner cookie itself is removed with an explicit `Set-Cookie` of the same name and attributes with `Max-Age=0`.
 
 **On consent-withdrawal responses (a decline, or a save that removes a category) include `Clear-Site-Data: "cache", "storage"` and never `"cookies"`:** the response itself stores the new `cookie_consent` value, and clearing cookies would erase that choice (the banner would come back) and the session cookie. The server expires the cookies of the withdrawn categories with their own `Set-Cookie` headers instead.
 
@@ -17921,7 +17936,7 @@ web:
     honor_dnt: false
     # reject cross-site state-changers on frontend routes only (CSRF defense layer; never /api/** or compat)
     sec_fetch_validation: true
-    # never emit Server-Timing in production
+    # true: only in debug mode; false: never emitted; never in production either way
     server_timing_in_debug_only: true
     clear_site_data_on_logout: true
     clear_site_data_on_account_delete: true
@@ -18005,7 +18020,7 @@ Server-Timing: db;dur=12.4, render;dur=3.1, total;dur=18.7
 
 **Production: header is NEVER emitted.** Server-Timing leaks internal subsystem latency (DB, cache, third-party calls) — Tier 3 information per the Public Endpoint Safety Principle (PART 11).
 
-**Debug mode (`--debug` / `DEBUG=true`):** emitted on every response. Useful for in-browser DevTools "Network" panel timing breakdown. The Output Sanitization Pipeline (PART 11) strips it in production by tag.
+**Debug mode (`--debug` / `DEBUG=true`):** emitted on every response while `web.headers.server_timing_in_debug_only` is `true` (with `false` it is never emitted). Useful for in-browser DevTools "Network" panel timing breakdown. The Output Sanitization Pipeline (PART 11) strips it in production by tag.
 
 ## IDEA.md → Header Tightening Auto-Map
 
@@ -18263,7 +18278,7 @@ Agent tokens use the same prefixes: an agent token is an adm_, usr_ or org_ toke
 | **Scope** | `global`, `read-write`, `read`, `agent` | `global` |
 | **Expiration** | Never, 7 days, 1 month, 6 months, 1 year, custom | Never |
 
-**Login tokens are not named tokens.** The token that `POST /api/{api_version}/server/auth/login` returns (named `login`, 24-hour expiry, "API login") is issued by the login itself, one per successful API login; it is not created through the token form, it does not count toward the admin's one named `profile` token or toward any `token.max_*` limit, it is listed in the token list marked as a login token, and it is revocable like any token and removed by `token_cleanup` after it expires. The MCP guidance for an admin-only project may use it for a short session or use the `profile` token.
+**Login tokens are not named tokens.** The token that `POST /api/{api_version}/server/auth/login` returns (named `login-` followed by 8 random lowercase hexadecimal characters, so `UNIQUE(owner_type, owner_id, name)` holds for any number of concurrent login tokens; 24-hour expiry, "API login") is issued by the login itself, one per successful API login; it is not created through the token form, it does not count toward the admin's one named `profile` token or toward any `token.max_*` limit, it is listed in the token list marked as a login token (by that name; the token form refuses the name `login` and any name that starts with `login-`), and it is revocable like any token and removed by `token_cleanup` after it expires. The MCP guidance for an admin-only project may use it for a short session or use the `profile` token.
 
 **Scope definitions:**
 - `global` - Every method (read, write and delete) that the owner's role allows, on every route its prefix reaches (the Allowed Routes table of "Server-Side Context from URL"): it is unrestricted by method inside that route set and never widens the route set itself (an `org_` token stays inside its one organization, a `usr_` token stays out of `/server/{admin_path}/*`), and it grants nothing the owner's role lacks. `read-write` and `read` narrow it by method
@@ -18548,7 +18563,7 @@ func extractContextFromPath(path string) (*Context, error) {
 
 **ALL projects require auth routes. The same routes handle both Server Admins and regular users (when PART 34 is implemented).** Registration, email verification, direct-user activation and user-invite routes (the browser routes and their API mirrors alike) exist only when the project implements PART 34 (multi-user): otherwise they are not mounted and answer `404` in the route tables, the page inventory, the auth API inventory and the OpenAPI document (`x-mounted-when`: multi-user implemented); the Server Admin invite and every login route always exist.
 
-**Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are part of every project's embedded route superset, so the route table and the embedded OpenAPI document stay identical across projects; each carries `x-mounted-when` and is mounted only while at least one provider of that kind is configured and enabled (the external-username row: while any OIDC, LDAP or SAML provider is). Until then the route is not mounted, answers the router's normal `404` and is absent from the served OpenAPI document ("Optional routes" of the OpenAPI rules; the same rule as "Provider route mount conditions"); a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
+**Required Routes (all projects).** The OIDC, LDAP, SAML and external-username rows below are part of every project's embedded route superset, so the route table and the embedded OpenAPI document stay identical across projects; each carries `x-mounted-when` and is mounted only while at least one provider of that kind is configured and enabled (the external-username row: while any OIDC, LDAP or SAML provider is). The condition is evaluated per request, not at startup: the route table is registered once and enabling or disabling a provider (`auth.{kind}.enabled` or the provider's `enabled`) takes effect at once with no restart. While the condition is false the route is not reachable, answers the router's normal `404` and is absent from the served OpenAPI document ("Optional routes" of the OpenAPI rules; the same rule as "Provider route mount conditions"); a project whose IDEA.md excludes SSO therefore ships them dormant and needs no provider code beyond the template:
 
 | Route | Method | Purpose |
 |-------|--------|---------|
@@ -18565,7 +18580,7 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/username/forgot` | GET/POST | Request a username reminder (CSRF-protected form, field `email`; sends email when SMTP works, the same answer either way) |
 | `/server/auth/passkey` | GET | Passkey sign-in page: WebAuthn is a browser JavaScript API, so without JavaScript the page says so and links the password form |
 | `/server/auth/passkey/challenge` | POST | Same-origin `fetch` from the passkey page (CSRF header, empty body): issue a WebAuthn assertion challenge through the same service as `POST /api/{api_version}/server/auth/passkey/challenge`, answering its JSON |
-| `/server/auth/passkey/verify` | POST | Same-origin `fetch` (CSRF header, JSON `{ "challenge_id": "…", "credential": { … } }`): verify the assertion through the same service as `POST /api/{api_version}/server/auth/passkey/verify`, then set the session cookie and answer `200` with `{ "redirect": "…" }`; a failure answers `401` with the login's generic message and sets no cookie. One route pair serves Server Admins and Regular Users: the account type comes from the credential's stored owner, never from the request, and the cookie is `admin_session` or `user_session` accordingly. A passkey is itself the second factor, so there is no `Partial-session` step; the API route (`POST /api/{api_version}/server/auth/passkey/verify`) uses the same service and answers `data.token` with no cookie. Both routes are rate limited and CSRF-checked only on the page route |
+| `/server/auth/passkey/verify` | POST | Same-origin `fetch` (CSRF header, JSON `{ "challenge_id": "…", "credential": { … } }`): verify the assertion through the same service as `POST /api/{api_version}/server/auth/passkey/verify`, then set the session cookie and answer `200` with `{ "redirect": "…" }`; a failure answers `401` with the login's generic message and sets no cookie. One route pair serves Server Admins and Regular Users: the account type comes from the credential's stored owner, never from the request, and the cookie is `admin_session` or `user_session` accordingly. A passkey is itself the second factor, so there is no `Partial-session` step, and an admin session it creates records `auth_method=passkey`; the API route (`POST /api/{api_version}/server/auth/passkey/verify`) uses the same service and answers `data.token` with no cookie. Both routes are rate limited and CSRF-checked only on the page route |
 | `/server/auth/invite/server/{token}` | GET | Admin invite acceptance |
 | `/server/auth/invite/server/{token}` | POST | Complete the invite from the web form (username, email and password; CSRF-protected; `303` to the login page) |
 | `/server/auth/oidc/{provider}` | GET | Start OIDC login for user/admin auth |
@@ -18954,7 +18969,7 @@ web:
 | Rate limiting, audit | The same limiters and audit events as the API; the audit entry's top-level `source` field (PART 11 → "Audit Log Format") is `mcp` so MCP traffic is distinguishable |
 | Operator-only endpoints | Exposed as tools only to a caller whose token is already operator/admin-scoped; for any other caller they are absent from `tools/list` AND rejected on `tools/call` |
 | Token types and scope | `adm_`, `usr_`, `org_` tokens (and agent variants) work as Bearer with exactly the access they have over REST. A token with scope `agent` is rejected on the MCP endpoint, as on every route outside the `agents/*` routes (see "Token Properties"). The token's `scope` is enforced per tool in `tools/list` AND `tools/call`: `read` → read tools only; `read-write` → no delete or admin tools; `global` → everything the token's owner can do |
-| MCP clients | Create one dedicated named token per client (name, scope `read` or `read-write`, expiry) in the user's or org's token settings so it can be revoked alone. Use `adm_` only for a server-admin tool, never for a general MCP client. In an admin-only project (no PART 34, so no user or org token settings) the general client is by definition an admin tool: the client authenticates with the admin's `profile` token (the one persistent admin credential, "Token Properties"; an admin has no token-name input and no per-client tokens, so one client cannot be revoked alone: regenerating the `profile` token revokes them all) or, for a short session, with the 24-hour token named `login` that the shared API login returns (`POST /api/{api_version}/server/auth/login`, which keeps the account's own scope, revocable like any token); that is the one case where `adm_` serves a general MCP client |
+| MCP clients | Create one dedicated named token per client (name, scope `read` or `read-write`, expiry) in the user's or org's token settings so it can be revoked alone. Use `adm_` only for a server-admin tool, never for a general MCP client. In an admin-only project (no PART 34, so no user or org token settings) the general client is by definition an admin tool: the client authenticates with the admin's `profile` token (the one persistent admin credential, "Token Properties"; an admin has no token-name input and no per-client tokens, so one client cannot be revoked alone: regenerating the `profile` token revokes them all) or, for a short session, with the 24-hour `login-…` token that the shared API login returns (`POST /api/{api_version}/server/auth/login`, which keeps the account's own scope, revocable like any token); that is the one case where `adm_` serves a general MCP client |
 
 #### Tools
 
@@ -18989,7 +19004,9 @@ web:
 
 | Element | Type | Description |
 |---------|------|-------------|
-| Security contact | Text input | Email for vulnerability reports |
+| Report URL | URL input | `web.security.report_url`, the first `Contact` line |
+| Security email | Email input | `contact.security.email`, the optional `mailto:` `Contact` line; empty omits it |
+| Keyservers | Textarea, one host per line | `web.security.keyservers`: bare host names (no scheme or path), validated like the key; empty publishes nowhere. Publishing itself is the PGP key page's action |
 | Expires | Date picker | Expiration date (default: 1 year from now, auto-renews) |
 | Preview | Read-only textarea | Shows generated security.txt content |
 
@@ -19180,7 +19197,7 @@ All three coexist under the admin tree. The admin-panel UI groups them under a s
 | `/server/{admin_path}/security/reports` | List of all security reports with `tracking_id`, summary, severity, state. Sortable/filterable. Click → full report (decrypted on the server, viewed in-browser via authenticated session — never sent to log files). |
 | `/server/{admin_path}/security/reports/{tracking_id}` | Full report view: vulnerability details, researcher info, attached PGP-encrypted artifacts, triage notes, state machine controls, the update form (`status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id`). There is no separate reply action: the researcher sees the `researcher_comment` on the status page and gets only the status-change notice by email, never an encrypted reply. |
 | `/server/{admin_path}/security/policy` | Edit `/server/security/policy` content (Markdown). Default safe-harbor text provided. |
-| `/server/{admin_path}/security/thanks` | Manage acknowledgment listings (toggle `visible` per researcher, edit `credit` and `handle`, sort by `disclosed_on` or `severity`). Adding/removing entries follows researcher's stored credit preference. |
+| `/server/{admin_path}/security/thanks` | Manage acknowledgment listings (toggle `visible` per researcher, edit `credit`, the one display string that holds a real name, a handle or the anonymized label (there is no separate `handle` column), sort by `disclosed_on` or `severity`). Adding/removing entries follows researcher's stored credit preference. |
 | `/server/{admin_path}/security/keypair` | GPG keypair management — see "GPG Keypair Management" below. |
 
 ### GPG Keypair Management (Admin Panel)
@@ -19422,19 +19439,22 @@ log:
 
 ### Remote Log Delivery
 
-Remote delivery is optional and disabled by default. Local log files remain the canonical record; remote delivery is asynchronous and must never delay or fail an application request. Each enabled sink has a bounded queue. When full, drop the newest queued event, increment a dropped-events metric, and emit a rate-limited local warning without recursively forwarding that warning. Retry transient network failures with bounded exponential backoff. Redact credentials and configured secrets before either sink receives an event. By default, forward `access`, `server`, `error`, `audit` and `security` events. The `debug` stream is forwarded only when that sink's `forward_debug` is `true` (default `false`; set per sink, so Loki and syslog are independent; never implied by `server.mode` or the debug flag). Even with it on, a sink receives debug events only while debug mode is producing them.
+Remote delivery is optional and disabled by default. Local log files remain the canonical record; remote delivery is asynchronous and must never delay or fail an application request. Each enabled sink has a bounded queue. When full, drop the newest queued event, increment a dropped-events metric, and emit a rate-limited local warning without recursively forwarding that warning. Retry transient network failures with bounded exponential backoff. Redact credentials and configured secrets before either sink receives an event. By default, forward `access`, `server`, `error`, `audit` and `security` events. The `debug` stream is forwarded only when that sink's switch is `true` (`log.syslog.forward_debug` or `metrics.loki.debug`, default `false`; set per sink, so Loki and syslog are independent; never implied by `server.mode` or the debug flag). Even with it on, a sink receives debug events only while debug mode is producing them.
 
 **Loki sink.** Send batches with `POST` to the configured full push URL, which MUST end in `/loki/api/v1/push`. The standard JSON request uses `Content-Type: application/json` and the Loki `{"streams":[{"stream":{...},"values":[["<unix-epoch-nanoseconds>","<log-line>"]] }]}` shape; timestamps are decimal nanosecond strings. An implementation may use Loki's Snappy-compressed Protocol Buffer request format instead. Use low-cardinality labels only (for example `service`, `environment`, and `level`); never use request IDs, user IDs, IP addresses, or paths as labels. Send tenant identity in `X-Scope-OrgID` when configured. Loki authorization is deployment-specific: support bearer and HTTP Basic credentials, store credentials only in `secrets.yml`, and never place them in the URL. HTTPS is recommended. HTTP is allowed only when the URL's host is a loopback or private-network address (a trusted network): that is the one exception this template makes to the server-side fetch rule of PART 5 (HTTPS only), it applies only to the operator-set `metrics.loki.url`, never to a URL a request or a user supplies, and a public host must use HTTPS.
 
-**Remote syslog sink.** The existing `security.log` `syslog` option is a built-in RFC 5424 **format**; by itself it does not send anything to a remote collector. This sink adds remote transport. Emit RFC 5424 messages regardless of the local file format, including its PRI value (`facility * 8 + severity`), timestamp, hostname, app name, process ID, message ID, structured data and correctly escaped message. Map application levels to syslog severity consistently (`error` to `err`, `warn` to `warning`, `info` to `informational`, and `debug`/`trace` to `debug`); security events may use a more severe event-specific mapping. Support UDP per RFC 5426 (default port 514; one message per datagram, best-effort delivery), plain TCP with octet-counting framing per RFC 6587 (default port 514), and TLS over TCP per RFC 5425 (default port 6514). If `address` omits a port, use the transport default; an explicit port overrides it. TLS certificate and hostname verification are enabled by default; require TLS 1.2 or newer and support an optional custom CA and mutual TLS client certificate. Resolve `ca_file`, `client_cert_file` and `client_key_file` inside `{config_dir}/ssl/`; the client private key is mode `0600`. Back up referenced files and restore them to the same paths. In cluster mode, provision these files on each node individually; cluster join does not copy syslog transport files or private client keys. Plain UDP/TCP carry no confidentiality or peer authentication; TLS is the recommended transport. Call the setting `tls`, never `SSL`.
+**Remote syslog sink.** The existing `security.log` `syslog` option is a built-in RFC 5424 **format**; by itself it does not send anything to a remote collector. This sink adds remote transport. Emit RFC 5424 messages regardless of the local file format, including its PRI value (`facility * 8 + severity`), timestamp, hostname, app name, process ID, message ID, structured data and correctly escaped message. Map application levels to syslog severity consistently (`error` to `err`, `warn` to `warning`, `info` to `informational`, and `debug`/`trace` to `debug`); security events may use a more severe event-specific mapping. Support UDP per RFC 5426 (default port 514; one message per datagram, best-effort delivery), plain TCP with octet-counting framing per RFC 6587 (default port 514), and TLS over TCP per RFC 5425 (default port 6514). If `address` omits a port, use the transport default; an explicit port overrides it. TLS certificate and hostname verification are enabled by default; require TLS 1.2 or newer and support an optional custom CA and mutual TLS client certificate. Resolve `tls_ca_file`, `tls_client_cert_file` and `tls_client_key_file` inside `{config_dir}/ssl/`; the client private key is mode `0600`. Back up referenced files and restore them to the same paths. In cluster mode, provision these files on each node individually; cluster join does not copy syslog transport files or private client keys. Plain UDP/TCP carry no confidentiality or peer authentication; TLS is the recommended transport. Call the setting `tls`, never `SSL`.
 
 ```yaml
 log:
   syslog:
-    enabled: false # requires a valid address when enabled
-    forward_debug: false # true also forwards the debug stream to this sink only
+    # requires a valid address when enabled
+    enabled: false
+    # true also forwards the debug stream to this sink only
+    forward_debug: false
     address: ""
-    transport: udp # udp, tcp, tls
+    # udp, tcp, tls
+    transport: udp
     app_name: "{project_name}"
     facility: user
     tls_verify_peer: true
@@ -19443,26 +19463,25 @@ log:
     tls_client_key_file: ""
 metrics:
   loki:
-    enabled: false # requires a valid url when enabled
-    debug: false # true also forwards the debug stream to this sink only
+    # requires a valid url when enabled
+    enabled: false
+    # true also forwards the debug stream to this sink only
+    debug: false
     url: ""
     tenant: ""
     token:
       # secret: keep in secrets.yml
       push: ""
-    username: "" # secret for Basic authentication
-    password: "" # secret for Basic authentication
+    # secret for Basic authentication
+    username: ""
+    # secret for Basic authentication
+    password: ""
     environment: ""
 ```
 
 ### Log Output Rules
 
-**All log FILES MUST use raw text only:**
-- NO emojis
-- NO ANSI color codes
-- NO special characters or formatting
-- Plain ASCII text only
-- Machine-parseable format
+**Log files are text, never terminal or binary output.** Text-format logs use plain ASCII with one event per line. JSON Lines, CEF, syslog and other configured structured formats retain the punctuation and escaping required by their format; that syntax is not decorative formatting. Every format MUST omit emojis and ANSI codes and use no control characters except the line separator.
 
 **Console output (stdout/stderr) CAN be pretty:**
 - On a TTY, emojis are allowed when enabled by PART 8; `TERM=dumb` always disables them.
@@ -20280,7 +20299,7 @@ Data requests are self-service: the authenticated account can request only its o
 
 Requests live in the `privacy_requests` table of `users.db` (its schema follows `user_consents` in the users.db tables): it has no foreign key to `users`, keys every row by the opaque `subject_ref`, and is the only record of an export or deletion after the account is gone. After a completed deletion the former user can no longer sign in, so the outcome is read from the admin Data Requests page and the opaque-subject audit events until the metadata is removed 30 days after the terminal state. `GET /users/data/export/{id}` is downloadable only by the requesting account while `ready`; the JSON export uses `format: 1` and includes the account profile, consent history, account preferences, uploaded profile assets, and all owned resource rows discoverable through declared owner/user foreign keys. It excludes password hashes, tokens and hashes, other subjects' data, internal security/abuse reports not authored by that account, and audit-log contents. Store export files encrypted at rest with mode `0600`; delete the file and mark the request `expired` seven days after readiness. Keep request metadata without the export payload for 30 days after terminal state, then delete it. A failed job contains only a stable error code, never record contents.
 
-`POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. When the project implements PART 35 and the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred (a project without PART 35 has no organizations and no such check); never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The worker then marks it `processing`, deletes the account and all owned records in one transaction that also clears the request row's `user_id` (keeping `subject_ref`) and writes the outbox rows of everything outside the database: when no outbox row was needed the same transaction sets the request `completed`, otherwise it stays `processing` until the worker has drained the outbox ("Ownership inventory and the deletion boundary") and only then becomes `completed`, so `completed` always means every owned record is gone; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
+`POST /users/data/delete` requires `confirm: true` plus the same fresh identity check; it creates a `queued` deletion request and returns `202`. When the project implements PART 35 and the user owns an organization, reject with `409 ORG_OWNERSHIP_TRANSFER_REQUIRED` until ownership is transferred (a project without PART 35 has no organizations and no such check); never auto-transfer or delete the organization. The account stays usable during a 24-hour cooling-off period, and the user may cancel while queued through `POST /users/data/delete/{request_id}/cancel` after the same identity check. The `202` response itself ends the requesting browser session: it revokes that session, expires its cookie and carries `Clear-Site-Data` while `web.headers.clear_site_data_on_account_delete` is `true`; the account stays usable, so a new sign-in during the cooling-off period can cancel the request. The worker's later completion answers no request: its deletion transaction removes every remaining session of the account. The worker then marks it `processing`, deletes the account and all owned records in one transaction that also clears the request row's `user_id` (keeping `subject_ref`) and writes the outbox rows of everything outside the database: when no outbox row was needed the same transaction sets the request `completed`, otherwise it stays `processing` until the worker has drained the outbox ("Ownership inventory and the deletion boundary") and only then becomes `completed`, so `completed` always means every owned record is gone; a failure rolls the transaction back and marks it `failed`. Retained data is limited to records that an enabled standard expressly requires and that IDEA.md identifies by data class, standard, reason, and retention end date; no extra business records are retained by default. Retained rows contain only the minimum required fields, replace direct identifiers with one random subject ID, and delete the subject-to-ID mapping in the deletion transaction. The append-only audit chain is not rewritten: events use that opaque subject ID, never email/name, and the mapping is deleted. Backup copies expire only under their configured normal retention and are inaccessible to application requests. Export/deletion events include request ID, opaque subject ID, state/result, timestamps and export size when applicable; they never include export content or credentials. HIPAA/SOC 2 and other enabled standards do not by themselves retain user content: only the explicitly identified minimum records are retained, anonymized as above, until their declared end date. A deletion request returns a random 256-bit status capability once; store only its SHA-256 hash, expiring 30 days after terminal state. After account deletion, `GET /users/data/requests/{request_id}/status` renders a confirmation form and a CSRF-protected `POST` consumes the capability and returns the terminal result once. Never put the capability in a URL, log, referrer, or reusable browser storage.
 
 **Identity proof contract:** `POST /api/{api_version}/users/reauthenticate` accepts `{ "password": "…", "second_factor": { "type": "totp|recovery_key|passkey", "proof": "…", "challenge_id": "…" } }`; `challenge_id` is required only for `passkey` and forbidden for other types. For `passkey`, `proof` is a WebAuthn assertion response object, not an arbitrary string or credential ID. First issue a five-minute, single-use challenge via `POST /api/{api_version}/users/reauthenticate/passkey/challenge`; it returns `{ "challenge_id": "<opaque handle>", "public_key": { ...WebAuthn request options... } }`. Bind the challenge server-side to the account, session or token fingerprint, origin, and RP ID. The assertion request MUST include that exact `challenge_id` alongside the assertion in `second_factor`; consume the stored challenge atomically and verify the assertion against its stored challenge and bindings, including signature, origin, RP ID, user-verification, and credential checks. A successful proof is bound to the authenticated account and exact session or token fingerprint, stored server-side for 15 minutes, and returns `{ "verified": true, "expires_at": "<RFC3339 UTC>" }`; it cannot be transferred to another session or credential. When MFA is enrolled, omitting second-factor proof fails. Proof is single-use for export, delete, or cancellation; replay, expiry, and invalid proof return the same `401 REAUTHENTICATION_REQUIRED`. Passwords and proofs are never logged or retained after verification.
 
@@ -20605,7 +20624,7 @@ security:
 **Password lifecycle.** `max_age_days` above 0: a password expires that many days after it was set (`password_changed_at`); at the next login after expiry the account is in a forced-change state (a new password must be set before any other action, with no grace period). An admin never sets a password for another account: an admin reset only sends the user a reset link ("Admin Password Reset Flow") and an invite collects the invitee's own password, so a password set through either is an ordinary password (full policy and history check), never a temporary or forced-change one. `history_count` above 0: the last N Argon2id hashes are kept in `password_history(account_kind, account_id, hash, created_at)` and pruned to N separately for each account kind (`admin` or `user`) and account id; a new password that verifies against any of them is rejected with `Password was used recently`.
 
 
-**Forced-change flow:** login verifies the password and sets the account's `must_change_password` column (the restriction lives on the account, never on a session or token row: every request of a session or token of that account is restricted while it is 1, so `tokens` needs no column and a restart can neither lose nor keep it) and creates a restricted session; only logout, CSRF refresh, `GET /server/auth/password/change-required` (the form) and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
+**Forced-change flow:** login verifies the password and sets the account's `must_change_password` column (the restriction lives on the account, never on a session or token row: every request of a session or token of that account is restricted while it is 1, so `tokens` needs no column and a restart can neither lose nor keep it) and creates a restricted session; only logout, `GET /server/auth/password/change-required` (the form; like every frontend GET it issues or refreshes the CSRF token, so there is no separate CSRF-refresh route) and `POST /server/auth/password/change-required` are available. The POST accepts `{ "new_password": "…" }`, applies the full current policy/history check, updates the password hash and `password_changed_at` atomically, clears the temporary flag and rotates the session ID, then returns `303` to the role dashboard. The API mirror accepts the same body at `/api/{api_version}/server/auth/password/change-required` and returns `200 { "changed": true }`. A cookie session gets a new session ID; a Bearer call has no session ID to rotate, so the restricted token loses its restriction in place, the same token value stays valid and no new credential is returned. Existing rows with no `password_changed_at` are treated as expired when `max_age_days` is enabled; otherwise the first successful password change initializes the timestamp.
 
 When compliance standards are enabled, password policy automatically upgrades:
 
@@ -20951,7 +20970,7 @@ const (
 | Affected count | Number | No | Estimated number of affected users (`affected_count`; initial estimate) |
 | Containment | Textarea | No | Containment notes (`containment`) |
 
-**Breach resource and routes.** There is ONE breach resource and ONE route family: every breach API route lives under `/api/{api_version}/server/{admin_path}/compliance/breaches` (the Breach Management API table is the authoritative inventory), and every browser page and form under `/server/{admin_path}/compliance/breaches`. The create body, the Report New Breach Form and the model carry the same fields: `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data` (a list of categories), `affected_count`, `detection_method` and the optional `containment` notes. `root_cause` and `remediation` are optional plain text (at most 4000 characters each) that the create body does not take: they are set later through the update (the `PATCH` route and the detail-page form, together with `status` and `containment`) or in the body of the `resolve` action, and stay editable until the breach is `resolved`; an unset value is an empty string in the authority report. **One lifecycle** serves the model, the API, the pages and the audit events: `detected` (the initial state of every breach, manual or automated) → `investigating` → `contained` → `notifying` → `remediated` → `resolved`. Status only moves forward: `PATCH /api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` may skip states but never go back (`422 INVALID_TRANSITION`), the action routes `investigate`, `contain`, `notify` and `resolve` set `investigating`, `contained`, `notifying` and `resolved`, and `remediated` is set by `PATCH`. The pages are the list (`GET /server/{admin_path}/compliance/breaches`), the detail page (`GET /server/{admin_path}/compliance/breaches/{breach_id}`), the investigate page (`GET /server/{admin_path}/compliance/breaches/{breach_id}/investigate`) and the report download (`GET /server/{admin_path}/compliance/breaches/{breach_id}/report`); their forms post to the `POST` rows of the compliance web-action table, which call the same service as the API routes. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy), so the page and the `/affected` route return aggregates only: the estimated `affected_count`, the `affected_data` category names (the server does not know which account belongs to which category, so there are no per-category counts) and the notification counts per status (`queued`, `sent`, `failed`). **Recipient selection:** when the `notify` action runs, the notification worker snapshots every active (not deleted or disabled) user with a deliverable email address into the `breach_notifications` table (`breach_id`, `user_id`, `status`, `queued_at`, `sent_at`, `error`), once per breach, so the set is deterministic and re-running `notify` never queues a user twice; the form supplies only the estimate, and the worker is the only reader of `user_id`. The audit log records the snapshot size and the status counts, never the user list.
+**Breach resource and routes.** There is ONE breach resource and ONE route family: every breach API route lives under `/api/{api_version}/server/{admin_path}/compliance/breaches` (the Breach Management API table is the authoritative inventory), and every browser page and form under `/server/{admin_path}/compliance/breaches`. The create body, the Report New Breach Form and the model carry the same fields: `occurred_at`, `discovered_at`, `severity`, `type`, `summary`, `description`, `affected_data` (a list of categories), `affected_count`, `detection_method` and the optional `containment` notes. `root_cause` and `remediation` are optional plain text (at most 4000 characters each) that the create body does not take: they are set later through the update (the `PATCH` route and the detail-page form, together with `status` and `containment`) or in the body of the `resolve` action, and stay editable until the breach is `resolved`; an unset value is an empty string in the authority report. **One lifecycle** serves the model, the API, the pages and the audit events: `detected` (the initial state of every breach, manual or automated) → `investigating` → `contained` → `notifying` → `remediated` → `resolved`. Status only moves forward: `PATCH /api/{api_version}/server/{admin_path}/compliance/breaches/{breach_id}` may skip states but never go back (`422 INVALID_TRANSITION`), the action routes `investigate`, `contain`, `notify` and `resolve` set `investigating`, `contained`, `notifying` and `resolved`, and `remediated` is set by `PATCH`. The pages are the list (`GET /server/{admin_path}/compliance/breaches`), the detail page (`GET /server/{admin_path}/compliance/breaches/{breach_id}`), the investigate page (`GET /server/{admin_path}/compliance/breaches/{breach_id}/investigate`) and the report download (`GET /server/{admin_path}/compliance/breaches/{breach_id}/report`); their forms post to the `POST` rows of the compliance web-action table, which call the same service as the API routes. **Affected users:** a Server Admin never sees user identities (Server Admin Privacy), so the page and the `/affected` route return aggregates only: the estimated `affected_count`, the `affected_data` category names (the server does not know which account belongs to which category, so there are no per-category counts) and the notification counts per status (`queued`, `sent`, `failed`). **Recipient selection:** when the `notify` action runs, the notification worker snapshots every active (not deleted or disabled) user with a deliverable email address into the `breach_notifications` table (`breach_id`, `user_id`, `status`, `queued_at`, `sent_at`, `error`), once per breach, so the set is deterministic and re-running `notify` never queues a user twice; the form supplies only the estimate, and the worker is the only reader of `user_id`. `breach_notifications` is registered in the ownership registry ("Ownership inventory and the deletion boundary"): the one deletion transaction removes an account's rows by `user_id` (a delete by key reads no identity, and a still-`queued` row of a deleted account is gone, so it is never sent), and the table is exempt from the user's export with the written reason that it is delivery bookkeeping about an incident, like the other internal security records the export excludes. The audit log records the snapshot size and the status counts, never the user list.
 
 **Breach deadlines.** `notify_deadline` is `discovered_at` plus the SHORTEST of the severity window (Critical immediate, High 24 hours, Medium 72 hours, Low 7 days) and the period of every enabled standard that sets one: GDPR 72 hours, PDPA 3 days, HIPAA 60 days. A standard that only says "without undue delay", "as soon as feasible" or "reasonable time" (LGPD, PIPEDA, APPI and the rest) adds no period of its own; the severity window already bounds it. A notice sent after `notify_deadline` is still sent and is audit-logged as late.
 
@@ -21240,10 +21259,10 @@ These rules apply to **all responses** when the request is detected as a Tor req
 | Rule | Requirement |
 |------|-------------|
 | **Email** | Show `tor.contact_email` only; if unset, omit email entirely from all responses (security.txt, contact pages, error pages, footers). Never fall back to the clearnet contact email. |
-| **I2P email** | I2P responses carry NO email address at all: no I2P contact key exists, so `security.txt`, contact pages, error pages and footers served on the `.b32.i2p` host omit every email contact, and the clearnet contact email (and a user's public-profile email) is never shown there either, exactly as on Tor when `tor.contact_email` is unset |
+| **I2P email** | I2P responses carry NO contact email address of the project, its operator or a user: no I2P contact key exists, so `security.txt`, contact pages, error pages and footers served on the `.b32.i2p` host omit every email contact, and the clearnet contact email (and a user's public-profile email) is never shown there either, exactly as on Tor when `tor.contact_email` is unset. An address a visitor types into the contact form is the visitor's own input, not a contact address: the form works on the I2P host and shows that address back on the review page and in the JSON response of that one submission |
 | **URLs** | All absolute URLs in responses must use `tor.onion_address`. Never embed clearnet FQDN. Applies to: `security.txt`, `llms.txt`, OpenAPI `servers[0].url`, GraphQL endpoint, OAuth redirect URIs, email verification links, pagination links. |
 | **Clearnet links** | Any link that would normally point to the clearnet site must use the onion address or be omitted entirely. |
-| **Third-party and user-authored links** | An operator- or user-authored external link (a privacy-policy URL, a profile website, a Markdown link) is rendered as plain text without a link, and an external avatar (Gravatar included) is replaced by the built-in default avatar, so a Tor visitor's browser never contacts a clearnet host. `/api/autodiscover` answers a Tor request with an empty `urls` (never a clearnet origin) and the onion address only in its dedicated `onion` field, and only when `tor.expose` is `true`: overlay addresses are never in `urls`. A personal-data export keeps the stored values: it is a download, not a page. |
+| **Third-party and user-authored links** | An operator- or user-authored external link (a privacy-policy URL, a profile website, a Markdown link, a link inside an operator page body such as `branding.content`) is rendered as plain text without a link, and an external avatar (Gravatar included) is replaced by the built-in default avatar, so a Tor visitor's browser never contacts a clearnet host. `/api/autodiscover` answers a Tor request with an empty `urls` (never a clearnet origin) and the onion address only in its dedicated `onion` field, and only when `tor.expose` is `true`: overlay addresses are never in `urls`. A personal-data export keeps the stored values: it is a download, not a page. |
 | **Personal email on public pages** | A user's opted-in public-profile email is suppressed on Tor responses: `tor.contact_email` stays the only address shown |
 | **CORS** | The onion address is added to the CORS allow-list automatically when `tor.onion_address` is set. The clearnet origin must NOT appear in Tor response CORS headers. |
 | **OAuth / external auth** | Redirect URIs must use the onion address. If the OAuth provider does not support `.onion` redirect URIs, that provider is disabled for Tor requests with a `503` error. |
@@ -21381,7 +21400,7 @@ i18n:
 
 ## Contact Configuration (Server Notification Recipients)
 
-**One unified config tree for every "where do messages go" decision the server makes — admin notifications, security reports, abuse reports, contact-form submissions. Each role supports email AND any number of webhook transports (Telegram, Discord, Slack, generic). An empty `abuse` or `general` email falls back (abuse to general, then admin) for INTERNAL delivery; an explicitly empty `security` email falls back to admin for internal delivery only and omits the public `mailto:`; the admin address is never published. There is one knob to set (`contact.admin.email`); everything else is optional.**
+**One unified config tree for every "where do messages go" decision the server makes — admin notifications, security reports, abuse reports, contact-form submissions. Each role supports email AND one webhook per transport (Telegram, Discord, Slack, generic, and any transport the project declares). An empty `abuse` or `general` email falls back (abuse to general, then admin) for INTERNAL delivery; an explicitly empty `security` email falls back to admin for internal delivery only and omits the public `mailto:`; the admin address is never published. There is one knob to set (`contact.admin.email`); everything else is optional.**
 
 ### Schema
 
@@ -21495,7 +21514,7 @@ contact:
 
 **Severity and priority.** `severity` is `info`, `warning` or `critical` (a success or info event is `info`, a warning is `warning`, an error is `critical`). Pushover `priority` is `0` for `info` and `warning` and `1` for `critical`; the emergency priority `2` is never used because it needs retry and expire parameters. Gotify `priority` is `2` for `info`, `5` for `warning` and `8` for `critical`.
 
-**Additional transports can be plugged in by adding adapters in `src/notify/`. The config schema above is open — any key `webhooks_{name}` under a role is treated as a transport name, and the adapter for that name is invoked.**
+**Additional transports can be plugged in by adding adapters in `src/notify/`, but only a transport that IDEA.md `## Business logic` declares by name exists: its `contact.{role}.webhooks_{name}` key and its `_secret` sibling are then project-specific keys like any other the project defines (the closed rule of the Configuration Key Reference applies to them), and the adapter for that name is invoked. A `webhooks_*` key whose name is neither built in nor declared is unknown and ignored with the one warning of "Unset, empty and invalid values", so an operator can tell a valid extension from a typo.**
 
 **Outbound webhook signing (defense against URL leaks):**
 
@@ -24886,7 +24905,7 @@ func renderNoJSHTML(w http.ResponseWriter, data interface{}) {
 | **Never manual** | NEVER manually edit the generated OpenAPI JSON or generated GraphQL output (code-first: the schema built from the code; schema-first: the generated Go types). In schema-first the hand-written `schema.graphqls` is the one source and IS edited |
 | **Committed snapshots** | `src/swagger/openapi.json` and `src/graphql/schema.graphql` are generated source assets embedded by the binary; never edit them by hand |
 | **Build-time generation** | Every build, test, and provider workflow generates candidates under `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` and compares them with the committed snapshots using `cmp`; drift fails the check without modifying the checkout |
-| **Optional routes** | The embedded build-time spec is the full SUPERSET of routes, and every route that depends on a flag or a setting (the root aliases, optional well-known files, optional features) carries `x-mounted-when` naming its condition (for example the setting that enables the feature); a PAGE-class root alias (`/healthz`) is in no OpenAPI document, so it declares its condition through the route inventory instead, exactly as "Template route inventory" defines: it takes the `x-mounted-when` of the versioned API route it aliases, or the condition its own inventory row names; INTERNAL routes (metrics, `/debug/*`, the local-CLI control routes) are never in the OpenAPI document, embedded or served. At startup the server derives the SERVED spec from the embedded one by removing every operation whose condition is false for this run, so the spec a client reads always matches the routes that are actually mounted. The drift test compares the superset with the route table |
+| **Optional routes** | The embedded build-time spec is the full SUPERSET of routes, and every route that depends on a flag or a setting (the root aliases, optional well-known files, optional features) carries `x-mounted-when` naming its condition (for example the setting that enables the feature); a PAGE-class root alias (`/healthz`) is in no OpenAPI document, so it declares its condition through the route inventory instead, exactly as "Template route inventory" defines: it takes the `x-mounted-when` of the versioned API route it aliases, or the condition its own inventory row names; INTERNAL routes (metrics, `/debug/*`, the local-CLI control routes) are never in the OpenAPI document, embedded or served. At startup, and again whenever a setting that a condition names changes without a restart (the `auth.{oidc,ldap,saml}` toggles and the provider settings are such settings), the server derives the SERVED spec from the embedded one by removing every operation whose condition is false at that moment, so the spec a client reads always matches the routes that are actually mounted. The drift test compares the superset with the route table |
 | **JSON only** | OpenAPI spec uses JSON format only (NO YAML) |
 | **Source of truth** | AI.md defines the TEMPLATE routes and the `### API routes` inventory in IDEA.md defines EVERY project-defined route, including any native or compatibility API of the project; together they are the API CONTRACT: routes, methods, auth and shapes. AI.md never enumerates project routes. The code and its annotations implement that contract, and the specs are GENERATED from the code, so they are artifacts, never edited by hand. Drift is detected by a test with three legs: the generated OpenAPI route and method list, the router's registered routes, and the union of the AI.md template routes and the IDEA.md `### API routes` inventory. A route present in one leg and missing from another fails the build, naming the route and the missing place; a project whose IDEA.md has no `### API routes` subsection fails with that message instead of passing vacuously. A deliberate change is made in AI.md or IDEA.md first, then the code, then the specs are regenerated **Pages and form actions** are inventoried the same way: the project's own server-rendered pages and actions (unversioned paths such as `/devices` or `/shares/{code}`, and the admin pages and actions of a project-defined feature under `/server/{admin_path}/`, such as billing plans or federation) are listed in the IDEA.md `### Page routes` subsection, a Markdown table whose header has the `Path` and `Method` columns (the two the drift test reads) plus `Page or action`, `Auth`, `Purpose`, `Form fields` and `Paired API route` columns (`N/A` on a page row), and that follows the parse rules of the template route inventory (an explicit method on every row; a page row is `GET`, each form action is its own `POST` row with its paired API route). The PAGE leg of the drift test compares the router's registered page and action routes with the union of the AI.md template page and action tables and that subsection, and a project that has pages but no `### Page routes` subsection fails with that message. **User and project credential pages** (an API feature that manages credentials) follow the `/users/tokens` pattern: a list showing metadata only (`id`, `name`, `prefix`, `scopes`, `created_at`, `last_used_at`, `expires_at`), a create form that shows the secret ONCE, and a revoke form per row; the secret is never shown again and never listed. Every template and project inventory row carries an explicit method, and a route that a feature section describes is inventoried by that section's own table, which the drift test reads like any other. |
 | **Template route inventory** | The template leg of the drift test is read from the project's own `AI.md` at test time, deterministically: a template route is a row of a Markdown table whose header row has a path column (`Endpoint`, `Path`, `Route` or `API Route`) and a method column (`Method` or `Methods`), in any order and with any other columns (rows are read by those headers, never by column position): the path cell is exactly one backticked path starting with `/` (or with the leading `{base}` token of the Scoped Agents API table, which is expanded first) and the method cell lists one or more of the registrable HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`: the `Route` method set; `HEAD` is implied by every `GET` and `OPTIONS` is answered by the CORS middleware, so neither is ever a row and a row naming one is malformed) separated by `/` or `,` and nothing else (each method of the path is its own route; a restriction such as "GET for queries only" belongs in the description cell, never in the method cell), and the method is always explicit. A row of such a table (in AI.md or in an IDEA.md inventory) whose path cell is not exactly one backticked path, or whose method cell is empty or holds anything but that method list, is MALFORMED: the drift test fails on it, naming the file, the line and the cell, and never skips it silently. A table with a path column but no method column, such as the Unversioned API Exceptions table or a monitoring-endpoint summary, is descriptive and declares no route, even when a cell names several paths; every route such a table mentions has its own one-path, methoded row in a route table (the aliases, `/mcp`, every metrics path and the preferences and sync routes with their API mirrors do), and that row is what the drift test reads. The same holds for prose, response-shape tables, web-to-API pairing tables and page lists outside `## Web Routes`: they are descriptive, and the page-registry leg reads the methoded `GET` rows of PAGE-class routes and the `## Web Routes` page-list rows (below), never another page list. A methodless row outside the `## Web Routes` page lists (an access table, an overview) never implies `GET` or any other method: the methods are those of the route's methoded row. The admin Metrics dashboard `GET /server/{admin_path}/metrics` is a PAGE of the admin panel, and its settings routes (`POST /server/{admin_path}/metrics`, `GET` and `PATCH /api/{api_version}/server/{admin_path}/metrics`) are ordinary admin routes, not INTERNAL metrics routes: INTERNAL covers only the scrape routes (`/server/metrics[/{service}]`, `/metrics[/{service}]` and their API forms). A row whose method cell is `ALL` and whose path ends in `/*` declares a PREFIX, not routes (the admin panel and admin API rows): the drift test does not expand it, the concrete routes under the prefix are the rows of the tables that define them (each with explicit methods), and the test requires at least one registered route under the prefix and every registered route under it to be such a row; `ALL` is valid only on a prefix row. Route classes: a row whose path starts with `/api/`, or is a root alias of an API route (`/mcp`), is an API route and is compared with all three legs (an INTERNAL path, below, is compared with the router and the inventory only, never with the OpenAPI leg); a non-`/api` path that the project lists under `### API routes` (a native or compatibility endpoint such as a short-link redirect `GET /{slug}`) is an API-class route by that listing, compared with the router and the inventory, and with the OpenAPI leg only when it has an OpenAPI operation, while a project path listed under `### Page routes` is PAGE-class and a project path listed in neither fails the drift test; every other row (`/`, `/server/healthz` and its root alias `/healthz` (the alias of the frontend handler, never of the API one), the Swagger and GraphiQL pages, the admin pages, the preferences forms) is a PAGE-class route, compared with the router's registered routes and, when it renders a page, with the page registry (an action route that only changes state, such as `GET /server/preferences/sync/import`, is a route but not a page and is never in the page registry), and expected in NONE of the OpenAPI document. INTERNAL is a class of path, not a marker on each row: every path of the INTERNAL services (metrics with its `/metrics`, `/api/metrics` and versioned aliases, the `/debug/*` routes and the local-CLI control routes; the admin Tor and I2P routes (`…/network/tor`, `…/network/i2p`) are NOT internal, they are ordinary `api` routes with operator authentication; the INTERNAL rows of the PART 1 endpoint-pattern table) counts as a template route when it has a row, and the drift test expects it in the route table and in NONE of the OpenAPI document, llms.txt, GraphQL and MCP; an alias is its own row (a path cell never holds two paths); optional-segment brackets such as `/metrics[/{service}]` expand to two routes, the path without and the path with the bracketed segment. A `Web action` table of any feature contract (the Admin web actions, the user token actions, the organization actions, the moderation actions) is an inventory in this sense, while a pairing table headed `Backend API`/`Frontend` (the "Example - User Features" table) is descriptive and declares no route. A row in a fenced code block or in a table introduced as an illustrative example (for example the generic REST row `/api/{api_version}/{resource}`) is not a template route. `{api_version}` is the API version in use, `{admin_path}` the configured admin path, a representation suffix (`.txt`) of an inventoried route is the same handler and is not inventoried by itself, with ONE exception: `/api/{api_version}/server/healthz.txt` has its own methoded `GET` row (probes, the Makefile and the E2E suite call that exact path), so it is an API route like any other row, a leading `{base}` (the Scoped Agents API table only) is replaced by the Base Route of each enabled scope (admin always, user with PART 34, org with PART 35), any other `{name}` segment matches a path parameter. A row under a section marked OPTIONAL counts only when the project enables that feature (its `x-mounted-when` condition); root aliases are classified by the handler they invoke: `/healthz` is PAGE-class, while `/metrics` is INTERNAL; both are excluded from OpenAPI, and their mount condition is the `x-mounted-when` of the versioned API route they alias; a row whose description names its own condition (an alias that exists `when healthz.root.enabled is true`) is optional in the same way and carries that condition as its `x-mounted-when`. A row whose condition is IDEA.md (`only when IDEA.md defines organization billing`) is decided by the project's IDEA.md `### API routes` inventory: the route counts and must be mounted when that inventory lists it, and must not be mounted when it does not. The page lists of the `## Web Routes` inventory (its `Path`/`Route` tables without a method column) and the static-file lists are the one methodless exception, read exactly this way: a row whose description restricts its methods (logout's "POST only") or says it is not a page (the SAML ACS and SLO protocol endpoints) has exactly the methods it names and is not a page; every other row is a page implying `GET` and `HEAD`, any other method its description mentions (a form's `POST`) needs its own explicit-method row, and the drift check requires its path in RouteRegistry and its rendered-page metadata in PageRegistry. Position in the document never makes these rows optional: the `## Web Routes` and `## API Routes` inventories are the shared inventory of every project even where they sit inside an OPTIONAL PART, and only these subsections are conditional: `Users`, `Admin - User Invites` and `Admin - Moderation` / `Admin - Moderation Users` (only with multi-user, PART 34), `Orgs` and `Admin - Moderation Orgs` (only with organizations, PART 35), plus any row whose description names its own condition; the well-known support matrix follows the fixed method rule above. A methodless table is read only when it is a route table: a table of filesystem locations (a directory layout, the per-platform path tables, install and mount points; recognizable by a `Platform`, `OS`, `Placeholder`, `Gitignored`, `Present` or `Allowed` column, or by cells that begin with a directory placeholder such as `{config_dir}` or `{data_dir}`, with `~/` or `%`, or with an operating-system root such as `/etc`, `/var`, `/usr`, `/opt`, `/Library`, `/home`, `/srv`, `/run`, `/tmp` or `/data`) is not an inventory and is never compared with the RouteRegistry. A state-changing route never sits in a methodless table: it is an explicit-method row. Any additional method, including `POST`, is declared in an explicit-method inventory row. A table that writes the method inside the route cell (`GET /path`) instead of a method column illustrates the page/API pairing and is not an inventory: its routes are inventoried by the section tables that define them. The one exception is the `Web action` table of the HTML action registry (the "Admin web actions" table and the feature contracts' web-action tables), whose first cell is `POST /path` by design: it is read by its `Web action` header, each row is an explicit-method PAGE-class action route (a `POST`, never in the page registry and never in OpenAPI), and its paired-API cell is compared with the API inventory. A route table in any other form is not a route inventory: a new template route is added to AI.md in this form, and nothing is copied into a project |
@@ -25082,25 +25101,25 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
 ```css
 /* Light Theme Colors */
 --light-bg: #ffffff;           /* Background */
---light-bg-alt: #f5f5f5;       /* Alternate background (topbar, etc.) */
---light-bg-elevated: #e0e0e0;  /* Elevated elements, borders */
---light-text: #1a1a1a;         /* Primary text */
---light-text-muted: #666666;   /* Muted text */
+--light-bg-alt: #f6f8fa;       /* Alternate background (topbar, etc.) */
+--light-bg-elevated: #818b98;  /* Elevated elements, borders */
+--light-text: #1f2328;         /* Primary text */
+--light-text-muted: #59636e;   /* Muted text */
 --light-accent-blue: #0969da;  /* Links, GET methods */
 --light-accent-green: #1a7f37; /* Success, POST methods */
---light-accent-orange: #ff8c00; /* Warning, PUT methods */
---light-accent-red: #cc0000;   /* Error, DELETE methods */
---light-accent-purple: #6600cc; /* Primary accent */
---light-accent-teal: #008080;  /* Secondary accent */
+--light-accent-orange: #7d4e00; /* Warning, PUT methods */
+--light-accent-red: #d1242f;   /* Error, DELETE methods */
+--light-accent-purple: #8250df; /* Primary accent */
+--light-accent-teal: #0969da;  /* Secondary accent */
 ```
 
 | Element | Style |
 |---------|-------|
 | Background | `#ffffff` (--light-bg) |
-| Text | `#1a1a1a` (--light-text) |
-| Links/Accents | Blue `#0969da`, Green `#1a7f37`, Purple `#6600cc` |
+| Text | `#1f2328` (--light-text) |
+| Links/Accents | Blue `#0969da`, Green `#1a7f37`, Purple `#8250df` |
 | Code blocks | Syntax highlighted with light theme colors |
-| Inputs | White background, dark text, visible borders `#cccccc` |
+| Inputs | White background, dark text, visible borders `#818b98` |
 | Buttons | Accent colors with sufficient contrast (4.5:1 minimum) |
 
 **Swagger UI - Light Theme:**
@@ -25109,21 +25128,21 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
 /* Swagger UI - Light Theme */
 .swagger-ui.theme-light {
   background: #ffffff;
-  color: #1a1a1a;
+  color: #1f2328;
 }
 
 .swagger-ui.theme-light .topbar {
-  background: #f5f5f5;
-  border-bottom: 1px solid #e0e0e0;
+  background: #f6f8fa;
+  border-bottom: 1px solid #818b98;
 }
 
 .swagger-ui.theme-light .info .title,
 .swagger-ui.theme-light .opblock-tag {
-  color: #1a1a1a;
+  color: #1f2328;
 }
 
 .swagger-ui.theme-light .opblock.opblock-get {
-  background: rgba(0, 102, 204, 0.05);
+  background: rgba(9, 105, 218, 0.05);
   border-color: #0969da;
 }
 
@@ -25134,20 +25153,20 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
 
 .swagger-ui.theme-light .opblock.opblock-put {
   background: rgba(255, 140, 0, 0.05);
-  border-color: #ff8c00;
+  border-color: #7d4e00;
 }
 
 .swagger-ui.theme-light .opblock.opblock-delete {
   background: rgba(204, 0, 0, 0.05);
-  border-color: #cc0000;
+  border-color: #d1242f;
 }
 
 .swagger-ui.theme-light input,
 .swagger-ui.theme-light textarea,
 .swagger-ui.theme-light select {
   background: #ffffff;
-  color: #1a1a1a;
-  border: 1px solid #cccccc;
+  color: #1f2328;
+  border: 1px solid #818b98;
 }
 
 .swagger-ui.theme-light .btn {
@@ -25162,17 +25181,17 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
 /* GraphiQL - Light Theme */
 .graphiql-container.theme-light {
   background: #ffffff;
-  color: #1a1a1a;
+  color: #1f2328;
 }
 
 .graphiql-container.theme-light .CodeMirror {
   background: #ffffff;
-  color: #1a1a1a;
+  color: #1f2328;
 }
 
 .graphiql-container.theme-light .CodeMirror-gutters {
-  background: #f5f5f5;
-  border-inline-end: 1px solid #e0e0e0;
+  background: #f6f8fa;
+  border-inline-end: 1px solid #818b98;
 }
 
 .graphiql-container.theme-light .result-window {
@@ -25185,9 +25204,146 @@ See the **"Themes (NON-NEGOTIABLE - PROJECT-WIDE)"** section for the complete th
 }
 
 .graphiql-container.theme-light .toolbar-button {
-  background: #f5f5f5;
-  color: #1a1a1a;
-  border: 1px solid #cccccc;
+  background: #f6f8fa;
+  color: #1f2328;
+  border: 1px solid #818b98;
+}
+```
+
+**Swagger UI & GraphiQL - Auto Mode Fallback:**
+
+**Auto mode sets NO `.theme-dark`/`.theme-light` class, so it needs `@media (prefers-color-scheme: …)` fallbacks — same pattern as the web frontend's `html:not(.theme-dark):not(.theme-light)` rule. Without these, an auto-mode visitor gets unstyled (default) Swagger/GraphiQL.**
+
+```css
+/* Auto mode: follow OS preference when no explicit theme class is set */
+@media (prefers-color-scheme: dark) {
+  .swagger-ui:not(.theme-dark):not(.theme-light) {
+    background: #282a36;
+    color: #f8f8f2;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .topbar {
+    background: #21222c;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .info .title,
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock-tag {
+    color: #f8f8f2;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-get {
+    background: rgba(139, 233, 253, 0.1);
+    border-color: #8be9fd;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-post {
+    background: rgba(80, 250, 123, 0.1);
+    border-color: #50fa7b;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-put {
+    background: rgba(255, 184, 108, 0.1);
+    border-color: #ffb86c;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-delete {
+    background: rgba(255, 85, 85, 0.1);
+    border-color: #ffb3b3;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) input,
+  .swagger-ui:not(.theme-dark):not(.theme-light) textarea,
+  .swagger-ui:not(.theme-dark):not(.theme-light) select {
+    background: #44475a;
+    color: #f8f8f2;
+    border: 1px solid #959bad;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .btn {
+    background: #959bad;
+    color: #f8f8f2;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) {
+    background: #282a36;
+    color: #f8f8f2;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .CodeMirror {
+    background: #282a36;
+    color: #f8f8f2;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .CodeMirror-gutters {
+    background: #21222c;
+    border-inline-end: 1px solid #44475a;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .result-window {
+    background: #282a36;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .execute-button {
+    background: #50fa7b;
+    color: #282a36;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .toolbar-button {
+    background: #44475a;
+    color: #f8f8f2;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  .swagger-ui:not(.theme-dark):not(.theme-light) {
+    background: #ffffff;
+    color: #1f2328;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .topbar {
+    background: #f6f8fa;
+    border-bottom: 1px solid #818b98;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .info .title,
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock-tag {
+    color: #1f2328;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-get {
+    background: rgba(9, 105, 218, 0.05);
+    border-color: #0969da;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-post {
+    background: rgba(0, 128, 0, 0.05);
+    border-color: #1a7f37;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-put {
+    background: rgba(255, 140, 0, 0.05);
+    border-color: #7d4e00;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .opblock.opblock-delete {
+    background: rgba(204, 0, 0, 0.05);
+    border-color: #d1242f;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) input,
+  .swagger-ui:not(.theme-dark):not(.theme-light) textarea,
+  .swagger-ui:not(.theme-dark):not(.theme-light) select {
+    background: #ffffff;
+    color: #1f2328;
+    border: 1px solid #818b98;
+  }
+  .swagger-ui:not(.theme-dark):not(.theme-light) .btn {
+    background: #0969da;
+    color: #ffffff;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) {
+    background: #ffffff;
+    color: #1f2328;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .CodeMirror {
+    background: #ffffff;
+    color: #1f2328;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .CodeMirror-gutters {
+    background: #f6f8fa;
+    border-inline-end: 1px solid #818b98;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .result-window {
+    background: #ffffff;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .execute-button {
+    background: #1a7f37;
+    color: #ffffff;
+  }
+  .graphiql-container:not(.theme-dark):not(.theme-light) .toolbar-button {
+    background: #f6f8fa;
+    color: #1f2328;
+    border: 1px solid #818b98;
+  }
 }
 ```
 
@@ -26095,7 +26251,7 @@ func isDevTLD(host, projectName string) bool {
 
 **Startup Banner - Pretty Console with Icons:**
 
-**IMPORTANT: Logs are ALWAYS raw text. No icons, ASCII art, or special characters in log output.**
+**IMPORTANT: Logs are ALWAYS raw text. No icons, ASCII art or other decoration in log output (the punctuation a configured log format requires is not decoration, "Log Output Rules").**
 
 | Element | Icon | Usage |
 |---------|------|-------|
@@ -27389,7 +27545,7 @@ body {
 | **No empty or unlabeled controls** | A `<select>` always has options and a visible selected default; an input always has a visible `<label>`; a button always has visible text or an `aria-label` plus tooltip. Two controls never share a label (a duplicated "Expiry" with a blank select is a defect) |
 | **Readable measure** | Prose max `72ch`; form columns by intent ("Forms are sized by intent": `--container-xs` for a credential form), centered |
 | **Side columns keep their token width** | An aside or options column is the fixed `--container-aside` (`--container-aside-xl` from `xl`) width and the main column takes the rest (`minmax(0, 1fr)`); a page never splits its content into equal halves, percentages or `1fr 1fr`, and a data table never gets less width than its labels need. The layout test at 1024, 1200 and 1440 px asserts that the aside's computed width equals its token |
-| **Labels never break inside a word** | A label cell (`th`, `dt`, a form `label`, a tile caption) has `overflow-wrap: normal` and `word-break: normal`, wraps only at spaces and is at least `8rem` wide (the key column of a key-value table is `width: max-content` up to `14rem`); a VALUE cell (an IP address, hash, token, URL) is the one that breaks (`.long-string`). A label split as "Decima" / "l" or "Longitu" / "de" is a defect, and the test asserts no label word is split |
+| **Labels never break inside a word** | A label cell (`th`, `dt`, a form `label`, a tile caption) has `overflow-wrap: normal` and `word-break: normal`, wraps only at spaces and is at least `min(8rem, 100%)` wide, never wider than its container, so at 320 px and 200% text size a caption narrows to its card and wraps at spaces instead of overflowing (the key column of a key-value table is `width: max-content` up to `14rem`); a VALUE cell (an IP address, hash, token, URL) is the one that breaks (`.long-string`). A label split as "Decima" / "l" or "Longitu" / "de" is a defect, and the test asserts no label word is split |
 | **A command block wraps at spaces** | A shell command in a `.code-block` (a `curl` line) uses `.code-content--wrap` (`white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible`) so it wraps at spaces instead of clipping behind a scroll bar, and its Copy button stays at the end of the first line; a single unbroken token (a hash, an onion address) keeps the horizontal scroll of `.code-content` |
 | **Typography** | Base 16 px, line-height 1.5, a heading scale via CSS variables, `0.875rem` monospace for tokens and code, `font-size >= 16px` on inputs (iOS zoom) |
 | **Contrast and focus** | Text 4.5:1 and UI parts 3:1 in BOTH themes (text in the error color uses `--color-error-text`, and text on an error fill uses `--color-on-error`, which is dark on the dark theme's `#ffb3b3`; both are measured by the conformance test); visible `:focus-visible` ring; `prefers-reduced-motion` honored |
@@ -28112,7 +28268,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 - Theme cycling and language choice: a form POST sets the cookie and the server renders the class. JavaScript never writes the cookie or `localStorage` and never reads `matchMedia`; its only part is the optional in-place enhancement of that same POST, which also recomputes the next mode from the live class (the "Theme switch without a reload" row).
 - Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
 - Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
-- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows.
+- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows. A declared feature that updates live (a chat, a job log) is no exception: it receives server pushes over an EventSource or the notification WebSocket and its no-JavaScript path is the page itself, reloaded by `<meta http-equiv="refresh">`; a row of IDEA.md `### JavaScript features` never makes a loop that refetches rendered content acceptable.
 - Form validation that HTML does (`required`, `pattern`, `min`, `max`, `type`, `:user-invalid`), accordions (`<details name>`), tabs (`:target`), tooltips and menus (`popover`, `:focus-within`), sticky and scroll effects (`position: sticky`, `scroll-snap`), counters (`counter-reset`), smooth scrolling, dark mode (`prefers-color-scheme`, `light-dark()`), parent styling from a child state (`:has()`).
 
 **Budget.** The shared features above total at most 600 lines; the whole `app.js` is at most 1,500 non-blank, non-comment lines. The lint counts them and fails above that. Over the budget means a feature on the "Never" list is in the file: move it, do not raise the number.
@@ -32965,7 +33121,7 @@ nearest ANSI color:
 - Respect `NO_COLOR` — `colors: ColorEnabled(nil)` (PART 8) already covers
   the full precedence order (non-terminal plain; a non-empty `NO_COLOR`, which nothing overrides; then the CLI flag; the `TERM=dumb` guard; config; TTY/`TERM` auto-detect); CLI/TUI output MUST gate on that same result, never a
   separate ad hoc check, and strip all ANSI color when it is `false`
-- `lipgloss.AdaptiveColor` (TUI) and the CLI output package select the ANSI
+- `lipgloss.LightDark` (TUI; lipgloss v2 has no `lipgloss.AdaptiveColor`, only `compat.AdaptiveColor` in `charm.land/lipgloss/v2/compat`) and the CLI output package select the ANSI
   name above per role and per theme — never a hardcoded hex/RGB value
 - True-color terminals MAY additionally accept the literal hex palette as
   an opt-in enhancement, but the ANSI mapping is the required baseline
@@ -33183,7 +33339,7 @@ branding:
 | **Links** | A body MUST NOT link `/server/contact` (PART 16 → "Who can reach the form"). Scripts, styles, forms and frames are stripped by the sanitizer |
 | **Limits** | At most 256 KiB per body. A larger body, an unknown `format` or any other unusable value is ignored, one warning names the key, and the built-in content is used (the "Invalid → default" rule, PART 5) |
 | **Rendering** | One helper returns the final, sanitized, language-resolved HTML for a request: `operatorHTML(r *http.Request, name string) template.HTML`, where `name` is `header`, `about`, `privacy`, `terms` or `footer`. It returns an empty string when there is no usable entry, and then the built-in content applies. Every template calls it. The only other readers are the JSON responses that carry the content itself (`/api/{api_version}/server/about` and `/api/{api_version}/server/terms`): each calls the source helper `operatorSource(r *http.Request, name string) (body, format string, ok bool)`, which returns the language-resolved body after placeholder substitution as written (not sanitized or rendered: the client renders it), with its configured `format` (`md`, `html` or `txt`; the JSON field names them `markdown`, `html` and `text`), and `ok` false when there is no usable entry, then the built-in text applies. The JSON `privacy` response (`/api/{api_version}/server/privacy`) carries only the sanitized extension, as its `extension` field from `operatorHTML(r, "privacy")` (empty when there is none), and never the source. No other handler reads the configuration itself |
-| **Overlay hosts** | Bodies are served as written. The Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity into a body that is also shown on `.onion` or `.i2p` |
+| **Overlay hosts** | Bodies are served as written, except that an external clearnet link in a body renders as plain text on a `.onion` or `.i2p` host (relative links and links to the same overlay address stay links; PART 12 → "Third-party and user-authored links"). The other Tor and I2P privacy rules apply to built-in content only, so an operator must not put clearnet identity (names, addresses, images, scripts) into a body that is also shown on `.onion` or `.i2p` |
 
 **Admin panel (SERVER and HYBRID, when enabled):** the Pages editors (About, Privacy, Terms) and the footer editor write these keys to the file that supplies them (PART 5 → "Configuration Files"); there is no separate content file, "Reset to default" removes the entry (the footer editor has its own `footer` page and API, never the pages routes: no `pages/{page}` route accepts `footer`), and a new entry is written as `md` (`html` for header and footer).
 
@@ -33352,14 +33508,17 @@ seo:
 - Tags with invalid characters (potential XSS)
 - Tags exceeding max length
 
-**Admin Panel (/server/{admin_path}/seo):**
+**Admin Panel (the SEO fields of the Branding page, `/server/{admin_path}/branding`; there is no `/server/{admin_path}/seo` page, and the codes are saved through the Branding action and `PATCH /api/{api_version}/server/{admin_path}/branding`):**
 
 | Element | Type | Description |
 |---------|------|-------------|
-| Google Verification | Text input | Google Search Console code |
-| Bing Verification | Text input | Bing Webmaster code |
-| Yandex Verification | Text input | Yandex Webmaster code |
-| Custom Tags | Key-value list | Additional verification tags |
+| Google Verification | Text input | Google Search Console code (`seo.verification.google`) |
+| Bing Verification | Text input | Bing Webmaster code (`seo.verification.bing`) |
+| Yandex Verification | Text input | Yandex Webmaster code (`seo.verification.yandex`) |
+| Baidu Verification | Text input | Baidu Webmaster code (`seo.verification.baidu`) |
+| Pinterest Verification | Text input | Pinterest verification code (`seo.verification.pinterest`) |
+| Facebook Verification | Text input | Facebook domain verification code (`seo.verification.facebook`) |
+| Custom Tags | Key-value list | Additional verification tags (`seo.verification.custom`) |
 
 **Validation on Save:** Admin panel MUST validate codes on save and show errors for invalid formats.
 
@@ -33961,7 +34120,7 @@ web:
 | Forms include hidden `<input name="csrf_token" value="…">` | The server supplies the request token to every server-rendered form context; each state-changing form explicitly renders this field. |
 | Non-GET frontend requests under cookie-session auth check the token | Per the "When CSRF Validation Runs" table above — Bearer, backend (`/api/**`) and read-only requests skip the check; a public FRONTEND form (contact, guest preferences) does not, and a missing or invalid token is `403`. |
 | Token regenerated on login, logout, and privilege change | Prevents fixation. |
-| Token construction and lifecycle | Generate a 32-byte cryptographically random nonce and encode it as unpadded base64url. The cookie value is `<nonce>.<hex-HMAC-SHA256>`, where the MAC is `HMAC-SHA256(csrf_token_secret, "csrf-v1|" + nonce)`. Validate exact cookie/form-or-header equality, nonce encoding/length and constant-time MAC equality against the current or still-valid previous secret. Issue/refresh the token on frontend GET when absent or invalid; rotate it on successful login, logout, account switch, or privilege change. Public anonymous forms use the same token, bound to no account, with Origin/Referer checks still required for cross-site or unknown origins. |
+| Token construction and lifecycle | Generate a 32-byte cryptographically random nonce and encode it as unpadded base64url. The cookie value is `<nonce>.<hex-HMAC-SHA256>`, where the MAC is `HMAC-SHA256(csrf_token_secret, "csrf-v1|" + nonce)`. Validate exact cookie/form-or-header equality, nonce encoding/length and constant-time MAC equality against the current or still-valid previous secret. Issue/refresh the token on frontend GET when absent or invalid (the one non-GET issue is the `200` page of the first setup POST, "Setup web actions"); rotate it on successful login, logout, account switch, or privilege change. Public anonymous forms use the same token, bound to no account, with Origin/Referer checks still required for cross-site or unknown origins. |
 | Validation failure → `403 FORBIDDEN` with canonical error body | `{"ok": false, "error": "CSRF_FAILED", "message": "CSRF token validation failed"}` (PART 14 → "Error Response"). |
 | Reject if cookie present and header/form missing, or if values mismatch | No silent fallback. |
 | Log to `security.log` as `security.csrf_failure` | IP, endpoint, reason — see PART 11. |
@@ -36595,10 +36754,10 @@ Admin clicks "Invite New Admin"
 
 ### OIDC/LDAP/SAML Admin Sync
 
-**When a user authenticates via OIDC/LDAP/SAML and belongs to a mapped admin group:**
+**When a user authenticates via OIDC/LDAP/SAML and belongs to a mapped admin group (OIDC/LDAP group claim) or group-attribute value (SAML assertion attribute):**
 
 1. User authenticates with OIDC/LDAP/SAML provider
-2. Server retrieves user's group memberships (SAML: from the mapped groups assertion attribute)
+2. Server retrieves user's group memberships (OIDC/LDAP) or group-attribute values (SAML)
 3. If user is in `admin_groups` → create/update local admin record
 4. A new admin's local fallback password is set at first login (PART 34 "First-login rule for Server Admins"); the provider never supplies one
 5. On next login, even if OIDC/LDAP/SAML is down, local credentials work
@@ -36606,11 +36765,11 @@ Admin clicks "Invite New Admin"
 **Local Sync Fields (`admins` table):**
 | Field | Description |
 |-------|-------------|
-| `username` | Final local admin username (claim-derived, admin-chosen on first login, or from the previously linked local admin record) |
+| `username` | Final local admin username (claim/attribute-derived, admin-chosen on first login, or from the previously linked local admin record) |
 | `password` | Argon2id hash of the local fallback password the admin set at first login (changed later with the normal password change); never taken from the provider |
 | `source` | `local`, `oidc:{provider}`, `ldap:{provider}`, `saml:{provider}` |
-| `external_id` | Provider's user ID |
-| `groups` | JSON array of cached group memberships |
+| `external_id` | Provider's user ID (OIDC `sub`, LDAP DN/entryUUID, SAML NameID) |
+| `groups` | JSON array of cached group memberships (OIDC/LDAP groups, SAML group-attribute values) |
 | `last_sync` | Last successful sync timestamp |
 
 **Fallback Behavior:**
@@ -36618,7 +36777,7 @@ Admin clicks "Invite New Admin"
 |----------|----------|
 | OIDC/LDAP/SAML available | Authenticate with provider, sync to local |
 | OIDC/LDAP/SAML unavailable | Use cached local credentials |
-| User removed from admin group | Next successful OIDC/LDAP/SAML login revokes admin |
+| User removed from every `admin_groups` entry | Nothing re-checks the groups between logins, so an admin session ends at its own expiry or at the account's next successful OIDC/LDAP/SAML login. That login re-evaluates `admin_groups` and `role_mapping`: it never signs in as an admin; it signs in as the regular-user account its `role_mapping` resolves (`user` with no match) when the project implements PART 34, and is rejected like any unknown user otherwise. In the same step admin access is revoked and every other admin session of the account is revoked |
 | Provider permanently down | Local credentials continue to work |
 
 **Matching rule:** for OIDC/LDAP/SAML-backed admins, the stable identity key is `external_id` + provider source, not mutable username/email.
@@ -36645,7 +36804,7 @@ Admin clicks "Invite New Admin"
 - This applies even to simple apps without regular users (e.g., `jokes`, `airports`)
 - Admin panel shows clear prompts encouraging MFA setup
 
-**While MFA is required** (`security.mfa.enabled` for Server Admins, `user.auth.require_2fa` for Regular Users), an account satisfies it with a verified TOTP secret or a registered passkey (either one; an unverified enrollment and recovery keys alone do not count). An account without one still signs in, but every request of its sessions and tokens answers `403 MFA_ENROLLMENT_REQUIRED` with a link to its security page, except that security page, its enrollment, acknowledgement and reauthentication routes (page and API), CSRF refresh and logout. The last factor cannot be removed (`409 MFA_REQUIRED`), and an account that turns a requirement on needs a factor of its own first (`409 OWN_2FA_REQUIRED`). The operator's `server.token` and a configuration-file edit are not accounts and are never blocked.
+**While MFA is required** (`security.mfa.enabled` for Server Admins, `user.auth.require_2fa` for Regular Users), an account satisfies it with a verified TOTP secret or a registered passkey (either one, each only while `security.mfa.methods` lists it; an unverified enrollment and recovery keys alone do not count). An account without one still signs in, but every request of its sessions and tokens answers `403 MFA_ENROLLMENT_REQUIRED` with a link to its security page, except that security page, its enrollment, acknowledgement and reauthentication routes (page and API) and logout; a `GET` of those pages issues or refreshes the CSRF token like every frontend GET, so there is no CSRF-refresh route to allow. The last factor cannot be removed (`409 MFA_REQUIRED`), and an account that turns a requirement on needs a factor of its own first (`409 OWN_2FA_REQUIRED`). The operator's `server.token` and a configuration-file edit are not accounts and are never blocked.
 
 **No exceptions.** Additional admins do not get weaker security than the Primary Admin.
 
@@ -36963,7 +37122,7 @@ Admin Panel Header:
 | `/server/{admin_path}` | GET | Dashboard | Overview, stats, quick actions; unauthenticated requests redirect to `/server/auth/login` (there is no separate admin login page) |
 | `/server/{admin_path}/setup` | GET | Setup Wizard | First run only: the token form and the wizard steps (PART 17 "Setup Wizard"). It is outside the admin session: the one-time setup token authorizes it, and once setup is complete that token no longer exists, so a request fails like one with an invalid setup token |
 | `/server/{admin_path}/settings` | GET | Server Settings | Port, mode, FQDN, etc. |
-| `/server/{admin_path}/branding` | GET | Branding | Title, logo, favicon, colors |
+| `/server/{admin_path}/branding` | GET | Branding | Title, logo, favicon, colors, SEO fields and site verification codes |
 | `/server/{admin_path}/billing` | GET | Billing | Plans, invoices, and provider status (when billing is enabled) |
 | `/server/{admin_path}/network` | GET | Network | Network settings and listener status |
 | `/server/{admin_path}/privacy` | GET | Privacy | Consent, data requests, and privacy controls |
@@ -36981,7 +37140,7 @@ Admin Panel Header:
 | `/server/{admin_path}/security/ratelimit` | GET | Rate Limiting | Configure rate limits |
 | `/server/{admin_path}/security/firewall` | GET | Firewall | The overview of the active protections (rate limits, blocklists, GeoIP), read-only, with links to the Blocked IPs, Allowlist and Locked Accounts pages, which hold the lists and their forms |
 | `/server/{admin_path}/security/allowlist` | GET | Allowlist | Trusted IPs (bypass blocklist/ratelimit/geoip) |
-| `/server/{admin_path}/network/tor` | GET | Tor | Enable toggle (`tor.enabled`), view .onion address, status |
+| `/server/{admin_path}/network/tor` | GET | Tor | The Tor settings (`tor.enabled`, `tor.use_network`, `tor.allow_user_preference`), .onion address, status |
 | `/server/{admin_path}/network/i2p` | GET | I2P | View .b32.i2p address, provider status and tunnel settings |
 | `/server/{admin_path}/network/geoip` | GET | GeoIP | Country blocking, database updates |
 | `/server/{admin_path}/network/blocklists` | GET | Blocklists | IP/domain blocklists |
@@ -37001,7 +37160,7 @@ Admin Panel Header:
 | `/server/{admin_path}/pages` | GET | Content Pages Index | Lists the five standard pages and links each editor; changes nothing |
 | `/server/{admin_path}/pages/{page}` | GET | Content Pages | Edit one public page's content; `{page}` is `about`, `privacy`, `contact`, `help` or `terms` (five rows). It is the GET page of the `POST /server/{admin_path}/pages/{page}` action and shows the same content as the `pages/{page}` API routes |
 | `/server/{admin_path}/security/reports` | GET | Security Reports | Researcher report triage list (detail: `/server/{admin_path}/security/reports/{tracking_id}`) |
-| `/server/{admin_path}/security/encryption` | GET | Encryption Key | The version and last rotation of `security.encryption_key` and its Rotate form (`POST /server/{admin_path}/security/secrets/encryption_key/rotate`); the installation-secret rotation form is on the Security Keypair page |
+| `/server/{admin_path}/security/encryption` | GET | Encryption Key | The version and last rotation (`security.encryption_key_rotated_at`, shown as "never rotated" while empty) of `security.encryption_key` and its Rotate form (`POST /server/{admin_path}/security/secrets/encryption_key/rotate`); the installation-secret rotation form is on the Security Keypair page |
 | `/server/{admin_path}/security/keypair` | GET | Security Keypair | Project PGP keypair: status, rotate, export, import, delete |
 | `/server/{admin_path}/security/thanks` | GET | Acknowledgments | Manage the public hall-of-fame listings |
 | `/server/{admin_path}/security/policy` | GET | Disclosure Policy | Edit the public disclosure policy Markdown (`web.security.policy`), with Save and Reset to default |
@@ -37158,7 +37317,7 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
 | `POST /server/{admin_path}/logs/settings` | the `log.*` format keys and `log.syslog.*` of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
 | `POST /server/{admin_path}/logs/test-format` | `kind`, `type` and, for `custom`, `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
-| `POST /server/{admin_path}/database` | `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `ssl_mode` (a secret left empty is unchanged) | `PUT /api/{api_version}/server/{admin_path}/settings/database`; `303` back with "restart required" |
+| `POST /server/{admin_path}/database` | `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `sslmode` (a secret left empty is unchanged) | `PUT /api/{api_version}/server/{admin_path}/settings/database`; `303` back with "restart required" |
 | `POST /server/{admin_path}/database/test` | the same fields | `POST /api/{api_version}/server/{admin_path}/settings/database/test`; the page answers `200` with a result notice |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
 | `POST /server/{admin_path}/security/policy` | `policy` (Markdown, at most 65,536 bytes) | `PUT /api/{api_version}/server/{admin_path}/security/policy` |
@@ -37190,7 +37349,7 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/security/keypair/export` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/import` | `password`, `confirm`, `reason` (the Sensitive-action controls); multipart/form-data | N/A (admin panel only) |
 | `POST /server/{admin_path}/security/keypair/delete` | `password`, `confirm`, `reason` (the Sensitive-action controls) | N/A (admin panel only) |
-| `POST /server/{admin_path}/security/thanks` | `visible`, `credit`, `handle` per researcher | N/A (admin panel only) |
+| `POST /server/{admin_path}/security/thanks` | `visible` and `credit` per researcher (`credit` is the one display string, a real name, a handle or the anonymized label) | N/A (admin panel only) |
 | `POST /server/{admin_path}/tracking` | `type`, `site_id`, `url` | N/A (admin panel only) |
 | `POST /server/{admin_path}/tracking/test` | none | N/A (admin panel only) |
 
@@ -37386,7 +37545,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `session.user.idle_timeout` | Duration | `24h` | No | User session idle expiry; the UI shows the effective value |
 | `session.extend_on_activity` | Toggle | On | No | Extend on activity |
 | `security.mfa.enabled` | Toggle | Off | No | Require MFA for admins |
-| `security.mfa.methods` | Checkbox group | TOTP | No | Allowed MFA methods |
+| `security.mfa.methods` | Checkbox group | TOTP and passkey | No | Allowed MFA methods: the form posts one `security.mfa.methods` field per checked box, the API takes the array; at least one stays checked |
 | `security.password.min_length` | Number | `8` | No | Minimum password length |
 | `security.password.require_uppercase` | Toggle | Off | No | Require uppercase |
 | `security.password.require_lowercase` | Toggle | Off | No | Require lowercase |
@@ -37518,10 +37677,13 @@ The paired API routes are inventoried in this table:
 
 #### Tor Section (`/server/{admin_path}/network/tor`)
 
-The Tor page and every Tor page, action and API route are ALWAYS registered (unconditional rows for the route registry and the drift test): whether a Tor binary is installed is runtime state, never a mount condition. Without one the page shows "Tor is not installed" with the status `Stopped`, and every Tor action answers `409 TOR_UNAVAILABLE` and changes nothing.
+The Tor page and every Tor page, action and API route are ALWAYS registered (unconditional rows for the route registry and the drift test): whether a Tor binary is installed is runtime state, never a mount condition. Without one the page shows "Tor is not installed" with the status `Stopped`, and every Tor action answers `409 TOR_UNAVAILABLE` and changes nothing. The editable rows below are the complete set the Tor page and the Tor API edit (PART 32.1 → "Configuration Settings (All Settings with Validation)"); every other `tor.*` key is configuration-file only.
 
 | Setting | Control | Default | Restart | Description |
 |---------|---------|---------|---------|-------------|
+| `tor.enabled` | Toggle | `true` | No | Start the hidden service when the `tor` binary is found (only the Tor process restarts) |
+| `tor.use_network` | Toggle | `false` | No | Send outbound requests through Tor |
+| `tor.allow_user_preference` | Toggle | `true` | No | Allow users to set their own Tor network preference (shown only when the project implements PART 34) |
 | `tor.onion_address` | Readonly | - | - | `.onion` address |
 | `tor.status` | Readonly | - | - | Running/Stopped |
 | `[Copy Address]` | Button | - | - | Copy onion to clipboard |
@@ -38037,7 +38199,7 @@ Check for valid admin session
 | Default duration | 30 days | 7 days |
 | MFA | Optional (TOTP) | Optional (TOTP) |
 
-**Existing databases:** startup migration checks the `admin_sessions` columns and adds `auth_method TEXT NOT NULL DEFAULT 'password'` when absent, preserving existing password sessions. The same step applies to `token_hash` of `admin_sessions` and `user_sessions`: a legacy row that still holds the raw cookie token has its SHA-256 written to `token_hash` and the raw value erased, which preserves that session; a legacy row with no raw token to hash is deleted (the session ends and the person signs in again), because nothing is guessed or derived. This migration is idempotent. The same startup step adds the nullable `idp_sid` and `idp_sub` columns of both session tables when absent; existing sessions keep `NULL`, so a back-channel logout cannot match them and they end by expiry or an ordinary logout.
+**Existing databases:** startup migration checks the `admin_sessions` columns and adds `auth_method TEXT NOT NULL DEFAULT 'password'` when absent, preserving existing password sessions; an `admin_sessions` table whose `auth_method` check does not yet allow `passkey` is widened by the transactional rebuild of "Forward-only" (every row kept). The same step applies to `token_hash` of `admin_sessions` and `user_sessions`: a legacy row that still holds the raw cookie token has its SHA-256 written to `token_hash` and the raw value erased, which preserves that session; a legacy row with no raw token to hash is deleted (the session ends and the person signs in again), because nothing is guessed or derived. This migration is idempotent. The same startup step adds the nullable `idp_sid` and `idp_sub` columns of both session tables when absent; existing sessions keep `NULL`, so a back-channel logout cannot match them and they end by expiry or an ordinary logout.
 
 ### Scheduler Management (Admin Panel)
 
@@ -38091,7 +38253,7 @@ The admin panel MUST include a scheduler section with:
 
 **Pending admin and completion.** The admin row written by the `account` step is a pending admin until `complete`: it has no session, cannot sign in, and neither its password nor the generated API token authenticates anything (every route outside setup still treats the instance as not yet set up), so a half-finished setup can never be used as an account. `complete` is ONE transaction: it checks that every required step is `done` and that the generated token is acknowledged (the web `token_ack`; for an API client the disclosure itself is the acknowledgement), then activates the admin row and the token hash, marks setup complete and invalidates the setup token; when any check fails nothing changes and it answers `409 SETUP_STEP_ORDER` naming the pending steps. A restart, a crash or an abandoned wizard loses nothing: the progress is stored data, so the same setup token (or its replacement from `--maintenance setup-token`) resumes at the first pending step with the earlier results intact, and a pending admin never expires or becomes usable on its own.
 
-**Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL), except `complete`: once its transaction has committed the setup token is invalid, so it answers `303` to `/server/auth/login` (no token in that URL, no session created). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token.
+**Setup web actions (HTML, no JavaScript).** Every row except the first is a form `POST` (CSRF plus the hidden `setup_token`, form-encoded) that calls the same service as the API route of the same name and answers `200` with the next wizard page at the same URL (never a redirect, so no token travels in a URL), except `complete`: once its transaction has committed the setup token is invalid, so it answers `303` to `/server/auth/login` (no token in that URL, no session created). The first row, `POST /server/{admin_path}/setup`, is the explicit token-entry exception: its visible `setup_token` field carries the token the operator typed and it has no CSRF field, because the token is itself the credential and no cookie or hidden value exists yet; a missing or wrong token fails exactly like an invalid Bearer setup token. The `200` page that POST renders is the one non-GET response that issues the CSRF token (cookie and hidden field) for the forms that follow, because the token-entry form carries none and the setup page has no earlier issuing GET; every other CSRF token is issued or refreshed on a frontend GET ("Token construction and lifecycle").
 
 | Web action | Form fields | Paired API route |
 |------------|-------------|------------------|
@@ -38933,7 +39095,7 @@ notify:
 | `Message-ID` | Unique, `<{random}@{fqdn}>`, generated per message |
 | `MIME-Version` | `1.0` |
 | Body | `multipart/alternative` with a non-empty `text/plain; charset=UTF-8` part first and the `text/html; charset=UTF-8` part second; transfer encoding `quoted-printable` or `base64` |
-| `Auto-Submitted` | `auto-generated` on every notification and system email |
+| `Auto-Submitted` | `auto-generated` on every notification and system email (RFC 3834: the server generated it and it answers no received message; a web form or an API call is not a message). A message sent in direct response to a received email uses `auto-replied`; a DSN or MDN follows RFC 3464 or RFC 3798 and never carries `auto-generated`; a Sieve notification (RFC 5436) exists only in a project that implements Sieve, which then uses `auto-notified` with its `owner-email` or `owner-token` parameter |
 | Line format | CRLF line endings, no line over 998 octets (wrap at 78 where the encoding allows) |
 | Header safety | Any value taken from user input is rejected if it contains CR or LF — header injection is never possible |
 
@@ -43438,11 +43600,11 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 | Decrypt test | If encrypted, password works | Error: invalid password |
 | Checksum valid | SHA-256 matches manifest | Error: backup corrupted |
 | Manifest valid | Can parse manifest.json | Error: invalid manifest |
-| Version compatible | `manifest.app_version` compared (SemVer) with the running version | Equal: nothing. Older: allowed, with the version warning below. Newer than the running binary: refused before anything is changed (error: the backup is from a newer version, update the server first) |
+| Version compatible | `manifest.app_version` compared (SemVer) with the running version | Equal: nothing. Older: allowed, with the version warning below. Newer than the running binary: refused before anything is changed (error: the backup is from a newer version, update the server first). Not comparable ("Versions that cannot be compared"): allowed, with the warning below |
 
 **Only proceed with restore if ALL verification checks pass.**
 
-**Version policy.** Schemas move forward only: a backup made by the same or an older version restores (its database is brought to the current schema by the normal startup schema step), and a backup from a newer version never does. When `app_version` is older than the running version, the warning (both versions, and that the schema will be updated) is part of the verification result and appears BEFORE the destructive confirmation: the CLI prints it above the typed-confirmation prompt, the WebUI shows it on the confirmation page, and the API returns it in `warnings` of the `202` answer; the difference alone never blocks. A schema update that cannot proceed after the restore follows the startup rule for a failed migration step (the server starts in `maintenance`, one error names the table and statement, self-healing retries); the restore itself is not undone, and the operator may run `--maintenance restore` again with another backup.
+**Version policy.** Schemas move forward only: a backup made by the same or an older version restores (its database is brought to the current schema by the normal startup schema step), and a backup from a newer version never does. When `app_version` is older than the running version, the warning (both versions, and that the schema will be updated) is part of the verification result and appears BEFORE the destructive confirmation: the CLI prints it above the typed-confirmation prompt, the WebUI shows it on the confirmation page, and the API returns it in `warnings` of `POST /api/{api_version}/server/{admin_path}/backup/test` (the same checks) and requires the restore request to repeat the archive's version as `acknowledge_version` whenever the verification found a warning: a missing or different value is `422 VALIDATION_FAILED` naming `acknowledge_version`, carries the warning in `warnings` and changes nothing; the CLI prompt and the WebUI confirmation page send the acknowledgement themselves; the difference alone never blocks. **Versions that cannot be compared.** Only two SemVer versions (`MAJOR.MINOR.PATCH`, an optional leading `v` or `V`; a `-beta` suffix sorts below its release) are compared. A running version that is not SemVer (a development build records a short commit ID, or `devel` outside Git), a manifest without `app_version` (a legacy archive) and a manifest `app_version` that is not SemVer are "not comparable": the restore is allowed, the verification result carries the warning that the versions cannot be compared naming both values (or `unknown`), and the same acknowledgement as for an older archive is required. A schema update that cannot proceed after the restore follows the startup rule for a failed migration step (the server starts in `maintenance`, one error names the table and statement, self-healing retries); the restore itself is not undone, and the operator may run `--maintenance restore` again with another backup.
 
 ### Restore Behavior
 
@@ -43452,6 +43614,8 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 | **Restore to new server** | Primary admin must re-authenticate |
 | **Version mismatch** | An older backup: the warning of "Version policy" is shown before confirmation and schema updates are applied at start; a newer backup is refused |
 | **Restore while serving (WebUI and API)** | The server verifies the archive, enters `maintenance` (requests get `503`, health reports it), stops its scheduler and writers, runs the same restore flow as `--maintenance restore`, then restarts itself in place (the update-restart mechanism); the request that started it answers `202` (the API with the standard envelope; the WebUI form with a rendered "Restoring" page that reloads itself with `<meta http-equiv="refresh">` until the restarted server answers, so it needs no JavaScript and the generic `303` rule of the admin web actions does not apply to it). It needs the same admin authority as any admin mutation plus a typed confirmation. `--maintenance restore` is the offline form: it runs with the server stopped |
+
+**Quiescence and failure of a restore while serving.** The writers are every component that writes durable state: mutating HTTP handlers, the scheduler and its tasks (the backup task and the update check included), the background workers (outbox drain, webhook and mail delivery, mirror sync, and in Cluster Mode the heartbeat and config-sync writers). The order is fixed: (1) enter `maintenance` (mutating requests answer `503`); (2) stop the scheduler and every worker and drain in-flight requests and transactions as step 2c of the graceful shutdown does (PART 8, "Shutdown Flow", bounded by the shutdown timeout), without closing the listener or the database; (3) when a writer is still running after the shutdown timeout, the restore does not start: nothing was changed, the server leaves `maintenance` and the request answers `409` naming the writer; (4) only then are live files and databases replaced. A restore that fails before step 4 changes nothing. A restore that fails after the first live file was touched leaves the server stopped in `maintenance` with every writer stopped: it keeps answering `503`, health reports `maintenance`, ONE ERROR names the failed step, and it never restarts into normal service or resumes writes against a mixed state; the operator runs `--maintenance restore` offline, with the same or another archive.
 
 ### Primary Admin Re-Setup on Restore
 
@@ -43768,10 +43932,10 @@ A successful manual `--update check` or `update_check` task upserts the singleto
 
 **Stage, restart, swap (started as root):**
 
-1. The `update_check` task, running as the service user, performs steps 1 to 3 of the Update Flow into `{data_dir}/update/` (`{project_name}.new`; its SHA256 file is informational only) and records `update.staged` (version only). This directory is untrusted staging space: the service may replace, rename, or symlink any entry there.
+1. The `update_check` task, running as the service user, performs steps 1 to 3 of the Update Flow into `{data_dir}/update/` (`{project_name}.new`; its SHA256 file is informational only) and records `update.staged` (version only). This directory is untrusted staging space: the service may replace, rename, or symlink any entry there. The version to verify is named by one more file there, the version selector `{project_name}.new.version` (the staged version string and a newline, written after the binary, owned by the service account, mode `0600`). It only selects which official digest to fetch and is never integrity evidence.
 2. The server shuts down gracefully (PART 8 → shutdown) and exits with code `75` (`EX_TEMPFAIL`), a failure exit, so the supervisor restarts it.
-3. The restart runs as root. Startup step 7b opens the staged `{project_name}.new` without following symlinks, requires a regular file owned by the expected service UID, and copies its bytes through that open file descriptor into a newly created, root-owned, owner-only temporary file in the protected install directory. It never executes, renames, or trusts a path supplied by the service after opening the file. The root phase independently fetches the official digest for that version over HTTPS (TLS verified, short timeout; never from `{data_dir}/update/`) and verifies the protected copy against it. A fetch failure, staging-file validation failure, or digest mismatch is a failure (item 4, fail closed). It then checks that the staged version is newer than the running one, fsyncs the protected copy, preserves the current binary as `.previous`, runs `replaceBinary()` using only the protected copy (step 4), deletes only the staged `{project_name}.new` and digest, writes the internal update-attempt marker, retains the readiness marker area, pending record, and `.previous`, then re-executes the new binary (step 5), which continues at step 6 as the new version.
-4. Any failure (bad checksum, rename error): the staged files are deleted, the old binary keeps running, `update.failed` is recorded and the Server Admins get the `update_failed` notification. The same version is not staged again until the next release.
+3. The restart runs as root. Startup step 7b opens the staged `{project_name}.new` without following symlinks, requires a regular file owned by the expected service UID, and copies its bytes through that open file descriptor into a newly created, root-owned, owner-only temporary file in the protected install directory. It never executes, renames, or trusts a path supplied by the service after opening the file. The root phase opens the version selector the same way (no symlink, regular file, expected service UID, at most 64 bytes), accepts only a valid version string of the active channel's format, and independently fetches the official digest for exactly that version over HTTPS (TLS verified, short timeout; never from `{data_dir}/update/`) and verifies the protected copy against it. A fetch failure, staging-file validation failure, or digest mismatch is a failure (item 4, fail closed). It then checks that the staged version is newer than the running one, fsyncs the protected copy, preserves the current binary as `.previous`, runs `replaceBinary()` using only the protected copy (step 4), deletes only the staged `{project_name}.new`, its digest and the version selector, writes the internal update-attempt marker, retains the readiness marker area, pending record, and `.previous`, then re-executes the new binary (step 5), which continues at step 6 as the new version.
+4. Any failure (bad checksum, rename error, unreadable or invalid version selector): the staged files (binary, digest and version selector) are deleted, the old binary keeps running, `update.failed` is recorded and the Server Admins get the `update_failed` notification. The same version is not staged again until the next release.
 
 **Restart support:** systemd (`Restart=on-failure`), launchd (`KeepAlive`), runit, s6 and rc.d (`daemon -r` restarts the server whenever it exits) restart the service after exit `75`. rc.d counts only when the server's parent process is `daemon` (the rc.d script's `daemon -r`), never merely because `/etc/rc.subr` exists: a server started by hand on a BSD host has no supervisor. OpenRC and SysV do not supervise it: the staged update waits for the next start (boot or `--service restart`) and the Server Admins get the `update_staged` notification (restart to apply). In a cluster the rollout stays node-by-node.
 
@@ -43780,7 +43944,7 @@ A successful manual `--update check` or `update_check` task upserts the singleto
 **A verified replacement remains pending until the new server reaches readiness once.** The candidate must bind its configured listeners and pass the local readiness check within 60 seconds; its startup watchdog exits nonzero if that deadline expires. Rollback occurs on the next elevated startup if the candidate exited before writing its ready marker. A failure after the first successful readiness is an ordinary runtime failure and does not trigger automatic version rollback.
 
 - Resolve `{current_binary}` as the absolute installed executable path after resolving symlinks. Before replacement, the elevated updater preserves the current binary as a root/Administrator-owned sibling `{current_binary}.previous` on the same filesystem and atomically writes the root-owned, mode-`0600` `{current_binary}.update-pending.json` record beside it with the previous version, attempted version, and install path. It removes any prior `.previous` only after the prior update was finalized and clears any stale `{new_version}.ready` marker.
-- The staged `{project_name}.new` and its informational digest remain in untrusted `{data_dir}/update/`. Startup step 7b opens the staged file without following symlinks, requires a regular file owned by the expected service UID, copies it through the open descriptor into an exclusive root-owned temporary file beside `{current_binary}`, and verifies that protected copy against the release checksum fetched independently over verified HTTPS. The replacement uses only that protected copy; after the atomic swap, delete the staged binary and digest but retain the pending record and `.previous`.
+- The staged `{project_name}.new`, its informational digest and the version selector `{project_name}.new.version` remain in untrusted `{data_dir}/update/`. The selector never outlives its update: it is deleted with the other staged files at the swap, on any failure and when a new update is staged (a leftover of a crash is deleted at the next startup step 7b), so a rollback finds none. Startup step 7b opens the staged file without following symlinks, requires a regular file owned by the expected service UID, copies it through the open descriptor into an exclusive root-owned temporary file beside `{current_binary}`, and verifies that protected copy against the release checksum fetched independently over verified HTTPS. The replacement uses only that protected copy; after the atomic swap, delete the staged binary, digest and version selector but retain the pending record and `.previous`.
 - Re-exec the candidate with the internal `{PROJECT_NAME}_UPDATE_ATTEMPT={new_version}` environment marker, set only by the elevated updater for that child. The candidate skips pending-update recovery only for that matching attempt, starts a 60-second watchdog, and after its listeners are bound and local readiness check succeeds writes `{data_dir}/update/{new_version}.ready`. If not ready by the deadline it exits nonzero; the service manager or next manual elevated start then enters recovery. The ready marker is an availability signal only, never authorization or checksum evidence. Do not emit `update_installed` before readiness.
 - On the next elevated startup, startup step 7b checks `{current_binary}.update-pending.json` before applying another staged version. A matching `{new_version}.ready` marker finalizes the update: record `update.installed` with previous/new versions, remove the marker, pending record and `.previous`, then continue startup. If the marker is absent or does not match, stop the service, restore `.previous`, remove the failed candidate and pending state, record `update.rollback_started` and then `update.rolled_back` (or `update.rollback_failed` when the restore itself fails) with `previous_version`, `attempted_version`, `failure_stage`, and `reason`, and send Server Admins the existing `update_failed` notification with both versions and the failure stage/reason. Never include filesystem paths or secrets in the notification.
 - **Windows handoff of the attempt marker.** The Service Control Manager starts a service with its configured environment, so the elevated updater cannot pass `{PROJECT_NAME}_UPDATE_ATTEMPT` to the restarted service, and the service account cannot write the protected install directory, so the pending record beside the binary stays read-only to it. The marker therefore travels as its own one-shot file in the service-writable update directory: the elevated updater writes `{data_dir}/update/{new_version}.attempt` (owned by the service account, content: the attempted version) before it stops and starts the service through the SCM, and records the same version as `attempt` in `{current_binary}.update-pending.json` (Administrator-owned, unchanged ACL). At startup step 7b the service reads the pending record (read access is enough), and when its `attempt` equals its own version it consumes the marker by renaming `{new_version}.attempt` to `{new_version}.attempt.consumed` (one atomic rename inside its own directory; only the start whose rename succeeds counts) and treats this one start exactly as a start that carried the environment marker (it skips pending-update recovery and runs the 60-second watchdog). A later start that finds only the `.consumed` file and no matching `{new_version}.ready` marker is the failed-attempt case and enters recovery, so the marker works once and cannot be replayed. Finalization and rollback (both elevated) remove the record and both marker files; the service account never gains create or delete rights in the install directory.
@@ -47543,7 +47707,7 @@ exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
 // saved db settings (PART 5 "Connection Strings").
 
 // The cache is NOT hardcoded: the image sets CACHE_URL=unix:///run/valkey/valkey.sock (init-only), the first run
-// saves it as server.cache.url, and the app connects through its normal cache configuration (PART 5 "Connection Strings")
+// saves it as cache.url, and the app connects through its normal cache configuration (PART 5 "Connection Strings")
 ```
 
 **Build Commands:**
@@ -48591,7 +48755,7 @@ jobs:
         run: |
           # GitHub generates the change set; this adds the explicit breaking-changes section in front of it (BREAKING CHANGE in a commit message, otherwise "None")
           git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
-          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          PREV="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
           RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
           BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
           { echo "## Breaking changes"; echo "${BREAKING:-None.}"; echo; } > release-notes.md
@@ -49932,7 +50096,7 @@ jobs:
         run: |
           # the change set since the previous tag of the same kind, plus a breaking-changes section (BREAKING CHANGE in a commit message)
           git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
-          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          PREV="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
           RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
           {
             echo "## Changes"
@@ -51245,7 +51409,7 @@ test:
     - if: $CI_COMMIT_TAG =~ /^[vV]?\d+\.\d+\.\d+$/
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"
 
 # =============================================================================
 # RELEASE (GitLab Release)
@@ -51535,7 +51699,7 @@ build:devel:
       dotenv: release.env
     expire_in: 1 day
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
       allow_failure: true
@@ -51616,7 +51780,7 @@ release:devel:
         - name: "version.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/version.txt?job=release:devel"
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
       allow_failure: true
@@ -51856,9 +52020,11 @@ docker:build-devel:
         -t $CI_REGISTRY_IMAGE:devel \
         --push \
         .
-  # Never on tags. A scheduled pipeline on main also has CI_COMMIT_BRANCH == "main", so the daily schedule runs this job through the same rule
+  # Never on tags. A schedule runs this job only when its SCHEDULE_TARGET is "image"; every push to main still runs it
   rules:
     - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET != "image"
       when: never
     - if: $CI_COMMIT_BRANCH == "main"
 ```
@@ -51885,9 +52051,10 @@ Create in GitLab Project → Build → Pipeline schedules:
 | Interval Pattern | `0 3 * * *` (3am UTC daily) |
 | Cron Timezone | UTC |
 | Target Branch | `main` |
+| Variables | `SCHEDULE_TARGET=binary` |
 | Activated | Yes |
 
-## GitLab Scheduled Pipelines (for Devel Builds)
+## GitLab Scheduled Pipelines (for Devel Images)
 
 Create a second pipeline schedule so `docker:build-devel` also runs daily, independent of pushes:
 
@@ -51897,9 +52064,12 @@ Create a second pipeline schedule so `docker:build-devel` also runs daily, indep
 | Interval Pattern | `0 4 * * *` (4am UTC daily) |
 | Cron Timezone | UTC |
 | Target Branch | `main` |
+| Variables | `SCHEDULE_TARGET=image` |
 | Activated | Yes |
 
 This schedule, combined with the `docker:build-devel` job's push rule, gives `:devel` the same "eligible code-changing push to main + daily" cadence as GitHub/Gitea's `docker.yml` `build-devel` job.
+
+`SCHEDULE_TARGET` is a schedule variable (Pipeline schedules → Variables) that says what a scheduled pipeline runs: `binary` runs the devel binary jobs (`test`, `build:devel` and the jobs that follow it), `image` runs only the devel image job, and a schedule without it runs neither, so the two schedules never start each other's jobs.
 
 ## Variable Mapping
 
@@ -53454,6 +53624,7 @@ Use mode `0700` for the project root and run directories when they may hold cred
 - Tests authentication, admin routes
 - Tests project-specific functionality (from IDEA.md)
 - Run the basic tier with `./tests/run_tests.sh` (it runs `docker.sh` only); `incus.sh`, `virt.sh` and `e2e.sh` are separate, explicit runs by the developer
+- A `tests/*.sh` script never calls `make`: `make test` runs `run_tests.sh`, so a script that called `make build` would make the Makefile gate depend on itself. A script that needs a binary builds its own host-platform debug binary with the direct toolchain-container command of "Testing Workflow" step 1; `make build` there is for a developer or an AI session, never for a script
 - `./tests/*` means executable shell scripts in the repository-root `tests/` directory
 - Minimum required scripts: `./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`, `./tests/e2e.sh` (browser E2E — see "Browser E2E Testing" below; standalone entry point, not invoked by `./tests/run_tests.sh`). `./tests/virt.sh` is OPTIONAL (a project adds it only when a clean OS in a real VM is needed) and is also standalone
 - Additional helper scripts are allowed (for example `./tests/test_content_negotiation.sh`)
@@ -61685,7 +61856,7 @@ cli:
 | Event | Producer | Description |
 |-------|----------|-------------|
 | `cli.update_started` | Server | A CLI binary download was served: logged with the OS-arch, the served version and the client IP |
-| `cli.token_rejected` | Server | The server answered `401 TOKEN_INVALID` to a bearer request from a CLI (User-Agent `{project_name}-cli/...`; the cause, revoked, expired or unknown, is recorded in this event only and never sent to the caller) (User-Agent `{project_name}-cli/...`): logged with `token_prefix_sha256[:8]` (the stable hash, never a plaintext prefix), never the token |
+| `cli.token_rejected` | Server | The server answered `401 TOKEN_INVALID` to a bearer request from a CLI (User-Agent `{project_name}-cli/...`): logged with `token_prefix_sha256[:8]` (the stable hash, never a plaintext prefix), never the token; the event records no cause, because a revoked, an expired and an unknown token get the same answer and the same event |
 | `cli.update_completed` | CLI | The CLI restarted on the new version (old version, new version, OS-arch) |
 | `cli.update_checksum_invalid` | CLI | The SHA-256 did not match the published checksum (versions, OS-arch) |
 | `cli.update_forced` | CLI | The CLI is below `cli_min_version` and refuses further requests (current version, minimum) |
@@ -62018,7 +62189,7 @@ display:
 | Config Value | Behavior |
 |--------------|----------|
 | `auto` (default) | Detect in priority order: GUI if a display is available (and GUI support is built in), else TUI if an interactive terminal, else error |
-| `gui` | Force GUI mode (reports `gui_unavailable` and exits if no display is available — never degrades to TUI) |
+| `gui` | Force GUI mode (reports `gui_unavailable` and exits if no display is available or the GUI is not built into the binary — never degrades to TUI) |
 | `tui` | Force TUI mode (reports `tui_unavailable` and exits when there is no interactive terminal or `TERM=dumb`: a dumb terminal cannot draw the TUI and no configuration overrides that, PART 7 "TERM=dumb Handling"; never degrades to CLI output) |
 
 **Why config override exists:**
@@ -62146,6 +62317,8 @@ if env.IsAutoDetectDisplayModeGUI() {
     // DisplayModeHeadless (no display, no TTY, no command given) - usage error, exit 2: the interactive app cannot run
 }
 ```
+
+**Detection reports the environment; the binary applies what it was built with.** `DetectDisplayEnv()` returns `DisplayModeGUI` whenever a local display exists, whatever the binary can do. A client built without GUI support (the default: no `gui` build tag, `caps.GUISupported == false`) maps that result before it acts: to `DisplayModeTUI` when an interactive terminal exists and `TERM` is not `dumb`, and otherwise to `DisplayModeHeadless` (a command given still runs as CLI). `display.mode: gui` in such a binary reports `gui_unavailable` and exits, like a missing display, and never degrades to TUI. Only the separate GUI build opens a window ("GUI build separation"). The server and the agent have no GUI mode and never map.
 
 ### CLI Display Mode Hierarchy
 
@@ -62457,7 +62630,7 @@ First run without a server and token:
 package setup
 
 import (
-    tea "github.com/charmbracelet/bubbletea"
+    tea "charm.land/bubbletea/v2"
     "project/common/config"
 )
 
@@ -62656,7 +62829,7 @@ tui:
 package tui
 
 import (
-    "github.com/charmbracelet/lipgloss"
+    "charm.land/lipgloss/v2"
     "project/common/theme"
 )
 
@@ -63130,7 +63303,7 @@ When launched with no arguments in an interactive terminal:
 # - Professional, polished interface
 ```
 
-**TUI Library:** Use `github.com/charmbracelet/bubbletea` for TUI implementation.
+**TUI Library:** Use `charm.land/bubbletea/v2` for TUI implementation.
 
 ## Configuration
 
@@ -64757,9 +64930,9 @@ func (m Model) renderHelp() string {
 
 | Library | Purpose |
 |---------|---------|
-| `github.com/charmbracelet/bubbletea` | TUI framework |
-| `github.com/charmbracelet/bubbles` | TUI components |
-| `github.com/charmbracelet/lipgloss` | TUI styling |
+| `charm.land/bubbletea/v2` | TUI framework |
+| `charm.land/bubbles/v2` | TUI components |
+| `charm.land/lipgloss/v2` | TUI styling |
 | `golang.org/x/term` | Terminal detection/dimensions |
 
 ### Theme Support
@@ -65078,7 +65251,7 @@ Does your server need to:
 
 **What this template builds.** The template implements the Send Only pattern plus ONE inbound channel: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and may poll signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. The Receive Only and Bidirectional rows and the examples below (CI/CD runners, remote management, orchestration, backup, SIEM) describe what a project MAY define for itself in IDEA.md and SPEC.md, with the requirements listed for bidirectional agents; the template builds none of them. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
 
-**Agent listeners.** The agent opens no listener by default. Only a project whose IDEA.md `### Agent` subsection declares an inbound protocol gets one. That listener has its own address and port keys, the `--address` and `--port` flags and an environment variable (for example `SMTP_PORT` where IDEA.md declares an SMTP listener), follows the server listener rules, and serves `/healthz` and `/api/{api_version}/healthz`.
+**Agent listeners.** The agent opens no listener by default. Only a project whose IDEA.md `### Agent` subsection declares an inbound protocol gets one. Each listener of the declared protocol follows the server listener rules ("Raw Protocol Ports (Non-HTTP Listeners)": "Per-protocol config" and "Listener profiles"): its own address and port keys (`{proto}.address` and `{proto}.port`, or `{proto}.{profile}.address` and `{proto}.{profile}.port` for a protocol with profiles such as SMTP's `mx`, `submission` and `smtps`), the flags `--address` and `--port` (one listener) or `--{profile}-address` and `--{profile}-port` (several) and the environment variable `{PROTO}_PORT` (`{PROTO}_{PROFILE}_PORT`, for example `SMTP_SUBMISSION_PORT`). These rows belong to the project: IDEA.md `### Agent` lists them, and they are added to the Agent Configuration Key Reference, the flag table and the environment list, which are complete for the template's own rows and are never otherwise open. Only an HTTP listener serves `/healthz` and `/api/{api_version}/healthz`; a raw protocol such as SMTP never shares its socket with HTTP (the protocol greeting and an HTTP response cannot both be the first bytes), so an agent with a raw listener has no health URL and its health is `--status`.
 
 
 | Pattern | Direction | Description |
@@ -65162,7 +65335,7 @@ Agent both sends data AND receives commands. Full two-way communication.
 
 ### Agent identity in project tables
 
-**An agent has ONE identity: `agents.id` (the UUID the registration created), the same value as `agent_id` in every signed instruction.** The template defines no host, machine or workspace table. A project table that refers to an agent (a host record, a workspace assignment such as a `host_id` column) stores `agents.id` in that column, as a logical reference across the split SQLite files and a real foreign key only in a single remote database, like `token_id` above, and it validates an assignment by sending a signed instruction to that `agent_id` ("Server-to-Agent Instructions"). A project that needs a host record of its own declares that table in IDEA.md, and the record then holds `agent_id` as a column; it is never a second agent identifier. Whether the column is optional is the project's choice in IDEA.md, and an empty value means no agent is assigned, so no instruction is sent.
+**An agent has ONE identity: `agents.id` (the UUID the registration created), the same value as `agent_id` in every signed instruction.** The template defines no host, machine or workspace table. A project table that refers to an agent (a host record, a workspace assignment such as a `host_id` column) stores `agents.id` in that column, as a logical reference across the split SQLite files and a real foreign key only in a single remote database, like `token_id` above, and it validates an assignment by sending a signed instruction to that `agent_id` ("Server-to-Agent Instructions"). A project that needs a host record of its own declares that table in IDEA.md, with the workload placement columns it needs, and the record then holds `agent_id` as a column; it is never a second agent identifier, and a cluster `node_id` is never stored in it (a node is a server of the cluster, an agent is a separate program with its own UUID). Every signed instruction for a workload goes to the `agent_id` of the host record the workload is placed on; how a workload that runs on the server's own host with no agent is represented is the project's rule in IDEA.md, and it never uses a `node_id` in place of an agent. Whether the column is optional is the project's choice in IDEA.md, and an empty value means no agent is assigned, so no instruction is sent.
 
 ### Server-to-Agent Instructions (signed, declarative, bounded)
 
@@ -65274,7 +65447,7 @@ Answer these questions for your specific project:
 | **Configuration** | `agent.yml` plus drop-ins and its own `secrets.yml` (mode `0600`), with the server's file, precedence, shadowing, hot-reload and secret rules; it never reads the server's `server.yml` |
 | **Console and logs** | The startup banner ("Banner Package", agent lines), console silence after it, plain log lines, the logger's fixed `text` format and rotation, NO_COLOR and `--color` |
 | **Lifecycle** | Signals, graceful shutdown, PID file, daemonization, `--service` install and management, `--status`, self-update ("Agent Auto-Update"), i18n. The agent has NO backup or restore command and defines no archive format: its state (`agent.yml`, `agent.db`) is recreated by enrolling again, and losing `agent.db` costs the unsent report queue and the pinned keys, so the agent reports `policy_state: key_unknown` and is enrolled again ("Server-to-Agent Instructions") |
-| **Health** | `--status` always; an agent that listens also answers `/healthz` (and `/api/{api_version}/healthz`) for its own components |
+| **Health** | `--status` always; an agent whose declared inbound protocol is HTTP also answers `/healthz` (and `/api/{api_version}/healthz`) for its own components, and an agent with a raw listener has no health URL ("Agent listeners") |
 | **Data** | Its own SQLite store under `{data_dir}/db/agent.db` when it keeps state, with the "SQLite Concurrency Contract"; it never opens the server's database |
 | **Privileges** | Declared per project in IDEA.md (`### Agent`): `agent_privileges: service-user` (the default) drops to `{internal_name}:{internal_name}` exactly like the server; `agent_privileges: root` keeps root/Administrator after the start phase because the agent's purpose needs it (reading every process, package and service state, controlling services, writing firewall rules), and IDEA.md `### Security decisions & exceptions` records why. An agent never stays root "just in case" |
 | **Placement** | Declared per project in IDEA.md: an agent whose purpose is the HOST itself (host metrics, inventory, service control) runs directly on the host, never in a container; an agent whose purpose is a SERVICE (DNS, a proxy, a probe) may also run in a container, like the server |
@@ -66695,11 +66868,11 @@ func DetectIdentifierType(input string) string {
 
 `POST /api/{api_version}/server/auth/login`
 
-Identifier can be: username, user_id, or email.
+The `username` field takes a username or an email, the same values and the same field name as the web form (`POST /server/auth/login`); a paired API route always uses the field names of its web form.
 
 ```json
 {
-  "identifier": "johndoe",
+  "username": "johndoe",
   "password": "secretpassword"
 }
 ```
@@ -66797,7 +66970,7 @@ var EmailDomainBlocklist = []string{
 - Primary email set at registration (becomes account email by default)
 - User can designate a different verified email as account email
 - Additional emails require verification (SMTP required)
-- All emails must be unique across all users
+- Every account email (the primary email and each additional email a user can log in with) must be unique across all users; the notification email is the one exception and may be shared (a shared mailbox is allowed)
 - Unverified emails cannot be used for login (an email is never unverified while verification is not in effect)
 - Account email receives security-sensitive communications ONLY
 - Notification email receives everything else (if set, otherwise account email)
@@ -67367,7 +67540,7 @@ See **PART 22: BACKUP & RESTORE → Admin Recovery Command** for full details.
 **Recovery Key API Flow:**
 ```
 POST /api/{api_version}/server/auth/login
-  → { "identifier": "john@example.com", "password": "secretpassword" }
+  → { "username": "john@example.com", "password": "secretpassword" }
   ← { "ok": true, "data": { "requires_2fa": true, "partial_token": "temp_xxx" } }
 
 POST /api/{api_version}/server/auth/recovery/use
@@ -67889,7 +68062,7 @@ A provider whose `backchannel_logout` is turned on after users signed in has `NU
 3. If user belongs to ANY group/value in `admin_groups` → grant Server Admin access
 4. Admin access persists for session duration
 5. On next login, group membership is re-evaluated
-6. If user is removed from all `admin_groups` → admin access revoked
+6. If user is removed from all `admin_groups` → admin access is revoked at that login and the account continues as its regular-user role, with its other admin sessions revoked ("OIDC/LDAP/SAML Admin Sync" → Fallback Behavior)
 
 **Admin auth scope rule:**
 - OIDC, LDAP, and SAML can authenticate regular users and Server Admins through the same `/server/auth/*` surface
@@ -68561,7 +68734,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | `Tracking token` | one-shot URL param (`/server/security/report/{tracking_id}?token=…`) | per-tracking-id token; single-use-per-day (researcher can refresh by re-clicking the email link); expires 30 days after report closes | sent via email when researcher submits a security report (PART 11 → "Security Reports") |
 | `Partial-session` | short-lived single-use credential issued mid-flow (post-password-correct, pre-2FA): ONE server-side record whose value the browser carries in a cookie and the API carries as the body field `partial_token` (the API sets no cookie, "API login"); both transports are the same record with the same lifetime | `partial_sessions` table; consumed when 2FA / recovery completes; expires per `user.auth.partial_session_ttl` (default `5m`, allowed `1m` to `15m`, single use) | `/server/auth/login` flow when 2FA is required |
 
-**API login.** `POST /api/{api_version}/server/auth/login` sets no cookie. A successful login returns `data.token`, a Bearer API token (`adm_` for a Server Admin, `usr_` for a Regular User) named `login`, with the account's own scope and a 24-hour expiry, revocable like any token; scripts and tests send it as `Authorization: Bearer`. A login that still needs 2FA returns `data.requires_2fa: true` and `data.partial_token` (the single-use `Partial-session` value, the same record and lifetime as the browser's cookie: `user.auth.partial_session_ttl`, default 5 minutes). There is no field called `session_token`.
+**API login.** `POST /api/{api_version}/server/auth/login` sets no cookie. A successful login returns `data.token`, a Bearer API token (`adm_` for a Server Admin, `usr_` for a Regular User) named `login-{8 hex}` ("Login tokens are not named tokens"), with the account's own scope and a 24-hour expiry, revocable like any token; scripts and tests send it as `Authorization: Bearer`. A login that still needs 2FA returns `data.requires_2fa: true` and `data.partial_token` (the single-use `Partial-session` value, the same record and lifetime as the browser's cookie: `user.auth.partial_session_ttl`, default 5 minutes). There is no field called `session_token`.
 
 **2FA at the shared login (one flow for Server Admins and Regular Users).** An account with 2FA enabled (an admin who enrolled TOTP or a passkey, or a user) does not get a session at the password step: the server creates a `Partial-session` that stores the account type resolved there (`admin` or `user`) and sends the browser to `/server/auth/2fa` (API: `data.requires_2fa` and `data.partial_token`). `POST /server/auth/2fa` and `POST /api/{api_version}/server/auth/2fa` take the partial token and the code; success consumes the partial session and issues the full session of that account type (cookie `admin_session` or `user_session`; API: `data.token`, `adm_` or `usr_`). `/server/auth/recovery/use` consumes a partial session the same way with a recovery key, issues the full session, returns `remaining_keys`, and sends the account to its own security page to re-enroll. A wrong code never reveals the account type and counts as a failed login attempt. An admin with no 2FA enrolled skips the step; enrolling is optional and happens after login on the profile security routes.
 
@@ -68617,6 +68790,10 @@ PATCH /api/{api_version}/users/settings/privacy
 | `/api/{api_version}/server/auth/refresh` | Session (web cookie) | API-only: a web session is required and a bearer call answers `400`; there is no `/server/auth/refresh` page or form |
 | `/server/auth/2fa` | Partial-session (post-password, pre-2FA) | Continuation of in-progress login |
 | `/server/auth/recovery/use` | Partial-session (the `partial_token` of the login) | Uses a recovery key in place of the 2FA code and, on success, completes that login and creates its session; a password-reset token is NOT accepted here, because resetting a password never bypasses 2FA |
+| `/server/auth/saml/{provider}/metadata` | None (public) | SP metadata XML must be readable by the IdP without a session |
+| `/server/auth/saml/{provider}/acs` | None (validated by signed assertion + `InResponseTo`) | IdP POSTs the assertion here; authenticity comes from XML-DSig, not a session |
+| `/server/auth/saml/{provider}/slo` | Session (web) | Starts SP-initiated logout for the signed-in account |
+| `/server/auth/saml/{provider}/slo/callback` | None (validated by signed LogoutRequest/Response) | IdP-initiated SLO endpoint and LogoutResponse landing; authenticity comes from the signed message |
 
 **Project-specific public routes** (e.g., `/jokes/random`, `/quotes`, `/ip`, `/weather`) inherit `Public → None` unless the project's IDEA.md declares a write/admin endpoint.
 
@@ -68779,14 +68956,14 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/server/auth/activate/{token}` | Direct user activation; token validation on GET and password setup on POST |
 | `/server/auth/invite/user/{token}` | User invite acceptance (enter a unique account email and set a password; the username is fixed by the admin) |
 | `/server/auth/invite/server/{token}` | Server admin invite acceptance (set username, email and password) |
-| `/server/auth/oidc/{provider}` | OIDC login initiation (redirect to provider) |
-| `/server/auth/oidc/{provider}/callback` | OIDC callback (provider redirects back) |
+| `/server/auth/oidc/{provider}` | OIDC login initiation: `GET`, a redirect route to the provider, not a page |
+| `/server/auth/oidc/{provider}/callback` | OIDC callback (provider redirects back): `GET`, a redirect route, not a page |
 | `/server/auth/ldap` | LDAP provider chooser |
 | `/server/auth/ldap/{provider}` | LDAP login form for the selected provider |
-| `/server/auth/saml/{provider}` | SP-initiated SAML login (redirect to IdP) |
+| `/server/auth/saml/{provider}` | SP-initiated SAML login: `GET`, a redirect route to the IdP, not a page |
 | `/server/auth/saml/{provider}/acs` | Assertion Consumer Service (POST only: the IdP POSTs the SAMLResponse; listed here for completeness, it is not a page) |
-| `/server/auth/saml/{provider}/metadata` | SP metadata XML (public/enabled by default) |
-| `/server/auth/saml/{provider}/slo` | SP-initiated Single Logout |
+| `/server/auth/saml/{provider}/metadata` | SP metadata XML (public/enabled by default): `GET`, an XML download, not a page |
+| `/server/auth/saml/{provider}/slo` | SP-initiated Single Logout: `GET`, a redirect route to the IdP, not a page |
 | `/server/auth/saml/{provider}/slo/callback` | IdP-initiated logout + SP-initiated logout response (GET/POST protocol endpoint, not a page) |
 | `/server/auth/external/username` | First-login username confirmation page after successful OIDC/LDAP/SAML auth when a new user/admin record is being created (a new admin also sets the local fallback password there) |
 
@@ -69037,7 +69214,7 @@ Organizations - only for projects with multi-user collaboration.
 | Rule | Detail |
 |------|--------|
 | Allow-list per report type | An `application/reports+json` body is an array of reports; each report keeps only `type`, `age`, `url`, `user_agent` and `body`, and its `body` keeps only the fields of its type: `csp-violation`: `documentURL`, `referrer`, `blockedURL`, `effectiveDirective`, `originalPolicy`, `sourceFile`, `sample`, `disposition`, `statusCode`, `lineNumber`, `columnNumber` (a legacy `application/csp-report` body keeps the W3C CSP-report fields); `network-error`: `sampling_fraction`, `elapsed_time`, `phase`, `type`, `server_ip`, `protocol`, `referrer`, `method`, `status_code`; `deprecation`: `id`, `anticipatedRemoval`, `message`, `sourceFile`, `lineNumber`, `columnNumber`; `intervention`: `id`, `message`, `sourceFile`, `lineNumber`, `columnNumber`; `crash`: `reason`. Each named endpoint accepts only its own type (`csp` → `csp-violation`, `nel` → `network-error`, `deprecation`, `intervention`, `crash`); `default` accepts `csp-violation`, `deprecation`, `intervention` and `crash` and applies that type's schema. A report of any other type is dropped. `error` (`application/json`) accepts `{message, source, lineno, colno, stack}` only. Anything else is dropped before logging. |
-| No echo, ever | Response body is always `{"ok": true}` (or 204 No Content). NEVER reflect any field from the request body in the response. |
+| No echo, ever | The success answer is `204 No Content` with no body. `415`, `404`, `405` and `429` are status-only answers too (`Content-Length: 0`, plus `Retry-After` on `429`): no browser reads a report response, so no canonical error body is sent. NEVER reflect any field from the request body in any response. |
 | No user identifier correlation | Reports are NOT joined with any logged-in user — even if the browser was authenticated when emitting the report. They are anonymous operational telemetry. |
 | No DB writes | Reports go to log files only (`security.log` for csp/nel/error, `server.log` for the rest). They do not touch the application database. |
 | Admin views run the same sanitization | The Log Viewer displays the *already-sanitized* log entries. There is no "raw" view, even for admins. |
@@ -69718,11 +69895,11 @@ On restart, the application:
 | Database Name | Text input | Database name |
 | Username | Text input | Database username |
 | Password | Password input | Database password (`db.password`), write-only |
-| SSL Mode | Dropdown | disable, require, verify-full (not for `libsql`, "Connection Strings") |
+| SSL Mode | Dropdown | Every `db.sslmode` value: empty (the connection string decides), `disable`, `prefer`, `require`, `verify-ca`, `verify-full`; a saved value is always shown and kept as saved (not for `libsql`, "Connection Strings") |
 | Test Connection | Button | Verify the connection before saving; changes nothing |
 | Save | Button | Validate and save the settings; the running database does NOT change until the next start |
 
-**Saving never migrates and never switches live.** The page action `POST /server/{admin_path}/database` and `PUT /api/{api_version}/server/{admin_path}/settings/database` take the typed fields above (`driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `ssl_mode`) as a REPLACEMENT of the `db.*` connection settings: a secret field (`password`, `token`) that is omitted or empty is unchanged and `null` clears it, and a secret is never returned by any response. Validation is the key table's (`422 VALIDATION_FAILED` naming the field; a failed `Test Connection` answers `422 VALIDATION_FAILED` with a generic message, never the credential); a valid save writes the keys (the password and token to `secrets.yml`), writes the audit event `config.updated` (the key names only) and answers `200 { "saved": true, "restart_required": true, "driver": "…" }`. `POST /api/{api_version}/server/{admin_path}/settings/database/test` tests a submitted connection without saving. The migration of "Storage Backend Switching (Automatic)" runs at the NEXT start, exactly as a hand-edited `db.driver` does; there is no "Migrate & Switch" button and no migration while the server runs.
+**Saving never migrates and never switches live.** The page action `POST /server/{admin_path}/database` and `PUT /api/{api_version}/server/{admin_path}/settings/database` take the typed fields above (`driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `sslmode`) as a REPLACEMENT of the `db.*` connection settings: a secret field (`password`, `token`) that is omitted or empty is unchanged and `null` clears it, and a secret is never returned by any response. Validation is the key table's (`422 VALIDATION_FAILED` naming the field; a failed `Test Connection` answers `422 VALIDATION_FAILED` with a generic message, never the credential); a valid save writes the keys (the password and token to `secrets.yml`), writes the audit event `config.updated` (the key names only) and answers `200 { "saved": true, "restart_required": true, "driver": "…" }`. `POST /api/{api_version}/server/{admin_path}/settings/database/test` tests a submitted connection without saving. The migration of "Storage Backend Switching (Automatic)" runs at the NEXT start, exactly as a hand-edited `db.driver` does; there is no "Migrate & Switch" button and no migration while the server runs.
 
 **Migration Process (automatic at the next start after a driver change):**
 
@@ -69910,7 +70087,17 @@ All foreign keys in new or normalized schemas use `ON DELETE NO ACTION`. The tra
 
 #### Mixed Mode Event Ordering and Publisher Ownership
 
-Every committed primary write that requires replication inserts its outbox event in the same database transaction and receives a strictly increasing `primary_commit_seq`. Writers acquire the shared primary's sequence row lock before assigning the sequence and hold it through transaction commit, so sequence order is commit order even with concurrent writers. Timestamps and insertion order outside this transaction are never ordering signals. A single publisher holds a renewable Valkey lease per primary; it reads and publishes events strictly by `primary_commit_seq`, records per-replica acknowledgements idempotently, and releases the lease on shutdown. A successor resumes from the last acknowledged sequence. Replicas reject gaps until missing events arrive and deduplicate already-applied sequence values.
+Every committed primary write that requires replication inserts its outbox event in the same database transaction and receives a strictly increasing `primary_commit_seq`. Writers acquire the shared primary's sequence row lock before assigning the sequence and hold it through transaction commit, so sequence order is commit order even with concurrent writers. Timestamps and insertion order outside this transaction are never ordering signals. A single publisher holds the renewable lease of "Publisher lease" below per primary; it reads the outbox and publishes events strictly by `primary_commit_seq`, records per-replica acknowledgements idempotently, and releases the lease on shutdown. A successor resumes from the last acknowledged sequence. Replicas reject gaps until missing events arrive and deduplicate already-applied sequence values.
+
+**The outbox is the durable log; the Valkey Stream is transport.** The outbox (`srv_outbox`: `seq`, `idx`, `event` (the JSON document of "Mixed Mode Event Format and Replay"), `created_at`) is written in the transaction of the primary write and is the one source of truth for replication. The Valkey Stream carries the same documents so that replicas learn of them quickly; it has no TTL, is trimmed to the retention bound below and is never the only copy: when Valkey loses it (a restart without the AOF, a flush), the publisher republishes from the outbox starting at the smallest acknowledged `seq`.
+
+**Replica inventory and acknowledgements.** The inventory is the table `srv_replica_acks` in the shared primary (`node_id`, `replica` (the name of the `db.replicas` entry), `acked_seq`, `updated_at`; primary key `(node_id, replica)`). Every node registers each of its replicas whose `sync` is on at startup and after every change of `db.replicas` (a new entry starts with an empty `acked_seq`) and removes the entries of replicas that were deleted or set to `sync: false`; the primary removes every entry of a node it removes or prunes ("Automatic Node Removal"). The publisher writes a replica's `acked_seq` when that replica confirms the apply of a `(seq, idx)`.
+
+**Retention.** The retention bound is the smallest `acked_seq` over the inventory (an entry with an empty `acked_seq` holds it at the start). The daily cleanup deletes outbox rows below the bound and the publisher trims the Stream to it (`XTRIM MINID`). A row that a registered replica has not acknowledged is never deleted, so a replica that stays behind keeps its rows and its backlog is reported as `degraded` in the health output until it catches up or its entry is removed.
+
+**New and lagging replicas.** A replica whose entry has an empty `acked_seq`, or whose next needed `seq` is no longer in the outbox (its entry was removed while it was away), is rebuilt from a snapshot: the publisher reads `primary_commit_seq` S and copies every replicated table from the primary inside ONE snapshot-isolated read transaction taken at S (PostgreSQL and MySQL/MariaDB `REPEATABLE READ`, SQL Server `SNAPSHOT`), sets that replica's `acked_seq` to S, and the normal replay continues with the events after S. Until then the replica takes no events and is `degraded`.
+
+**Publisher lease.** The lease is ONE Valkey key per primary WITHOUT a TTL: `maxmemory-policy volatile-lru` evicts only keys that have one, so a live owner's lease cannot be evicted, and a crashed owner is detected by age, not by expiry. The value holds `owner` (the node ID), `epoch` and `renewed_at`; the owner rewrites `renewed_at` every 5 seconds, and any node may take the lease over when `renewed_at` is older than 15 seconds, by an atomic compare-and-set on the value it read (a Lua script, or `WATCH` and `MULTI`) that writes its own ID, `epoch + 1` and the time. A holder whose renewal fails stops publishing at once. Publishing twice (a stale owner racing its successor) is harmless because every replica skips an applied `(seq, idx)`.
 
 #### Mixed Mode Event Format and Replay
 
@@ -70201,13 +70388,15 @@ func decryptBootstrapData(encrypted []byte, token string) []byte {
 }
 ```
 
-**Wire format (version 1).** Every encrypted field of the bootstrap payload (`password_encrypted`, `key_encrypted`, `url_encrypted` and every `encrypted` value) is the standard base64 (RFC 4648, with padding) of `0x01 || nonce || ciphertext || tag`: one version byte, a 12-byte random nonce from the system CSPRNG (new for every field, never reused with a key), then the AES-256-GCM ciphertext followed by its 16-byte tag. The key is Argon2id over the join token exactly as above (salt: the first 16 bytes of SHA-256 of `cluster_join_` plus the token; time 3, memory 64 MiB, parallelism 4, 32 bytes). The associated data is the ASCII string `cluster_join_v1|{cluster_id}|{hostname}|{field}` where `{field}` is the JSON path of the field from the root of the bootstrap payload (for example `database.password_encrypted`, `cache.password_encrypted` or `encryption.key_encrypted`), so a value cannot be moved to another field, cluster or node. A joining node rejects any other version byte, a shorter payload, or a failed tag check, aborts the join and does not retry with the same token (it is already consumed). Structured values (`tls_files`, the generated-secrets map) are JSON-encoded as UTF-8 before encryption.
+**Wire format (version 1).** Every encrypted field of the bootstrap payload (`password_encrypted`, `key_encrypted`, `url_encrypted` and every `encrypted` value) is the standard base64 (RFC 4648, with padding) of `0x01 || nonce || ciphertext || tag`: one version byte, a 12-byte random nonce from the system CSPRNG (new for every field, never reused with a key), then the AES-256-GCM ciphertext followed by its 16-byte tag. The key is Argon2id over the join token exactly as above (salt: the first 16 bytes of SHA-256 of `cluster_join_` plus the token; time 3, memory 64 MiB, parallelism 4, 32 bytes). The associated data is the ASCII string `cluster_join_v1|{cluster_id}|{hostname}|{field}` where `{field}` is the JSON path of the field from the root of the bootstrap payload (for example `database.password_encrypted`, `cache.password_encrypted` or `encryption.key_encrypted`), so a value cannot be moved to another field, cluster or node. A joining node rejects any other version byte, a shorter payload, or a failed tag check, aborts the join and does not retry with the same token (it is already consumed). Structured values (`tls_files`) are JSON-encoded as UTF-8 before encryption.
 
 **What's encrypted:**
 - Database password
 - Encryption key for secrets (TOTP secrets, etc.)
 - Cache password
 - Connection TLS files, database and cache (`tls_files`; a client key is a secret)
+
+**Nothing else is in the payload.** It carries the encryption key with its `security.encryption_key_version`, the database and cache connection credentials and the connection TLS files; every other `secrets.yml` value is read from `srv_secrets` after the node has joined, and every `app_secrets` row comes from the shared database.
 
 **What's NOT encrypted (not sensitive):**
 - Database host/port/name
