@@ -10296,7 +10296,7 @@ Binary checks:
 ├─ Is the operator root?
 │   └─ YES → Start selected primary-admin recovery after typed confirmation
 ├─ Is a valid one-time recovery token supplied?
-│   └─ YES → Complete only the initiated password/API recovery and consume the token
+│   └─ YES → Complete only the initiated password/API recovery; the token is consumed only when the recovery completes (verifying it does not consume it)
 └─ Otherwise → Reject with:
    "Setup is for first-run initialization or privileged admin recovery, not configuration reset.
     Edit server.yml or the server.d/ drop-ins and restart to reconfigure."
@@ -19200,7 +19200,7 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 | `researcher_comment` | Plain text, at most 2000 characters, shown on the researcher status page. Never contains report content. Output-escaped when rendered |
 | `disclosure_date` | Optional expected disclosure date (ISO 8601 date), shown on the researcher status page |
 | `cve_id` | The assigned CVE identifier, NULL until a maintainer records it in the report update form or the report PATCH route (format `CVE-YYYY-N{4,}`, validated before it is stored; a malformed value is `422`). It is a public identifier, never report content. Setting it to a new value is the CVE assignment milestone: it sends the researcher the CVE notice (below) once per change |
-| `credit_pref`, `credit_name` | Set at submission from "Credit preference". `credit_pref` is `name` ("Yes (real name)": `credit_name` is the Name field), `handle` ("Yes (handle)": `credit_name` is the Credit handle), `anon` ("Anonymous") or `no` ("No"); `credit_name` is NULL for `anon` and `no` |
+| `credit_pref`, `credit_name` | Set at submission from "Credit preference". `credit_pref` is `name` ("Yes (real name)": `credit_name` is the Name field), `handle` ("Yes (handle)": `credit_name` is the Credit handle), `anon` ("Anonymous") or `no` ("No"); `credit_name` is NULL for `anon` and `no`. `credit_name` is stored in plaintext, never encrypted: it is published on the thanks page, so the report's encrypted data stays `body_enc` and `contact_enc`. The Name field and the Credit handle are both limited to 100 characters (Unicode characters after trimming, one rule for the form, the API and the schema), and `VARCHAR(100)` counts characters, not bytes, on every driver, so every accepted value fits |
 | Hall of fame (`security_thanks`) | When an operator sets the status to `disclosed` and `credit_pref` is not `no`, one `security_thanks` row is written in the same transaction (idempotent on `tracking_id`): `credit` is `credit_name`, or `Anonymous Researcher #n` for `anon` (n is the number of existing `anon` rows plus one, fixed once written), `severity` is the report's severity at that moment, `disclosed_on` is today (UTC). The row holds no contact data and is NOT removed by report retention, so the hall of fame outlives the report |
 | `token_hash`, `token_last_used` | SHA-256 of the status token, compared in constant time; `token_last_used` holds the UTC date of its last use and enforces one use per day |
 | Retention | The daily `security_cleanup` task (scheduler, Built-in Tasks) deletes a report row, including `body_enc` and `contact_enc`, `security.reports.retention_days` (default `365`) after `closed_at`. Open reports are never purged. Key rotation re-encrypts retained bodies (GPG Keypair Management → Rotate), so the retention period never outlives the ability to read them. The status link stops working 30 days after `closed_at` |
@@ -43748,7 +43748,7 @@ POST /api/{api_version}/server/{admin_path}/backup/restore
 |-----------|--------------|
 | Database empty (first-run) | ✅ Allowed (initial setup) |
 | Running as root | ✅ Allowed (with confirmation) |
-| Valid setup token provided | ✅ Allowed (one-time use) |
+| Valid setup token provided | ✅ Allowed (valid until the setup completes or the recovery is verified; redeeming it does not consume it) |
 | Random user, no token | ❌ Denied |
 
 ### What It Does
