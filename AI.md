@@ -1422,7 +1422,7 @@ Claude Code creates `.claude/rules/` on first session (see PART 0: Session Initi
 
 | File | PARTs | Topics (from PART titles) |
 |------|-------|---------------------------|
-| `ai-rules.md` | 0, 1 | AI Assistant Rules, Critical Rules |
+| `ai-rules.md` | 0, 1, 37 | AI Assistant Rules, Critical Rules, IDEA.md Reference |
 | `project-rules.md` | 2, 3, 4 | License & Attribution, Project Structure, OS-Specific Paths |
 | `config-rules.md` | 5, 6, 12 | Configuration, Application Modes, Server Configuration |
 | `binary-rules.md` | 7, 8, 33 | Binary Requirements, Server Binary CLI, Client & Agent |
@@ -1468,7 +1468,7 @@ paths:
 **Example Rules File Content (ai-rules.md):**
 
 ```markdown
-# AI Rules (PART 0, 1)
+# AI Rules (PART 0, 1, 37)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
@@ -1527,7 +1527,7 @@ Before completing ANY task:
 - [ ] Docs updated if code changed
 
 ---
-For complete details, see AI.md PART 0, 1
+For complete details, see AI.md PART 0, 1, 37
 ```
 
 **Example Rules File Content (frontend-rules.md):**
@@ -1555,10 +1555,11 @@ For complete details, see AI.md PART 0, 1
 - ✅ Server-side rendering (Go templates)
 - ✅ Progressive enhancement (works without JS)
 - ✅ Mobile-first responsive CSS
-- ✅ CSS `word-break: break-all` for long strings (IPv6, .onion, tokens)
+- ✅ CSS `word-break: break-all` for long strings (IPv6, tokens, hashes; `.onion` and `.i2p` addresses use the scroll-box, never the wrap rule)
 - ✅ Full admin panel with ALL settings
 - ✅ WCAG 2.1 AA accessibility
 - ✅ Touch targets minimum 44x44px
+- ✅ JavaScript only in `static/js/app.js` (the closed list) or a declared scoped file under `static/js/pages/` or `static/js/components/`; every `<script>` is an external file
 - ✅ /server/about content from IDEA.md (description, features, links; the name is `branding.title`, whose default is the IDEA.md project variable `app_name` (the display name); the tagline is the optional `branding.tagline`)
 - ✅ /server/help content from IDEA.md (real endpoints, real examples)
 - ✅ All pages fully functional - no "coming soon" or placeholder pages
@@ -1582,7 +1583,7 @@ For complete details, see AI.md PART 0, 1
 | HTML rendering | SERVER | Works without JS |
 | Business logic | SERVER | Security, consistency |
 | Formatting | SERVER | Consistent output |
-| Theme toggle | Client JS | Instant UX feedback |
+| Theme switch | SERVER | A form POST sets the cookie and the server renders the class; JS only upgrades that same POST to skip the reload |
 | Copy to clipboard | Client JS | Browser API required |
 | Form feedback | Client JS | UX enhancement only |
 
@@ -1630,7 +1631,7 @@ Cursor uses `.mdc` files. Create the same logical groupings:
 
 | File | PARTs | Topics (from PART titles) |
 |------|-------|---------------------------|
-| `ai-rules.mdc` | 0, 1 | AI Assistant Rules, Critical Rules |
+| `ai-rules.mdc` | 0, 1, 37 | AI Assistant Rules, Critical Rules, IDEA.md Reference |
 | `project-rules.mdc` | 2, 3, 4 | License & Attribution, Project Structure, OS-Specific Paths |
 | `config-rules.mdc` | 5, 6, 12 | Configuration, Application Modes, Server Configuration |
 | `binary-rules.mdc` | 7, 8, 33 | Binary Requirements, Server Binary CLI, Client & Agent |
@@ -1652,7 +1653,7 @@ Aider uses a conventions file. Create `.aider/CONVENTIONS.md` with sections refe
 ```markdown
 # Project Conventions (Auto-generated from AI.md)
 
-## AI Behavior (PART 0, 1)
+## AI Behavior (PART 0, 1, 37)
 [Key rules from PART 0 and 1]
 
 ## Project Structure (PART 2, 3, 4)
@@ -1709,7 +1710,7 @@ Each AI tool directory MUST have a project memory file containing critical rules
 - Loader files must end up short and efficient, but valid existing guidance must be migrated, not discarded
 - After finalizing root `CLAUDE.md`, copy its exact content into `AGENTS.md` at the project root (create or overwrite it) — real file, never a symlink
 
-**Required Content Structure (~50-100 lines max):**
+**Required Content Structure (~120 lines max):**
 
 ```markdown
 # Project SPEC
@@ -1799,7 +1800,7 @@ On EVERY new conversation or after "context compacted" message:
 13. Let long strings break mobile → Use word-break CSS
 14. Skip validation → Server validates EVERYTHING
 15. Implement without reading spec → Read relevant PART first
-16. Modify TEMPLATE.md or AI.md content → READ-ONLY. Project changes go in IDEA.md. To activate optional PARTS 34-36 for this project, declare them in SPEC.md (see "SPEC.md — Optional Part Activation" below)
+16. Modify AI.md content → READ-ONLY. Project changes go in IDEA.md. To activate optional PARTS 34-36 for this project, declare them in SPEC.md (see "SPEC.md — Optional Part Activation" below)
 17. Edit `## Project variables` in IDEA.md without confirming with the user → Variables drive placeholder resolution used by AI.md; wrong values silently corrupt every reference
 18. Read an image larger than 1000×1000 directly into context → Resize to ≤1000×1000 first via the fallback chain (`magick` → `convert` → `gm convert` → `vipsthumbnail` → `sips` → `ffmpeg`). If none are available, do NOT read the image — tell the user which tool to install. See "Large Image Handling" below.
 19. Use a non-conforming IDEA.md without migration → If IDEA.md exists but lacks the three required sections (`## Project description`, `## Project variables`, `## Business logic`), STOP and migrate it before doing anything else. See "IDEA.md Migration" below.
@@ -1823,7 +1824,7 @@ On EVERY new conversation or after "context compacted" message:
 - Docker: `docker/`
 
 ## Where to Find Details
-- AI behavior: `.claude/rules/ai-rules.md` (PART 0, 1)
+- AI behavior: `.claude/rules/ai-rules.md` (PART 0, 1, 37)
 - Project structure: `.claude/rules/project-rules.md` (PART 2, 3, 4)
 - Frontend/WebUI: `.claude/rules/frontend-rules.md` (PART 16, 17)
 - Full spec: `AI.md` (a long file: search it by heading, never read it whole) ← **SOURCE OF TRUTH**
@@ -1834,7 +1835,7 @@ No progress or date-specific state lives in this file or in AI.md: the loader st
 
 **Rules:**
 - This file is ALWAYS loaded first by the AI tool
-- Keep it under 100 lines - it's a quick reference, not the full spec
+- Keep it under 130 lines - it's a quick reference, not the full spec
 - Points to rules/ files and AI.md for details
 - Progress is tracked in `TODO.AI.md` / `PLAN.AI.md`, never in CLAUDE.md or AI.md
 - Existing valid `CLAUDE.md` content must be merged/migrated, not blindly replaced
@@ -2936,7 +2937,7 @@ Before I proceed, can you confirm [specific question]?
 - Create report/analysis files (fix directly instead)
 - Rely on memory — read the relevant PART when you need it; do not load speculatively
 - Add unrequested features
-- Edit TEMPLATE.md or AI.md content (READ-ONLY). Project changes belong in IDEA.md. To activate optional PARTS 34-36 for this project, declare them in SPEC.md instead.
+- Edit AI.md content (READ-ONLY). Project changes belong in IDEA.md. To activate optional PARTS 34-36 for this project, declare them in SPEC.md instead.
 - Read an image larger than 1000×1000 directly. Always check dimensions and resize to ≤1000×1000 first (see "Large Image Handling").
 - Treat a non-conforming IDEA.md as authoritative without migration (see "IDEA.md Migration").
 
@@ -4393,6 +4394,8 @@ ls -la docker/
 ### Optional Section Decision Guide
 
 **PART 34: Multi-User**
+- [ ] `POST /api/{api_version}/server/auth/login` takes `username` (a username or an email), the field of the web form
+- [ ] The `202` of `POST /users/data/delete` ends the requesting session and carries `Clear-Site-Data` while `web.headers.clear_site_data_on_account_delete` is true
 
 | Include | Skip | Reason |
 |---------|------|--------|
@@ -6491,7 +6494,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   ├── agents/             # Project-level subagents (optional)
 │   │   └── *.md            # Agent definition files
 │   └── rules/              # Auto-loaded cheatsheet files (REQUIRED)
-│       ├── ai-rules.md         # PART 0, 1: AI Assistant Rules, Critical Rules
+│       ├── ai-rules.md         # PART 0, 1, 37: AI Assistant Rules, Critical Rules, IDEA.md Reference
 │       ├── project-rules.md    # PART 2, 3, 4: License & Attribution, Project Structure, OS-Specific Paths
 │       ├── config-rules.md     # PART 5, 6, 12: Configuration, Application Modes, Server Configuration
 │       ├── binary-rules.md     # PART 7, 8, 33: Binary Requirements, Server Binary CLI, Client & Agent
@@ -73236,6 +73239,8 @@ make docker
 - [ ] All path functions use `{internal_org}/{internal_name}` structure
 
 **PART 5: Configuration**
+- [ ] Node-local sections are `db.*`, `cache.*`, `ssl.*`, `proxy.*`, `debug.*` and the three `cluster.*` identity keys; every other key is shared through `srv_config` in Cluster Mode
+- [ ] Webhook transports beyond Telegram, Discord, Slack and generic exist only when IDEA.md `## Business logic` declares them; an undeclared `webhooks_*` key is ignored with the one unknown-key warning
 - [ ] Config file: `server.yml` (not .yaml, not .json)
 - [ ] Hierarchy: CLI flags > env vars > file > defaults
 - [ ] Server environment variables use only the exact documented names in PART 5; there is no generic `{PROJECT_NAME}_*` server prefix
@@ -73299,6 +73304,9 @@ make docker
 ### Phase 3: Data Layer (PARTS 10-11)
 
 **PART 10: Database & Cluster**
+- [ ] The one-time adoption follows the per-driver steps (create, copy, count, foreign-key check, swap) on SQLite, libSQL, PostgreSQL, MySQL/MariaDB and MSSQL
+- [ ] Polymorphic owner columns (`user_type` with `user_id`) follow the stored admin and user key types (TEXT in an upgraded database whose key is TEXT)
+- [ ] Mixed Mode replication: the outbox is the durable log, `srv_replica_acks` is the replica inventory, the Stream is trimmed to the retention bound, and the publisher lease is a Valkey key without a TTL
 - [ ] SQLite default for single-node
 - [ ] PostgreSQL/MySQL for cluster mode
 - [ ] CREATE TABLE IF NOT EXISTS pattern
@@ -73309,6 +73317,15 @@ make docker
 - [ ] Prepared statements used (no SQL injection)
 
 **PART 11: Security & Logging**
+- [ ] Log files carry no decoration (no emoji, ANSI, icons or ASCII art); a configured format keeps its own punctuation (JSON Lines, CEF, syslog)
+- [ ] `Server-Timing` is sent in debug mode only; `web.headers.server_timing_in_debug_only: false` never sends it, and it is never sent in production
+- [ ] `cli.token_rejected` records no cause: a revoked, an expired and an unknown token get the same answer and the same event
+- [ ] Loki: `metrics.loki.url` is the full push URL ending in `/loki/api/v1/push`; `log.syslog.forward_debug` and `metrics.loki.debug` switch the debug stream per sink
+- [ ] Login tokens are named `login-{8 hex}` so any number can coexist; the token form refuses `login` and the `login-` prefix
+- [ ] The encryption key rotation writes its audit intent before the staged key exists and sets `security.encryption_key_rotated_at` with the new version
+- [ ] The public reports endpoint answers `204` with no body; `415`, `404`, `405` and `429` are status-only answers
+- [ ] Removal from every `admin_groups` entry: the next login never signs in as an admin and the account's other admin sessions are revoked
+- [ ] A passkey-only sign-in records `auth_method=passkey`; an unparseable legacy passkey becomes state `unreadable` and is never deleted
 - [ ] All security headers set (CSP, X-Frame-Options, etc.)
 - [ ] Untrusted file/HTML/markdown content isolated (escaped text or sanitized markdown only)
 - [ ] User-controlled active content (HTML/SVG/XML) not served executable on the app origin
@@ -73328,6 +73345,7 @@ make docker
 ### Phase 4: Server Core (PARTS 12-14)
 
 **PART 12: Server Configuration**
+- [ ] A protocol with several standard ports has one listener profile each (SMTP: `mx` 25, `submission` 587, `smtps` 465; others: `plain` and `tls`), each with its own `enabled`, `address` and `port` keys read by the early config peek
 - [ ] Every setting is read from the merged `server.yml` and `server.d/` drop-ins (credentials from `secrets.yml`), and every change is written back to the file that supplies the key (PART 5 → "Configuration Files")
 - [ ] Runtime reload of safe settings
 - [ ] Restart required clearly documented
@@ -73376,6 +73394,9 @@ make docker
 - [ ] Redirect HTTP to HTTPS option
 
 **PART 16: Web Frontend**
+- [ ] JavaScript is `static/js/app.js` plus declared scoped files only; a live-updating feature uses an EventSource (or the notification WebSocket), never a polling loop
+- [ ] Labels and tile captions are at least `min(8rem, 100%)` wide and never break inside a word
+- [ ] On Tor and I2P hosts an external clearnet link in an operator body renders as plain text; relative and same-overlay links stay links
 - [ ] Homepage at `/`
 - [ ] Theme system: light, dark, auto
 - [ ] Dark theme is DEFAULT
@@ -73393,12 +73414,13 @@ make docker
 - [ ] Core functionality works WITHOUT JavaScript (progressive enhancement)
 - [ ] Project JavaScript is `static/js/app.js` plus declared scoped files (`static/js/pages/{page}.js`, `static/js/components/{component}.js`), each with its IDEA.md row and within its budget
 - [ ] No gratuitous JS - grep the diff for `<script>`; each must cite a capability impossible in HTML5+CSS (forms/validation/disclosure/dialogs/tabs use native mechanisms - PART 16)
-- [ ] Long strings have `word-break: break-all` CSS (IPv6, .onion, tokens, hashes)
+- [ ] Long strings have `word-break: break-all` CSS (IPv6, tokens, hashes); `.onion` and `.i2p` addresses use the scroll-box
 - [ ] Touch targets minimum 44x44px on mobile
 
 ### Phase 6: Admin & Email (PARTS 17-18)
 
 **PART 17: Admin Panel**
+- [ ] The Tor page edits exactly `tor.enabled`, `tor.use_network` and `tor.allow_user_preference`; SEO verification codes are edited on the Branding page (there is no `/seo` page); `security.mfa.methods` is a list of `totp` and `passkey`
 - [ ] Admin UI at `/server/{admin_path}`
 - [ ] Admin API at `/api/{api_version}/server/{admin_path}`
 - [ ] First-run setup wizard
@@ -73411,6 +73433,7 @@ make docker
 - [ ] System status dashboard
 
 **PART 18: Email & Notifications**
+- [ ] `Auto-Submitted` is `auto-generated` on every notification and system email, `auto-replied` on a direct answer to a received email, and never `auto-generated` on a DSN or MDN
 - [ ] SMTP configuration in admin
 - [ ] Email disabled gracefully if no SMTP
 - [ ] Customizable email templates
@@ -73445,6 +73468,7 @@ make docker
 - [ ] Mandatory per-service bearer-token authentication (`prometheus`, `grafana`, and `loki`)
 
 **PART 22: Backup & Restore**
+- [ ] An older or not-comparable archive version shows its warning before the typed confirmation; the API requires `acknowledge_version` when the verification found a warning
 - [ ] Automatic daily backups (backup_daily task at 02:00)
 - [ ] Optional hourly incremental (backup_hourly task, disabled by default)
 - [ ] Backup encryption (AES-256-GCM) - optional unless compliance mode is on (any `compliance.<standard>` is true)
@@ -73453,7 +73477,7 @@ make docker
 - [ ] `--maintenance backup` works
 - [ ] `--maintenance restore [file]` works (no file restores the newest full backup; prompts for password if encrypted)
 - [ ] Backup includes: database, config, uploads
-- [ ] Restore is atomic (all or nothing)
+- [ ] A restore verifies the archive before any live file changes; a failure before that changes nothing, and a failure after leaves the server stopped in `maintenance` with every writer stopped, never writing against a mixed state
 - [ ] **Backup verification after creation** (checksum, decrypt, extract, DB integrity)
 - [ ] **Daily incremental** `{project_name}-daily.tar.gz[.enc]` always valid
 - [ ] **Hourly incremental** `{project_name}-hourly.tar.gz[.enc]` (if enabled)
@@ -73462,6 +73486,7 @@ make docker
 ### Phase 8: Maintenance (PARTS 23-26)
 
 **PART 23: Update Command**
+- [ ] A staged update carries the version selector `{project_name}.new.version`; it only selects the official digest and is deleted at the swap, on any failure and before a new staging, so a rollback finds none
 - [ ] `--update check` - Check for updates
 - [ ] `--update yes` - Perform update
 - [ ] Server mode: `--update branch {name}` sets the server update channel; client mode follows its connected server
@@ -73507,6 +73532,8 @@ make docker
 - [ ] Volume mounts for config/data
 
 **PART 28: CI/CD Workflows**
+- [ ] The previous stable tag is found for every stable form (`1.2.3`, `v1.2.3`, `V1.2.3`) with beta tags excluded
+- [ ] GitLab schedules carry `SCHEDULE_TARGET` (`binary` for the devel binary run, `image` for the devel image run) and each job's schedule rule checks it
 - [ ] `.github/workflows/ci.yml` — build, test, lint, coverage, and all security jobs (uses `container: image: casjaysdev/go:latest` — no `build-toolchain.yml`)
 - [ ] release.yml - Stable releases
 - [ ] beta.yml - Beta releases
@@ -73597,6 +73624,7 @@ make docker
   - [ ] `features.i2p.provider` (i2pd/sam/none)
 
 **PART 33: Client & Agent**
+- [ ] A client built without GUI support maps a detected GUI to the TUI (terminal present) and answers `gui_unavailable` for `display.mode: gui`; an agent's declared inbound listener rows are added to its key, flag and environment tables
 
 *Client (REQUIRED for all projects):*
 - [ ] Binary: `{project_name}-cli`
