@@ -9471,7 +9471,7 @@ metrics:
 |-----|---------|-------------|
 | `geoip.deny_countries` | `[]` | Block these ISO country codes |
 | `geoip.allow_countries` | `[]` | Allow only these ISO country codes (wins over deny) |
-| `geoip.unknown_behavior` | `allow` | Keep these unrestricted even when an allowlist is set unless overridden |
+| `geoip.unknown_behavior` | `allow` | `allow` or `block` for a request whose successful lookup finds no country (`UNKNOWN`); independent of the country allowlist, so `allow` keeps those requests unrestricted even when an allowlist is set |
 | `geoip.tor_behavior` | `allow` | `allow` or `block` for Tor requests: the requests classified by "Tor Request Detection" (the `Host` matches `tor.onion_address`); no exit-node list is used |
 | `geoip.content_restrictions` | `{}` | Map of ISO country code to restricted content IDs |
 | `geoip.presets` | `{}` | Named country lists reused in allow and deny |
@@ -41342,7 +41342,7 @@ geoip:
   # Allowlisted IPs (security.allowlist) always bypass country blocking.
   deny_countries: []
   allow_countries: []
-  # Keep these unrestricted even when an allowlist is set unless overridden.
+  # allow or block a request whose lookup finds no country, and a request on the onion address; both default to allow, even when allow_countries is set
   unknown_behavior: allow
   tor_behavior: allow
   # Map ISO country code to stable content IDs restricted there. Each ID is `{resource_type}:{canonical_id}`, where resource_type is a lowercase registered public resource type and canonical_id is the immutable, URL-independent primary key. Reserved keys
