@@ -14463,8 +14463,8 @@ CREATE TABLE IF NOT EXISTS admins (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username ON admins(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_email ON admins(lower(email)) WHERE email IS NOT NULL;
--- The exact (source, external_id) match of an external admin login; not UNIQUE, because every local admin has a NULL external_id and MSSQL allows one NULL in a unique index
-CREATE INDEX IF NOT EXISTS idx_admins_source_external ON admins(source, external_id);
+-- The exact (source, external_id) match of an external admin login, UNIQUE over the non-NULL pairs (every local admin has a NULL external_id; MySQL/MariaDB takes the form without WHERE, "Matching rule")
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_source_external ON admins(source, external_id) WHERE external_id IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- Admin Preferences (settings storage for Server Admins)
@@ -14589,8 +14589,8 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);
--- The exact (source, external_id) match of an external user login (same reason as idx_admins_source_external)
-CREATE INDEX IF NOT EXISTS idx_users_source_external ON users(source, external_id);
+-- The exact (source, external_id) match of an external user login (UNIQUE like idx_admins_source_external)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_source_external ON users(source, external_id) WHERE external_id IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- User Preferences (settings storage for users)
@@ -21200,7 +21200,7 @@ proxy:
   ip_header: auto
 ```
 
-**Terms.** In this specification `trusted_proxies` names the effective trusted set (the always-trusted ranges plus the `proxy.trusted` list), `additional` is the `proxy.trusted` list and `client_ip_header` is the `proxy.ip_header` key; they are concepts, never configuration keys, and only `proxy.trusted` and `proxy.ip_header` appear in `server.yml`.
+**Terms.** In this specification `trusted_proxies` names the effective trusted set (the always-trusted ranges plus the `proxy.trusted` list), `additional` is the `proxy.trusted` list and `client_ip_header` is the `proxy.ip_header` key; they are concepts, never configuration keys, and only `proxy.trusted` and `proxy.ip_header` appear in `server.yml`. `proxy.trusted` takes only single IP addresses and CIDRs, in the file, the admin form and the API alike; a DNS name is an invalid entry everywhere (the file's invalid-value rule, `422` from the form and the API), because trust that follows a name resolved at request time could be moved by whoever controls that DNS record.
 
 **Used by `X-Forwarded-*` trust gate.** Every header-based detection chain in the spec — `BuildURL(r, ...)` (PART 8 → "Resolution Order"), CORS allow-list resolution (PART 16), CSP `connect-src` learning, domain-learning algorithm — only honors the following proxy headers when the **immediate peer's IP** is in `trusted_proxies` (the always-trusted ranges in the table below, which include the configured listen address's `/24`, plus the `additional` allow-list):
 
@@ -36866,7 +36866,7 @@ Admin clicks "Invite New Admin"
 | User removed from every `admin_groups` entry | Nothing re-checks the groups between logins, so an admin session ends at its own expiry or at the account's next successful OIDC/LDAP/SAML login. That login re-evaluates `admin_groups` and `role_mapping`: it never signs in as an admin; it signs in as the regular-user account its `role_mapping` resolves (`user` with no match) when the project implements PART 34, and is rejected like any unknown user otherwise. In the same step admin access is revoked and every other admin session of the account is revoked |
 | Provider permanently down | Local credentials continue to work |
 
-**Matching rule:** for OIDC/LDAP/SAML-backed admins, the stable identity key is `external_id` + provider source, not mutable username/email.
+**Matching rule:** for OIDC/LDAP/SAML-backed admins, the stable identity key is `external_id` + provider source, not mutable username/email. Two accounts can never hold the same non-NULL pair: the database enforces it with a UNIQUE index over `(source, external_id)` that skips NULL rows (a partial index on `WHERE external_id IS NOT NULL` for SQLite, PostgreSQL and MSSQL; MySQL/MariaDB has no partial indexes and allows many NULLs in a unique index, so it takes the plain form), so concurrent sign-ins on any node cannot both link one identity: the loser's write fails and that sign-in is refused with the generic login failure. **Upgrade:** an older database holds the same-named non-UNIQUE index; the idempotent schema step creates the UNIQUE one in its place when no non-NULL pair is duplicated. When duplicates exist it keeps the old index, logs one WARN with the number of duplicated pairs, refuses sign-in for each duplicated pair with the generic login failure until an administrator resolves them, and tries again at every start.
 
 ## Server Admin Security
 
@@ -68201,7 +68201,7 @@ A provider whose `backchannel_logout` is turned on after users signed in has `NU
 | `groups` | Cached external groups/roles from last successful login (OIDC/LDAP groups or SAML group-attribute values) |
 | `last_sync` | Last successful OIDC/LDAP/SAML sync timestamp |
 
-**Matching rule:** for OIDC/LDAP/SAML-backed regular users, the stable identity key is `external_id` + provider source, NOT mutable username/email. The match is exact on both values, `external_id` is at most 255 characters (the indexed-column limit every driver shares), and a provider value longer than that refuses that sign-in with the generic login failure and one ERROR naming the provider.
+**Matching rule:** for OIDC/LDAP/SAML-backed regular users, the stable identity key is `external_id` + provider source, NOT mutable username/email. The match is exact on both values, `external_id` is at most 255 characters (the indexed-column limit every driver shares), and a provider value longer than that refuses that sign-in with the generic login failure and one ERROR naming the provider. The pair is unique exactly as for admins ("Matching rule" of the admin accounts).
 
 ### Server Admin Group Mapping
 
