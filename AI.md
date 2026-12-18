@@ -8736,7 +8736,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `I2P_ENABLED` | `i2p.enabled`, on the first run only like every variable in this table (it is not an every-start variable) |
 | `CLUSTER_API_KEY` | NOT RECOMMENDED, automation only: the global cluster key (64-512 printable characters). The node that initializes the cluster stores its hash in the shared database; a joining node uses it to join and reads it on every start until it has joined (PART 34 → "Automated Join") |
 | `CLUSTER_API_SERVER` | Optional: the primary's base URL for an automated join; read on every start until the node has joined, ignored by the primary itself (PART 34 → "Automated Join") |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | `notify.email.smtp_host`, `.port`, `.username`, `.tls` (an unset `SMTP_HOST` leaves SMTP autodetection on) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_tls` (an unset `SMTP_HOST` leaves SMTP autodetection on) |
 | `SMTP_PASSWORD` | `notify.email.smtp_password`, in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | `notify.email.from_name`, `.from_email` |
 
@@ -9713,7 +9713,7 @@ These values are constants in code, never settings. A key of this name in a conf
 |------------|---------|
 | `ssl.letsencrypt.dns_credentials_{NAME}` (one flat key per credential) | the entry `NAME` of the `ssl.letsencrypt.dns_credentials` map; when both define the same `NAME` the map entry wins and the flat key is dropped with one warning that names it |
 | `server.{section}.…` (every key of the previous layout) | the new key: `{section}.…` for every section except the process identity keys, which stay `server.{key}` (`server.tor.enabled` → `tor.enabled`); renamed sections `logs` → `log`, `database` → `db`, `rate_limit` and `limits` → `limit`, `notifications` → `notify`, `users` → `user`, `orgs` → `org`, `pages` → `page`, `tokens` → `token`, `trusted_proxies` → `proxy`; `{kind}.format` → `{kind}.type` and `{kind}.filename` → `{kind}.file` under `log`; `logs.loki.*` → `metrics.loki.*` (`push_url` → `url`, `tenant_id` → `tenant`, `auth_bearer_token` → `token.push`); `metrics.auth.tokens.{service}` → `metrics.{service}.token` (`metrics.loki.token.pull` for `loki`); `server.pidfile` → `server.pid`; `server.cors` → `web.cors`; `server.csrf.*` → `web.csrf.*`; **precedence and the tail rule:** a more specific row of this table always wins over this general row (the specific row is applied alone); otherwise the `server.` prefix is dropped, the renamed section is applied, and a key that is then deeper than FOUR levels keeps its first three levels and joins the rest with `_` as the fourth (a key with no row of its own, such as `server.web.cache.static.max.age`, becomes `web.cache.static.max_age`); a key of four levels or fewer is unchanged apart from the rename; **language-map keys are exempt from the tail rule**: below `branding.content.{name}.body`, `branding.tagline` and `branding.description` the last level is a language tag (or `default`), data and not a key word, so `server.branding.content.about.body.default` becomes `branding.content.about.body.default` and keeps its map form, never `body_default` |
-| `server.email.smtp.host`, `.port`, `.username`, `.tls` and `server.notifications.email.smtp.host`, `.port`, `.username`, `.tls` (these SMTP rows win over the general `server.{section}` row above, which would give a wrong key) | `notify.email.smtp_host`, `.smtp_port`, `.smtp_username`, `.smtp_tls` (the value is kept; a canonical destination value wins) |
+| `server.email.smtp.host`, `.port`, `.username`, `.tls` and `server.notifications.email.smtp.host`, `.port`, `.username`, `.tls` (these SMTP rows win over the general `server.{section}` row above, which would give a wrong key) | `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_tls` (the value is kept; a canonical destination value wins) |
 | `server.email.smtp.password`, `server.notifications.email.smtp.password` | `notify.email.smtp_password`, renamed in the file where it was found; the secret rule ("Operator-set values") then moves it to `secrets.yml` at the same start |
 | `server.email.from_name`, `.from_email` and `server.notifications.email.from_name`, `.from_email` | `notify.email.from_name`, `notify.email.from_email` (the value is kept; a canonical destination value wins) |
 | `metrics.loki.token` (the earlier single token) | `metrics.loki.token.push`; a `metrics.loki.token.pull` is generated when none is set |
@@ -39058,7 +39058,7 @@ Email templates allow Server Admins to customize ALL notification messages, incl
 
 ### SMTP Config
 
-The short names used in prose (`smtp.host`, `smtp.tls`, `from.name`, ...) are these keys under `notify.email`; the full path is always the canonical one.
+The keys are always written in full: `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, `notify.email.smtp_tls`, `notify.email.from_name` and `notify.email.from_email`. Only the Email settings API nests them as JSON fields (`smtp.host`, `smtp.port`, `smtp.username`, `smtp.tls`, `smtp.password`, `from.name`, `from.email`), and those are field names, not configuration keys.
 
 ```yaml
 notify:
@@ -39092,10 +39092,10 @@ notify:
 
 ### SMTP TLS Verification
 
-**Encryption is always negotiated per `smtp.tls`; certificate verification is skipped only when the configured `smtp.host` is an IP literal in a private range.** A relay on the operator's own network (for example the Docker bridge `172.17.0.1`) almost never has a certificate with an IP SAN, so verification there always fails with `x509: cannot validate certificate for {ip} because it doesn't contain any IP SAN`. The operator is handing mail to a local relay inside their own infrastructure, so TLS stays on (traffic is still encrypted) and only chain and name verification are relaxed.
+**Encryption is always negotiated per `notify.email.smtp_tls`; certificate verification is skipped only when the configured `notify.email.smtp_host` is an IP literal in a private range.** A relay on the operator's own network (for example the Docker bridge `172.17.0.1`) almost never has a certificate with an IP SAN, so verification there always fails with `x509: cannot validate certificate for {ip} because it doesn't contain any IP SAN`. The operator is handing mail to a local relay inside their own infrastructure, so TLS stays on (traffic is still encrypted) and only chain and name verification are relaxed.
 
-| Configured `smtp.host` | Certificate verification |
-|------------------------|--------------------------|
+| Configured `notify.email.smtp_host` | Certificate verification |
+|-------------------------------------|--------------------------|
 | IPv4 literal in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8` or `169.254.0.0/16` | **Skipped** (TLS still negotiated) |
 | IPv6 literal `::1`, `fc00::/7` (ULA) or `fe80::/10` (link-local) | **Skipped** (TLS still negotiated) |
 | Any public IP literal | Verified against the system roots; the certificate must carry an IP SAN |
