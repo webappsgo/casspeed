@@ -16453,7 +16453,7 @@ Error with structured context (validation, etc.):
 | `NOT_ACCEPTABLE` | 406 | "No representation matches the Accept header" |
 | `CONFLICT` | 409 | "Resource already exists" |
 | `REQUEST_TIMEOUT` | 408 | "Request timeout" |
-| `PAYLOAD_TOO_LARGE` | 413 | "Request body too large" |
+| `CONTENT_TOO_LARGE` | 413 | "Request body exceeds the maximum allowed size" |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | "Unsupported media type" |
 | `RATE_LIMITED` | 429 | "Too many requests" |
 | `SERVER_ERROR` | 500 | "Internal server error" |
@@ -21113,79 +21113,6 @@ CREATE TABLE IF NOT EXISTS compliance_reports (
 
 `POST .../compliance/report` inserts a `queued` row and answers `202`. One worker per process claims a row with `UPDATE ... SET state = 'running', started_at = {now} WHERE id = ? AND state = 'queued'` (one affected row means this worker owns it), evaluates, then writes `snapshot`, `sha256`, `ready_at`, `expires_at` and `state = 'ready'` in one `UPDATE`; a failure sets `failed` with an `error` code. At every start a `running` row older than 10 minutes returns to `queued`, so a crash never strands a report. `GET .../compliance/report/{report_id}` answers `202` for `queued` or `running`, `200` with the snapshot for `ready`, `500 REPORT_FAILED` for `failed` and `404` when unknown or expired.
 
-**Storage (Server list tables of `server.db`; the remote names add `srv_`).** A breach is a compliance record: the template never purges it.
-
-```sql
-CREATE TABLE IF NOT EXISTS compliance_breaches (
-    -- the opaque breach_id
-    id               TEXT PRIMARY KEY,
-    -- detected, investigating, contained, notifying, remediated or resolved: moves forward only, by a compare-and-set UPDATE ... WHERE id = ? AND status = {the status read}
-    status           TEXT NOT NULL DEFAULT 'detected',
-    severity         TEXT NOT NULL,
-    type             TEXT NOT NULL,
-    summary          TEXT NOT NULL,
-    description      TEXT NOT NULL,
-    occurred_at      INTEGER NOT NULL,
-    discovered_at    INTEGER NOT NULL,
-    -- system or the admin id
-    detected_by      TEXT NOT NULL,
-    -- automated, manual or external
-    detection_method TEXT NOT NULL,
-    -- JSON array of data categories
-    affected_data    TEXT NOT NULL DEFAULT '[]',
-    affected_count   INTEGER NOT NULL DEFAULT 0,
-    containment      TEXT NOT NULL DEFAULT '',
-    root_cause       TEXT NOT NULL DEFAULT '',
-    remediation      TEXT NOT NULL DEFAULT '',
-    contained_at     INTEGER,
-    notified_at      INTEGER,
-    resolved_at      INTEGER,
-    -- JSON array of the enabled standards that applied when it was recorded
-    compliance       TEXT NOT NULL DEFAULT '[]',
-    notify_deadline  INTEGER NOT NULL,
-    created_at       INTEGER NOT NULL,
-    updated_at       INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_compliance_breaches_status ON compliance_breaches(status, discovered_at);
-
--- The timeline: one row per event, written in the same transaction as the change it records
-CREATE TABLE IF NOT EXISTS compliance_breach_events (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    breach_id TEXT NOT NULL,
-    at        INTEGER NOT NULL,
-    -- created, status_changed, updated, notified, late_notice or resolved
-    event     TEXT NOT NULL,
-    -- the admin id or system
-    actor     TEXT NOT NULL,
-    -- JSON: the old and new status and the changed field names, never personal data
-    details   TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE INDEX IF NOT EXISTS idx_compliance_breach_events_breach ON compliance_breach_events(breach_id, at);
-
--- Compliance report snapshots ("Compliance evaluation and writes"): the snapshot is stored in the row, so every node of a cluster serves it
-CREATE TABLE IF NOT EXISTS compliance_reports (
-    -- the opaque report_id
-    id           TEXT PRIMARY KEY,
-    -- one standard code, or NULL for all enabled standards
-    standard     TEXT,
-    -- queued, running, ready or failed
-    state        TEXT NOT NULL DEFAULT 'queued',
-    requested_by TEXT NOT NULL,
-    created_at   INTEGER NOT NULL,
-    started_at   INTEGER,
-    ready_at     INTEGER,
-    -- ready_at + 7 days: the daily security_cleanup task deletes the row after it
-    expires_at   INTEGER,
-    -- the immutable JSON snapshot {id, generated_at, standards, scores, findings}, written once with state ready
-    snapshot     TEXT,
-    sha256       TEXT,
-    error        TEXT
-);
-```
-
-`POST .../compliance/report` inserts a `queued` row and answers `202`. One worker per process claims a row with `UPDATE ... SET state = 'running', started_at = {now} WHERE id = ? AND state = 'queued'` (one affected row means this worker owns it), evaluates, then writes `snapshot`, `sha256`, `ready_at`, `expires_at` and `state = 'ready'` in one `UPDATE`; a failure sets `failed` with an `error` code. At every start a `running` row older than 10 minutes returns to `queued`, so a crash never strands a report. `GET .../compliance/report/{report_id}` answers `202` for `queued` or `running`, `200` with the snapshot for `ready`, `500 REPORT_FAILED` for `failed` and `404` when unknown or expired.
 
 **Admin UI: Breach Management**
 
@@ -31721,7 +31648,7 @@ Canonical shape is defined in PART 14 — this is a summary, not a re-definition
 | `NOT_ACCEPTABLE` | 406 | "No representation matches the Accept header" | No such format for this page |
 | `CONFLICT` | 409 | "Resource already exists" | Already exists |
 | `REQUEST_TIMEOUT` | 408 | "Request timeout" | The request took too long |
-| `PAYLOAD_TOO_LARGE` | 413 | "Request body too large" | Too much data in one request |
+| `CONTENT_TOO_LARGE` | 413 | "Request body exceeds the maximum allowed size" | Request too large |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | "Unsupported media type" | That kind of content is not accepted here |
 | `RATE_LIMITED` | 429 | "Too many requests" | Slow down, try later |
 | `SERVER_ERROR` | 500 | "Internal server error" | Something went wrong |
