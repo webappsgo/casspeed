@@ -64315,7 +64315,7 @@ update:
 | `--admin CMD` | - | - | Admin operations (needs an admin token) |
 | project flags | - | `defaults.{flag}` | Added per project, one `defaults` key each |
 
-**The client has NO `--port`, `--address`, `--data`, `--log`, `--mode`, `--tui`, `--cli`, `--gui`, `--output`, `--verbose` or `--status` flag as a global flag; the one `--data` the client knows is the `--data FILE` option of an `--admin` command ("CLI Admin Command Mapping"), which names a JSON request body and never a directory.** Only `-h` and `-v` have short forms.
+**The client has NO `--port`, `--address`, `--data`, `--log`, `--mode`, `--tui`, `--cli`, `--gui`, `--output`, `--verbose` or `--status` flag as a global flag; the only `--data` the client has is the `--data FILE` option of a command that sends a request body: the `--admin` commands ("CLI Admin Command Mapping") and any project command IDEA.md declares; it names a JSON body and never a directory.** Only `-h` and `-v` have short forms.
 
 ### Flag Defaults from Config
 
