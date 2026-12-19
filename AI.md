@@ -8995,7 +8995,7 @@ metrics:
 | `log.audit.keep` | `none` | none, N, Nd, Nw, Nm, or `forever` (never deleted) ("Audit Log Retention") |
 | `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
 | `log.audit.mask_usernames` | `false` | Mask user names in logs (e-mail addresses are always masked) |
-| `log.audit.include_user_agent` | `true` | Add the User-Agent to audit entries |
+| `log.audit.include_user_agent` | `true` | Add `actor.user_agent` to audit entries that come from a request ("Audit Log Format") |
 
 #### `output.*`: Terminal output
 
@@ -19894,7 +19894,7 @@ metrics:
 | `event` | String | Event type (e.g., `admin.login`) |
 | `category` | String | Event category (e.g., `authentication`) |
 | `severity` | String | `info`, `warn`, `error`, `critical` |
-| `actor` | Object | Who performed the action: `type` (`admin` for a Server Admin, `user` for a Regular User, `anonymous` or `system`), `id` (the account id; omitted for `system` and `anonymous` actors, never a placeholder such as `server` or `scheduler`) and `ip` when the event arrived over the network. Autonomous events (startup, shutdown, backups, scheduler tasks) have `type: system` and no `ip` |
+| `actor` | Object | Who performed the action: `type` (`admin` for a Server Admin, `user` for a Regular User, `anonymous` or `system`), `id` (the account id; omitted for `system` and `anonymous` actors, never a placeholder such as `server` or `scheduler`) and `ip` when the event arrived over the network, plus `user_agent` (the request's User-Agent header) only when `log.audit.include_user_agent` is `true` and the request carried a non-empty one: control characters are removed and the value is cut to 256 bytes at a UTF-8 boundary, and it is never written for `system` actors or for events with no request. Autonomous events (startup, shutdown, backups, scheduler tasks) have `type: system` and no `ip` |
 | `result` | String | `success` or `failure` |
 | `prev` | String | Lowercase hex SHA-256 of the previous entry's line (hash chain, see "Audit Log Integrity") |
 
@@ -21230,7 +21230,7 @@ All of these headers are supported regardless of proxy vendor (Nginx, Caddy, HAP
 | `169.254.0.0/16`, `fe80::/10` | Link-local |
 | Same `/24` (IPv4) or `/64` (IPv6) as the configured listen address (containerized deployments) | Reverse-proxy sidecar pattern |
 
-**`additional` allow-list:** add public IPs / CIDRs of upstream proxies hosted on routable networks (CDN edge, cloud load balancer, public reverse proxy). Format is mixed `IP` / `CIDR` / DNS name (resolved at startup and refreshed every 5 minutes). Example:
+**`additional` allow-list:** add public IPs / CIDRs of upstream proxies hosted on routable networks (CDN edge, cloud load balancer, public reverse proxy). Format is one single IP address or one CIDR per entry; a DNS name is invalid (see "Terms" above). Example:
 
 ```yaml
 proxy:
@@ -21239,8 +21239,8 @@ proxy:
     - 203.0.113.10
     # CDN PoP block
     - 198.51.100.0/24
-    # DNS name, resolved every 5min
-    - lb.internal.example
+    # upstream load balancer
+    - 192.0.2.77
 ```
 
 **On a public-facing direct deployment (no proxy in front)** leave `additional: []`. The X-Forwarded headers from random internet peers are then dropped, falling back to `r.Host` and `r.RemoteAddr` for URL construction — exactly the behavior we want.
@@ -63794,7 +63794,7 @@ func resolveYamlExtension(path string) string {
 | `server.retry` | `3` | - | - | Retry attempts for a transient failure (network error, timeout, `429`, `502`, `503`, `504`) of an idempotent request ("Retry scope", PART 9); never a non-idempotent `POST` |
 | `server.retry_delay` | `1s` | - | - | Base of the exponential backoff: the wait doubles each attempt (`1s`, `2s`, `4s`, …) up to 30 seconds, with jitter; a `Retry-After` header wins |
 | `server.cluster` | `[]` | - | - | Cluster URLs read from the health response; written by the client, never by hand ("CLI Cluster Failover") |
-| `auth.token` | `""` | `--token` | `{PROJECT_NAME}_TOKEN`, `TOKEN` | API token; the flag saves it only under the token validity rule ("Authentication"), and an environment token is never saved |
+| `auth.token` | `""` | `--token` | `{PROJECT_NAME}_TOKEN`, `TOKEN` | API token; the flag saves it only under "Token validity and replacement" ("Authentication"), and an environment token is never saved |
 | `auth.token_file` | `""` | `--token-file` | - | File holding the token; a relative path resolves under `{config_dir}` |
 | `output.format` | `table` | `--format` | `{PROJECT_NAME}_OUTPUT_FORMAT` | `table`, `json` or `plain` |
 | `output.color` | `auto` | `--color` | `{PROJECT_NAME}_OUTPUT_COLOR` | `auto`, or any truthy or falsey value |
@@ -63822,7 +63822,7 @@ func resolveYamlExtension(path string) string {
 **Rules for this table:**
 - A key without a flag has no flag, and a key without an environment variable has none: the environment table in "cli.yml Configuration" is the complete list.
 - Every flag with a stored default has a key here ("Flag Defaults from Config"); the exceptions are the flags that name a file, a profile or a one-run action (`--config`, `--user`, `--admin`, `--shell`, `--help`, `--version`).
-- The client never writes `auth.token`, `server.primary` or any other key silently, except the documented cases: the flag rule in the rows above, the owner token ("Authentication"), and `server.cluster`.
+- The client never writes `auth.token`, `server.primary` or any other key silently, except the documented cases: the flag rule in the rows above, and `server.cluster`.
 
 ### cli.yml Configuration
 
@@ -64181,7 +64181,7 @@ update:
 | `--shell completions [SHELL]` | - | - | Prints the completion script |
 | `--shell init [SHELL]` | - | - | Prints the eval-ready wrapper |
 | `--server URL` | - | `server.primary` | One run; saved only while the key is empty |
-| `--token TOKEN` | - | `auth.token` | One run; saved only under the token validity rule ("Authentication") |
+| `--token TOKEN` | - | `auth.token` | One run; saved only under "Token validity and replacement" ("Authentication") |
 | `--token-file FILE` | - | `auth.token_file` | One run; never saved |
 | `--user NAME` | - | - | Target user or org (`@user`, `+org`, or a bare name tried as user, then org); one run |
 | `--config NAME` | - | - | A config PROFILE (a name or a path, "--config Flag (Config File Selection)"); the server and agent `--config DIR` is a directory, a different meaning on purpose |
@@ -64508,13 +64508,13 @@ Example commands (project-dependent):
 
 **Token Storage:**
 - Stored in `cli.yml` under `auth.token`
-- `--token` flag saves to cli.yml only if not already set (same as `--server`)
+- `--token` applies to the current run; it is saved only under "Token validity and replacement" below
 - Environment variable: `{PROJECT_NAME}_TOKEN` (does NOT save to config)
-- **An issued token is kept (the CLI counterpart of the web owner cookie).** When a command runs with no token and the server issues one in its response (the `owner_token` of a creation made without a token), the CLI saves it to `auth.token` of the `cli.yml` in use (mode `0600`, created when missing) and says so ONCE on stderr (`Saved your owner token to {path}`); every later command sends it, so everything created from this machine belongs to ONE owner and a second creation never issues a second owner. It is not saved when `--token`, `--token-file` or `{PROJECT_NAME}_TOKEN` supplied this run's token (that token is used instead), and it never overwrites a non-empty `auth.token`. A command whose result shows a token (`Delete token: …`) shows the saved one, labelled as saved, never a new one per run. Test: two creations through the CLI with an empty `cli.yml` produce ONE owner and the same token
+
+**Token validity and replacement.** A configured token is invalid only when its syntax is invalid or the selected server's `GET /api/{api_version}/server/auth/check` returns `401`; `200` means valid. A timeout, network failure, `5xx` or any other response is indeterminate and MUST NOT authorize replacing a non-empty configured token. Validate a supplied `--token` against the same endpoint before persisting it; persist only after a `200`, and replace a non-empty token only after the existing token returned `401`. An indeterminate check leaves config unchanged while the supplied value may be used for the current command.
 
 **Priority (highest to lowest): the one list "Token sources (priority order)" under "API Token Authentication"** (`--token`, `--token-file`, `{PROJECT_NAME}_TOKEN` then `TOKEN`, `auth.token`, `auth.token_file`, the token file).
-- `--token` saves only if the config is empty or invalid (the token validity rule, "Authentication"); `--token-file` is read for that one run and is never saved; the environment variable never saves.
-- A token supplied by any of these sources means the server issues no `owner_token`, so there is nothing to save; an issued token is saved only when no source supplied one.
+- `--token` is saved only under "Token validity and replacement" above; `--token-file` is read for that one run and is never saved; the environment variable never saves.
 
 ## HTTP Client Identity
 
