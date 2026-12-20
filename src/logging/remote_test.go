@@ -354,7 +354,7 @@ func TestLokiConfigRejectsCredentialsInURLAndInvalidEndpoint(t *testing.T) {
 	if err := validateLokiSinkConfig(base); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
-	base.PushURL = "https://user:pass@loki.example/loki/api/v1/push"
+	base.PushURL = "https://user:pass@loki.example/loki/api/v1/push" // trufflehog:ignore -- synthetic invalid credential fixture
 	if err := validateLokiSinkConfig(base); err == nil {
 		t.Fatal("URL credentials were accepted")
 	}

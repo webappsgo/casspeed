@@ -70,7 +70,7 @@ func TestAgentAPIReplaceNodesValidatesAndNormalizes(t *testing.T) {
 		" https://node.example/prefix/// ",
 		"https://node.example/prefix",
 		"ftp://invalid.example",
-		"https://user:pass@private.example",
+		"https://user:pass@private.example", // trufflehog:ignore -- synthetic invalid credential fixture
 		"https://node.example/?token=secret",
 		"https://node.example/#fragment",
 		"not a URL",

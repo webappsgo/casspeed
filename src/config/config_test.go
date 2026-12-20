@@ -722,7 +722,7 @@ func TestValidateDatabaseURLWinsOverSQLiteDefault(t *testing.T) {
 
 func TestValidatePostgresURLAcceptsUnixSocketHost(t *testing.T) {
 	cfg := Default()
-	cfg.Server.Database.URL = "postgresql://casspeed:secret@/casspeed?host=/run/postgresql"
+	cfg.Server.Database.URL = "postgresql://casspeed:secret@/casspeed?host=/run/postgresql" // trufflehog:ignore -- synthetic credential fixture
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() rejected PostgreSQL Unix socket URL: %v", err)
 	}
@@ -1846,7 +1846,7 @@ func TestValidateRejectsInvalidSecurityConfiguration(t *testing.T) {
 			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSource{{ID: "test_list", Type: "ip", URL: "http://example.test/list", Enabled: true}}
 		}},
 		{name: "credentialed blocklist URL", update: func(cfg *Config) {
-			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSource{{ID: "test_list", Type: "ip", URL: "https://user:password@example.test/list", Enabled: true}}
+			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSource{{ID: "test_list", Type: "ip", URL: "https://user:password@example.test/list", Enabled: true}} // trufflehog:ignore -- synthetic invalid credential fixture
 		}},
 		{name: "fragmented blocklist URL", update: func(cfg *Config) {
 			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSource{{ID: "test_list", Type: "ip", URL: "https://example.test/list#fragment", Enabled: true}}

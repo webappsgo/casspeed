@@ -55,7 +55,7 @@ func TestValidateOIDCProviderRequiresSecureRequiredSettings(t *testing.T) {
 	for _, mutate := range []func(*config.OIDCProviderConfig){
 		func(value *config.OIDCProviderConfig) { value.Issuer = "http://idp.example.test" },
 		func(value *config.OIDCProviderConfig) {
-			value.DiscoveryURL = "https://user:password@idp.example.test/.well-known"
+			value.DiscoveryURL = "https://user:password@idp.example.test/.well-known" // trufflehog:ignore -- synthetic invalid credential fixture
 		},
 		func(value *config.OIDCProviderConfig) { value.PKCE = false },
 		func(value *config.OIDCProviderConfig) { value.UseState = false },

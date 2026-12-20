@@ -77,7 +77,7 @@ func TestLoadDatabaseURLWinsOverSeparateEnvironment(t *testing.T) {
 	clearConnectionEnvironment(t)
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	connection := "postgres://dbuser:dbpass@database.example.test/speed"
+	connection := "postgres://dbuser:dbpass@database.example.test/speed" // trufflehog:ignore -- synthetic credential fixture
 	t.Setenv("DATABASE_URL", connection)
 	t.Setenv("DB_TYPE", "mysql")
 	t.Setenv("DB_HOST", "ignored.example.test")
@@ -101,7 +101,7 @@ func TestLoadAcceptsPostgresURLWithUnixSocketHost(t *testing.T) {
 	clearConnectionEnvironment(t)
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	connection := "postgresql://casspeed:secret@/casspeed?host=/run/postgresql"
+	connection := "postgresql://casspeed:secret@/casspeed?host=/run/postgresql" // trufflehog:ignore -- synthetic credential fixture
 	t.Setenv("DATABASE_URL", connection)
 	cfg, err := Load(configPath)
 	if err != nil {

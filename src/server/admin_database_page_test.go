@@ -33,7 +33,7 @@ func TestAdminDatabasePageTemplateKeepsCredentialsWriteOnly(t *testing.T) {
 }
 
 func TestSafeDatabaseURLRedactsEmbeddedCredentials(t *testing.T) {
-	got := safeDatabaseURL("postgres://operator:top-secret@db.example.test/casspeed?token=private-token&sslmode=require")
+	got := safeDatabaseURL("postgres://operator:top-secret@db.example.test/casspeed?token=private-token&sslmode=require") // trufflehog:ignore -- synthetic redaction fixture
 	if strings.Contains(got, "top-secret") || strings.Contains(got, "private-token") {
 		t.Fatalf("safe database URL contains credentials: %q", got)
 	}

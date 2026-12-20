@@ -241,7 +241,7 @@ func TestBlocklistURLAndDailyCountHelpers(t *testing.T) {
 	for _, test := range []struct {
 		url   string
 		valid bool
-	}{{"https://example.test/list", true}, {"http://example.test/list", false}, {"https:///missing-host", false}, {"https://user:pass@example.test/list", false}, {"https://example.test/list#fragment", false}} {
+	}{{"https://example.test/list", true}, {"http://example.test/list", false}, {"https:///missing-host", false}, {"https://user:pass@example.test/list", false}, {"https://example.test/list#fragment", false}} { // trufflehog:ignore -- synthetic invalid credential fixture
 		if err := parseBlocklistURL(test.url); (err == nil) != test.valid {
 			t.Errorf("parseBlocklistURL(%q) error = %v, want valid=%t", test.url, err, test.valid)
 		}

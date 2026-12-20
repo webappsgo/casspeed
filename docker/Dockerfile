@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false -trim
 
 FROM alpine:latest
 
-RUN apk add --no-cache git curl bash tini tor i2pd tzdata ca-certificates
+RUN apk upgrade --no-cache && apk add --no-cache git curl bash tini tor i2pd tzdata ca-certificates
 COPY --from=builder /app/binary/casspeed /usr/local/bin/casspeed
 COPY docker/rootfs/ /
 COPY docker/Dockerfile /root/Dockerfile

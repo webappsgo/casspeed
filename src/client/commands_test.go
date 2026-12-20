@@ -609,7 +609,7 @@ func TestExecuteValidatesURLsCommandsAndArguments(t *testing.T) {
 	}{
 		{name: "relative URL", command: "health", serverURL: "/relative"},
 		{name: "unsupported scheme", command: "health", serverURL: "ftp://example.test"},
-		{name: "URL credentials", command: "health", serverURL: "https://user:pass@example.test"},
+		{name: "URL credentials", command: "health", serverURL: "https://user:pass@example.test"}, // trufflehog:ignore -- synthetic invalid credential fixture
 		{name: "too many login arguments", command: "login", args: []string{"one", "two"}, serverURL: "http://localhost"},
 		{name: "missing login token", command: "login", serverURL: "http://localhost"},
 		{name: "share needs an id", command: "share", serverURL: "http://localhost"},
