@@ -555,27 +555,6 @@ CREATE TABLE IF NOT EXISTS user_data_status_capabilities (
 	consumed_at TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS admin_notifications (
-	id TEXT PRIMARY KEY,
-	admin_id INTEGER NOT NULL,
-	type TEXT NOT NULL,
-	title TEXT NOT NULL,
-	message TEXT NOT NULL,
-	link TEXT NOT NULL,
-	read_at TIMESTAMP,
-	created_at TIMESTAMP NOT NULL,
-	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_admin_notifications_owner_created ON admin_notifications(admin_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_admin_notifications_unread ON admin_notifications(admin_id, read_at);
-
-CREATE TABLE IF NOT EXISTS admin_notification_preferences (
-	admin_id INTEGER PRIMARY KEY,
-	preferences_json TEXT NOT NULL DEFAULT '{}',
-	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS breach_notifications (
 	breach_id TEXT NOT NULL,
 	user_id INTEGER NOT NULL,
@@ -586,15 +565,6 @@ CREATE TABLE IF NOT EXISTS breach_notifications (
 	PRIMARY KEY (breach_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_breach_notifications_queue ON breach_notifications(status, queued_at);
-
-CREATE TABLE IF NOT EXISTS admin_preferences (
-	admin_id INTEGER NOT NULL,
-	preference_key TEXT NOT NULL,
-	preference_value TEXT NOT NULL,
-	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	PRIMARY KEY (admin_id, preference_key),
-	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
-);
 
 CREATE TABLE IF NOT EXISTS user_preferences (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -671,6 +641,36 @@ CREATE TABLE IF NOT EXISTS admins (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username ON admins(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username_ci ON admins(username COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_email_ci ON admins(email COLLATE NOCASE) WHERE email IS NOT NULL AND email <> '';
+
+CREATE TABLE IF NOT EXISTS admin_notifications (
+	id TEXT PRIMARY KEY,
+	admin_id INTEGER NOT NULL,
+	type TEXT NOT NULL,
+	title TEXT NOT NULL,
+	message TEXT NOT NULL,
+	link TEXT NOT NULL,
+	read_at TIMESTAMP,
+	created_at TIMESTAMP NOT NULL,
+	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_admin_notifications_owner_created ON admin_notifications(admin_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_notifications_unread ON admin_notifications(admin_id, read_at);
+
+CREATE TABLE IF NOT EXISTS admin_notification_preferences (
+	admin_id INTEGER PRIMARY KEY,
+	preferences_json TEXT NOT NULL DEFAULT '{}',
+	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS admin_preferences (
+	admin_id INTEGER NOT NULL,
+	preference_key TEXT NOT NULL,
+	preference_value TEXT NOT NULL,
+	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (admin_id, preference_key),
+	FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
 	id TEXT PRIMARY KEY,

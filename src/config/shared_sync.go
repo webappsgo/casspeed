@@ -285,7 +285,7 @@ func WriteSharedConfig(configDir string, values map[string]string, dataDirs ...s
 			continue
 		}
 		parts := strings.Split(key, ".")
-		if len(parts) < 2 || strings.ContainsAny(key, `/\\`) || configNodeLocalPath(key) || configSecretPath(key) {
+		if key == "" || strings.ContainsAny(key, `/\\`) || configNodeLocalPath(key) || configSecretPath(key) {
 			return fmt.Errorf("invalid shared config key %q", key)
 		}
 		var value any

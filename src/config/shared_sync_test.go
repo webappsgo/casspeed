@@ -178,6 +178,20 @@ func TestWriteSharedConfigRejectsPathTraversal(t *testing.T) {
 	}
 }
 
+func TestWriteSharedConfigAcceptsRootLanguage(t *testing.T) {
+	directory := t.TempDir()
+	if err := WriteSharedConfig(directory, map[string]string{"lang": `"fr"`}); err != nil {
+		t.Fatalf("write root language setting: %v", err)
+	}
+	values, err := ReadSharedConfig(directory)
+	if err != nil {
+		t.Fatalf("read root language setting: %v", err)
+	}
+	if values["lang"] != `"fr"` {
+		t.Fatalf("shared language = %q, want %q", values["lang"], `"fr"`)
+	}
+}
+
 func TestWriteSharedConfigRemovesStaleSharedFilesAndPreservesNodeConfig(t *testing.T) {
 	directory := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(directory, "server.d"), 0700); err != nil {

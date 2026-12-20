@@ -929,7 +929,16 @@ func migratePostgresLegacyTokens(tx sqlTransaction) error {
 		return err
 	}
 	if adminHash {
-		if _, err := tx.Exec(`INSERT INTO tokens(owner_type,owner_id,name,token_hash,token_prefix,scope,created_at) SELECT 'admin',id,'default',api_token_hash,'adm_legacy','global',COALESCE(created_at,CURRENT_TIMESTAMP) FROM admins WHERE api_token_hash IS NOT NULL AND api_token_hash<>'' ON CONFLICT(token_hash) DO NOTHING`); err != nil {
+		createdAtType, err := postgresColumnType(tx, "admins", "created_at")
+		if err != nil {
+			return err
+		}
+		createdAtExpr := "COALESCE(created_at,CURRENT_TIMESTAMP)"
+		if createdAtType == "integer" || createdAtType == "bigint" || createdAtType == "numeric" {
+			createdAtExpr = "COALESCE(to_timestamp(created_at::double precision),CURRENT_TIMESTAMP)"
+		}
+		query := `INSERT INTO tokens(owner_type,owner_id,name,token_hash,token_prefix,scope,created_at) SELECT 'admin',id,'default',api_token_hash,'adm_legacy','global',` + createdAtExpr + ` FROM admins WHERE api_token_hash IS NOT NULL AND api_token_hash<>'' ON CONFLICT(token_hash) DO NOTHING`
+		if _, err := tx.Exec(query); err != nil {
 			return fmt.Errorf("migrate legacy administrator API tokens: %w", err)
 		}
 	}
