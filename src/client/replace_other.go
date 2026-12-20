@@ -7,9 +7,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/casapps/casspeed/src/update"
 )
 
 func replaceCLIExecutablePlatform(source, target string) error {
+	validatedTarget, err := update.ValidateInstallTarget(target)
+	if err != nil {
+		return fmt.Errorf("validate CLI install target: %w", err)
+	}
+	target = validatedTarget
 	info, err := os.Stat(target)
 	if err != nil {
 		return fmt.Errorf("stat current CLI binary: %w", err)

@@ -32,7 +32,7 @@ func TestStartServicePersistsKeyAndUsesSilentForwardSocket(t *testing.T) {
 				return
 			}
 			go func(conn net.Conn) {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				reader := bufio.NewReader(conn)
 				for {
 					line, err := reader.ReadString('\n')
@@ -58,6 +58,7 @@ func TestStartServicePersistsKeyAndUsesSilentForwardSocket(t *testing.T) {
 						}
 						_, _ = fmt.Fprintln(conn, "STREAM STATUS RESULT=OK")
 					case line == "QUIT":
+						_, _ = fmt.Fprintln(conn, "QUIT REPLY RESULT=OK")
 						return
 					}
 				}
@@ -88,7 +89,17 @@ func TestStartServicePersistsKeyAndUsesSilentForwardSocket(t *testing.T) {
 	if string(secondKey) != string(firstKey) {
 		t.Fatal("destination key changed across restart")
 	}
-	if generated.Load() != 1 || sessions.Load() != 2 || forwardCommands.Load() != 2 {
+	service, err := StartService(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartService() = %v", err)
+	}
+	if state := service.State(); !state.Running || state.Provider != ProviderSAM || state.EepsiteAddress != firstAddress {
+		t.Fatalf("started service state = %#v", state)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatalf("close started service: %v", err)
+	}
+	if generated.Load() != 1 || sessions.Load() != 3 || forwardCommands.Load() != 3 {
 		t.Fatalf("SAM calls generate=%d sessions=%d silent forwards=%d", generated.Load(), sessions.Load(), forwardCommands.Load())
 	}
 }
@@ -102,7 +113,7 @@ func createTestSession(t *testing.T, cfg Config, address string) (string, []byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	port := listener.Addr().(*net.TCPAddr).Port
 	control, forward, _, _, b32, stopControl, stopForward, err := createSession(context.Background(), cfg, address, filepath.Join(cfg.DataDir, "i2p", "site", "site-keys.dat"), port, listener)
 	if err != nil {

@@ -1,0 +1,13 @@
+{{define "admin/footer"}}
+  <footer class="admin-footer">
+    <div class="admin-footer-content">
+      <span class="admin-footer-version"><a href="{{.Root}}info">CasSpeed {{.Labels.version}} {{.Version}}</a></span>
+      <span class="admin-footer-separator" aria-hidden="true">·</span>
+      <span class="admin-footer-docs"><a href="https://casapps-casspeed.readthedocs.io" target="_blank" rel="noopener noreferrer">{{.DocumentationLabel}}</a></span>
+      <span class="admin-footer-separator" aria-hidden="true">·</span>
+      <span class="admin-footer-status"><span class="status-indicator {{if eq .HealthStatus "healthy"}}status-ok{{else if eq .HealthStatus "degraded"}}status-warning{{else}}status-error{{end}}" aria-hidden="true">●</span>
+        {{if eq .HealthStatus "healthy"}}{{.Labels.status_healthy}}{{else if eq .HealthStatus "degraded"}}{{.Labels.status_degraded}}{{else}}{{.Labels.status_unavailable}}{{end}}
+      </span>
+    </div>
+  </footer>
+{{end}}

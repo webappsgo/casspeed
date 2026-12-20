@@ -32,7 +32,7 @@ func AuthMiddleware(store store.Store) func(http.Handler) http.Handler {
 			}
 
 			// Check if expired
-			if session.ExpiresAt.Before(r.Context().Value("now").(time.Time)) {
+			if session.ExpiresAt.Before(time.Now()) {
 				http.Error(w, "Session expired", http.StatusUnauthorized)
 				return
 			}

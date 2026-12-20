@@ -1,0 +1,7 @@
+{{define "public/nav_drawer"}}
+  {{if .HasDrawer}}<div class="nav-panel" id="nav-panel" aria-label="{{.NavAria}}">
+    <label class="nav-close" for="nav-toggle" aria-label="{{.NavCloseLabel}}">✕</label>
+    {{template "public/nav" .}}
+  </div>
+  <label class="nav-overlay" for="nav-toggle" aria-label="{{.NavCloseLabel}}"></label>{{end}}
+{{end}}

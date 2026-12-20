@@ -1,0 +1,26 @@
+{{define "head"}}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if or .NoIndex .SEO.NoIndex}}<meta name="robots" content="noindex,nofollow">{{else}}<meta name="robots" content="index,follow">{{end}}
+  <meta name="description" content="{{.SEODescription}}">
+  {{if .SEO.Author}}<meta name="author" content="{{.SEO.Author}}">{{end}}
+  {{if .SEOKeywords}}<meta name="keywords" content="{{.SEOKeywords}}">{{end}}
+  {{range $key, $value := .SEO.MetaTags}}<meta name="{{$key}}" content="{{$value}}">{{end}}
+  {{if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}">{{end}}
+  {{if .SEO.OpenGraph.Enabled}}
+    <meta property="og:title" content="{{.SEOTitle}}"><meta property="og:description" content="{{.SEODescription}}"><meta property="og:type" content="{{.SEO.OpenGraph.Type}}"><meta property="og:site_name" content="{{.SEO.OpenGraph.SiteName}}">
+    {{if .SEO.OGImage}}<meta property="og:image" content="{{.SEO.OGImage}}">{{end}}{{if .CanonicalURL}}<meta property="og:url" content="{{.CanonicalURL}}">{{end}}
+  {{end}}
+  {{if .SEO.Twitter.Enabled}}
+    <meta name="twitter:card" content="{{.SEO.Twitter.Card}}"><meta name="twitter:title" content="{{.SEOTitle}}"><meta name="twitter:description" content="{{.SEODescription}}">
+    {{if .SEO.OGImage}}<meta name="twitter:image" content="{{.SEO.OGImage}}">{{end}}{{if .SEO.TwitterHandle}}<meta name="twitter:site" content="{{.SEO.TwitterHandle}}">{{end}}{{if .SEO.Twitter.Creator}}<meta name="twitter:creator" content="{{.SEO.Twitter.Creator}}">{{end}}
+  {{end}}
+  <title>{{if .SEOTitle}}{{.SEOTitle}}{{else}}{{.Title}}{{end}}</title>
+  <link rel="icon" href="{{if .BrandFavicon}}{{.BrandFavicon}}{{else}}{{.BasePath}}/favicon.ico{{end}}">
+  {{if and (not .NoJS) .StructuredData}}<script type="application/ld+json">{{.StructuredData}}</script>{{end}}
+  <link rel="stylesheet" href="{{.BasePath}}/static/css/common.css">
+  <link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css">
+  <link rel="stylesheet" href="{{.BasePath}}/static/css/components.css">
+  <link rel="stylesheet" href="{{.BasePath}}/static/css/public.css">
+  {{if .PageAssets}}{{.PageAssets}}{{end}}
+{{end}}

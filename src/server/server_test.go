@@ -1,20 +1,55 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/admin"
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/mode"
+	"github.com/casapps/casspeed/src/server/handler"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
+	"github.com/gorilla/websocket"
+	"golang.org/x/net/html"
 )
+
+func TestTimeoutMiddlewareAllowsWebSocketUpgrade(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(timeoutUnlessWebSocket(10 * time.Millisecond)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_ = connection.WriteMessage(websocket.TextMessage, []byte("connected"))
+	})))
+	defer server.Close()
+
+	connection, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		if response != nil {
+			t.Fatalf("WebSocket upgrade returned HTTP %d: %v", response.StatusCode, err)
+		}
+		t.Fatalf("WebSocket upgrade failed: %v", err)
+	}
+	defer func() { _ = connection.Close() }()
+	_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+	_, message, err := connection.ReadMessage()
+	if err != nil || string(message) != "connected" {
+		t.Fatalf("WebSocket message = %q, %v", message, err)
+	}
+}
 
 func TestConfiguredRateLimitUsesSlidingWindowFallback(t *testing.T) {
 	cfg := config.Default()
@@ -28,6 +63,95 @@ func TestConfiguredRateLimitUsesSlidingWindowFallback(t *testing.T) {
 	}
 	if allowed, retry := s.allowConfiguredRequest(r); allowed || retry < 1 {
 		t.Fatalf("second read request allowed=%t retry=%d", allowed, retry)
+	}
+}
+
+func TestAPILoginIssuesRevocableAdminToken(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	account := &model.Admin{Username: "root-admin", Password: admin.HashPassword("correct horse battery"), Role: "admin", Enabled: true}
+	if err := database.CreateAdmin(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	s := minimalServer()
+	s.Store = database
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/login", strings.NewReader(`{"identifier":"root-admin","password":"correct horse battery"}`))
+	response := httptest.NewRecorder()
+	s.handleAPILogin(handler.NewAuthHandler(database))(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("admin API login status = %d: %s", response.Code, response.Body.String())
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("admin API login set cookies: %#v", cookies)
+	}
+	var body struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(body.Data.Token, "adm_") {
+		t.Fatalf("token = %q, want adm_ prefix", body.Data.Token)
+	}
+	token, identity, valid := s.validateBearerToken(t.Context(), body.Data.Token)
+	if !valid || token.Name != "login" || token.Scope != "global" || !identity.Admin || token.ExpiresAt == nil {
+		t.Fatalf("admin token validation = (%#v, %#v, %t)", token, identity, valid)
+	}
+	logoutRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/logout", nil)
+	logoutRequest.Header.Set("Authorization", "Bearer "+body.Data.Token)
+	logoutResponse := httptest.NewRecorder()
+	s.handleAPILogout(logoutResponse, logoutRequest)
+	if logoutResponse.Code != http.StatusOK {
+		t.Fatalf("API logout status = %d: %s", logoutResponse.Code, logoutResponse.Body.String())
+	}
+	if _, _, valid := s.validateBearerToken(t.Context(), body.Data.Token); valid {
+		t.Fatal("revoked administrator token remained valid")
+	}
+}
+
+func TestAPILoginAlertsOnlyForNewUserIPAndDevice(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	user := &model.User{Username: "api-login-user", Email: "api-login@example.test", PasswordHash: admin.HashPassword("correct horse battery"), Approved: true, EmailVerified: true}
+	if err := database.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	userID := model.UserIDString(user.ID)
+	s := minimalServer()
+	s.Store = database
+	login := func(ip, agent string) {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/login", nil)
+		r.RemoteAddr = ip + ":1234"
+		r.Header.Set("User-Agent", agent)
+		w := httptest.NewRecorder()
+		s.issueUserLoginToken(w, r, userID, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("issueUserLoginToken status = %d: %s", w.Code, w.Body.String())
+		}
+	}
+	login("192.0.2.10", "Agent A")
+	login("192.0.2.10", "Agent A")
+	login("192.0.2.11", "Agent A")
+	login("192.0.2.11", "Agent B")
+	items, err := database.GetUserNotifications(t.Context(), userID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("login alert count = %d, want 3", len(items))
+	}
+	for _, item := range items {
+		if item.Title != "notifications.login_alert" {
+			t.Errorf("notification title = %q, want login alert", item.Title)
+		}
 	}
 }
 
@@ -48,7 +172,7 @@ func minimalServer() *Server {
 	cfg := config.Default()
 	return &Server{
 		Config:      cfg,
-		Mode:        &mode.State{Mode: mode.Production},
+		Mode:        &mode.State{Mode: mode.AppModeProduction},
 		ipTestCount: make(map[string]*ipRateLimit),
 		startTime:   time.Now(),
 	}
@@ -76,11 +200,127 @@ func TestHandleIndex(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "/server/preferences#language") {
 		t.Error("index response should link to language preferences")
 	}
+	if !strings.Contains(rec.Body.String(), `action="/server/consent"`) {
+		t.Error("index response should render the translated consent form for visitors without a consent choice")
+	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
 	if got := rec.Header().Get("ETag"); got == "" {
 		t.Error("index response should include a build-stamp ETag")
+	}
+}
+
+func TestHandleIndexThemeControlsAreServerRenderedAndCookieSelected(t *testing.T) {
+	s := minimalServer()
+	request := httptest.NewRequest(http.MethodGet, "https://site.example/", nil)
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	response := httptest.NewRecorder()
+	s.handleIndex(response, request)
+	body := response.Body.String()
+	if !strings.Contains(body, `class="theme-light" data-theme="light"`) {
+		t.Fatal("homepage theme was not rendered from the theme cookie")
+	}
+	for _, expected := range []string{`class="site-main `, `class="page-header text-center stack"`, `<h1 class="page-title">`, `class="page-lead"`, `id="homepage-section-speed-test"`, `id="homepage-section-title-speed-test"`, `class="speed-test"`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("homepage is missing its declared rendering component %q", expected)
+		}
+	}
+	if strings.Count(body, `<h1 class="page-title">`) != 1 || strings.Count(body, `class="section-card stack"`) != 1 {
+		t.Error("homepage must render one shared page header and its one declared functional section")
+	}
+	if strings.Count(body, `name="theme" value="dark"`) != 1 || strings.Count(body, `name="theme" value="light"`) != 1 || strings.Count(body, `name="theme" value="auto"`) != 1 {
+		t.Fatal("homepage must render a native POST control for each theme mode")
+	}
+	if strings.Count(body, `aria-pressed="true"`) < 1 || !strings.Contains(body, `aria-label="Light"`) || !strings.Contains(body, `name="csrf_token"`) {
+		t.Fatal("theme controls must expose the selected mode, accessible labels, and CSRF protection")
+	}
+}
+
+func TestHandleIndexRendersConfiguredBrandingAndSEO(t *testing.T) {
+	s := minimalServer()
+	s.Config.Server.Branding.Title = "Example"
+	s.Config.Server.Branding.Tagline = "Fast and private"
+	s.Config.Server.Branding.Description = "Configured description"
+	s.Config.Server.Branding.Favicon = "https://example.test/favicon.png"
+	s.Config.Server.SEO.Author = "Example Org"
+	s.Config.Server.SEO.Keywords = []string{"speed", "network"}
+	s.Config.Server.SEO.Canonical = "https://canonical.example"
+	s.Config.Server.SEO.NoIndex = true
+	s.Config.Server.SEO.MetaTags = map[string]string{"theme-color": "#ffffff", "robots": "index,follow"}
+	response := httptest.NewRecorder()
+	s.handleIndex(response, httptest.NewRequest(http.MethodGet, "https://site.example/", nil))
+	for _, expected := range []string{`<title>Example - Fast and private</title>`, `name="description" content="Configured description"`, `name="author" content="Example Org"`, `name="keywords" content="speed, network"`, `href="https://canonical.example/"`, `name="theme-color" content="#ffffff"`, `noindex,nofollow`, `application/ld+json`, `href="https://example.test/favicon.png"`} {
+		if !strings.Contains(response.Body.String(), expected) {
+			t.Errorf("homepage is missing configured branding/SEO value %q", expected)
+		}
+	}
+	if response.Header().Get("X-Robots-Tag") != "noindex, nofollow" || strings.Contains(response.Body.String(), `name="robots" content="index,follow"`) {
+		t.Fatal("homepage robots directives were not safely overridden")
+	}
+}
+
+func TestHandleIndexServesNoJavaScriptHomeToTextBrowsers(t *testing.T) {
+	s := minimalServer()
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("User-Agent", "Lynx/2.9.0")
+	response := httptest.NewRecorder()
+	s.handleIndex(response, request)
+	body := response.Body.String()
+	if strings.Contains(strings.ToLower(body), "<script") || strings.Contains(strings.ToLower(body), "</noscript>") {
+		t.Fatal("text browser homepage contains JavaScript or noscript-only markup")
+	}
+	for _, expected := range []string{`class="site-main `, `class="page-header text-center stack"`, `<h1 class="page-title">`, `id="homepage-section-speed-test"`, `class="section-card stack"`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("text browser homepage is missing its declared rendering component %q", expected)
+		}
+	}
+	for _, expected := range []string{`method="post" action="/speed-tests"`, `method="post" action="/server/consent"`, `name="csrf_token"`, `type="submit"`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("text browser homepage is missing no-JavaScript control %q", expected)
+		}
+	}
+}
+
+func TestNoJavaScriptUploadCreatesMeasuredSpeedTest(t *testing.T) {
+	server := newRouteDriftServer(t)
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("csrf_token", "test-csrf-token"); err != nil {
+		t.Fatal(err)
+	}
+	file, err := form.CreateFormFile("payload", "sample.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 256*1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/speed-tests", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "test-csrf-token"})
+	response := httptest.NewRecorder()
+	server.handleStartSpeedTestPage(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("upload response status = %d, body=%q", response.Code, response.Body.String())
+	}
+	location := response.Header().Get("Location")
+	if !strings.Contains(location, "?mode=upload") {
+		t.Fatalf("upload result location = %q", location)
+	}
+	id := strings.TrimPrefix(strings.SplitN(strings.TrimPrefix(location, "/"), "?", 2)[0], "speed-tests/")
+	result, err := server.Store.GetSpeedTest(context.Background(), id)
+	if err != nil || result == nil {
+		t.Fatalf("stored upload result = %#v, err=%v", result, err)
+	}
+	if result.UploadMbps <= 0 {
+		t.Fatalf("upload Mbps = %f, want measured speed greater than zero", result.UploadMbps)
+	}
+	if result.DownloadMbps != 0 || result.PingMs != 0 || result.JitterMs != 0 || result.PacketLoss != 0 {
+		t.Fatalf("unmeasured metrics were fabricated: %#v", result)
 	}
 }
 
@@ -96,26 +336,81 @@ func TestPublicPageHandlers(t *testing.T) {
 			if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 				t.Errorf("Content-Type = %q, want HTML", got)
 			}
-			for _, required := range []string{"<header class=\"site-header\">", "<main id=\"main-content\"", "<footer class=\"site-footer\">", "<h1 class=\"page-title\">"} {
+			for _, required := range []string{`class="site-header"`, `<main id="main-content"`, `class="site-footer"`, `<h1 class="page-title">`} {
 				if !strings.Contains(rec.Body.String(), required) {
 					t.Errorf("page does not contain required shell element %q", required)
 				}
 			}
 			body := rec.Body.String()
+			if name == "about" && !strings.Contains(body, `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>`) {
+				t.Errorf("about page does not include the required DB-IP attribution")
+			}
 			if strings.Count(body, "<main ") != 1 || strings.Count(body, "<h1 ") != 1 {
 				t.Errorf("page shell has main=%d h1=%d", strings.Count(body, "<main "), strings.Count(body, "<h1 "))
 			}
 			if strings.Contains(body, " style=") || strings.Contains(body, "<style") || strings.Contains(body, "<script>") || strings.Contains(body, "onload=") {
 				t.Errorf("page contains inline executable content")
 			}
-			if strings.Contains(body, `<section class="section-card" aria-label=`) {
-				t.Errorf("page card is missing a heading relationship")
-			}
-			if cards, headings := strings.Count(body, `<section class="section-card"`), strings.Count(body, "<h2 "); cards != headings {
-				t.Errorf("page has %d content cards and %d card headings", cards, headings)
+			if err := validatePublicPageCardHeadings(body); err != nil {
+				t.Errorf("page card heading relationship is invalid: %v", err)
 			}
 		})
 	}
+}
+
+func validatePublicPageCardHeadings(body string) error {
+	document, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]struct{})
+	var collectIDs func(*html.Node)
+	collectIDs = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			for _, attribute := range node.Attr {
+				if attribute.Key == "id" && attribute.Val != "" {
+					ids[attribute.Val] = struct{}{}
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			collectIDs(child)
+		}
+	}
+	collectIDs(document)
+	var missing []string
+	var checkCards func(*html.Node)
+	checkCards = func(node *html.Node) {
+		if node.Type == html.ElementNode && node.Data == "section" {
+			card := false
+			labelledBy := ""
+			for _, attribute := range node.Attr {
+				switch attribute.Key {
+				case "class":
+					for _, className := range strings.Fields(attribute.Val) {
+						if className == "section-card" {
+							card = true
+						}
+					}
+				case "aria-labelledby":
+					labelledBy = attribute.Val
+				}
+			}
+			if card {
+				if _, ok := ids[labelledBy]; labelledBy == "" || !ok {
+					missing = append(missing, labelledBy)
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			checkCards(child)
+		}
+	}
+	checkCards(document)
+	if len(missing) > 0 {
+		return fmt.Errorf("%d section cards reference missing headings", len(missing))
+	}
+	return nil
 }
 
 func TestPublicPagePrivacyUsesConfiguredRetention(t *testing.T) {
@@ -152,7 +447,7 @@ func TestAdminSetupTokenAuthenticatesAdminAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	credential := "adm_" + strings.Repeat("A", 32)
 	digest := sha256.Sum256([]byte(credential))
 	account := &model.Admin{Username: "operator", Password: "not-used", Role: "primary", Enabled: true, APITokenHash: hex.EncodeToString(digest[:])}
@@ -290,6 +585,9 @@ func TestSecurityHeadersUseLocalScriptsAndSameOriginWebSockets(t *testing.T) {
 	}
 	if !strings.Contains(policy, "ws://example.com") || !strings.Contains(policy, "wss://example.com") {
 		t.Fatalf("websocket policy should be restricted to the request origin: %q", policy)
+	}
+	if !strings.Contains(policy, "font-src 'self' data: https:") {
+		t.Fatalf("font policy must support vendored data-URL fonts and HTTPS fonts: %q", policy)
 	}
 	if strings.Contains(policy, "upgrade-insecure-requests") {
 		t.Fatalf("plain HTTP must not upgrade insecure requests: %q", policy)
@@ -440,6 +738,27 @@ func TestAbsoluteRequestURLRejectsHostHeaderOutsideDOMAIN(t *testing.T) {
 	}
 }
 
+func TestBuildURLDoesNotInventLocalhost(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/path", nil)
+	if got := BuildURL(request, "/target"); strings.Contains(got, "localhost") {
+		t.Fatalf("BuildURL invented localhost URL: %q", got)
+	}
+}
+
+func TestStartupSetupURLUsesConfiguredBaseAndAdminPaths(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.BaseURL = "/myproject"
+	cfg.Server.AdminPath = "manage"
+	got := startupSetupURL([]string{"https://speed.example:8443/myproject"}, cfg, "one-time-token")
+	if got != "https://speed.example:8443/myproject/server/manage/setup" {
+		t.Fatalf("startup setup URL = %q", got)
+	}
+	if got := startupSetupURL([]string{"https://speed.example"}, cfg, ""); got != "" {
+		t.Fatalf("setup URL without a setup token = %q, want empty", got)
+	}
+}
+
 func TestTrustedProxyClientIPResolutionAndPinning(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "http://backend/", nil)
 	request.RemoteAddr = "10.0.0.8:12345"
@@ -487,20 +806,24 @@ func TestHandleHealthNegotiatesRepresentation(t *testing.T) {
 		contentType string
 		contains    string
 	}{
-		{name: "JSON path suffix", path: "/healthz.json", contentType: "application/json", contains: `"status": "healthy"`},
-		{name: "text path suffix", path: "/healthz.txt", contentType: "text/plain; charset=utf-8", contains: "status: healthy"},
-		{name: "JSON API default", path: "/api/v1/server/healthz", contentType: "application/json", contains: `"status": "healthy"`},
-		{name: "text accept", path: "/server/healthz", accept: "text/plain", contentType: "text/plain; charset=utf-8", contains: "database: ok"},
+		{name: "JSON path suffix", path: "/healthz.json", contentType: "application/json", contains: `"status": "maintenance"`},
+		{name: "text path suffix", path: "/healthz.txt", contentType: "text/plain; charset=utf-8", contains: "status: maintenance"},
+		{name: "JSON API default", path: "/api/v1/server/healthz", contentType: "application/json", contains: `"status": "maintenance"`},
+		{name: "text accept", path: "/server/healthz", accept: "text/plain", contentType: "text/plain; charset=utf-8", contains: "database: error"},
 		{name: "browser default", path: "/server/healthz", accept: "text/html", contentType: "text/html; charset=utf-8", contains: "Health status"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := minimalServer()
+			s.Config.Server.Security.Blocklists.Enabled = false
 			s.version = "1.2.3"
 			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			req.Header.Set("Accept", tt.accept)
 			rec := httptest.NewRecorder()
 			s.handleHealth(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("health response status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+			}
 
 			if got := rec.Header().Get("Content-Type"); got != tt.contentType {
 				t.Errorf("Content-Type = %q, want %q", got, tt.contentType)
@@ -513,7 +836,7 @@ func TestHandleHealthNegotiatesRepresentation(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode health response: %v", err)
 				}
-				if body.Status != "healthy" || body.Version != "1.2.3" {
+				if body.Status != "maintenance" || body.Version != "1.2.3" {
 					t.Errorf("health response = status %q, version %q", body.Status, body.Version)
 				}
 			}
@@ -521,15 +844,97 @@ func TestHandleHealthNegotiatesRepresentation(t *testing.T) {
 	}
 }
 
+func TestAPIHealthTextSuffixUsesHealthRepresentation(t *testing.T) {
+	s := minimalServer()
+	s.Config.Server.Security.Blocklists.Enabled = false
+	s.routeRegistry = &routeRegistry{apiBasePath: "/api/v1"}
+	handler := s.apiTextMiddleware(http.HandlerFunc(s.handleHealth))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz.txt", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("health text suffix status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.HasPrefix(response.Header().Get("Content-Type"), "text/plain") || !strings.Contains(response.Body.String(), "status: maintenance") {
+		t.Fatalf("health text suffix representation = %q %q", response.Header().Get("Content-Type"), response.Body.String())
+	}
+}
+
+func TestHandleHealthIncludesDegradedReasonsInEveryRepresentation(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		accept      string
+		contentType string
+		contains    string
+	}{
+		{name: "JSON", path: "/server/healthz.json", contentType: "application/json", contains: `"degraded_reasons": [`},
+		{name: "plain text", path: "/server/healthz.txt", contentType: "text/plain; charset=utf-8", contains: "degraded_reasons: server_token_invalid, secrets_unreadable"},
+		{name: "HTML", path: "/server/healthz", accept: "text/html", contentType: "text/html; charset=utf-8", contains: "Secrets file is unreadable"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := minimalServer()
+			server.healthSnapshot = healthResponse{Status: "degraded", DegradedReasons: []string{"server_token_invalid", "secrets_unreadable"}}
+			server.healthSnapshotAt = time.Now().UTC()
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("Accept", test.accept)
+			response := httptest.NewRecorder()
+			server.handleHealth(response, request)
+			if got := response.Header().Get("Content-Type"); got != test.contentType {
+				t.Fatalf("Content-Type = %q, want %q", got, test.contentType)
+			}
+			if !strings.Contains(response.Body.String(), test.contains) {
+				t.Fatalf("health response missing %q", test.contains)
+			}
+		})
+	}
+}
+
+func TestHandleHealthOmitsDegradedReasonsOutsideDegradedStatus(t *testing.T) {
+	server := minimalServer()
+	server.healthSnapshot = healthResponse{Status: "maintenance", DegradedReasons: []string{"server_token_invalid"}}
+	server.healthSnapshotAt = time.Now().UTC()
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz.json", nil)
+	response := httptest.NewRecorder()
+	server.handleHealth(response, request)
+	if strings.Contains(response.Body.String(), "degraded_reasons") {
+		t.Fatalf("maintenance health response included degraded_reasons: %s", response.Body.String())
+	}
+}
+
+func TestMalformedConfiguredOperatorTokenFailsClosed(t *testing.T) {
+	server := minimalServer()
+	server.operatorTokenInvalid = true
+	server.operatorTokenHash = sha256.Sum256([]byte("adm_" + strings.Repeat("a", 32)))
+	if server.validOperatorToken("adm_" + strings.Repeat("a", 32)) {
+		t.Fatal("malformed configured operator token was accepted")
+	}
+	server.operatorTokenMu.Lock()
+	server.operatorTokenHash = sha256.Sum256([]byte("adm_" + strings.Repeat("b", 32)))
+	server.operatorTokenInvalid = false
+	server.operatorTokenMu.Unlock()
+	if !server.validOperatorToken("adm_" + strings.Repeat("b", 32)) {
+		t.Fatal("rotated operator token was rejected")
+	}
+}
+
 func TestHandleAPIRootResponse(t *testing.T) {
 	rec := httptest.NewRecorder()
 	minimalServer().handleAPIRoot(rec, httptest.NewRequest(http.MethodGet, "/api/v1", nil))
 
-	var body map[string]string
+	var body struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			API  map[string]string `json:"api"`
+			URLs []string          `json:"urls"`
+		} `json:"data"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode API root response: %v", err)
 	}
-	if body["version"] != "v1" || body["status"] != "ok" {
+	if !body.OK || body.Data.API["current_version"] != "v1" || len(body.Data.URLs) == 0 {
 		t.Errorf("API root response = %#v", body)
 	}
 }

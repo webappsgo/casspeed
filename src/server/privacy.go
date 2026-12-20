@@ -10,11 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/config"
 )
 
 type privacyPageData struct {
-	Title, Lead, Updated, CSRF                          string
+	Updated, CSRF                                       string
 	Sold, StoredOnServer, CCPAOptedOut                  bool
 	CookieEssential, CookiePreferences, CookieAnalytics string
 	OfferPreferences, OfferAnalytics                    bool
@@ -25,8 +26,10 @@ type privacyPageData struct {
 	ExportAvailable, DeletionAvailable                  bool
 	ThirdParty                                          []privacyThirdPartyView
 	Extension                                           template.HTML
-	Contact                                             template.HTML
+	ContactName, ContactEmail                           string
+	HasContactEmail                                     bool
 	ConsentPreferences, ConsentAnalytics                bool
+	Labels                                              map[string]string
 }
 
 type privacySharingView struct {
@@ -99,43 +102,26 @@ func preserveTorPrivacyPolicyURLs(previous, candidate *config.PrivacyConfig) {
 	}
 }
 
-var privacyPolicyTemplate = template.Must(template.New("privacy-policy").Parse(`<article class="privacy-policy"><h1 class="page-title">{{.Title}}</h1><p class="last-updated">{{.Updated}}</p>
-<section id="summary"><h2>Summary</h2><ul><li>Your data is stored on our servers.</li>{{if .Sold}}<li class="warning">Your data may be sold. <a href="#ccpa-opt-out">Opt out of data sales</a>.</li>{{else}}<li>We never sell your data.</li>{{end}}<li>You control your data through account settings.</li></ul></section>
-<section id="cookies"><h2>Cookie Policy</h2><h3>Essential Cookies</h3><p>{{.CookieEssential}}</p><h3>Preference Cookies</h3><p>{{.CookiePreferences}}</p><h3>Analytics Cookies</h3>{{if .AnalyticsDescription}}<p>{{.AnalyticsDescription}}</p>{{else}}<p>We do not use analytics tracking on this site.</p>{{end}}<div id="cookie-preferences"><form method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="save"><label><input type="checkbox" checked disabled> Essential cookies (always on)</label>{{if .OfferPreferences}}<label><input type="checkbox" name="preferences" value="true" {{if .ConsentPreferences}}checked{{end}}> Preference cookies</label>{{end}}{{if .OfferAnalytics}}<label><input type="checkbox" name="analytics" value="true" {{if .ConsentAnalytics}}checked{{end}}> Analytics cookies</label>{{end}}<button type="submit">Save Cookie Preferences</button></form></div></section>
-<section id="data-collection"><h2>Data We Collect</h2>{{.DataCollection}}</section><section id="data-usage"><h2>How We Use Your Data</h2>{{.DataUsage}}</section><section id="data-security"><h2>Data Security</h2>{{.DataSecurity}}</section>
-<section id="data-storage"><h2>Data Storage &amp; Third-Party Sharing</h2>{{if .StoredOnServer}}<p><strong>All your data is stored on our servers.</strong></p>{{else}}<p>Data storage locations depend on the services listed below.</p>{{end}}<h3>When Data May Be Shared</h3>{{if .Sharing}}<ul>{{range .Sharing}}<li><strong>{{.Condition}}:</strong> {{.When}} — {{.Data}}</li>{{end}}</ul>{{else}}<p>No third-party sharing conditions are configured.</p>{{end}}{{if .Sold}}<p>Your data may be sold to third parties. See the CCPA opt-out below.</p>{{else}}<p>Your data is never sold.</p>{{end}}</section>
-<section id="data-retention"><h2>Data Retention</h2><p>{{.Retention}}</p></section><section id="third-parties"><h2>Third-Party Services</h2>{{if .ThirdParty}}<table><thead><tr><th>Service</th><th>Purpose</th><th>Data Sent</th><th>Privacy Policy</th></tr></thead><tbody>{{range .ThirdParty}}<tr><td>{{.Name}}</td><td>{{.Purpose}}</td><td>{{.DataSent}}</td><td>{{if .PolicyURL}}<a href="{{.PolicyURL}}" target="_blank" rel="noopener">View Policy</a>{{end}}</td></tr>{{end}}</tbody></table>{{else}}<p>We do not currently use any third-party services that receive your data.</p>{{end}}</section>
-<section id="your-rights"><h2>Your Rights</h2><ul><li>Access and correct your account information in settings.</li>{{if .ExportAvailable}}<li>Export a copy of your data.</li>{{end}}{{if .DeletionAvailable}}<li>Delete your account and associated data.</li>{{end}}<li><a href="/server/preferences#privacy">Manage cookie preferences</a></li></ul></section>
-{{if .Sold}}<section id="ccpa-opt-out"><h2>California Privacy Rights (CCPA)</h2><p>You may know, delete, or opt out of the sale of personal information. You will not be discriminated against for exercising these rights.</p><h3>Do Not Sell My Personal Information</h3>{{if .CCPAOptedOut}}<p>You have opted out of data sales.</p><form method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="opt-in"><button type="submit">Opt Back In</button></form>{{else}}<form method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="opt-out"><button type="submit">Do Not Sell My Personal Information</button></form>{{end}}<p>Essential cookies and site functionality continue to work normally.</p></section>{{end}}
-{{if .Extension}}<section id="operator-extension"><h2>Additional Information</h2>{{.Extension}}</section>{{end}}<section id="contact"><h2>Contact</h2>{{.Contact}}</section></article>`))
-
-const builtinPrivacyDataCollection = `**We collect only what is necessary to provide our service:**
-
-**Account Information:**
-- Email address (for account recovery and notifications)
-- Username (for identification)
-- Password (stored securely hashed, never in plain text)
-
-**Usage Information (with consent):**
-- Pages visited and features used
-- Browser type and device information
-- Approximate location (country/region from IP, not precise)
-
-**Technical Information:**
-- IP address (for security and abuse prevention)
-- Session data (for keeping you logged in)
-
-**We do NOT collect:**
-- Payment information
-- Precise location data
-- Data from other websites or apps`
+var privacyPolicyTemplate = template.Must(template.New("privacy-policy").Parse(`<article class="privacy-policy">
+<section id="summary" class="section-card" aria-labelledby="privacy-summary-heading"><h2 id="privacy-summary-heading">{{index .Labels "summary"}}</h2><p class="last-updated">{{index .Labels "last_updated"}} {{.Updated}}</p><div class="key-points"><p>{{if .StoredOnServer}}{{index .Labels "stored_on_server"}}{{else}}{{index .Labels "stored_elsewhere"}}{{end}}</p>{{if .Sold}}<p class="alert alert-warning">{{index .Labels "may_be_sold"}} <a href="#ccpa-opt-out">{{index .Labels "opt_out_link"}}</a></p>{{else}}<p>{{index .Labels "never_sold"}}</p>{{end}}<p>{{index .Labels "user_control"}}</p></div></section>
+<section id="cookies" class="section-card" aria-labelledby="privacy-cookies-heading"><h2 id="privacy-cookies-heading">{{index .Labels "cookie_policy"}}</h2><div class="form-group"><h3>{{index .Labels "essential_cookies"}}</h3><p>{{.CookieEssential}}</p></div><div class="form-group"><h3>{{index .Labels "preference_cookies"}}</h3><p>{{.CookiePreferences}}</p></div><div class="form-group"><h3>{{index .Labels "analytics_cookies"}}</h3>{{if .AnalyticsDescription}}<p>{{.AnalyticsDescription}}</p>{{else if .CookieAnalytics}}<p>{{.CookieAnalytics}}</p>{{else}}<p>{{index .Labels "no_analytics"}}</p>{{end}}</div><div id="cookie-preferences"><h3>{{index .Labels "manage_cookies"}}</h3><form class="stack" method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="save"><div class="form-group"><input class="input" id="privacy-cookie-essential" type="checkbox" checked disabled><label for="privacy-cookie-essential">{{index .Labels "essential_always"}}</label></div>{{if .OfferPreferences}}<div class="form-group"><input class="input" id="privacy-cookie-preferences" type="checkbox" name="preferences" value="true" {{if .ConsentPreferences}}checked{{end}}><label for="privacy-cookie-preferences">{{index .Labels "preference_cookies"}}</label></div>{{end}}{{if .OfferAnalytics}}<div class="form-group"><input class="input" id="privacy-cookie-analytics" type="checkbox" name="analytics" value="true" {{if .ConsentAnalytics}}checked{{end}}><label for="privacy-cookie-analytics">{{index .Labels "analytics_cookies"}}</label></div>{{end}}<button class="btn btn-primary" type="submit">{{index .Labels "save_cookie_preferences"}}</button></form></div></section>
+<section id="data-collection" class="section-card" aria-labelledby="privacy-collection-heading"><h2 id="privacy-collection-heading">{{index .Labels "data_collection"}}</h2>{{.DataCollection}}</section>
+<section id="data-usage" class="section-card" aria-labelledby="privacy-usage-heading"><h2 id="privacy-usage-heading">{{index .Labels "data_usage"}}</h2>{{.DataUsage}}</section>
+<section id="data-security" class="section-card" aria-labelledby="privacy-security-heading"><h2 id="privacy-security-heading">{{index .Labels "data_security"}}</h2>{{.DataSecurity}}</section>
+<section id="data-storage" class="section-card" aria-labelledby="privacy-storage-heading"><h2 id="privacy-storage-heading">{{index .Labels "data_storage"}}</h2>{{if .StoredOnServer}}<p><strong>{{index .Labels "stored_on_server"}}</strong></p>{{else}}<p>{{index .Labels "storage_locations"}}</p>{{end}}<h3>{{index .Labels "when_shared"}}</h3>{{if .Sharing}}<ul>{{range .Sharing}}<li><strong>{{.Condition}}:</strong> {{.When}} — {{.Data}}</li>{{end}}</ul>{{else}}<p class="empty-state">{{index .Labels "no_sharing"}}</p>{{end}}{{if .Sold}}<p>{{index .Labels "sale_disclosure"}} <a href="#ccpa-opt-out">{{index .Labels "ccpa_opt_out"}}</a>.</p>{{else}}<p>{{index .Labels "never_sold"}}</p>{{end}}</section>
+<section id="data-retention" class="section-card" aria-labelledby="privacy-retention-heading"><h2 id="privacy-retention-heading">{{index .Labels "data_retention"}}</h2><p>{{.Retention}}</p></section>
+<section id="third-parties" class="section-card" aria-labelledby="privacy-third-party-heading"><h2 id="privacy-third-party-heading">{{index .Labels "third_parties"}}</h2>{{if .ThirdParty}}<div class="table-wrapper" tabindex="0"><table class="data-table"><caption>{{index .Labels "third_party_caption"}}</caption><thead><tr><th scope="col">{{index .Labels "service"}}</th><th scope="col">{{index .Labels "purpose"}}</th><th scope="col">{{index .Labels "data_sent"}}</th><th scope="col">{{index .Labels "privacy_policy"}}</th></tr></thead><tbody>{{range .ThirdParty}}<tr><td>{{.Name}}</td><td>{{.Purpose}}</td><td>{{.DataSent}}</td><td>{{if .PolicyURL}}<a href="{{.PolicyURL}}" target="_blank" rel="noopener">{{index $.Labels "view_policy"}}</a>{{else}}{{index $.Labels "not_available"}}{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty-state">{{index .Labels "no_third_parties"}}</p>{{end}}</section>
+<section id="your-rights" class="section-card" aria-labelledby="privacy-rights-heading"><h2 id="privacy-rights-heading">{{index .Labels "your_rights"}}</h2><ul><li>{{index .Labels "access_right"}}</li>{{if .ExportAvailable}}<li>{{index .Labels "export_right"}}</li>{{end}}{{if .DeletionAvailable}}<li>{{index .Labels "deletion_right"}}</li>{{end}}<li>{{index .Labels "correction_right"}}</li></ul><p><a class="btn btn-secondary" href="#cookie-preferences">{{index .Labels "manage_preferences"}}</a></p></section>
+{{if .Sold}}<section id="ccpa-opt-out" class="section-card" aria-labelledby="privacy-ccpa-heading"><h2 id="privacy-ccpa-heading">{{index .Labels "ccpa_title"}}</h2><p>{{index .Labels "ccpa_description"}}</p><h3>{{index .Labels "do_not_sell"}}</h3>{{if .CCPAOptedOut}}<p class="alert alert-info" role="status">{{index .Labels "opted_out"}}</p><form class="stack" method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="opt-in"><button class="btn btn-secondary" type="submit">{{index .Labels "opt_back_in"}}</button></form>{{else}}<form class="stack" method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="opt-out"><button class="btn btn-danger" type="submit">{{index .Labels "do_not_sell"}}</button></form>{{end}}<p>{{index .Labels "essential_continue"}}</p></section>{{end}}
+{{if .Extension}}<section id="operator-extension" class="section-card" aria-labelledby="privacy-extension-heading"><h2 id="privacy-extension-heading">{{index .Labels "additional_information"}}</h2>{{.Extension}}</section>{{end}}
+<section id="contact" class="section-card" aria-labelledby="privacy-contact-heading"><h2 id="privacy-contact-heading">{{index .Labels "contact"}}</h2>{{if .HasContactEmail}}{{if .ContactName}}<p><strong>{{.ContactName}}</strong></p>{{end}}<p>{{index .Labels "dpo_contact"}} <a href="mailto:{{.ContactEmail}}">{{.ContactEmail}}</a>.</p>{{else}}<p>{{index .Labels "contact_fallback"}} <a href="/server/security">{{index .Labels "security_page"}}</a>.</p>{{end}}</section></article>`))
 
 const builtinPrivacyDataUsage = `**Your data is used solely to:**
 
-- **Provide the service:** Account management, authentication, and core functionality
-- **Improve the experience:** Performance optimization, bug fixes, and feature improvements
-- **Ensure security:** Prevent abuse, detect fraud, and protect your account
-- **Communicate:** Service updates and security alerts
+- **Provide the service:** Account management, authentication, core functionality
+- **Improve the experience:** Performance optimization, bug fixes, feature improvements
+- **Ensure security:** Prevent abuse, detect fraud, protect your account
+- **Communicate:** Service updates, security alerts, and (with consent) product news
 
 **Your data is NEVER:**
 - Sold to third parties
@@ -144,20 +130,16 @@ const builtinPrivacyDataUsage = `**Your data is used solely to:**
 
 const builtinPrivacyDataUsageIfSold = `**Your data may be used to:**
 
-- **Provide the service:** Account management, authentication, and core functionality
-- **Improve the experience:** Performance optimization, bug fixes, and feature improvements
-- **Ensure security:** Prevent abuse, detect fraud, and protect your account
-- **Communicate:** Service updates and security alerts
-- **Third-party sharing:** Data may be shared or sold as described below
+- **Provide the service:** Account management, authentication, core functionality
+- **Improve the experience:** Performance optimization, bug fixes, feature improvements
+- **Ensure security:** Prevent abuse, detect fraud, protect your account
+- **Communicate:** Service updates, security alerts, and (with consent) product news
+- **Third-party sharing:** Your data may be shared with or sold to third parties for analytics, advertising, or other purposes as described below
 
-You can opt out of data sales using the control on this page.`
-
-const builtinPrivacyDataSecurity = `**How we protect your data:**
-
-- Data is stored on this server
-- Passwords use Argon2id hashing
-- Connections use HTTPS/TLS when served over TLS
-- Access controls and audit logging protect administrative actions`
+**Your rights:**
+- You can opt out of data sales via your account privacy settings
+- You can request deletion of your data at any time
+- See "Your Rights" section below for details`
 
 func markdownPrivacy(source string) (template.HTML, error) {
 	htmlText, err := renderMarkdown(source)
@@ -173,19 +155,29 @@ func (s *Server) privacyPageContent(r *http.Request, csrf string) (template.HTML
 	brandingExtension := s.Config.Server.Branding.Content.Privacy
 	s.configMu.RUnlock()
 	config := privacyConfigForRequest(r, privacyConfig)
-	dataCollection, err := markdownPrivacy(builtinPrivacyDataCollection)
+	language, _ := requestLanguage(r)
+	catalog, err := i18n.Resolve(language)
 	if err != nil {
 		return "", err
 	}
-	usage := builtinPrivacyDataUsage
+	labels := privacyPageLabels(catalog)
+	dataCollection, err := markdownPrivacy(catalog.T("privacy_page.data_collection_copy", nil))
+	if err != nil {
+		return "", err
+	}
+	usage := catalog.T("privacy_page.data_usage_copy", nil)
 	if config.Data.Sold {
-		usage = builtinPrivacyDataUsageIfSold
+		usage = catalog.T("privacy_page.data_usage_sold_copy", nil)
 	}
 	dataUsage, err := markdownPrivacy(usage)
 	if err != nil {
 		return "", err
 	}
-	dataSecurity, err := markdownPrivacy(builtinPrivacyDataSecurity)
+	securityCopy := catalog.T("privacy_page.data_security_copy", nil)
+	if !requestIsHTTPS(r) {
+		securityCopy = catalog.T("privacy_page.data_security_without_tls_copy", nil)
+	}
+	dataSecurity, err := markdownPrivacy(securityCopy)
 	if err != nil {
 		return "", err
 	}
@@ -208,7 +200,7 @@ func (s *Server) privacyPageContent(r *http.Request, csrf string) (template.HTML
 	}
 	retention := config.Retention.Period
 	if retention == "" {
-		retention = "Account data remains while your account is active. Anonymous speed test data follows the configured results retention period."
+		retention = catalog.T("privacy_page.default_retention", nil)
 	}
 	name, email := s.dpoContact()
 	if overlayRequestKind(r) == "tor" {
@@ -217,21 +209,16 @@ func (s *Server) privacyPageContent(r *http.Request, csrf string) (template.HTML
 		email = strings.TrimSpace(s.Config.Server.Tor.ContactEmail)
 		s.configMu.RUnlock()
 	}
-	contactText := "For privacy-related inquiries, see [how to reach us](/server/security)."
+	contactName := name
+	contactEmail := ""
 	if email != "" {
 		if parsed, parseErr := mail.ParseAddress(email); parseErr == nil && parsed.Address == email {
-			contactText = "Contact the data protection officer at [" + email + "](mailto:" + email + ")."
+			contactEmail = email
+		} else {
+			contactName = ""
 		}
-	}
-	contact, err := markdownPrivacy(contactText)
-	if err != nil {
-		return "", err
-	}
-	if name != "" && strings.Contains(contactText, email) {
-		contact, err = markdownPrivacy("**" + name + "**\n\n" + contactText)
-		if err != nil {
-			return "", err
-		}
+	} else {
+		contactName = ""
 	}
 	var extension template.HTML
 	if content := brandingExtension; strings.TrimSpace(content) != "" {
@@ -241,7 +228,11 @@ func (s *Server) privacyPageContent(r *http.Request, csrf string) (template.HTML
 		}
 		extension = extensionText
 	}
-	page := privacyPageData{Title: "Privacy Policy", Updated: time.Now().UTC().Format("2006-01-02"), CSRF: csrf, Sold: config.Data.Sold, StoredOnServer: config.Data.StoredOnServer, CCPAOptedOut: readCCPAOptOut(r), CookieEssential: config.Cookies.Essential.Description, CookiePreferences: config.Cookies.Preferences.Description, CookieAnalytics: config.Cookies.Analytics.Description, OfferPreferences: config.Cookies.Preferences.Enabled, OfferAnalytics: config.Cookies.Analytics.Enabled, AnalyticsDescription: analyticsDescription, DataCollection: dataCollection, DataUsage: dataUsage, DataSecurity: dataSecurity, Sharing: sharing, Retention: retention, ExportAvailable: config.Retention.ExportAvailable, DeletionAvailable: config.Retention.DeletionAvailable, ThirdParty: thirdParty, Extension: extension, Contact: contact, ConsentPreferences: readConsent(r).Preferences, ConsentAnalytics: readConsent(r).Analytics}
+	updated := strings.TrimSpace(s.buildDate)
+	if updated == "" {
+		updated = time.Now().UTC().Format("2006-01-02")
+	}
+	page := privacyPageData{Updated: updated, CSRF: csrf, Sold: config.Data.Sold, StoredOnServer: config.Data.StoredOnServer, CCPAOptedOut: readCCPAOptOut(r), CookieEssential: config.Cookies.Essential.Description, CookiePreferences: config.Cookies.Preferences.Description, CookieAnalytics: config.Cookies.Analytics.Description, OfferPreferences: config.Cookies.Preferences.Enabled, OfferAnalytics: config.Cookies.Analytics.Enabled, AnalyticsDescription: analyticsDescription, DataCollection: dataCollection, DataUsage: dataUsage, DataSecurity: dataSecurity, Sharing: sharing, Retention: retention, ExportAvailable: config.Retention.ExportAvailable, DeletionAvailable: config.Retention.DeletionAvailable, ThirdParty: thirdParty, Extension: extension, ContactName: contactName, ContactEmail: contactEmail, HasContactEmail: contactEmail != "", ConsentPreferences: readConsent(r).Preferences, ConsentAnalytics: readConsent(r).Analytics, Labels: labels}
 	var out bytes.Buffer
 	if err := privacyPolicyTemplate.Execute(&out, page); err != nil {
 		return "", err
@@ -249,10 +240,21 @@ func (s *Server) privacyPageContent(r *http.Request, csrf string) (template.HTML
 	return template.HTML(out.String()), nil
 }
 
+func privacyPageLabels(catalog interface {
+	T(string, map[string]string) string
+}) map[string]string {
+	keys := []string{"page_title", "summary", "last_updated", "stored_on_server", "stored_elsewhere", "may_be_sold", "opt_out_link", "never_sold", "user_control", "cookie_policy", "essential_cookies", "preference_cookies", "analytics_cookies", "no_analytics", "manage_cookies", "essential_always", "save_cookie_preferences", "data_collection", "data_usage", "data_security", "data_storage", "storage_locations", "when_shared", "no_sharing", "sale_disclosure", "ccpa_opt_out", "data_retention", "third_parties", "third_party_caption", "service", "purpose", "data_sent", "privacy_policy", "view_policy", "not_available", "no_third_parties", "your_rights", "access_right", "export_right", "deletion_right", "correction_right", "manage_preferences", "ccpa_title", "ccpa_description", "do_not_sell", "opted_out", "opt_back_in", "essential_continue", "additional_information", "contact", "dpo_contact", "contact_fallback", "security_page", "data_collection_copy", "data_usage_copy", "data_usage_sold_copy", "data_security_copy", "data_security_without_tls_copy", "default_retention"}
+	labels := make(map[string]string, len(keys))
+	for _, key := range keys {
+		labels[key] = catalog.T("privacy_page."+key, nil)
+	}
+	return labels
+}
+
 func (s *Server) handleCCPA(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedPageHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if s.Config == nil || !s.Config.Server.Privacy.Data.Sold {
@@ -260,12 +262,12 @@ func (s *Server) handleCCPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-		http.Error(w, "Invalid privacy form", http.StatusForbidden)
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	choice := r.FormValue("choice")
 	if choice != "opt-out" && choice != "opt-in" {
-		http.Error(w, "Invalid privacy choice", http.StatusBadRequest)
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
 	value := "false"

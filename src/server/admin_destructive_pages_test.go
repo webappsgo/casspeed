@@ -7,12 +7,6 @@ import (
 
 func TestAdminDestructivePagesRequireConfirmationPopovers(t *testing.T) {
 	pages := map[string]string{
-		"roles": executeTemplate(rolesTemplate, map[string]any{
-			"Path": "/server/admin/roles", "CSRF": "csrf", "Roles": []roleRow{{Name: "support", CanDelete: true, PermissionsText: "read"}},
-			"Permissions": []rolePermissionOption{}, "CreateTitle": "Create", "CreateButton": "Create", "SaveButton": "Save",
-			"NameLabel": "Name", "PermissionsLabel": "Permissions", "ActionsLabel": "Actions", "DeleteButton": "Delete role",
-			"ProtectedLabel": "Protected", "Empty": "No roles", "Cancel": "Cancel", "Confirm": "Confirm",
-		}),
 		"users": executeTemplate(userAdminTemplate, map[string]any{
 			"Path": "/server/admin/users", "InvitesURL": "/server/admin/users/invites", "SearchLabel": "Search", "SearchButton": "Search",
 			"CreateTitle": "Create", "UsernameLabel": "Username", "EmailLabel": "Email", "CreateInvite": "Invite", "CreateDirect": "Create",
@@ -29,12 +23,22 @@ func TestAdminDestructivePagesRequireConfirmationPopovers(t *testing.T) {
 			"UsernameConfirmation": "Type the username", "Back": "Back",
 		}),
 		"invites": executeTemplate(userInvitesTemplate, map[string]any{
-			"Path": "/server/admin/users/invites", "BackURL": "/server/admin/users", "CSRF": "csrf", "Invites": []userInviteRow{{ID: 7, Role: "user", UseCount: 0, MaxUses: "1", ExpiresAt: "tomorrow"}},
+			"Path": "/server/admin/users/invites", "BackURL": "/server/admin/users", "CSRF": "csrf", "Invites": []userInviteRow{{ID: 7, Username: "invited-user", Role: "user", Status: "active", UseCount: 0, MaxUses: "1", ExpiresAt: "tomorrow"}},
 			"ExpiryDefault": "tomorrow", "GenerateTitle": "Generate", "RoleLabel": "Role", "Roles": []userRoleOption{}, "ExpiryLabel": "Expires",
 			"ExpiryUTC": "UTC", "MaxUsesLabel": "Max uses", "UnlimitedHint": "Zero is unlimited", "GenerateInvite": "Generate invite",
 			"InviteListTitle": "Invites", "UsesLabel": "Uses", "ActionsLabel": "Actions", "RevokeLabel": "Revoke", "Cancel": "Cancel",
 			"Confirm": "Confirm", "NoInvites": "No invites", "Back": "Back",
 		}),
+	}
+	role := executeTemplate(roleDetailTemplate, map[string]any{
+		"Name": "support", "Options": []rolePermissionRow{}, "CanEdit": true, "CanDelete": true,
+		"PermissionsLabel": "Permissions", "SaveButton": "Save", "ProtectedLabel": "Protected",
+		"ConfirmLabel": "Type the role name", "ReplacementLabel": "Replacement role", "ReplacementRoles": []roleReplacementRow{{ID: 3, Name: "user"}},
+		"DeleteButton": "Delete role", "Back": "Back", "Path": "/server/admin/users/roles/support",
+		"ListPath": "/server/admin/users/roles", "CSRF": "csrf",
+	})
+	if !strings.Contains(role, `name="confirm" required`) || !strings.Contains(role, `name="replacement_role_id" required`) {
+		t.Fatalf("role deletion lacks typed confirmation and replacement: %s", role)
 	}
 	for name, page := range pages {
 		t.Run(name, func(t *testing.T) {

@@ -506,7 +506,7 @@ func StartService(parent context.Context, cfg Config) (*Service, error) {
 	if provider == ProviderI2PD {
 		samAddress, svc.command, svc.processDone, err = startI2PD(ctx, cfg, binary)
 		if err != nil {
-			listener.Close()
+			_ = listener.Close()
 			return nil, providerError(err)
 		}
 	}
@@ -523,7 +523,7 @@ func StartService(parent context.Context, cfg Config) (*Service, error) {
 	svc.mu.Unlock()
 	svc.state = State{Enabled: true, Running: true, Status: "running", Provider: provider, BinaryPath: binary, SAMAddress: samAddress, EepsiteAddress: address, BackendPort: backendPort, StartedAt: time.Now().UTC()}
 	reportState(cfg, svc.state)
-	go svc.monitor()
+	go svc.monitor(control, controlReader, forward, forwardReader)
 	success = true
 	return svc, nil
 }
@@ -534,11 +534,7 @@ func reportState(cfg Config, state State) {
 	}
 }
 
-func (s *Service) monitor() {
-	s.mu.Lock()
-	control, forward := s.control, s.forward
-	controlReader, forwardReader := s.controlReader, s.forwardReader
-	s.mu.Unlock()
+func (s *Service) monitor(control net.Conn, controlReader *bufio.Reader, forward net.Conn, forwardReader *bufio.Reader) {
 	go watchSAMSocket(control, controlReader, s.done, s.signalDone)
 	go watchSAMSocket(forward, forwardReader, s.done, s.signalDone)
 	ticker := time.NewTicker(30 * time.Second)

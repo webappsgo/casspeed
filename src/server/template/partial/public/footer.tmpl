@@ -1,0 +1,10 @@
+{{define "public/footer"}}
+  <footer class="site-footer" role="contentinfo">
+    {{if .FooterCustom}}<div class="site-footer-custom">{{.FooterCustom}}</div>{{end}}
+    <a href="{{.BasePath}}/server/about">{{.FooterAbout}}</a> ·
+    <a href="{{.BasePath}}/server/privacy">{{.FooterPrivacy}}</a> ·
+    <a href="{{.BasePath}}/server/help">{{.FooterHelp}}</a> ·
+    <a href="{{.BasePath}}/server/preferences#language">{{.LanguageName}}</a>
+    {{if .FooterVersion}} · <span class="text-subtle">{{.FooterVersion}}</span>{{end}}
+  </footer>
+{{end}}

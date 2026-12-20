@@ -2,18 +2,23 @@ name: Docker Build
 
 on:
   push:
-    # ALL branches
-    branches: ['**']
+    # main only: branches are local and temporary, never pushed
+    branches: [main]
+    # Documentation-only pushes do not need an image build
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
       - 'v*'
-      - '*.*.*'
+      - '*-beta'
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
 concurrency:
   group: docker-${{ gitea.ref }}-${{ gitea.event_name }}
-  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' || gitea.ref == 'refs/heads/beta' }}
+  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' }}
 
 env:
   PROJECT_NAME: casspeed
@@ -55,13 +60,20 @@ jobs:
             echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $GITEA_ENV
           fi
           echo "YYMM=$(date +"%y%m")" >> $GITEA_ENV
-          if [[ "${{ gitea.ref }}" == refs/tags/* ]]; then
-            VERSION="${GITEA_REF#refs/tags/}"
+          if [[ "${gitea.ref}" == refs/tags/*-beta ]]; then
+            VERSION="${GITEA_REF_NAME}"
+            echo "VERSION=$VERSION" >> $GITEA_ENV
+            echo "IS_TAG=false" >> $GITEA_ENV
+            echo "IS_BETA=true" >> $GITEA_ENV
+          elif [[ "${gitea.ref}" == refs/tags/* ]]; then
+            VERSION="${GITEA_REF_NAME}"
             echo "VERSION=${VERSION#v}" >> $GITEA_ENV
             echo "IS_TAG=true" >> $GITEA_ENV
+            echo "IS_BETA=false" >> $GITEA_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
             echo "IS_TAG=false" >> $GITEA_ENV
+            echo "IS_BETA=false" >> $GITEA_ENV
           fi
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITEA_ENV
@@ -72,14 +84,12 @@ jobs:
         run: |
           TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
 
-          if [[ "${{ env.IS_TAG }}" == "true" ]]; then
+          if [[ "${{ env.IS_BETA }}" == "true" ]]; then
+            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
+          elif [[ "${{ env.IS_TAG }}" == "true" ]]; then
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
-          else
-            if [[ "${{ gitea.ref }}" == refs/heads/beta ]]; then
-              TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
-            fi
           fi
 
           echo "tags=$TAGS" >> $GITEA_OUTPUT
@@ -148,59 +158,11 @@ jobs:
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}
           REQUIRE_OVERLAY: ${{ vars.REQUIRE_OVERLAY || '0' }}
-        run: |
-          set -euo pipefail
-          docker pull "$IMAGE"
-          docker run --rm --entrypoint sh "$IMAGE" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'
-          mkdir -p "${TMPDIR:-/tmp}/casapps"
-          TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/casapps/casspeed-XXXXXX")
-          chmod 700 "$TEST_DIR"
-          mkdir -p "$TEST_DIR/config" "$TEST_DIR/data"
-          CONTAINER_NAME="casspeed-contract-${GITEA_RUN_ID}"
-          cleanup() {
-            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-            rm -rf -- "$TEST_DIR"
-          }
-          trap cleanup EXIT INT TERM
-          docker run -d --name "$CONTAINER_NAME" -p 127.0.0.1::80 \
-            -e LISTEN=0.0.0.0 -e PORT=80 \
-            -v "$TEST_DIR/config:/config" -v "$TEST_DIR/data:/data" "$IMAGE"
-          PORT=$(docker port "$CONTAINER_NAME" 80/tcp | sed -E 's|.*:||')
-          STATE=
-          for attempt in $(seq 1 180); do
-            if ! docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" | grep -qx true; then
-              docker logs "$CONTAINER_NAME"
-              exit 1
-            fi
-            BODY=$(curl -q -fsS --max-time 3 -H 'Accept: application/json' "http://127.0.0.1:${PORT}/server/healthz" 2>/dev/null || true)
-            STATE=$(printf '%s' "$BODY" | jq -r '.features.tor.status // empty' 2>/dev/null || true)
-            case "$STATE" in
-              healthy) break ;;
-              error) docker logs "$CONTAINER_NAME"; exit 1 ;;
-              starting|unavailable|'') sleep 1 ;;
-              *) docker logs "$CONTAINER_NAME"; exit 1 ;;
-            esac
-          done
-          if [ "$STATE" != healthy ]; then
-            if [ "$REQUIRE_OVERLAY" = 1 ]; then
-              docker logs "$CONTAINER_NAME"
-              echo "ERROR: Tor did not become healthy within 180 seconds" >&2
-              exit 1
-            fi
-            if curl -q -fsS --connect-timeout 5 --max-time 8 https://example.com/ >/dev/null 2>&1; then
-              docker logs "$CONTAINER_NAME"
-              echo "ERROR: outbound network is available but Tor did not become healthy (status: ${STATE:-unknown})" >&2
-              exit 1
-            fi
-            case "$STATE" in
-              starting|unavailable) echo "SKIP: no outbound network" >&2 ;;
-              *) docker logs "$CONTAINER_NAME"; echo "ERROR: no valid Tor status from /server/healthz" >&2; exit 1 ;;
-            esac
-          fi
+        run: tests/docker-image-contract.sh "$IMAGE"
 
   build-devel:
     runs-on: ubuntu-26.04
-    if: (gitea.event_name == 'schedule' || gitea.event_name == 'workflow_dispatch' || gitea.event_name == 'push') && (gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master')
+    if: (gitea.event_name == 'schedule' || gitea.event_name == 'workflow_dispatch' || gitea.event_name == 'push') && gitea.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
@@ -300,52 +262,4 @@ jobs:
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
           REQUIRE_OVERLAY: ${{ vars.REQUIRE_OVERLAY || '0' }}
-        run: |
-          set -euo pipefail
-          docker pull "$IMAGE"
-          docker run --rm --entrypoint sh "$IMAGE" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'
-          mkdir -p "${TMPDIR:-/tmp}/casapps"
-          TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/casapps/casspeed-XXXXXX")
-          chmod 700 "$TEST_DIR"
-          mkdir -p "$TEST_DIR/config" "$TEST_DIR/data"
-          CONTAINER_NAME="casspeed-contract-devel-${GITEA_RUN_ID}"
-          cleanup() {
-            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-            rm -rf -- "$TEST_DIR"
-          }
-          trap cleanup EXIT INT TERM
-          docker run -d --name "$CONTAINER_NAME" -p 127.0.0.1::80 \
-            -e LISTEN=0.0.0.0 -e PORT=80 \
-            -v "$TEST_DIR/config:/config" -v "$TEST_DIR/data:/data" "$IMAGE"
-          PORT=$(docker port "$CONTAINER_NAME" 80/tcp | sed -E 's|.*:||')
-          STATE=
-          for attempt in $(seq 1 180); do
-            if ! docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" | grep -qx true; then
-              docker logs "$CONTAINER_NAME"
-              exit 1
-            fi
-            BODY=$(curl -q -fsS --max-time 3 -H 'Accept: application/json' "http://127.0.0.1:${PORT}/server/healthz" 2>/dev/null || true)
-            STATE=$(printf '%s' "$BODY" | jq -r '.features.tor.status // empty' 2>/dev/null || true)
-            case "$STATE" in
-              healthy) break ;;
-              error) docker logs "$CONTAINER_NAME"; exit 1 ;;
-              starting|unavailable|'') sleep 1 ;;
-              *) docker logs "$CONTAINER_NAME"; exit 1 ;;
-            esac
-          done
-          if [ "$STATE" != healthy ]; then
-            if [ "$REQUIRE_OVERLAY" = 1 ]; then
-              docker logs "$CONTAINER_NAME"
-              echo "ERROR: Tor did not become healthy within 180 seconds" >&2
-              exit 1
-            fi
-            if curl -q -fsS --connect-timeout 5 --max-time 8 https://example.com/ >/dev/null 2>&1; then
-              docker logs "$CONTAINER_NAME"
-              echo "ERROR: outbound network is available but Tor did not become healthy (status: ${STATE:-unknown})" >&2
-              exit 1
-            fi
-            case "$STATE" in
-              starting|unavailable) echo "SKIP: no outbound network" >&2 ;;
-              *) docker logs "$CONTAINER_NAME"; echo "ERROR: no valid Tor status from /server/healthz" >&2; exit 1 ;;
-            esac
-          fi
+        run: tests/docker-image-contract.sh "$IMAGE"

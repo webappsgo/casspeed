@@ -48,7 +48,7 @@ func command(conn net.Conn, reader *bufio.Reader, timeout time.Duration, line st
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return samReply{}, errors.New("SAM deadline failed")
 	}
-	defer conn.SetDeadline(time.Time{})
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	if _, err := fmt.Fprintln(conn, line); err != nil {
 		return samReply{}, errors.New("SAM command write failed")
 	}
@@ -255,18 +255,15 @@ func atomicSecretFile(path string, value []byte) error {
 		return err
 	}
 	temp := file.Name()
-	defer os.Remove(temp)
+	defer func() { _ = os.Remove(temp) }()
 	if err := file.Chmod(0600); err != nil {
-		file.Close()
-		return err
+		return errors.Join(err, file.Close())
 	}
 	if _, err := file.Write(value); err != nil {
-		file.Close()
-		return err
+		return errors.Join(err, file.Close())
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
+		return errors.Join(err, file.Close())
 	}
 	if err := file.Close(); err != nil {
 		return err

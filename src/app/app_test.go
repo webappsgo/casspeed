@@ -2,17 +2,51 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/paths"
+	"github.com/casapps/casspeed/src/svcmgr"
 )
+
+type recordingPrivilegeLifecycle struct {
+	prepared bool
+	dropped  bool
+	verified bool
+}
+
+func (lifecycle *recordingPrivilegeLifecycle) Prepare(*paths.Paths) (svcmgr.Identity, bool, error) {
+	lifecycle.prepared = true
+	return svcmgr.Identity{Name: "casspeed", UID: 123, GID: 123}, true, nil
+}
+
+func (lifecycle *recordingPrivilegeLifecycle) Drop(_ svcmgr.Identity, appPaths *paths.Paths, _ *config.Config) error {
+	if !lifecycle.prepared {
+		return errors.New("privileges dropped before preparation")
+	}
+	if _, err := os.Stat(filepath.Join(appPaths.Data, "db", "server.db")); err == nil {
+		return errors.New("server storage initialized before privilege drop")
+	}
+	lifecycle.dropped = true
+	return nil
+}
+
+func (lifecycle *recordingPrivilegeLifecycle) Verify(_ svcmgr.Identity) error {
+	if !lifecycle.dropped {
+		return errors.New("privilege drop was not verified")
+	}
+	lifecycle.verified = true
+	return nil
+}
 
 func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	root := t.TempDir()
@@ -21,6 +55,7 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	cfg.Runtime = config.RuntimeInfo{
 		ConfigDir: filepath.Join(root, "config"),
 		DataDir:   filepath.Join(root, "data"),
+		DBDir:     filepath.Join(root, "database"),
 		CacheDir:  filepath.Join(root, "cache"),
 		LogDir:    filepath.Join(root, "logs"),
 		BackupDir: filepath.Join(root, "backups"),
@@ -46,13 +81,25 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	defer cancel()
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, listener, ready) }()
+	privileges := &recordingPrivilegeLifecycle{}
+	startup := config.StartupSettings{Port: cfg.Server.Port, Address: "127.0.0.1", AuditFilename: cfg.Server.Logs.Audit.Filename, PIDFile: true}
+	loader := func() (*config.Config, error) {
+		if !privileges.dropped || !privileges.verified {
+			return nil, errors.New("full configuration loaded before privilege drop verification")
+		}
+		loaded := cfg
+		return &loaded, nil
+	}
+	go func() { done <- runWithConfigLoader(ctx, cfg, startup, loader, listener, ready, privileges) }()
 	select {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("run exited before ready: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not become ready")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Runtime.DBDir, "server.db")); err != nil {
+		t.Fatalf("server storage was not initialized after privilege drop: %v", err)
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	response, err := client.Get("http://" + listener.Addr().String() + "/server/healthz")
@@ -73,6 +120,9 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not stop after context cancellation")
 	}
+	if !privileges.prepared || !privileges.dropped || !privileges.verified {
+		t.Fatalf("runtime privilege lifecycle prepared=%t dropped=%t verified=%t", privileges.prepared, privileges.dropped, privileges.verified)
+	}
 }
 
 func TestConfiguredPortHandlesSupportedValues(t *testing.T) {
@@ -83,5 +133,125 @@ func TestConfiguredPortHandlesSupportedValues(t *testing.T) {
 		if got := configuredPort(test.value); got != test.want {
 			t.Errorf("configuredPort(%v) = %d, want %d", test.value, got, test.want)
 		}
+	}
+}
+
+func TestRunWithConfigLoaderRequiresLoader(t *testing.T) {
+	err := runWithConfigLoader(context.Background(), config.Config{}, config.StartupSettings{}, nil, nil, nil, testPrivilegeLifecycle{})
+	if err == nil || !strings.Contains(err.Error(), "configuration loader is required") {
+		t.Fatalf("runWithConfigLoader() error = %v, want missing-loader error", err)
+	}
+}
+
+func TestRunWithConfigLoaderReturnsLoaderFailuresAndRejectsNilConfig(t *testing.T) {
+	loadErr := errors.New("configuration unavailable")
+	tests := []struct {
+		name      string
+		load      func() (*config.Config, error)
+		want      string
+		wantCause error
+	}{
+		{
+			name:      "loader error",
+			load:      func() (*config.Config, error) { return nil, loadErr },
+			want:      "load configuration",
+			wantCause: loadErr,
+		},
+		{
+			name: "nil config",
+			load: func() (*config.Config, error) { return nil, nil },
+			want: "configuration loader returned no configuration",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := newAppAlignmentConfig(t)
+			reservation, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := reservation.Addr().(*net.TCPAddr).Port
+			if err := reservation.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			err = runWithConfigLoader(context.Background(), cfg, config.StartupSettings{
+				Port: port, Address: "127.0.0.1",
+			}, test.load, nil, nil, testPrivilegeLifecycle{})
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("runWithConfigLoader() error = %v, want error containing %q", err, test.want)
+			}
+			if test.wantCause != nil && !errors.Is(err, test.wantCause) {
+				t.Fatalf("runWithConfigLoader() error = %v, want cause %v", err, test.wantCause)
+			}
+
+			rebound, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err != nil {
+				t.Fatalf("startup failure left listener bound: %v", err)
+			}
+			if err := rebound.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestUpdateCandidateMustPassLocalHealthBeforeReadyMarker(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	externalReady := make(chan struct{})
+	dataDir := t.TempDir()
+	serve := func(ctx context.Context, ready chan<- struct{}) error {
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/healthz" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})}
+		close(ready)
+		go func() {
+			<-ctx.Done()
+			_ = server.Shutdown(context.Background())
+		}()
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+	result := make(chan error, 1)
+	go func() {
+		result <- serveWithUpdateReadiness(parent, serve, externalReady, dataDir, "1.2.3", time.Now().Add(5*time.Second), listener, nil)
+	}()
+	select {
+	case <-externalReady:
+	case err := <-result:
+		t.Fatalf("candidate exited before listener readiness: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("candidate listener was not reported ready")
+	}
+	marker := filepath.Join(dataDir, "update", "1.2.3.ready")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("candidate did not write its ready marker after local health succeeded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("candidate readiness lifecycle failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("candidate readiness lifecycle did not stop after cancellation")
 	}
 }

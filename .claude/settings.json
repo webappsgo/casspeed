@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(**)",
+      "Read(**)",
+      "Edit(**)",
+      "Skill(**)",
+      "Agent",
+      "WebFetch",
+      "WebSearch",
+      "Bash(docker *)",
+      "Bash(docker-compose *)"
+    ],
+    "deny": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(go *)",
+      "Bash(golangci-lint *)",
+      "Bash(docker system prune *)",
+      "Bash(rm -rf *)",
+      "Bash(sudo *)",
+      "Edit(**/AI.md)"
+    ],
+    "ask": [
+      "Bash(git rebase *)",
+      "Bash(git reset *)",
+      "Bash(git checkout -- *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); if [ -n \"$f\" ] && grep -qi 'anthropic\\|claude' \"$f\" 2>/dev/null; then echo 'Error: File contains vendor names (Anthropic/Claude)' >&2; exit 1; fi"
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "CGO_ENABLED": "0"
+  }
+}

@@ -1,13 +1,20 @@
 package server
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/model"
+	"github.com/casapps/casspeed/src/server/store"
 )
 
 func TestPreferencesAPIAppliesValidValuesAndRejectsInvalidRequests(t *testing.T) {
@@ -41,6 +48,20 @@ func TestPreferencesAPIAppliesValidValuesAndRejectsInvalidRequests(t *testing.T)
 	}
 	if got := request(http.MethodPost, `{"unknown":"value"}`, true); got.Code != http.StatusBadRequest {
 		t.Fatalf("empty valid update status = %d", got.Code)
+	}
+}
+
+func TestPreferencesPageErrorsUseLocalizedThemedShell(t *testing.T) {
+	s := minimalServer()
+	r := httptest.NewRequest(http.MethodDelete, "/server/preferences", nil)
+	r = r.WithContext(contextWithLanguage(r, "fr"))
+	w := httptest.NewRecorder()
+	s.handlePreferences(w, r)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unsupported method returned %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `lang="fr"`) || !strings.Contains(w.Body.String(), `role="alert"`) {
+		t.Fatal("page error did not use the localized shared HTML shell")
 	}
 }
 
@@ -144,6 +165,74 @@ func TestPreferenceConsentRejectsBadRequestsAndSetsConsentCookie(t *testing.T) {
 	}
 }
 
+func TestUserConsentsAPIIssuesCSRFAndSavesConsent(t *testing.T) {
+	s := minimalServer()
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	s.Store = database
+	user := &model.User{Username: "consent-user", Email: "consent@example.test", PasswordHash: "hash", Source: "local"}
+	if err := database.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	identity := apiTokenIdentity{UserID: model.UserIDString(user.ID)}
+	withIdentity := func(request *http.Request) *http.Request {
+		return request.WithContext(context.WithValue(request.Context(), apiTokenContextKey{}, identity))
+	}
+	getRequest := httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/users/consents", nil)
+	getResponse := httptest.NewRecorder()
+	s.handleUserConsentsAPI(getResponse, withIdentity(getRequest))
+	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), `"consents"`) {
+		t.Fatalf("consent API GET = %d body=%s cookies=%v", getResponse.Code, getResponse.Body.String(), getResponse.Result().Cookies())
+	}
+	body := `{"consents":{"preferences":true,"analytics":false}}`
+	patchRequest := httptest.NewRequest(http.MethodPatch, "http://example.test/api/v1/users/consents", strings.NewReader(body))
+	patchRequest.Header.Set("Content-Type", "application/json")
+	patchResponse := httptest.NewRecorder()
+	s.handleUserConsentsAPI(patchResponse, withIdentity(patchRequest))
+	if patchResponse.Code != http.StatusOK || !strings.Contains(patchResponse.Body.String(), `"preferences":true`) {
+		t.Fatalf("consent API PATCH = %d body=%s headers=%v", patchResponse.Code, patchResponse.Body.String(), patchResponse.Header())
+	}
+	consentStore := s.Store.(store.UserConsentStore)
+	records, err := consentStore.ListUserConsents(context.Background(), model.UserIDString(user.ID))
+	if err != nil || len(records) != 2 || records[0].Source != "account_update" {
+		t.Fatalf("account consent history = %#v, %v", records, err)
+	}
+	cookieSnapshot := url.PathEscape(`{"analytics":true,"essential":true,"preferences":false,"timestamp":` + strconv.FormatInt(time.Now().Unix(), 10) + `}`)
+	importBody, _ := json.Marshal(map[string]string{"cookie_consent": cookieSnapshot})
+	importRequest := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/users/consents/import", bytes.NewReader(importBody))
+	importRequest.Header.Set("Content-Type", "application/json")
+	importResponse := httptest.NewRecorder()
+	s.handleUserConsentImport(importResponse, withIdentity(importRequest))
+	if importResponse.Code != http.StatusOK {
+		t.Fatalf("consent import = %d body=%s", importResponse.Code, importResponse.Body.String())
+	}
+	records, err = consentStore.ListUserConsents(context.Background(), model.UserIDString(user.ID))
+	if err != nil || len(records) != 4 || records[0].Source != "user_import" {
+		t.Fatalf("imported consent history = %#v, %v", records, err)
+	}
+	pageIdentity := &pageIdentity{User: user, SessionID: "consent-page-session"}
+	pageRequest := httptest.NewRequest(http.MethodGet, "http://example.test/users/consents", nil)
+	pageRequest = pageRequest.WithContext(context.WithValue(pageRequest.Context(), pageIdentityContextKey{}, pageIdentity))
+	pageResponse := httptest.NewRecorder()
+	s.handleUserConsentsPage(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), "user-consents") || !strings.Contains(pageResponse.Body.String(), "User import") {
+		t.Fatalf("consent history page = %d: %s", pageResponse.Code, pageResponse.Body.String())
+	}
+	form := httptest.NewRequest(http.MethodPost, "http://example.test/users/consents", strings.NewReader("csrf_token=page-csrf&consent_preferences=true"))
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	form.Header.Set("Origin", "http://example.test")
+	form.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "page-csrf"})
+	form = form.WithContext(context.WithValue(form.Context(), pageIdentityContextKey{}, pageIdentity))
+	formResponse := httptest.NewRecorder()
+	s.handleUserConsentsPage(formResponse, form)
+	if formResponse.Code != http.StatusSeeOther || formResponse.Header().Get("Location") != "/users/consents?saved=1" {
+		t.Fatalf("consent page POST = %d: %s headers=%v", formResponse.Code, formResponse.Body.String(), formResponse.Header())
+	}
+}
+
 func TestPreferenceFormSaveAndResetProtectSessionCookies(t *testing.T) {
 	s := minimalServer()
 	request := func(form string, cookie bool) *httptest.ResponseRecorder {
@@ -153,8 +242,13 @@ func TestPreferenceFormSaveAndResetProtectSessionCookies(t *testing.T) {
 		if cookie {
 			r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "csrf"})
 			r.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+			r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: "consent"})
+			r.AddCookie(&http.Cookie{Name: "ccpa_opt_out", Value: "true"})
+			r.AddCookie(&http.Cookie{Name: "casspeed_build", Value: "build"})
 			r.AddCookie(&http.Cookie{Name: "user_session", Value: "session"})
+			r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "csrf"})
 			r.AddCookie(&http.Cookie{Name: "casspeed_pref_width", Value: "wide"})
+			r.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "notice-1"})
 		}
 		w := httptest.NewRecorder()
 		s.handlePreferences(w, r)
@@ -172,22 +266,134 @@ func TestPreferenceFormSaveAndResetProtectSessionCookies(t *testing.T) {
 		t.Fatalf("reset response = %d headers=%v", reset.Code, reset.Header())
 	}
 	cookies := reset.Result().Cookies()
-	clearedTheme, clearedPreference, preservedSession := false, false, false
+	cleared := map[string]bool{}
+	preservedSession, preservedCSRF := false, false
 	for _, cookie := range cookies {
-		if cookie.Name == "theme" && cookie.MaxAge == 0 {
-			clearedTheme = true
-		}
-		if cookie.Name == "casspeed_pref_width" && cookie.MaxAge == 0 {
-			clearedPreference = true
+		if cookie.MaxAge == 0 {
+			cleared[cookie.Name] = true
 		}
 		if cookie.Name == "user_session" && cookie.MaxAge == 0 {
 			preservedSession = true
 		}
+		if cookie.Name == preferenceCSRFCookie && cookie.MaxAge == 0 {
+			preservedCSRF = true
+		}
 	}
-	if !clearedTheme || !clearedPreference || preservedSession {
-		t.Fatalf("reset cookie policy theme=%t preference=%t session-cleared=%t cookies=%v", clearedTheme, clearedPreference, preservedSession, cookies)
+	for _, name := range []string{"theme", "cookie_consent", "ccpa_opt_out", "casspeed_build", "casspeed_pref_width", "dismissed_announcements"} {
+		if !cleared[name] {
+			t.Errorf("reset did not clear %q: %v", name, cookies)
+		}
+	}
+	if preservedSession || preservedCSRF {
+		t.Fatalf("reset cleared a credential cookie: session=%t csrf=%t cookies=%v", preservedSession, preservedCSRF, cookies)
 	}
 	if got := request("csrf_token=csrf&theme=dark", true); got.Code != http.StatusSeeOther {
 		t.Fatalf("form save status = %d", got.Code)
 	}
+}
+
+func TestPreferenceLanguageAutomaticRequiresPreferenceConsent(t *testing.T) {
+	s := minimalServer()
+	post := func(accepted bool) *httptest.ResponseRecorder {
+		consent := "false"
+		if accepted {
+			consent = "true"
+		}
+		form := "csrf_token=csrf&consent_form=1&consent_preferences=" + consent + "&lang=automatic"
+		r := httptest.NewRequest(http.MethodPost, "http://example.test/server/preferences", strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.test")
+		r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "csrf"})
+		r.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+		w := httptest.NewRecorder()
+		s.handlePreferences(w, r)
+		return w
+	}
+	denied := post(false)
+	if denied.Code != http.StatusSeeOther || !strings.Contains(denied.Header().Get("Location"), "consent_required=1") {
+		t.Fatalf("unconsented language reset = %d location=%q", denied.Code, denied.Header().Get("Location"))
+	}
+	for _, cookie := range denied.Result().Cookies() {
+		if cookie.Name == "lang" && cookie.MaxAge == 0 {
+			t.Fatal("language reset wrote a cookie without preferences consent")
+		}
+	}
+	allowed := post(true)
+	cleared := false
+	for _, cookie := range allowed.Result().Cookies() {
+		if cookie.Name == "lang" && cookie.MaxAge == 0 {
+			cleared = true
+		}
+	}
+	if allowed.Code != http.StatusSeeOther || !cleared {
+		t.Fatalf("consented language reset = %d cookies=%v", allowed.Code, allowed.Result().Cookies())
+	}
+}
+
+func TestGuestPreferenceSaveDoesNotWriteAccountSettings(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	user := &model.User{Username: "guest-pref-test", Email: "guest-pref@example.test", PasswordHash: "hash", Source: "local"}
+	if err := database.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	s := minimalServer()
+	s.Store = database
+	form := "csrf_token=csrf&theme=light"
+	r := httptest.NewRequest(http.MethodPost, "http://example.test/server/preferences", strings.NewReader(form))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "csrf"})
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true,"timestamp":1}`)})
+	r = r.WithContext(context.WithValue(r.Context(), pageIdentityContextKey{}, &pageIdentity{User: user}))
+	w := httptest.NewRecorder()
+	s.handlePreferences(w, r)
+	settings, err := store.UserSettingsReader(database).GetUserSettings(context.Background(), model.UserIDString(user.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusSeeOther || settings.Theme != "dark" {
+		t.Fatalf("guest preference save status=%d account theme=%q", w.Code, settings.Theme)
+	}
+}
+
+func TestAnnouncementDismissRequiresCSRFAndPreservesCookieIDs(t *testing.T) {
+	s := minimalServer()
+	request := func(id, csrf string) *httptest.ResponseRecorder {
+		form := url.Values{"id": {id}, "csrf_token": {csrf}}
+		r := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/announcements/dismiss", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "https://casspeed.test")
+		r.Header.Set("Referer", "https://casspeed.test/server/privacy")
+		r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "csrf-value"})
+		r.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "earlier"})
+		w := httptest.NewRecorder()
+		s.handleAnnouncementDismiss(w, r)
+		return w
+	}
+
+	invalidCSRF := request("maintenance-2025-01", "wrong")
+	if invalidCSRF.Code != http.StatusForbidden {
+		t.Fatalf("invalid CSRF response status = %d, want %d", invalidCSRF.Code, http.StatusForbidden)
+	}
+	invalidID := request("../outside", "csrf-value")
+	if invalidID.Code != http.StatusBadRequest {
+		t.Fatalf("invalid announcement ID response status = %d, want %d", invalidID.Code, http.StatusBadRequest)
+	}
+	response := request("maintenance-2025-01", "csrf-value")
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/privacy" {
+		t.Fatalf("dismiss response = %d location=%q", response.Code, response.Header().Get("Location"))
+	}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "dismissed_announcements" {
+			if cookie.Value != "earlier,maintenance-2025-01" || cookie.MaxAge <= 0 || cookie.HttpOnly {
+				t.Fatalf("dismissal cookie = %#v", cookie)
+			}
+			return
+		}
+	}
+	t.Fatal("dismissal response did not set dismissed_announcements")
 }

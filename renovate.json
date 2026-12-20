@@ -6,6 +6,17 @@
       "matchManagers": ["github-actions"],
       "pinDigests": true,
       "automerge": false
+    },
+    {
+      "matchDatasources": ["docker"],
+      "pinDigests": true,
+      "automerge": false
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["casjaysdev/go"],
+      "matchCurrentValue": "latest",
+      "pinDigests": false
     }
   ]
 }

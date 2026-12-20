@@ -3,13 +3,13 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"html/template"
@@ -19,14 +19,19 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/casapps/casspeed/src/admin"
 	"github.com/casapps/casspeed/src/auth"
 	"github.com/casapps/casspeed/src/common/i18n"
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/model"
+	"github.com/casapps/casspeed/src/server/service"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/microcosm-cc/bluemonday"
@@ -52,43 +57,105 @@ var publicPages = map[string]publicPage{
 	"security/thanks": {Title: "Security Hall of Fame", Lead: "Acknowledging responsible security research.", Content: "No security acknowledgements have been published."},
 }
 
-type registeredPublicPage struct {
-	Path     string
-	Hub      string
-	TitleKey string
-	Order    int
-	Always   bool
+type registeredPage struct {
+	Path            string
+	Hub             string
+	TitleKey        string
+	DescriptionKey  string
+	Order           int
+	SitemapPriority float64
+	Enabled         func(*Server) bool
+	Audience        string
+	RouteSummary    string
 }
+
+type registeredPublicPage = registeredPage
 
 // Public pages and their hub links share one route registry.
+func pageAlwaysEnabled(*Server) bool { return true }
+
 var publicPageRegistry = []registeredPublicPage{
-	{Path: "/server/about", TitleKey: "page_titles.about", Always: true},
-	{Path: "/server/privacy", TitleKey: "page_titles.privacy", Always: true},
-	{Path: "/server/help", TitleKey: "page_titles.help", Always: true},
-	{Path: "/server/terms", TitleKey: "page_titles.terms", Always: true},
-	{Path: "/server/dpo", TitleKey: "page_titles.dpo", Always: true},
-	{Path: "/server/security", TitleKey: "page_titles.security", Always: true},
-	{Path: "/server/security/policy", TitleKey: "page_titles.security_policy", Always: true},
-	{Path: "/server/security/thanks", TitleKey: "page_titles.security_thanks", Always: true},
-	{Path: "/server/preferences/sync", Hub: "/server/preferences", TitleKey: "pages.sync", Order: 10, Always: true},
-	{Path: "/server/help/mcp", Hub: "/server/help", TitleKey: "page_titles.help_mcp", Order: 10, Always: true},
+	{Path: "/", TitleKey: "home.title", SitemapPriority: 1.0, Enabled: pageAlwaysEnabled},
+	{Path: "/server/about", TitleKey: "page_titles.about", SitemapPriority: 0.6, Enabled: pageAlwaysEnabled},
+	{Path: "/server/privacy", TitleKey: "page_titles.privacy", SitemapPriority: 0.5, Enabled: pageAlwaysEnabled},
+	{Path: "/server/help", TitleKey: "page_titles.help", SitemapPriority: 0.5, Enabled: pageAlwaysEnabled},
+	{Path: "/server/preferences", TitleKey: "pages.preferences", Enabled: pageAlwaysEnabled},
+	{Path: "/server/terms", TitleKey: "page_titles.terms", SitemapPriority: 0.4, Enabled: pageAlwaysEnabled},
+	{Path: "/server/dpo", TitleKey: "page_titles.dpo", SitemapPriority: 0.4, Enabled: pageAlwaysEnabled},
+	{Path: "/server/security", TitleKey: "page_titles.security", SitemapPriority: 0.5, Enabled: pageAlwaysEnabled},
+	{Path: "/server/security/policy", TitleKey: "page_titles.security_policy", SitemapPriority: 0.4, Enabled: pageAlwaysEnabled},
+	{Path: "/server/security/thanks", TitleKey: "page_titles.security_thanks", SitemapPriority: 0.3, Enabled: pageAlwaysEnabled},
+	{Path: "/server/docs/swagger", TitleKey: "page_titles.swagger", SitemapPriority: 0.6, Enabled: pageAlwaysEnabled},
+	{Path: "/server/docs/graphql", TitleKey: "page_titles.graphql", SitemapPriority: 0.6, Enabled: pageAlwaysEnabled},
+	{Path: "/server/preferences/sync", Hub: "/server/preferences", TitleKey: "pages.sync", DescriptionKey: "pages.sync_description", Order: 10, Enabled: pageAlwaysEnabled},
+	{Path: "/server/preferences/tokens", Hub: "/server/preferences", TitleKey: "pages.tokens", DescriptionKey: "auth.tokens_description", Order: 20, Enabled: pageAlwaysEnabled},
+	{Path: "/server/help/mcp", Hub: "/server/help", TitleKey: "page_titles.help_mcp", DescriptionKey: "page_leads.help_mcp", Order: 10, Enabled: pageAlwaysEnabled},
 }
 
-var swaggerPageContentTemplate = template.Must(template.New("swagger-content").Parse(`<noscript><p>{{.NoScript}} <a href="{{.SpecURL}}">{{.SpecURL}}</a>.</p></noscript><div id="swagger-ui" data-spec-url="{{.SpecURL}}" aria-live="polite"></div>`))
-var graphqlPageContentTemplate = template.Must(template.New("graphql-content").Parse(`<div id="graphiql" class="graphiql-container" data-endpoint="{{.Endpoint}}">{{.Loading}}</div><noscript><p>{{.NoScript}} <a href="{{.Endpoint}}?query=%7Bhealth%7Bstatus%7D%7D">{{.Endpoint}}</a>.</p></noscript>`))
-var accountActionsTemplate = template.Must(template.New("account-actions").Parse(`<div class="notification-bell"><details><summary aria-label="{{.Notifications}}"><svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>{{if gt .Unread 0}}<span class="badge" aria-label="{{.UnreadLabel}}">{{.UnreadDisplay}}</span>{{end}}</summary><div class="notification-dropdown"><div class="dropdown-header"><strong>{{.Notifications}}</strong><form method="post" action="/users/notifications/read"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{.MarkAllRead}}</button></form></div><div class="notification-list">{{if .Items}}{{range .Items}}<form method="post" action="/users/notifications/{{.ID}}/read" class="notification-item {{if .Unread}}unread{{end}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="next" value="{{.Link}}"><button type="submit"><span class="notification-icon" aria-hidden="true">{{.Icon}}</span><span class="notification-title">{{.Title}}</span><span class="notification-message">{{.Message}}</span><time class="notification-time">{{.CreatedAt}}</time></button></form>{{end}}{{else}}<p>{{.Empty}}</p>{{end}}</div><a class="dropdown-footer" href="/users/notifications">{{.ViewAll}}</a></div></details></div><details class="profile-menu"><summary aria-label="{{.Profile}}">{{.Username}}</summary><div class="profile-dropdown"><a href="/users">{{.Profile}}</a><a href="/history">{{.History}}</a><a href="/devices">{{.Devices}}</a><a href="/users/settings">{{.Settings}}</a><a href="/users/settings/email">{{.EmailSettings}}</a><a href="/users/security">{{.Security}}</a><a href="/users/tokens">{{.Tokens}}</a><a href="/users/data/export">{{.DataExport}}</a><a href="/server/preferences">{{.Preferences}}</a><a href="/server/help">{{.Help}}</a><form method="post" action="/server/auth/logout"><input type="hidden" name="csrf_token" value="{{.SessionCSRF}}"><button type="submit">{{.SignOut}}</button></form>{{if .ShowThemeToggle}}<form method="post" action="/server/preferences"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button type="submit" aria-label="{{.ThemeLabel}}">{{.ThemeLabel}}</button></form>{{end}}</div></details>`))
-var notificationListTemplate = template.Must(template.New("notification-list").Parse(`<form method="post" action="/users/notifications/read"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit">{{.MarkAllRead}}</button></form><form method="post" action="/users/notifications/clear"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="clear-notifications">{{.ClearAll}}</button><div id="clear-notifications" popover aria-labelledby="clear-notifications-title"><h3 id="clear-notifications-title">{{.ClearAll}}</h3><p>{{.ClearAll}}?</p><button class="btn btn-secondary" type="button" popovertarget="clear-notifications" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit">{{.Confirm}}</button></div></form>{{if .Items}}<div class="notification-list">{{range .Items}}<form method="post" action="/users/notifications/{{.ID}}/read" class="notification-item {{if .Unread}}unread{{end}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="next" value="{{.Link}}"><button type="submit"><span class="notification-icon" aria-hidden="true">{{.Icon}}</span><span class="notification-title">{{.Title}}</span><span class="notification-message">{{.Message}}</span><time class="notification-time">{{.CreatedAt}}</time></button></form>{{end}}</div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
-var userProfilePageTemplate = template.Must(template.New("user-profile").Parse(`<dl><dt>{{.UsernameLabel}}</dt><dd>{{.Username}}</dd><dt>{{.EmailLabel}}</dt><dd>{{.Email}}</dd></dl>{{.SettingsForm}}<p><a href="/users/tokens">{{.Tokens}}</a></p><p><a href="/users/notifications">{{.Notifications}}</a></p>`))
-var publicProfileTemplate = template.Must(template.New("public-profile").Parse(`<div class="profile-card">{{if .Avatar}}<img class="profile-avatar" src="{{.Avatar}}" alt="">{{end}}<h2>{{.DisplayName}}</h2><p class="profile-username">@{{.Username}}</p>{{if .Verified}}<p>{{.VerifiedLabel}}</p>{{end}}{{if .Bio}}<p>{{.Bio}}</p>{{end}}{{if .Location}}<p>{{.Location}}</p>{{end}}{{if .Website}}<p><a href="{{.Website}}" rel="nofollow noopener">{{.Website}}</a></p>{{end}}{{if .Email}}<p><a href="mailto:{{.Email}}">{{.Email}}</a></p>{{end}}<p>{{.JoinedLabel}} {{.CreatedAt}}</p></div>`))
-var emailVerificationFormTemplate = template.Must(template.New("email-verification").Parse(`<p>{{.Message}}</p><form method="post" action="/server/auth/verify"><input type="hidden" name="token" value="{{.Token}}"><button type="submit">{{.Confirm}}</button></form>`))
-var userEmailSettingsTemplate = template.Must(template.New("user-email-settings").Parse(`{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<section class="settings-section"><h2>{{.AccountTitle}}</h2><p>{{.AccountValue}} — {{.AccountVerified}}</p><form method="post" action="/users/settings/email"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="type" value="account"><div class="form-group"><label for="account_email">{{.NewEmail}}</label><input class="form-input" id="account_email" type="email" name="email" autocomplete="email" required></div><div class="form-group"><label for="account_current_password">{{.CurrentPassword}}</label><input class="form-input" id="account_current_password" type="password" name="current_password" autocomplete="current-password" required></div><button type="submit">{{.ChangeAccount}}</button></form></section><section class="settings-section"><h2>{{.NotificationTitle}}</h2><p>{{.NotificationValue}} — {{.NotificationStatus}}</p><form method="post" action="/users/settings/email"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="type" value="notification"><div class="form-group"><label for="notification_email">{{.NotificationEmail}}</label><input class="form-input" id="notification_email" type="email" name="email" value="{{.NotificationAddress}}" autocomplete="email"></div><button type="submit">{{.SaveNotification}}</button></form></section>`))
-var userTokensPageTemplate = template.Must(template.New("user-tokens").Parse(`<p>{{.Description}}</p>{{if .OneTimeToken}}<p role="status">{{.OneTimeLabel}}</p><pre><code>{{.OneTimeToken}}</code></pre>{{end}}<form method="post" action="/users/tokens/create"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-token-name">{{.NameLabel}}</label><input class="form-input" id="new-token-name" name="name" maxlength="64" required></div><div class="form-group"><label for="new-token-scope">{{.ScopeLabel}}</label><select class="form-input" id="new-token-scope" name="scope"><option value="read">{{.ReadScope}}</option><option value="read-write">{{.WriteScope}}</option></select></div><button class="btn btn-primary" type="submit">{{.CreateToken}}</button></form>{{if .Tokens}}<div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{.NameLabel}}</th><th scope="col">{{.ScopeLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Tokens}}<tr><td>{{.Name}}</td><td>{{.Scope}}</td><td>{{.CreatedAt}}</td><td><form method="post" action="/users/tokens/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-token-{{.ID}}">{{$.Revoke}}</button><div id="revoke-token-{{.ID}}" popover aria-labelledby="revoke-token-title-{{.ID}}"><h3 id="revoke-token-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit">{{$.Confirm}}</button></div></form></td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
-var userSettingsPageTemplate = template.Must(template.New("user-settings-page").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}</label>{{if eq .Type "select"}}<select class="form-input" id="{{.Name}}" name="{{.Name}}">{{range .Options}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="form-input" id="{{.Name}}" name="{{.Name}}" maxlength="{{.MaxLength}}">{{.Value}}</textarea>{{else if eq .Type "checkbox"}}<input class="form-input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Checked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="{{.Name}}" value="false">{{end}}{{else}}<input class="form-input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" maxlength="{{.MaxLength}}">{{end}}</div>{{end}}<button class="btn btn-primary" type="submit">{{.Save}}</button></form>`))
-var userSecurityHomeTemplate = template.Must(template.New("user-security-home").Parse(`<ul><li><a href="/users/security/password">{{.Password}}</a></li><li><a href="/users/security/2fa">{{.TwoFactor}}</a></li><li><a href="/users/security/passkeys">{{.Passkeys}}</a></li><li><a href="/users/security/sessions">{{.Sessions}}</a></li></ul>`))
-var userPasswordFormTemplate = template.Must(template.New("user-password-form").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form method="post" action="/users/security/password"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="current_password">{{.Current}}</label><input class="form-input" type="password" id="current_password" name="current_password" autocomplete="current-password" required></div><div class="form-group"><label for="new_password">{{.New}}</label><input class="form-input" type="password" id="new_password" name="new_password" autocomplete="new-password" required></div><div class="form-group"><label for="confirm_password">{{.Confirm}}</label><input class="form-input" type="password" id="confirm_password" name="confirm_password" autocomplete="new-password" required></div><button class="btn btn-primary" type="submit">{{.Save}}</button></form>`))
-var userSessionsTemplate = template.Must(template.New("user-sessions").Parse(`<p>{{.Description}}</p><ul>{{range .Sessions}}<li>{{.CreatedAt}} {{if .Current}}<strong>{{$.CurrentLabel}}</strong>{{else}}<form method="post" action="/users/security/sessions/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-session-{{.ID}}">{{$.Revoke}}</button><div id="revoke-session-{{.ID}}" popover aria-labelledby="revoke-session-title-{{.ID}}"><h3 id="revoke-session-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.CreatedAt}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-session-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit">{{$.Confirm}}</button></div></form>{{end}}</li>{{else}}<li class="empty-state">{{.Empty}}</li>{{end}}</ul>`))
+var swaggerPageContentTemplate = template.Must(template.New("swagger-content").Parse(`<noscript><p>{{.NoScript}} <a href="{{.SpecURL}}">{{.SpecURL}}</a>.</p></noscript><div id="swagger-ui" data-spec-url="{{.SpecURL}}" data-url-label="{{.URLLabel}}" data-server-label="{{.ServerLabel}}" data-control-label="{{.ControlLabel}}" aria-live="polite"></div>`))
+var graphqlPageContentTemplate = template.Must(template.New("graphql-content").Parse(`<div id="graphiql" class="graphiql-container" role="region" aria-label="{{.ExplorerLabel}}" aria-live="polite" aria-busy="true" data-endpoint="{{.Endpoint}}" data-editor-label="{{.ExplorerLabel}}">{{.Loading}}</div><noscript><p>{{.NoScript}} <a class="long-string" href="{{.Endpoint}}?query=%7Bhealth%7Bstatus%7D%7D">{{.Endpoint}}</a>.</p></noscript>`))
+var privacyPageShellTemplate = template.Must(template.New("privacy-page-shell").Parse(`<div class="container container-md"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><div class="page-content">{{.Content}}</div></div>`))
+var aboutFeaturesTemplate = template.Must(template.New("about-features").Parse(`<ul><li>{{.Download}}</li><li>{{.Upload}}</li><li>{{.Ping}}</li><li>{{.Jitter}}</li><li>{{.PacketLoss}}</li><li>{{.API}}</li></ul>`))
+var aboutVersionTemplate = template.Must(template.New("about-version").Parse(`<dl><div><dt>{{.Version}}</dt><dd>{{.VersionValue}}</dd></div><div><dt>{{.BuildDate}}</dt><dd>{{.BuildDateValue}}</dd></div></dl>`))
+var aboutLinksTemplate = template.Must(template.New("about-links").Parse(`<ul><li><a href="https://github.com/webappsgo/casspeed" rel="noopener noreferrer">GitHub</a></li><li><a href="{{.DocsURL}}">{{.DocsLabel}}</a></li></ul>`))
+var aboutAttributionTemplate = template.Must(template.New("about-attribution").Parse(`<p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p><p>IP geolocation city data (CC BY 4.0) by <a href="https://db-ip.com/">DB-IP</a>, distributed by <a href="https://github.com/sapics/ip-location-db">sapics/ip-location-db</a>.</p><p>IP geolocation ASN and country data (PDDL) from public routing and network data distributed by <a href="https://github.com/sapics/ip-location-db">sapics/ip-location-db</a>.</p>`))
+var publicHubCardTemplate = template.Must(template.New("public-hub-card").Parse(`<section class="section-card" aria-labelledby="{{.ID}}"><h2 id="{{.ID}}">{{.Title}}</h2><ul class="hub-list">{{range .Pages}}<li class="hub-item"><a class="hub-link" href="{{.Path}}"><span class="hub-title">{{.Title}}</span><span class="hub-desc">{{.Description}}</span></a></li>{{end}}</ul></section>`))
 
-var userRegistrationFormTemplate = template.Must(template.New("user-registration-form").Parse(`<form method="post" action="/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<div class="form-group"><label for="register-username">{{.Username}}</label><input id="register-username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="register-email">{{.Email}}</label><input id="register-email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="register-password">{{.Password}}</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button type="submit">{{.Submit}}</button></form><p><a href="/server/auth/login">{{.Login}}</a></p>`))
+type publicHubLink struct {
+	Path, Title, Description string
+}
+
+func (s *Server) publicHubCard(r *http.Request, hub string) template.HTML {
+	language, _ := requestLanguage(r)
+	catalog, err := i18n.Resolve(language)
+	if err != nil {
+		return ""
+	}
+	key, id := "pages.more_help", "more-help"
+	if hub == "/server/preferences" {
+		key, id = "pages.more_preferences", "more-preferences"
+	}
+	links := make([]publicHubLink, 0)
+	for _, registered := range registeredPagesForHub(hub, s) {
+		links = append(links, publicHubLink{
+			Path:        prefixPagePath(requestPathPrefix(r), registered.Path),
+			Title:       catalog.T(registered.TitleKey, nil),
+			Description: catalog.T(registered.DescriptionKey, nil),
+		})
+	}
+	return template.HTML(executeTemplate(publicHubCardTemplate, map[string]any{
+		"ID":    id,
+		"Title": catalog.T(key, nil), "Pages": links,
+	}))
+}
+
+var themeControlsTemplate = template.Must(template.New("theme-controls").Parse(`<div class="theme-toggle" role="group" aria-label="{{.GroupLabel}}"><form method="post" action="{{.Path}}" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="theme" value="dark"><button class="theme-toggle__btn" type="submit" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}" aria-label="{{.DarkLabel}}" title="{{.DarkLabel}}">◐</button></form><form method="post" action="{{.Path}}" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="theme" value="light"><button class="theme-toggle__btn" type="submit" aria-pressed="{{if eq .Theme "light"}}true{{else}}false{{end}}" aria-label="{{.LightLabel}}" title="{{.LightLabel}}">◑</button></form><form method="post" action="{{.Path}}" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="theme" value="auto"><button class="theme-toggle__btn" type="submit" aria-pressed="{{if eq .Theme "auto"}}true{{else}}false{{end}}" aria-label="{{.AutoLabel}}" title="{{.AutoLabel}}">◎</button></form></div>`))
+
+func renderThemeControls(r *http.Request, csrf, theme string, catalog *i18n.Catalog) template.HTML {
+	return template.HTML(executeTemplate(themeControlsTemplate, map[string]string{
+		"Path":       prefixPagePath(requestPathPrefix(r), "/server/preferences"),
+		"CSRF":       csrf,
+		"Theme":      theme,
+		"GroupLabel": catalog.T("theme.color_theme", nil),
+		"DarkLabel":  catalog.T("theme.dark", nil),
+		"LightLabel": catalog.T("theme.light", nil),
+		"AutoLabel":  catalog.T("theme.auto", nil),
+	}))
+}
+
+var accountActionsTemplate = template.Must(template.New("account-actions").Parse(`<div class="notification-bell"><details><summary aria-label="{{.Notifications}}{{if gt .Unread 0}} {{.UnreadDisplay}} {{.UnreadLabel}}{{end}}"><svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="{{if gt .Unread 0}}currentColor{{else}}none{{end}}" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>{{if gt .Unread 0}}<span class="badge" aria-label="{{.UnreadDisplay}} {{.UnreadLabel}}">{{.UnreadDisplay}}</span>{{end}}</summary><div class="notification-dropdown"><div class="dropdown-header"><strong>{{.Notifications}}</strong><form class="stack" method="post" action="/users/notifications/read-all"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn" type="submit">{{.MarkAllRead}}</button></form></div><div class="notification-list">{{if .Items}}{{range .Items}}<form method="post" action="/users/notifications/{{.ID}}/read" class="notification-item {{if .Unread}}unread{{end}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="next" value="{{.Link}}"><button class="btn" type="submit"><span class="notification-icon" aria-hidden="true">{{.Icon}}</span><span class="notification-title">{{.Title}}</span><span class="notification-message">{{.Message}}</span><time class="notification-time">{{.CreatedAt}}</time></button></form>{{end}}{{else}}<p>{{.Empty}}</p>{{end}}</div><a class="dropdown-footer" href="/users/notifications">{{.ViewAll}}</a></div></details></div><details class="profile-menu"><summary><img class="avatar" src="{{.Avatar}}" alt=""><span>{{.Username}}</span></summary><div class="profile-dropdown"><a href="/users">{{.Profile}}</a><a href="/history">{{.History}}</a><a href="/devices">{{.Devices}}</a><a href="/users/settings">{{.Settings}}</a><a href="/users/settings/email">{{.EmailSettings}}</a><a href="/users/security">{{.Security}}</a><a href="/users/tokens">{{.Tokens}}</a><a href="/users/data/export">{{.DataExport}}</a><a href="/server/preferences">{{.Preferences}}</a><a href="/server/help">{{.Help}}</a><form class="stack" method="post" action="/server/auth/logout"><input type="hidden" name="csrf_token" value="{{.SessionCSRF}}"><button class="btn" type="submit">{{.SignOut}}</button></form>{{if .ShowThemeToggle}}{{.ThemeControls}}{{end}}</div></details>`))
+var notificationListTemplate = template.Must(template.New("notification-list").Parse(`<form class="stack" method="post" action="/users/notifications/read-all"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit">{{.MarkAllRead}}</button></form><form class="stack" method="post" action="/users/notifications/clear"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="clear-notifications">{{.ClearAll}}</button><div id="clear-notifications" popover aria-labelledby="clear-notifications-title"><h3 id="clear-notifications-title">{{.ClearAll}}</h3><p>{{.ClearAll}}?</p><button class="btn btn-secondary" type="button" popovertarget="clear-notifications" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit">{{.Confirm}}</button></div></form>{{if .Items}}<div class="notification-list">{{range .Items}}<form method="post" action="/users/notifications/{{.ID}}/read" class="notification-item {{if .Unread}}unread{{end}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="next" value="{{.Link}}"><button class="btn" type="submit"><span class="notification-icon" aria-hidden="true">{{.Icon}}</span><span class="notification-title">{{.Title}}</span><span class="notification-message">{{.Message}}</span><time class="notification-time">{{.CreatedAt}}</time></button></form>{{end}}</div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
+var userProfilePageTemplate = template.Must(template.New("user-profile").Parse(`<dl><dt>{{.UsernameLabel}}</dt><dd>{{.Username}}</dd><dt>{{.EmailLabel}}</dt><dd>{{.Email}}</dd></dl>{{.SettingsForm}}<div class="user-profile-actions"><a class="btn btn-secondary" href="/users/tokens">{{.Tokens}}</a><a class="btn btn-secondary" href="/users/notifications">{{.Notifications}}</a></div>`))
+var publicProfileTemplate = template.Must(template.New("public-profile").Parse(`<div class="profile-card">{{if .Avatar}}<img class="profile-avatar" src="{{.Avatar}}" alt="">{{end}}<h2>{{.DisplayName}}</h2><p class="profile-username">@{{.Username}}</p>{{if .Verified}}<p>{{.VerifiedLabel}}</p>{{end}}{{if .Bio}}<p>{{.Bio}}</p>{{end}}{{if .Location}}<p>{{.Location}}</p>{{end}}{{if .Website}}<p><a href="{{.Website}}" rel="nofollow noopener">{{.Website}}</a></p>{{end}}{{if .Email}}<p><a href="mailto:{{.Email}}">{{.Email}}</a></p>{{end}}<p>{{.JoinedLabel}} {{.CreatedAt}}</p></div>`))
+var emailVerificationFormTemplate = template.Must(template.New("email-verification").Parse(`<p>{{.Message}}</p><form class="stack" method="post" action="/server/auth/verify"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}"><button class="btn" type="submit">{{.Confirm}}</button></form>`))
+var userEmailSettingsTemplate = template.Must(template.New("user-email-settings").Parse(`{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<section class="settings-section"><h2>{{.AccountTitle}}</h2><p>{{.AccountValue}} — {{.AccountVerified}}</p><form class="stack" method="post" action="/users/settings/email/account"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="account_email">{{.NewEmail}}</label><input class="input" id="account_email" type="email" name="email" autocomplete="email" required></div><div class="form-group"><label for="account_current_password">{{.CurrentPassword}}</label><input class="input" id="account_current_password" type="password" name="current_password" autocomplete="current-password" required></div><button class="btn" type="submit">{{.ChangeAccount}}</button></form></section><section class="settings-section"><h2>{{.NotificationTitle}}</h2><p>{{.NotificationValue}} — {{.NotificationStatus}}</p><form class="stack" method="post" action="/users/settings/email/notification"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="notification_email">{{.NotificationEmail}}</label><input class="input" id="notification_email" type="email" name="email" value="{{.NotificationAddress}}" autocomplete="email"></div><button class="btn" type="submit">{{.SaveNotification}}</button></form><form class="stack" method="post" action="/users/settings/email/use-account"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="use_account_email" value="on"><button class="btn" type="submit">{{.UseAccount}}</button></form><form class="stack" method="post" action="/users/settings/email/notification/remove"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn" type="submit">{{.RemoveNotification}}</button></form></section>`))
+var userTokensPageTemplate = template.Must(template.New("user-tokens").Parse(`<p>{{.Description}}</p>{{if .OneTimeToken}}<section class="section-card" aria-labelledby="user-token-once-title"><h2 id="user-token-once-title">{{.YourToken}}</h2><p role="status">{{.OneTimeLabel}}</p><div class="copy-block"><code id="user-one-time-token" class="copy-value">{{.OneTimeToken}}</code><button class="btn btn-secondary copy-btn" type="button" data-copy="user-one-time-token" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.CopyButton}}</button><span class="copy-feedback" aria-live="polite"></span></div></section>{{end}}<form class="stack" method="post" action="/users/tokens"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-token-name">{{.NameLabel}}</label><input class="input" id="new-token-name" name="name" maxlength="64" required></div><div class="form-group"><label for="new-token-scope">{{.ScopeLabel}}</label><select class="input" id="new-token-scope" name="scope"><option value="read">{{.ReadScope}}</option><option value="read-write">{{.WriteScope}}</option></select></div><button class="btn btn-primary" type="submit">{{.CreateToken}}</button></form>{{if .Tokens}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.NameLabel}}</th><th scope="col">{{.TokenLabel}}</th><th scope="col">{{.ScopeLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.LastUsedLabel}}</th><th scope="col">{{.ExpiresLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Tokens}}<tr><td>{{.Name}}</td><td><code class="copy-value">{{.Masked}}</code></td><td>{{.Scope}}</td><td>{{.CreatedAt}}</td><td>{{.LastUsed}}</td><td>{{.ExpiresAt}}</td><td><form class="stack" method="post" action="/users/tokens/{{.ID}}/rotate"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}">{{$.Rotate}}</button><div id="rotate-token-{{.ID}}" popover aria-labelledby="rotate-token-title-{{.ID}}"><h3 id="rotate-token-title-{{.ID}}">{{$.Rotate}}</h3><p>{{$.Rotate}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit">{{$.Confirm}}</button></div></form><form class="stack" method="post" action="/users/tokens/{{.ID}}/delete"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-token-{{.ID}}">{{$.Revoke}}</button><div id="revoke-token-{{.ID}}" popover aria-labelledby="revoke-token-title-{{.ID}}"><h3 id="revoke-token-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit">{{$.Confirm}}</button></div></form></td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
+var userSettingsPageTemplate = template.Must(template.New("user-settings-page").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Notifications}}<p role="status">{{if .SMTPReady}}{{.SMTPAvailable}}{{else}}{{.SMTPUnavailable}}{{end}}</p><form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.EventLabel}}</th><th scope="col">{{.WebUILabel}}</th><th scope="col">{{.EmailLabel}}</th></tr></thead><tbody>{{range .Fields}}{{if .CategoryStart}}<tr class="notification-category"><th scope="rowgroup" colspan="3">{{.Category}}</th></tr>{{end}}<tr><th scope="row">{{.Label}}</th><td><input id="webui-{{.Name}}" aria-label="{{.Label}} — {{$.WebUILabel}}" name="webui.{{.Name}}" type="checkbox" value="true" {{if .Checked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="webui.{{.Name}}" value="false">{{end}}</td><td>{{if .HasEmail}}<input id="email-{{.Name}}" aria-label="{{.Label}} — {{$.EmailLabel}}" name="email.{{.Name}}" type="checkbox" value="true" {{if .EmailChecked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="email.{{.Name}}" value="false">{{end}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table></div><button class="btn btn-primary" type="submit">{{.Save}}</button></form>{{else}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}</label>{{if eq .Type "select"}}<select class="input" id="{{.Name}}" name="{{.Name}}">{{range .Options}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="input" id="{{.Name}}" name="{{.Name}}" maxlength="{{.MaxLength}}">{{.Value}}</textarea>{{else if eq .Type "checkbox"}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Checked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="{{.Name}}" value="false">{{end}}{{else}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" maxlength="{{.MaxLength}}">{{end}}</div>{{end}}<button class="btn btn-primary" type="submit">{{.Save}}</button></form>{{end}}{{if .Avatar}}<section class="settings-section" aria-labelledby="avatar-settings-title"><h2 id="avatar-settings-title">{{.AvatarTitle}}</h2><img class="avatar" src="{{.AvatarPreview}}" alt="{{.AvatarCurrent}}"><form class="stack" method="post" action="{{.Action}}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="form_type" value="avatar"><div class="form-group"><label for="avatar_type">{{.AvatarTypeLabel}}</label><select class="input" id="avatar_type" name="type"><option value="gravatar" {{if eq .AvatarType "gravatar"}}selected{{end}}>{{.AvatarGravatar}}</option><option value="upload" {{if eq .AvatarType "upload"}}selected{{end}}>{{.AvatarUpload}}</option></select></div><div class="form-group"><label for="avatar_file">{{.AvatarUpload}}</label><input class="input" id="avatar_file" type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon,image/vnd.microsoft.icon"></div><button class="btn btn-primary" type="submit">{{.AvatarSave}}</button></form><form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="form_type" value="avatar"><input type="hidden" name="type" value="gravatar"><button class="btn btn-secondary" type="submit">{{.AvatarReset}}</button></form></section>{{end}}`))
+var userSecurityHomeTemplate = template.Must(template.New("user-security-home").Parse(`<ul><li><a href="/users/security/password">{{.Password}}</a></li><li><a href="/users/security/2fa">{{.TwoFactor}}</a></li><li><a href="/users/security/passkeys">{{.Passkeys}}</a></li><li><a href="/users/security/sessions">{{.Sessions}}</a></li></ul>`))
+var userPasswordFormTemplate = template.Must(template.New("user-password-form").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="/users/security/password"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="current_password">{{.Current}}</label><input class="input" type="password" id="current_password" name="current_password" autocomplete="current-password" required></div><div class="form-group"><label for="new_password">{{.New}}</label><input class="input" type="password" id="new_password" name="new_password" autocomplete="new-password" required></div><div class="form-group"><label for="confirm_password">{{.Confirm}}</label><input class="input" type="password" id="confirm_password" name="confirm_password" autocomplete="new-password" required></div><button class="btn btn-primary" type="submit">{{.Save}}</button></form>`))
+var userSessionsTemplate = template.Must(template.New("user-sessions").Parse(`<p>{{.Description}}</p><ul>{{range .Sessions}}<li>{{.CreatedAt}} {{if .Current}}<strong>{{$.CurrentLabel}}</strong>{{end}}<form class="stack" method="post" action="/users/security/sessions/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-session-{{.ID}}">{{$.Revoke}}</button><div id="revoke-session-{{.ID}}" popover aria-labelledby="revoke-session-title-{{.ID}}"><h3 id="revoke-session-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.CreatedAt}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-session-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit">{{$.Confirm}}</button></div></form></li>{{else}}<li class="empty-state">{{.Empty}}</li>{{end}}</ul>`))
+
+var userRegistrationFormTemplate = template.Must(template.New("user-registration-form").Parse(`<form class="stack" method="post" action="/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<div class="form-group"><label for="register-username">{{.Username}}</label><input id="register-username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="register-email">{{.Email}}</label><input id="register-email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="register-password">{{.Password}}</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button class="btn" type="submit">{{.Submit}}</button></form><p><a href="/server/auth/login">{{.Login}}</a></p>`))
 
 func (s *Server) renderUserRegistrationPage(w http.ResponseWriter, r *http.Request, csrf, message string, status int) {
 	language, _ := requestLanguage(r)
@@ -104,43 +171,71 @@ func (s *Server) renderUserRegistrationPage(w http.ResponseWriter, r *http.Reque
 	})
 	page := publicPageTemplateData{Title: catalog.T("auth.register", nil), Lead: catalog.T("auth.registration_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "registration", Title: catalog.T("auth.register", nil), Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Page unavailable", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) handleEmailVerificationPage(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
+	writeTokenError := func(status int) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		safeRequest := r.Clone(r.Context())
+		safeURL := *r.URL
+		safeURL.Path = "/server/auth/verify"
+		safeURL.RawPath = ""
+		safeURL.RawQuery = ""
+		safeRequest.URL = &safeURL
+		s.renderPrivatePageError(w, safeRequest, status)
+	}
 	if len(token) < 32 || len(token) > 256 {
-		http.NotFound(w, r)
+		writeTokenError(http.StatusNotFound)
+		return
+	}
+	verificationStore, ok := s.Store.(store.EmailVerificationStore)
+	if !ok {
+		writeTokenError(http.StatusServiceUnavailable)
+		return
+	}
+	tokenHash := sha256.Sum256([]byte(token))
+	valid, err := verificationStore.ValidateEmailVerification(r.Context(), hex.EncodeToString(tokenHash[:]), time.Now().UTC())
+	if err != nil {
+		writeTokenError(http.StatusServiceUnavailable)
+		return
+	}
+	if !valid {
+		writeTokenError(http.StatusNotFound)
 		return
 	}
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Verification page unavailable", http.StatusInternalServerError)
+		writeTokenError(http.StatusInternalServerError)
 		return
 	}
+	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(emailVerificationFormTemplate, map[string]string{
 		"Token":   token,
+		"CSRF":    csrf,
 		"Message": catalog.T("auth.verify_email_lead", nil),
 		"Confirm": catalog.T("auth.verify_email", nil),
 	})
 	page := publicPageTemplateData{Title: catalog.T("auth.verify_email", nil), Lead: catalog.T("auth.verify_email_lead", nil), NoIndex: true, Sections: []renderedPageSection{{ID: "email-verification", Title: catalog.T("auth.verify_email", nil), Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Verification page unavailable", http.StatusInternalServerError)
+		writeTokenError(http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	if err := pageTemplate.Execute(w, page); err != nil {
+	if err := renderPublicPage(w, r, page); err != nil {
 		return
 	}
 }
@@ -148,7 +243,7 @@ func (s *Server) handleEmailVerificationPage(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleUserEmailSettings(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load email settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -158,17 +253,24 @@ func (s *Server) handleUserEmailSettings(w http.ResponseWriter, r *http.Request)
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Email settings unavailable", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	statusMessage := ""
 	errorMessage := ""
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err != nil || !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-			http.Error(w, "Email settings request failed security validation", http.StatusForbidden)
+			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 			return
 		}
-		payload, _ := json.Marshal(map[string]string{"type": r.FormValue("type"), "email": r.FormValue("email"), "current_password": r.FormValue("current_password")})
+		actionType := r.FormValue("type")
+		switch r.URL.Path {
+		case "/users/settings/email/account":
+			actionType = "account"
+		case "/users/settings/email/notification", "/users/settings/email/notification/remove", "/users/settings/email/use-account":
+			actionType = "notification"
+		}
+		payload, _ := json.Marshal(map[string]string{"type": actionType, "email": r.FormValue("email"), "current_password": r.FormValue("current_password")})
 		apiRequest := r.Clone(r.Context())
 		apiRequest.Body = io.NopCloser(strings.NewReader(string(payload)))
 		apiRequest.Header = r.Header.Clone()
@@ -185,7 +287,7 @@ func (s *Server) handleUserEmailSettings(w http.ResponseWriter, r *http.Request)
 	}
 	user, err := s.Store.GetUser(r.Context(), userIDString(identity.User.ID))
 	if err != nil || user == nil {
-		http.Error(w, "Unable to load email settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
@@ -208,15 +310,16 @@ func (s *Server) handleUserEmailSettings(w http.ResponseWriter, r *http.Request)
 		"NotificationTitle": catalog.T("auth.notification_email", nil), "NotificationValue": notificationEmail, "NotificationStatus": notificationStatus,
 		"NotificationEmail": catalog.T("auth.notification_email", nil), "NotificationAddress": user.NotificationEmail,
 		"SaveNotification": catalog.T("user_settings.save", nil),
+		"UseAccount":       catalog.T("auth.account_email_default", nil), "RemoveNotification": catalog.T("auth.remove_notification_email", nil),
 	})
 	page := publicPageTemplateData{Title: catalog.T("auth.email_settings", nil), Lead: catalog.T("auth.email_settings_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "email-settings", Title: catalog.T("auth.email_settings", nil), Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare email settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := pageTemplate.Execute(w, page); err != nil {
+	if err := renderPublicPage(w, r, page); err != nil {
 		return
 	}
 }
@@ -239,8 +342,8 @@ func (s *Server) publicUserProfile(r *http.Request, username string) (*publicUse
 		return nil, err
 	}
 	settings := &model.UserSettings{}
-	if settingsStore, ok := s.Store.(store.UserSettingsStore); ok {
-		settings, err = settingsStore.GetOrCreateUserSettings(r.Context(), userIDString(user.ID))
+	if settingsStore, ok := s.Store.(store.UserSettingsReader); ok {
+		settings, err = settingsStore.GetUserSettings(r.Context(), userIDString(user.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -260,13 +363,9 @@ func (s *Server) publicUserProfile(r *http.Request, username string) (*publicUse
 	if torRequest {
 		profile.Website = ""
 		profile.CreatedAt = profile.CreatedAt.UTC()
+		profile.Avatar = avatarURLs(user, true)
 	} else {
-		avatarURL := user.AvatarURL
-		if avatarURL == "" {
-			digest := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(user.Email))))
-			avatarURL = "https://www.gravatar.com/avatar/" + hex.EncodeToString(digest[:]) + "?s=256&d=identicon"
-		}
-		profile.Avatar = map[string]string{"256": avatarURL}
+		profile.Avatar = avatarURLs(user, false)
 	}
 	return profile, nil
 }
@@ -316,7 +415,7 @@ func (s *Server) handlePublicUserProfilePage(w http.ResponseWriter, r *http.Requ
 		"Username": profile.Username, "DisplayName": profile.DisplayName, "Avatar": avatar,
 		"Bio": profile.Bio, "Location": profile.Location, "Website": profile.Website, "Email": profile.Email,
 		"Verified": profile.Verified, "VerifiedLabel": catalog.T("auth.email_verified", nil),
-		"JoinedLabel": catalog.T("profile.joined", nil), "CreatedAt": profile.CreatedAt.Format("2006-01-02"),
+		"JoinedLabel": catalog.T("profile.joined", nil), "CreatedAt": FormatDate(r, profile.CreatedAt, language),
 	})
 	page := publicPageTemplateData{Title: profile.DisplayName, Lead: "@" + profile.Username, Sections: []renderedPageSection{{ID: "public-profile", Title: profile.DisplayName, Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
@@ -325,7 +424,7 @@ func (s *Server) handlePublicUserProfilePage(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
-	if err := pageTemplate.Execute(w, page); err != nil {
+	if err := renderPublicPage(w, r, page); err != nil {
 		return
 	}
 }
@@ -336,9 +435,23 @@ type userSettingsOption struct {
 }
 type userSettingsField struct {
 	Name, Label, Type, Value string
+	Category                 string
+	CategoryStart            bool
 	MaxLength                int
 	Checked, Disabled        bool
+	EmailChecked, HasEmail   bool
 	Options                  []userSettingsOption
+}
+
+func loadUserSettingsForPage(r *http.Request, settingsStore store.UserSettingsStore, userID string) (*model.UserSettings, error) {
+	if r.Method == http.MethodPost {
+		return settingsStore.GetOrCreateUserSettings(r.Context(), userID)
+	}
+	reader, ok := settingsStore.(store.UserSettingsReader)
+	if !ok {
+		return nil, fmt.Errorf("read-only user settings store is unavailable")
+	}
+	return reader.GetUserSettings(r.Context(), userID)
 }
 
 func (s *Server) handleUserSettingsPage(w http.ResponseWriter, r *http.Request) {
@@ -347,12 +460,12 @@ func (s *Server) handleUserSettingsPage(w http.ResponseWriter, r *http.Request) 
 		category = "account"
 	}
 	if category != "account" && category != "privacy" && category != "notifications" && category != "appearance" {
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load account settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -361,21 +474,39 @@ func (s *Server) handleUserSettingsPage(w http.ResponseWriter, r *http.Request) 
 	}
 	settingsStore, ok := s.Store.(store.UserSettingsStore)
 	if !ok {
-		http.Error(w, "Account settings are unavailable", http.StatusServiceUnavailable)
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
-	settings, err := settingsStore.GetOrCreateUserSettings(r.Context(), userIDString(identity.User.ID))
+	settings, err := loadUserSettingsForPage(r, settingsStore, userIDString(identity.User.ID))
 	if err != nil {
-		http.Error(w, "Unable to load account settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if r.Method == http.MethodPost {
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid settings form", http.StatusBadRequest)
+		r.Body = http.MaxBytesReader(w, r.Body, maxAvatarBytes+64*1024)
+		var parseErr error
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			parseErr = r.ParseMultipartForm(64 * 1024)
+			if r.MultipartForm != nil {
+				defer func() { _ = r.MultipartForm.RemoveAll() }()
+			}
+		} else {
+			parseErr = r.ParseForm()
+		}
+		if parseErr != nil {
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
 		if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-			http.Error(w, "Settings request failed security validation", http.StatusForbidden)
+			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
+			return
+		}
+		if r.FormValue("form_type") == "avatar" {
+			if err := s.applyUserAvatarForm(r, identity.User); err != nil {
+				s.renderUserSettingsForm(w, r, identity.User, settings, "account", err.Error(), http.StatusBadRequest)
+				return
+			}
+			http.Redirect(w, r, "/users/settings?avatar_updated=1", http.StatusSeeOther)
 			return
 		}
 		if err := s.applyUserSettingsForm(r, identity.User, settings, category); err != nil {
@@ -383,17 +514,19 @@ func (s *Server) handleUserSettingsPage(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if err := settingsStore.UpdateUserSettings(r.Context(), settings); err != nil {
-			http.Error(w, "Unable to save account settings", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		if category == "account" {
 			if err := s.Store.UpdateUser(r.Context(), identity.User); err != nil {
-				http.Error(w, "Unable to save account settings", http.StatusInternalServerError)
+				writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 				return
 			}
 		}
-		if err := s.createUserNotification(r.Context(), userIDString(identity.User.ID), "success", "notifications.profile_updated", "notifications.settings_saved", r.URL.Path); err != nil {
-			log.Printf("user settings notification failed: %v", err)
+		if category == "account" {
+			if err := s.createUserNotification(r.Context(), userIDString(identity.User.ID), "success", "notifications.profile_updated", "notifications.settings_saved", r.URL.Path); err != nil {
+				log.Printf("user settings notification failed: %v", err)
+			}
 		}
 		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 		return
@@ -402,21 +535,42 @@ func (s *Server) handleUserSettingsPage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) createUserNotification(ctx context.Context, userID, kind, title, message, link string) error {
+	return s.createUserNotificationWithEmailData(ctx, userID, kind, title, message, link, nil)
+}
+
+func (s *Server) createUserNotificationWithEmailData(ctx context.Context, userID, kind, title, message, link string, emailData map[string]string) error {
+	event := userNotificationEventKey(title)
 	notifications, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
 		return fmt.Errorf("notification storage is unavailable")
 	}
-	idBytes := make([]byte, 16)
-	if _, err := rand.Read(idBytes); err != nil {
-		return fmt.Errorf("generate notification ID: %w", err)
+	var settings *model.UserSettings
+	if settingsStore, ok := s.Store.(store.UserSettingsReader); ok {
+		var err error
+		settings, err = settingsStore.GetUserSettings(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("load notification preferences: %w", err)
+		}
 	}
-	if err := notifications.CreateUserNotification(ctx, &model.Notification{
-		ID: hex.EncodeToString(idBytes), UserID: userID, Type: kind, Title: title,
-		Message: message, Link: link, CreatedAt: time.Now().UTC(),
-	}); err != nil {
-		return err
+	if _, required := requiredUserNotificationEvents[event]; required || settings == nil || settings.NotificationWebUI[event] {
+		idBytes := make([]byte, 16)
+		if _, err := rand.Read(idBytes); err != nil {
+			return fmt.Errorf("generate notification ID: %w", err)
+		}
+		notification := &model.Notification{
+			ID: hex.EncodeToString(idBytes), UserID: userID, Type: kind, Title: title,
+			Message: message, Link: link, CreatedAt: time.Now().UTC(),
+		}
+		if err := notifications.CreateUserNotification(ctx, notification); err != nil {
+			return err
+		}
+		s.publishUserNotification(notification)
 	}
-	if kind != "security" && kind != "activity" && kind != "product" || s.EmailService == nil || !s.EmailService.Available() {
+	if s.EmailService == nil || !s.EmailService.Available() {
+		return nil
+	}
+	templateName := userNotificationEmailTemplate(event, title)
+	if templateName == "" || !userNotificationEmailEnabled(event, settings, s.Config) {
 		return nil
 	}
 	user, err := s.Store.GetUser(ctx, userID)
@@ -426,51 +580,143 @@ func (s *Server) createUserNotification(ctx context.Context, userID, kind, title
 	if user == nil {
 		return nil
 	}
-	if settingsStore, ok := s.Store.(store.UserSettingsStore); ok {
-		settings, settingsErr := settingsStore.GetOrCreateUserSettings(ctx, userID)
-		if settingsErr != nil {
-			return fmt.Errorf("load notification preferences: %w", settingsErr)
-		}
-		if kind == "security" && (!settings.EmailSecurity || title == "notifications.session_started" && !settings.EmailSession) || kind == "activity" && !settings.EmailMentions || kind == "product" && !settings.EmailUpdates {
-			return nil
-		}
-	}
-	recipient := user.Email
-	if kind != "security" && user.NotificationEmail != "" {
-		if !user.NotificationEmailVerified {
-			return nil
-		}
-		recipient = user.NotificationEmail
-	} else if !user.EmailVerified {
-		return nil
-	}
+	recipient := userNotificationEmailRecipient(event, user)
 	if recipient == "" {
 		return nil
 	}
-	language := user.Language
-	if language == "" {
-		language = "en"
-	}
-	catalog, err := i18n.Resolve(language)
+	templateValue, err := s.loadAdminEmailTemplate(templateName)
 	if err != nil {
-		return fmt.Errorf("resolve notification language: %w", err)
+		return fmt.Errorf("load user notification email template %q: %w", templateName, err)
 	}
-	subject := catalog.T("notifications.security_subject", nil)
-	body := catalog.T(title, nil) + "\n\n" + catalog.T(message, nil) + "\n"
+	values := s.emailSampleData(recipient)
+	values["recipient_username"] = user.Username
+	for key, value := range emailData {
+		values[key] = value
+	}
+	values["timestamp"] = s.formatEmailTime(ctx, userID, 0, time.Now())
+	subject := renderAdminEmailText(templateValue.Subject, values)
+	body := renderAdminEmailText(templateValue.Body, values)
 	if err := s.EmailService.SendMessage(recipient, "", subject, body); err != nil {
-		log.Printf("user notification email delivery failed: %v", err)
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("user notification email delivery failed event=%s: %v", event, err)
+		} else {
+			log.Printf("user notification email delivery failed event=%s: %v", event, err)
+		}
 	}
 	return nil
 }
 
+func userNotificationEmailEnabled(event string, settings *model.UserSettings, cfg *config.Config) bool {
+	if _, required := requiredUserNotificationEmailEvents[event]; required {
+		return true
+	}
+	if settings != nil {
+		if enabled, configured := settings.NotificationEmail[event]; configured {
+			return enabled
+		}
+	}
+	defaults := config.DefaultEmailEventPolicies()
+	if cfg != nil {
+		if enabled, configured := cfg.Server.Notifications.Email.Events[event]; configured {
+			return enabled
+		}
+	}
+	return defaults[event]
+}
+
+func userNotificationEmailTemplate(event, title string) string {
+	switch event {
+	case "password_changed":
+		return "password_changed"
+	case "two_factor_changed":
+		if title == "notifications.mfa_enabled" {
+			return "2fa_enabled"
+		}
+		if title == "notifications.mfa_disabled" {
+			return "2fa_disabled"
+		}
+	case "login_alert":
+		return "login_alert"
+	case "recovery_key_used":
+		return "recovery_key_used"
+	case "recovery_keys_low":
+		return "recovery_keys_low"
+	}
+	return ""
+}
+
+func userNotificationEmailRecipient(event string, user *model.User) string {
+	if user == nil {
+		return ""
+	}
+	if _, securityEvent := requiredUserNotificationEvents[event]; securityEvent {
+		if user.EmailVerified {
+			return user.Email
+		}
+		return ""
+	}
+	if user.NotificationEmail != "" {
+		if user.NotificationEmailVerified {
+			return user.NotificationEmail
+		}
+	}
+	if user.EmailVerified {
+		return user.Email
+	}
+	return ""
+}
+
+func userNotificationEventKey(title string) string {
+	switch title {
+	case "notifications.password_changed":
+		return "password_changed"
+	case "notifications.session_started", "notifications.login_alert":
+		return "login_alert"
+	case "notifications.mfa_enabled", "notifications.mfa_disabled":
+		return "two_factor_changed"
+	case "notifications.recovery_key_used":
+		return "recovery_key_used"
+	case "notifications.recovery_keys_low":
+		return "recovery_keys_low"
+	case "notifications.api_token_created":
+		return "api_token_created"
+	case "notifications.api_token_revoked":
+		return "api_token_revoked"
+	case "notifications.profile_updated":
+		return "profile_updated"
+	case "notifications.agent_connected", "notifications.agent_disconnected":
+		return "agent_status"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/users/security/sessions") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load account security", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
 		http.Redirect(w, r, "/server/auth/login?redirect="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+		return
+	}
+	if r.URL.Path == "/users/security/recovery-keys/ack" && r.Method == http.MethodPost {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.ParseForm() != nil || !sameOriginPageRequest(r) || !validPreferenceCSRF(r) || r.FormValue("acknowledged") != "true" {
+			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
+			return
+		}
+		response := httptest.NewRecorder()
+		s.handleUserRecoveryKeysAck(response, r)
+		if response.Code != http.StatusOK {
+			writeLocalizedPageHTTPError(w, r, response.Code)
+			return
+		}
+		http.Redirect(w, r, "/users/security", http.StatusSeeOther)
 		return
 	}
 	language, _ := requestLanguage(r)
@@ -483,11 +729,11 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 		errText := ""
 		if r.Method == http.MethodPost {
 			if parseErr := r.ParseForm(); parseErr != nil {
-				http.Error(w, "Invalid password form", http.StatusBadRequest)
+				writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 				return
 			}
 			if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-				http.Error(w, "Password request failed security validation", http.StatusForbidden)
+				writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 				return
 			}
 			current, next, confirm := r.FormValue("current_password"), r.FormValue("new_password"), r.FormValue("confirm_password")
@@ -499,21 +745,34 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 			case next != confirm:
 				errText = catalog.T("auth.password_mismatch", nil)
 			default:
-				hash, hashErr := auth.HashPassword(next)
-				if hashErr != nil {
-					http.Error(w, "Unable to update password", http.StatusInternalServerError)
+				historyStore, ok := s.Store.(store.PasswordLifecycleStore)
+				if !ok {
+					writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 					return
 				}
-				identity.User.PasswordHash = hash
-				if updateErr := s.Store.UpdateUser(r.Context(), identity.User); updateErr != nil {
-					http.Error(w, "Unable to update password", http.StatusInternalServerError)
+				history, historyErr := historyStore.PasswordHistory(r.Context(), "user", userIDString(identity.User.ID))
+				if historyErr != nil {
+					writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
+					return
+				}
+				if auth.VerifyPassword(next, identity.User.PasswordHash) || passwordMatchesHistory(next, history, false) {
+					errText = "Password was used recently"
+					break
+				}
+				hash, hashErr := auth.HashPassword(next)
+				if hashErr != nil {
+					writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+					return
+				}
+				if updateErr := historyStore.ChangeUserPassword(r.Context(), userIDString(identity.User.ID), hash, time.Now().UTC(), s.passwordHistoryCount()); updateErr != nil {
+					writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 					return
 				}
 				if eventErr := s.createUserNotification(r.Context(), userIDString(identity.User.ID), "security", "notifications.password_changed", "notifications.password_changed_message", "/users/security"); eventErr != nil {
 					log.Printf("password change notification failed: %v", eventErr)
 				}
 				if clearErr := s.Store.DeleteUserSessions(r.Context(), userIDString(identity.User.ID)); clearErr != nil {
-					http.Error(w, "Password changed but sessions could not be invalidated", http.StatusInternalServerError)
+					writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 					return
 				}
 				http.SetCookie(w, &http.Cookie{Name: "user_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
@@ -528,20 +787,31 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 	case strings.HasPrefix(r.URL.Path, "/users/security/sessions"):
 		sessionStore, ok := s.Store.(store.UserSessionStore)
 		if !ok {
-			http.Error(w, "Session management is unavailable", http.StatusServiceUnavailable)
+			writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		if r.Method == http.MethodPost {
 			if parseErr := r.ParseForm(); parseErr != nil {
-				http.Error(w, "Invalid session form", http.StatusBadRequest)
+				writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 				return
 			}
 			if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-				http.Error(w, "Session request failed security validation", http.StatusForbidden)
+				writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 				return
 			}
-			if revokeErr := sessionStore.RevokeUserSession(r.Context(), userIDString(identity.User.ID), chi.URLParam(r, "sessionID")); revokeErr != nil {
-				http.NotFound(w, r)
+			sessionID := chi.URLParam(r, "sessionID")
+			currentSession := ""
+			if cookie, cookieErr := r.Cookie("user_session"); cookieErr == nil {
+				digest := sha256.Sum256([]byte(cookie.Value))
+				currentSession = hex.EncodeToString(digest[:])
+			}
+			if revokeErr := sessionStore.RevokeUserSession(r.Context(), userIDString(identity.User.ID), sessionID); revokeErr != nil {
+				s.renderPrivatePageError(w, r, http.StatusNotFound)
+				return
+			}
+			if sessionID == currentSession {
+				http.SetCookie(w, &http.Cookie{Name: "user_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+				http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 				return
 			}
 			http.Redirect(w, r, "/users/security/sessions", http.StatusSeeOther)
@@ -549,7 +819,7 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 		}
 		items, err := sessionStore.ListUserSessions(r.Context(), userIDString(identity.User.ID))
 		if err != nil {
-			http.Error(w, "Unable to load sessions", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		current := ""
@@ -559,7 +829,7 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 		}
 		views := make([]map[string]any, 0, len(items))
 		for _, item := range items {
-			views = append(views, map[string]any{"ID": item.ID, "CreatedAt": item.CreatedAt.UTC().Format(time.RFC3339), "Current": item.ID == current})
+			views = append(views, map[string]any{"ID": item.ID, "CreatedAt": formatRequestTime(r, item.CreatedAt), "Current": item.ID == current})
 		}
 		csrf := s.issuePreferenceCSRF(w, r)
 		content = executeTemplate(userSessionsTemplate, map[string]any{"Sessions": views, "Description": catalog.T("auth.sessions_description", nil), "Empty": catalog.T("auth.no_sessions", nil), "CSRF": csrf, "CurrentLabel": catalog.T("auth.current_session", nil), "Revoke": catalog.T("auth.revoke_session", nil), "Cancel": catalog.T("common.cancel", nil), "Confirm": catalog.T("common.confirm", nil)})
@@ -568,33 +838,41 @@ func (s *Server) handleUserSecurityPage(w http.ResponseWriter, r *http.Request) 
 		content = executeTemplate(userSecurityHomeTemplate, map[string]string{"Password": catalog.T("auth.change_password", nil), "TwoFactor": catalog.T("auth.two_factor", nil), "Passkeys": catalog.T("auth.passkeys", nil), "Sessions": catalog.T("auth.sessions", nil)})
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
-	page := publicPageTemplateData{Title: title, Lead: catalog.T("auth.security_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "account-security", Title: title, Content: template.HTML(content)}}}
+	page := publicPageTemplateData{Title: title, Lead: catalog.T("auth.security_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "account-security", Title: catalog.T("auth.security_settings_title", nil), Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare security page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) applyUserSettingsForm(r *http.Request, user *model.User, settings *model.UserSettings, category string) error {
 	formBool := func(key string) bool { return r.FormValue(key) == "true" || r.FormValue(key) == "on" }
 	switch category {
 	case "account":
+		if err := r.ParseForm(); err != nil {
+			return fmt.Errorf("invalid account settings form")
+		}
+		allowed := map[string]struct{}{"csrf_token": {}, "display_name": {}, "bio": {}, "location": {}, "website": {}, "timezone": {}}
+		for key := range r.Form {
+			if _, ok := allowed[key]; !ok {
+				return fmt.Errorf("unknown account setting")
+			}
+		}
 		user.DisplayName = strings.TrimSpace(r.FormValue("display_name"))
 		user.Bio = strings.TrimSpace(r.FormValue("bio"))
 		user.Location = strings.TrimSpace(r.FormValue("location"))
 		user.Website = strings.TrimSpace(r.FormValue("website"))
 		user.Timezone = strings.TrimSpace(r.FormValue("timezone"))
-		user.Language = strings.TrimSpace(r.FormValue("language"))
 		if len(user.DisplayName) > 100 || len(user.Bio) > 500 || len(user.Location) > 100 || len(user.Website) > 2048 {
 			return fmt.Errorf("one or more fields exceed their length limit")
 		}
 		if user.Website != "" {
 			parsed, err := url.ParseRequestURI(user.Website)
-			if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-				return fmt.Errorf("website must be an absolute HTTP or HTTPS URL")
+			if err != nil || parsed.Host == "" || parsed.Scheme != "https" || parsed.User != nil {
+				return fmt.Errorf("website must be an HTTPS URL or empty")
 			}
 		}
 		if user.Timezone != "" {
@@ -602,26 +880,31 @@ func (s *Server) applyUserSettingsForm(r *http.Request, user *model.User, settin
 				return fmt.Errorf("choose a valid IANA timezone")
 			}
 		}
-		if !s.isLanguageAvailable(user.Language) {
-			return fmt.Errorf("choose a supported language")
-		}
 	case "privacy":
 		user.Visibility = r.FormValue("visibility")
 		if user.Visibility != "public" && user.Visibility != "private" {
 			return fmt.Errorf("choose public or private visibility")
 		}
-		user.OrgVisibility = formBool("org_visibility")
-		settings.ShowEmail, settings.ShowActivity = formBool("show_email"), formBool("show_activity")
-		settings.ShowOrgs, settings.Searchable = formBool("show_orgs"), formBool("searchable")
+		settings.ShowEmail = formBool("show_email")
 	case "notifications":
-		settings.EmailSecurity = true
-		settings.EmailSession = formBool("email_session")
-		settings.EmailMentions, settings.EmailUpdates, settings.EmailNewsletter = formBool("email_mentions"), formBool("email_updates"), formBool("email_newsletter")
-		settings.EmailDigest = r.FormValue("email_digest")
-		if settings.EmailDigest != "never" && settings.EmailDigest != "daily" && settings.EmailDigest != "weekly" {
-			return fmt.Errorf("choose a valid digest frequency")
+		webui := userNotificationWebUIDefaults()
+		for event := range webui {
+			if _, required := requiredUserNotificationEvents[event]; required {
+				webui[event] = true
+				continue
+			}
+			webui[event] = formBool("webui." + event)
 		}
-		settings.PushEnabled, settings.PushMentions = formBool("push_enabled"), formBool("push_mentions")
+		settings.NotificationWebUI = webui
+		email := userNotificationEmailDefaults()
+		for event := range email {
+			if _, required := requiredUserNotificationEvents[event]; required {
+				email[event] = true
+				continue
+			}
+			email[event] = formBool("email." + event)
+		}
+		settings.NotificationEmail = email
 	case "appearance":
 		settings.Theme, settings.FontSize = r.FormValue("theme"), r.FormValue("font_size")
 		settings.ReduceMotion = formBool("reduce_motion")
@@ -632,15 +915,17 @@ func (s *Server) applyUserSettingsForm(r *http.Request, user *model.User, settin
 		if settings.FontSize != "small" && settings.FontSize != "medium" && settings.FontSize != "large" {
 			return fmt.Errorf("choose a valid font size")
 		}
-		if settings.DateFormat != "YYYY-MM-DD" && settings.DateFormat != "MM/DD/YYYY" && settings.DateFormat != "DD/MM/YYYY" {
+		if settings.DateFormat != "auto" && settings.DateFormat != "YYYY-MM-DD" && settings.DateFormat != "MM/DD/YYYY" && settings.DateFormat != "DD/MM/YYYY" {
 			return fmt.Errorf("choose a valid date format")
 		}
-		if settings.TimeFormat != "12h" && settings.TimeFormat != "24h" {
+		if settings.TimeFormat != "auto" && settings.TimeFormat != "12h" && settings.TimeFormat != "24h" {
 			return fmt.Errorf("choose a valid time format")
 		}
 	}
 	return nil
 }
+
+var userSettingsContainerTemplate = template.Must(template.New("user-settings-container").Parse(`<div class="container container-md"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><div class="section-card">{{.Content}}</div></div>`))
 
 func (s *Server) renderUserSettingsForm(w http.ResponseWriter, r *http.Request, user *model.User, settings *model.UserSettings, category, message string, status int) {
 	language, _ := requestLanguage(r)
@@ -651,15 +936,24 @@ func (s *Server) renderUserSettingsForm(w http.ResponseWriter, r *http.Request, 
 	}
 	fields := s.userSettingsFields(catalog, user, settings, category)
 	csrf := s.issuePreferenceCSRF(w, r)
-	content := executeTemplate(userSettingsPageTemplate, map[string]any{"Action": r.URL.Path, "CSRF": csrf, "Fields": fields, "Save": catalog.T("user_settings.save", nil), "Error": message})
-	page := publicPageTemplateData{Title: catalog.T(key, nil), Lead: catalog.T("user_settings.lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "user-settings", Title: catalog.T(key, nil), Content: template.HTML(content)}}}
+	avatarType := effectiveAvatarType(user)
+	avatarURLs := avatarURLs(user, overlayRequestKind(r) == "tor")
+	statusMessage := ""
+	if r.URL.Query().Get("avatar_updated") == "1" {
+		statusMessage = catalog.T("user_settings.avatar_saved", nil)
+	}
+	content := executeTemplate(userSettingsPageTemplate, map[string]any{"Action": r.URL.Path, "CSRF": csrf, "Fields": fields, "Save": catalog.T("user_settings.save", nil), "Error": message, "Status": statusMessage, "Notifications": category == "notifications", "SMTPReady": s.EmailService != nil && s.EmailService.Available(), "SMTPAvailable": catalog.T("notifications.email_available", nil), "SMTPUnavailable": catalog.T("notifications.email_unavailable", nil), "EventLabel": catalog.T("notifications.event_label", nil), "WebUILabel": catalog.T("notifications.webui_channel", nil), "EmailLabel": catalog.T("notifications.email_channel", nil), "Avatar": category == "account", "AvatarType": avatarType, "AvatarPreview": avatarURLs["64"], "AvatarCurrent": catalog.T("user_settings.avatar_current", nil), "AvatarTitle": catalog.T("user_settings.avatar_title", nil), "AvatarTypeLabel": catalog.T("user_settings.avatar_type", nil), "AvatarGravatar": catalog.T("user_settings.avatar_gravatar", nil), "AvatarUpload": catalog.T("user_settings.avatar_upload", nil), "AvatarSave": catalog.T("user_settings.avatar_save", nil), "AvatarReset": catalog.T("user_settings.avatar_reset", nil)})
+	title := catalog.T(key, nil)
+	lead := catalog.T("user_settings.lead", nil)
+	mainContent := executeTemplate(userSettingsContainerTemplate, map[string]any{"Title": title, "Lead": lead, "Content": template.HTML(content)})
+	page := publicPageTemplateData{Title: title, Lead: lead, MainContent: template.HTML(mainContent), NoIndex: true, CSRFToken: csrf}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare settings page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) userSettingsFields(catalog *i18n.Catalog, user *model.User, settings *model.UserSettings, category string) []userSettingsField {
@@ -681,22 +975,37 @@ func (s *Server) userSettingsFields(catalog *i18n.Catalog, user *model.User, set
 	switch category {
 	case "account":
 		fields := []userSettingsField{field("display_name", "text", user.DisplayName, 100), field("bio", "textarea", user.Bio, 500), field("location", "text", user.Location, 100), field("website", "url", user.Website, 2048), field("timezone", "text", user.Timezone, 128)}
-		locales, _ := i18n.Supported()
-		language := selectField("language", user.Language, []string{})
-		for _, locale := range locales {
-			if s.isLanguageAvailable(locale.Language) {
-				language.Options = append(language.Options, userSettingsOption{Value: locale.Language, Label: locale.Native, Selected: user.Language == locale.Language})
-			}
-		}
-		return append(fields, language)
+		return fields
 	case "privacy":
-		return []userSettingsField{selectField("visibility", user.Visibility, []string{"public", "private"}), checkbox("show_email", settings.ShowEmail), checkbox("show_activity", settings.ShowActivity), checkbox("show_orgs", settings.ShowOrgs), checkbox("searchable", settings.Searchable), checkbox("org_visibility", user.OrgVisibility)}
+		return []userSettingsField{selectField("visibility", user.Visibility, []string{"public", "private"}), checkbox("show_email", settings.ShowEmail)}
 	case "notifications":
-		security := checkbox("email_security", true)
-		security.Disabled = true
-		return []userSettingsField{security, checkbox("email_session", settings.EmailSession), checkbox("email_mentions", settings.EmailMentions), checkbox("email_updates", settings.EmailUpdates), checkbox("email_newsletter", settings.EmailNewsletter), selectField("email_digest", settings.EmailDigest, []string{"never", "daily", "weekly"}), checkbox("push_enabled", settings.PushEnabled), checkbox("push_mentions", settings.PushMentions)}
+		fields := make([]userSettingsField, 0, 8)
+		previousCategory := ""
+		for _, event := range []string{"password_changed", "two_factor_changed", "login_alert", "recovery_key_used", "recovery_keys_low", "api_token_created", "api_token_revoked", "profile_updated", "agent_status"} {
+			_, required := requiredUserNotificationEvents[event]
+			categoryKey := "notifications.preference_account"
+			if required {
+				categoryKey = "notifications.preference_security"
+			} else if event == "agent_status" {
+				categoryKey = "notifications.preference_agents"
+			}
+			category := catalog.T(categoryKey, nil)
+			labelKey := "notifications." + event
+			if event == "two_factor_changed" {
+				labelKey = "notifications.mfa_enabled"
+			}
+			fields = append(fields, userSettingsField{
+				Name: event, Label: catalog.T(labelKey, nil), Type: "notification",
+				Category: category, CategoryStart: category != previousCategory,
+				Checked: settings.NotificationWebUI[event] || required, Disabled: required,
+				EmailChecked: settings.NotificationEmail[event] || required,
+				HasEmail:     event == "password_changed" || event == "two_factor_changed" || event == "login_alert" || event == "recovery_key_used" || event == "recovery_keys_low",
+			})
+			previousCategory = category
+		}
+		return fields
 	default:
-		return []userSettingsField{selectField("theme", settings.Theme, []string{"dark", "light", "auto"}), selectField("font_size", settings.FontSize, []string{"small", "medium", "large"}), checkbox("reduce_motion", settings.ReduceMotion), selectField("date_format", settings.DateFormat, []string{"YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"}), selectField("time_format", settings.TimeFormat, []string{"12h", "24h"})}
+		return []userSettingsField{selectField("theme", settings.Theme, []string{"dark", "light", "auto"}), selectField("font_size", settings.FontSize, []string{"small", "medium", "large"}), checkbox("reduce_motion", settings.ReduceMotion), selectField("date_format", settings.DateFormat, []string{"auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"}), selectField("time_format", settings.TimeFormat, []string{"auto", "12h", "24h"})}
 	}
 }
 
@@ -706,12 +1015,14 @@ func (s *Server) handleSwaggerPage(w http.ResponseWriter, r *http.Request) {
 	specURL := BuildURL(r, s.Config.APIBasePath()+"/server/swagger")
 	content := executeTemplate(swaggerPageContentTemplate, map[string]string{
 		"NoScript": catalog.T("docs.javascript_required", nil), "SpecURL": specURL,
+		"URLLabel": catalog.T("docs.swagger_spec_url", nil), "ServerLabel": catalog.T("docs.swagger_server", nil),
+		"ControlLabel": catalog.T("docs.swagger_control", nil),
 	})
 	page := publicPageTemplateData{
 		Title: catalog.T("page_titles.swagger", nil), Lead: catalog.T("docs.swagger_lead", nil),
 		Sections:    []renderedPageSection{{ID: "interactive-api-reference", Title: catalog.T("docs.interactive_api_reference", nil), Content: template.HTML(content)}},
 		PageAssets:  template.HTML(`<link rel="stylesheet" href="/static/vendor/swagger-ui/swagger-ui.css"><link rel="stylesheet" href="/static/css/swagger-ui-theme.css">`),
-		PageScripts: []string{"/static/vendor/swagger-ui/swagger-ui-bundle.js", "/static/vendor/swagger-ui/swagger-ui-standalone-preset.js", "/static/js/swagger-init.js", "/static/js/app.js"},
+		PageScripts: []string{"/static/vendor/swagger-ui/swagger-ui-bundle.js", "/static/vendor/swagger-ui/swagger-ui-standalone-preset.js", "/static/js/swagger-init.js"},
 	}
 	s.renderPageShell(w, r, page)
 }
@@ -721,13 +1032,13 @@ func (s *Server) handleGraphQLPage(w http.ResponseWriter, r *http.Request) {
 	catalog, _ := i18n.Resolve(lang)
 	endpoint := BuildURL(r, s.Config.APIBasePath()+"/server/graphql")
 	content := executeTemplate(graphqlPageContentTemplate, map[string]string{
-		"Endpoint": endpoint, "Loading": catalog.T("docs.graphql_loading", nil),
+		"Endpoint": endpoint, "Loading": catalog.T("docs.graphql_loading", nil), "ExplorerLabel": catalog.T("docs.interactive_explorer", nil),
 		"NoScript": catalog.T("docs.javascript_required", nil),
 	})
 	page := publicPageTemplateData{
 		Title: catalog.T("page_titles.graphql", nil), Lead: catalog.T("docs.graphql_lead", nil),
 		Sections:    []renderedPageSection{{ID: "graphql-explorer", Title: catalog.T("docs.interactive_explorer", nil), Content: template.HTML(content)}},
-		PageAssets:  template.HTML(`<link rel="stylesheet" href="/static/vendor/graphiql/graphiql.min.css"><link rel="stylesheet" href="/static/css/graphiql-theme.css">`),
+		PageAssets:  template.HTML(`<link rel="stylesheet" href="/static/vendor/graphiql/graphiql.min.css"><link rel="stylesheet" href="/static/css/graphql-theme.css">`),
 		PageScripts: []string{"/static/vendor/graphiql/react.production.min.js", "/static/vendor/graphiql/react-dom.production.min.js", "/static/vendor/graphiql/graphiql.min.js", "/static/js/docs-graphql.js"},
 	}
 	s.renderPageShell(w, r, page)
@@ -735,11 +1046,11 @@ func (s *Server) handleGraphQLPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderPageShell(w http.ResponseWriter, r *http.Request, page publicPageTemplateData) {
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) renderPrivatePageError(w http.ResponseWriter, r *http.Request, status int) {
@@ -753,10 +1064,14 @@ func (s *Server) renderPrivatePageError(w http.ResponseWriter, r *http.Request, 
 	switch status {
 	case http.StatusBadRequest, http.StatusMethodNotAllowed:
 		key = "400"
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		key = "401"
+	case http.StatusForbidden:
 		key = "403"
 	case http.StatusNotFound:
 		key = "404"
+	case http.StatusBadGateway:
+		key = "502"
 	case http.StatusTooManyRequests:
 		key = "429"
 	case http.StatusServiceUnavailable:
@@ -764,6 +1079,12 @@ func (s *Server) renderPrivatePageError(w http.ResponseWriter, r *http.Request, 
 	}
 	title := catalog.T("errors.http_"+key+"_title", nil)
 	message := catalog.T("errors.http_"+key+"_message", nil)
+	if strings.HasPrefix(title, "errors.") {
+		title = http.StatusText(status)
+	}
+	if strings.HasPrefix(message, "errors.") {
+		message = "The request could not be completed. Please try again later."
+	}
 	page := publicPageTemplateData{
 		Title: title, Lead: message, NoIndex: true,
 		Sections: []renderedPageSection{{ID: "request-error", Title: catalog.T("common.error", nil), Content: template.HTML(`<p class="alert alert-danger" role="alert">` + template.HTMLEscapeString(message) + `</p>`)}},
@@ -776,27 +1097,72 @@ func (s *Server) renderPrivatePageError(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) handleUserNotifications(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load notifications", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
+		if acceptsAPIContentType(r.Header.Get("Accept"), "application/json") {
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+			return
+		}
 		http.Redirect(w, r, "/server/auth/login?redirect=%2Fusers%2Fnotifications", http.StatusSeeOther)
 		return
 	}
 	notificationStore, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
-		http.Error(w, "Notifications are unavailable", http.StatusServiceUnavailable)
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
+		return
+	}
+	if acceptsAPIContentType(r.Header.Get("Accept"), "application/json") {
+		limit := 50
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			parsed, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || parsed < 1 || parsed > 100 {
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "limit must be between 1 and 100"})
+				return
+			}
+			limit = parsed
+		}
+		unreadOnly, parseErr := optionalBoolQuery(r, "unread")
+		if parseErr != nil {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unread must be true or false"})
+			return
+		}
+		items, loadErr := notificationStore.GetUserNotifications(r.Context(), userIDString(identity.User.ID), 100)
+		if loadErr != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load notifications"})
+			return
+		}
+		unreadCount, countErr := notificationStore.CountUnreadUserNotifications(r.Context(), userIDString(identity.User.ID))
+		if countErr != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load unread count"})
+			return
+		}
+		language, _ := requestLanguage(r)
+		catalog, _ := i18n.Resolve(language)
+		result := make([]map[string]any, 0, limit)
+		for _, item := range items {
+			if unreadOnly && item.ReadAt != nil {
+				continue
+			}
+			if len(result) == limit {
+				break
+			}
+			result = append(result, userNotificationResponseWithCatalog(item, catalog))
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result, "count": len(result), "unread_count": unreadCount}})
 		return
 	}
 	items, err := notificationStore.GetUserNotifications(r.Context(), userIDString(identity.User.ID), 100)
 	if err != nil {
-		http.Error(w, "Unable to load notifications", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	language, _ := requestLanguage(r)
@@ -811,14 +1177,14 @@ func (s *Server) handleUserNotifications(w http.ResponseWriter, r *http.Request)
 		"MarkAllRead": catalog.T("notifications.mark_all_read", nil), "ClearAll": catalog.T("notifications.clear_all", nil),
 		"Cancel": catalog.T("common.cancel", nil), "Confirm": catalog.T("common.confirm", nil),
 	})
-	page := publicPageTemplateData{Title: catalog.T("notifications.title", nil), Lead: catalog.T("notifications.history", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "notifications", Title: catalog.T("notifications.title", nil), Content: template.HTML(content)}}}
+	page := publicPageTemplateData{Title: catalog.T("notifications.title", nil), Lead: catalog.T("notifications.history", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "notifications", Title: catalog.T("notifications.history", nil), Content: template.HTML(content)}}}
 	s.renderPageShell(w, r, page)
 }
 
 func (s *Server) handleUserProfilePage(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load profile", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -827,33 +1193,33 @@ func (s *Server) handleUserProfilePage(w http.ResponseWriter, r *http.Request) {
 	}
 	settingsStore, ok := s.Store.(store.UserSettingsStore)
 	if !ok {
-		http.Error(w, "Account settings are unavailable", http.StatusServiceUnavailable)
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
-	settings, err := settingsStore.GetOrCreateUserSettings(r.Context(), userIDString(identity.User.ID))
+	settings, err := loadUserSettingsForPage(r, settingsStore, userIDString(identity.User.ID))
 	if err != nil {
-		http.Error(w, "Unable to load account settings", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid profile form", http.StatusBadRequest)
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
 		if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-			http.Error(w, "Profile request failed security validation", http.StatusForbidden)
+			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 		if err := s.applyUserSettingsForm(r, identity.User, settings, "account"); err != nil {
-			http.Error(w, "Invalid profile values", http.StatusBadRequest)
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
 		if err := s.Store.UpdateUser(r.Context(), identity.User); err != nil {
-			http.Error(w, "Unable to save profile", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		if err := settingsStore.UpdateUserSettings(r.Context(), settings); err != nil {
-			http.Error(w, "Unable to save profile settings", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		if err := s.createUserNotification(r.Context(), userIDString(identity.User.ID), "success", "notifications.profile_updated", "notifications.settings_saved", "/users"); err != nil {
@@ -872,83 +1238,167 @@ func (s *Server) handleUserProfilePage(w http.ResponseWriter, r *http.Request) {
 		"Tokens": catalog.T("pages.tokens", nil), "Notifications": catalog.T("notifications.title", nil),
 		"SettingsForm": template.HTML(form),
 	})
-	page := publicPageTemplateData{Title: catalog.T("auth.profile", nil), Lead: catalog.T("auth.profile_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "profile", Title: catalog.T("auth.profile", nil), Content: template.HTML(content)}}}
+	page := publicPageTemplateData{Title: catalog.T("auth.profile", nil), Lead: catalog.T("auth.profile_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "profile", Title: catalog.T("auth.profile_details", nil), Content: template.HTML(content)}}}
 	s.renderPageShell(w, r, page)
 }
 
 func (s *Server) handleUserTokensPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load API tokens", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
 		http.Redirect(w, r, "/server/auth/login?redirect=%2Fusers%2Ftokens", http.StatusSeeOther)
 		return
 	}
-	oneTimeToken := ""
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid token form", http.StatusBadRequest)
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
 		if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-			http.Error(w, "Token request failed security validation", http.StatusForbidden)
+			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 		payload, err := json.Marshal(map[string]string{"name": strings.TrimSpace(r.FormValue("name")), "scope": r.FormValue("scope")})
 		if err != nil {
-			http.Error(w, "Unable to create API token", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		apiRequest := r.Clone(r.Context())
 		apiRequest.Body = io.NopCloser(bytes.NewReader(payload))
 		apiRequest.Header.Set("Content-Type", "application/json")
 		apiResponse := httptest.NewRecorder()
-		s.UserHandler.CreateToken(apiResponse, apiRequest)
+		s.handleCreateUserTokenAPI(apiResponse, apiRequest)
 		var envelope struct {
 			Data struct {
+				ID    string `json:"id"`
 				Token string `json:"token"`
 			} `json:"data"`
 		}
-		if apiResponse.Code != http.StatusCreated || json.Unmarshal(apiResponse.Body.Bytes(), &envelope) != nil || envelope.Data.Token == "" {
-			http.Error(w, "Unable to create API token", http.StatusBadRequest)
+		if apiResponse.Code != http.StatusCreated || json.Unmarshal(apiResponse.Body.Bytes(), &envelope) != nil || envelope.Data.ID == "" || envelope.Data.Token == "" {
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
-		oneTimeToken = envelope.Data.Token
+		storeUserTokenView(envelope.Data.ID, userIDString(identity.User.ID), envelope.Data.Token, time.Now())
+		http.SetCookie(w, &http.Cookie{Name: userTokenViewCookie, Value: envelope.Data.ID, Path: "/users/tokens", MaxAge: 60, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+		http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+		return
 	}
+	s.renderUserTokensPage(w, r, identity)
+}
+
+func (s *Server) renderUserTokensPage(w http.ResponseWriter, r *http.Request, identity *pageIdentity) {
+	w.Header().Set("Cache-Control", "no-store")
 	tokens, err := s.Store.GetUserAPITokens(r.Context(), userIDString(identity.User.ID))
 	if err != nil {
-		http.Error(w, "Unable to load API tokens", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
+	}
+	oneTimeToken := ""
+	if cookie, cookieErr := r.Cookie(userTokenViewCookie); cookieErr == nil && cookie.Value != "" {
+		oneTimeToken = consumeUserTokenView(cookie.Value, userIDString(identity.User.ID), time.Now())
+		http.SetCookie(w, &http.Cookie{Name: userTokenViewCookie, Value: "", Path: "/users/tokens", MaxAge: -1, Expires: time.Unix(1, 0), HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
 	}
 	language, _ := requestLanguage(r)
 	catalog, _ := i18n.Resolve(language)
 	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(userTokensPageTemplate, map[string]any{
-		"Tokens": tokens, "CSRF": csrf, "Description": catalog.T("auth.tokens_description", nil), "OneTimeToken": oneTimeToken, "OneTimeLabel": catalog.T("auth.token_one_time", nil),
-		"NameLabel": catalog.T("auth.token_name", nil), "ScopeLabel": catalog.T("auth.token_scope", nil),
-		"CreatedLabel": catalog.T("auth.token_created", nil), "ActionsLabel": catalog.T("auth.actions", nil),
-		"Revoke": catalog.T("auth.revoke_token", nil), "Empty": catalog.T("auth.no_tokens", nil), "CreateToken": catalog.T("auth.create_token", nil),
+		"Tokens": userTokenPageItems(r, tokens, catalog.T("admin.security_tokens.never", nil)), "CSRF": csrf, "Description": catalog.T("auth.tokens_description", nil), "OneTimeToken": oneTimeToken, "OneTimeLabel": catalog.T("auth.token_once_page_load", nil), "YourToken": catalog.T("auth.your_token", nil),
+		"CopyButton": catalog.T("common.copy", nil), "CopySuccess": catalog.T("common.copied", nil), "CopyFailure": catalog.T("common.copy_failed", nil),
+		"NameLabel": catalog.T("auth.token_name", nil), "TokenLabel": catalog.T("auth.token_value", nil), "ScopeLabel": catalog.T("auth.token_scope", nil),
+		"CreatedLabel": catalog.T("auth.token_created", nil), "LastUsedLabel": catalog.T("admin.security_tokens.last_used", nil), "ExpiresLabel": catalog.T("admin.security_tokens.expiry", nil), "ActionsLabel": catalog.T("auth.actions", nil),
+		"Revoke": catalog.T("auth.revoke_token", nil), "Rotate": catalog.T("admin.security_tokens.rotate", nil), "Empty": catalog.T("auth.no_tokens", nil), "CreateToken": catalog.T("auth.create_token", nil),
 		"Cancel": catalog.T("common.cancel", nil), "Confirm": catalog.T("common.confirm", nil),
 		"ReadScope": catalog.T("auth.scope_read", nil), "WriteScope": catalog.T("auth.scope_read_write", nil),
 	})
-	page := publicPageTemplateData{Title: catalog.T("pages.tokens", nil), Lead: catalog.T("auth.tokens_description", nil), NoIndex: true, ContainerClass: "container-lg", CSRFToken: csrf, Sections: []renderedPageSection{{ID: "api-tokens", Title: catalog.T("pages.tokens", nil), Content: template.HTML(content)}}}
+	page := publicPageTemplateData{Title: catalog.T("auth.token_management", nil), Lead: catalog.T("auth.tokens_description", nil), NoIndex: true, ContainerClass: "container-lg", CSRFToken: csrf, Sections: []renderedPageSection{{ID: "api-tokens", Title: catalog.T("pages.tokens", nil), Content: template.HTML(content)}}}
+	if strings.TrimSuffix(r.URL.Path, "/") == "/server/preferences/tokens" {
+		page.Breadcrumb = catalog.T("pages.preferences", nil)
+		page.BreadcrumbPath = "/server/preferences"
+	}
 	s.renderPageShell(w, r, page)
 }
 
-func (s *Server) handleRevokeUserTokenPage(w http.ResponseWriter, r *http.Request) {
+type userTokenPageItem struct {
+	ID, Name, Scope, Masked, CreatedAt, LastUsed, ExpiresAt string
+}
+
+func userTokenPageItems(r *http.Request, tokens []*model.APIToken, never string) []userTokenPageItem {
+	items := make([]userTokenPageItem, 0, len(tokens))
+	for _, token := range tokens {
+		if token == nil {
+			continue
+		}
+		prefix := token.TokenPrefix
+		if len(prefix) > 4 {
+			prefix = prefix[:4]
+		}
+		masked := prefix + strings.Repeat("•", 28) + token.TokenLast4
+		items = append(items, userTokenPageItem{
+			ID: token.ID, Name: token.Name, Scope: token.Scope, Masked: masked,
+			CreatedAt: formatRequestTime(r, token.CreatedAt),
+			LastUsed:  formatAdminLastUsed(r, token.LastUsed, never),
+			ExpiresAt: formatAdminTokenTime(r, token.ExpiresAt, never),
+		})
+	}
+	return items
+}
+
+func (s *Server) handleRotateUserTokenPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid token form", http.StatusBadRequest)
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
-	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-		http.Error(w, "Token request failed security validation", http.StatusForbidden)
+	if !userTokenActionForm(r) || !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load API token", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+		return
+	}
+	if identity == nil || identity.User == nil {
+		http.Redirect(w, r, "/server/auth/login?redirect=%2Fusers%2Ftokens", http.StatusSeeOther)
+		return
+	}
+	apiResponse := httptest.NewRecorder()
+	_, status := s.rotateUserToken(apiResponse, r, userIDString(identity.User.ID), chi.URLParam(r, "tokenID"))
+	if status != http.StatusOK {
+		writeLocalizedPageHTTPError(w, r, status)
+		return
+	}
+	var envelope struct {
+		Data struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(apiResponse.Body.Bytes(), &envelope); err != nil || envelope.Data.ID == "" || envelope.Data.Token == "" {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+		return
+	}
+	storeUserTokenView(envelope.Data.ID, userIDString(identity.User.ID), envelope.Data.Token, time.Now())
+	http.SetCookie(w, &http.Cookie{Name: userTokenViewCookie, Value: envelope.Data.ID, Path: "/users/tokens", MaxAge: 60, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+}
+
+func (s *Server) handleRevokeUserTokenPage(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+		return
+	}
+	if !userTokenActionForm(r) || !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
+		return
+	}
+	identity, err := s.userPageIdentity(r)
+	if err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -957,18 +1407,24 @@ func (s *Server) handleRevokeUserTokenPage(w http.ResponseWriter, r *http.Reques
 	}
 	token, err := s.Store.GetAPIToken(r.Context(), chi.URLParam(r, "tokenID"))
 	if err != nil {
-		http.Error(w, "Unable to load API token", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if token == nil || token.UserID != userIDString(identity.User.ID) {
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	if err := s.Store.DeleteAPIToken(r.Context(), token.ID); err != nil {
-		http.Error(w, "Unable to revoke API token", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
+	s.auditNetworkSecurity(r, "security.token_revoked", map[string]any{"token_id": maskedAPITokenID(token.ID), "owner_type": "user", "owner_id": token.UserID, "revoked_by": "user:" + token.UserID})
 	http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+}
+
+func userTokenActionForm(r *http.Request) bool {
+	values, ok := r.PostForm["csrf_token"]
+	return len(r.PostForm) == 1 && ok && len(values) == 1
 }
 
 func (s *Server) userPageIdentity(r *http.Request) (*pageIdentity, error) {
@@ -981,12 +1437,12 @@ func (s *Server) userPageIdentity(r *http.Request) (*pageIdentity, error) {
 
 func (s *Server) mutateUserNotifications(w http.ResponseWriter, r *http.Request, mutate func(store.UserNotificationStore, string) error) {
 	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-		http.Error(w, "Notification request failed security validation", http.StatusForbidden)
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	identity, err := s.userPageIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load notifications", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -995,11 +1451,11 @@ func (s *Server) mutateUserNotifications(w http.ResponseWriter, r *http.Request,
 	}
 	notificationStore, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
-		http.Error(w, "Notifications are unavailable", http.StatusServiceUnavailable)
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	if err := mutate(notificationStore, userIDString(identity.User.ID)); err != nil {
-		http.Error(w, "Unable to update notifications", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	next := safeNotificationLink(r.FormValue("next"))
@@ -1011,7 +1467,7 @@ func (s *Server) mutateUserNotifications(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) handleMarkAllUserNotificationsRead(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid notification form", http.StatusBadRequest)
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
 	s.mutateUserNotifications(w, r, func(notificationStore store.UserNotificationStore, userID string) error {
@@ -1021,7 +1477,7 @@ func (s *Server) handleMarkAllUserNotificationsRead(w http.ResponseWriter, r *ht
 
 func (s *Server) handleMarkUserNotificationRead(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid notification form", http.StatusBadRequest)
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
 	notificationID := chi.URLParam(r, "notificationID")
@@ -1032,7 +1488,7 @@ func (s *Server) handleMarkUserNotificationRead(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleClearUserNotifications(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid notification form", http.StatusBadRequest)
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
 	s.mutateUserNotifications(w, r, func(notificationStore store.UserNotificationStore, userID string) error {
@@ -1043,6 +1499,51 @@ func (s *Server) handleClearUserNotifications(w http.ResponseWriter, r *http.Req
 var legacyMainPattern = regexp.MustCompile(`(?is)<main\b[^>]*>(.*?)</main>`)
 var legacyHeadingPattern = regexp.MustCompile(`(?is)<h1\b[^>]*>(.*?)</h1>`)
 var legacyTagPattern = regexp.MustCompile(`<[^>]+>`)
+var noJSScriptPattern = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+var noJSNoscriptTagPattern = regexp.MustCompile(`(?i)</?noscript\b[^>]*>`)
+
+func renderNoJSHTML(w http.ResponseWriter, r *http.Request, data publicPageTemplateData) error {
+	data.NoJS = true
+	data.PageScript = ""
+	data.PageScripts = nil
+	data.PageAssets = noJSHTML(data.PageAssets)
+	data.MainContent = noJSHTML(data.MainContent)
+	data.AccountActions = noJSHTML(data.AccountActions)
+	data.ConsentBanner = noJSHTML(data.ConsentBanner)
+	data.ConsentBannerTop = noJSHTML(data.ConsentBannerTop)
+	data.TrackingMarkup = ""
+	data.TrackingNoscript = ""
+	data.FormActions = noJSHTML(data.FormActions)
+	data.Bottom = noJSHTML(data.Bottom)
+	for index := range data.Sections {
+		data.Sections[index].Content = noJSHTML(data.Sections[index].Content)
+	}
+	page := data.TemplatePage
+	if page == "" {
+		page = "page/page.tmpl"
+	}
+	if page == "page/index.tmpl" {
+		page = "page/index-nojs.tmpl"
+	}
+	return executePageTemplate(w, r, page, data)
+}
+
+func noJSHTML(content template.HTML) template.HTML {
+	withoutScripts := noJSScriptPattern.ReplaceAllString(string(content), "")
+	return template.HTML(noJSNoscriptTagPattern.ReplaceAllString(withoutScripts, ""))
+}
+
+func renderPublicPage(w http.ResponseWriter, r *http.Request, data publicPageTemplateData) error {
+	w.Header().Set("Cache-Control", "no-store")
+	page := data.TemplatePage
+	if page == "" {
+		page = "page/page.tmpl"
+	}
+	if isTextBrowserUserAgent(r.UserAgent()) {
+		return renderNoJSHTML(w, r, data)
+	}
+	return executePageTemplate(w, r, page, data)
+}
 
 func (s *Server) pageShellHandler(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1072,32 +1573,71 @@ func (s *Server) pageShellHandler(handler http.Handler) http.Handler {
 		legacyContent := strings.ReplaceAll(string(match[1]), "<h1>", `<h1 class="page-title">`)
 		page := publicPageTemplateData{Title: title, Lead: title, MainContent: template.HTML(legacyContent), NoIndex: strings.Contains(recorder.Header().Get("X-Robots-Tag"), "noindex")}
 		if err := s.preparePageChrome(w, r, &page); err != nil {
-			http.Error(w, "Unable to prepare page", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(recorder.Code)
-		_ = pageTemplate.Execute(w, page)
+		_ = renderPublicPage(w, r, page)
 	})
 }
 
-func registeredPagesForHub(hub string) []registeredPublicPage {
+func registeredPagesForHub(hub string, server *Server) []registeredPublicPage {
+	return pagesForHub(server.PageRegistry(), hub, server)
+}
+
+func (s *Server) PageRegistry() []registeredPage {
+	if s == nil {
+		return nil
+	}
+	s.routeMu.RLock()
+	registry := s.routeRegistry
+	var pages []registeredPage
+	if registry != nil {
+		pages = registry.PagesWhen(s.routeConditionEnabled)
+	}
+	s.routeMu.RUnlock()
+	if registry == nil {
+		pages = append(pages, publicPageRegistry...)
+	}
+	for index := range pages {
+		if strings.HasSuffix(pages[index].Path, "/setup") && admin.IsSetupComplete() {
+			pages[index].Path = ""
+			continue
+		}
+		for _, public := range publicPageRegistry {
+			if !registeredPathMatches(public.Path, pages[index].Path) || public.Enabled != nil && !public.Enabled(s) {
+				continue
+			}
+			pages[index].Hub = public.Hub
+			pages[index].TitleKey = public.TitleKey
+			pages[index].DescriptionKey = public.DescriptionKey
+			pages[index].Order = public.Order
+			pages[index].SitemapPriority = public.SitemapPriority
+			pages[index].Enabled = public.Enabled
+			break
+		}
+	}
+	filtered := pages[:0]
+	for _, page := range pages {
+		if page.Path != "" {
+			filtered = append(filtered, page)
+		}
+	}
+	pages = filtered
+	return pages
+}
+
+func pagesForHub(registry []registeredPublicPage, hub string, server *Server) []registeredPublicPage {
 	pages := make([]registeredPublicPage, 0)
-	for _, page := range publicPageRegistry {
-		if page.Hub == hub && page.Always {
+	for _, page := range registry {
+		if page.Hub == hub && page.Enabled != nil && page.Enabled(server) {
 			pages = append(pages, page)
 		}
 	}
 	sort.Slice(pages, func(i, j int) bool { return pages[i].Order < pages[j].Order })
 	return pages
 }
-
-var pageTemplate = template.Must(template.New("public-page").Parse(`<!doctype html>
-<html lang="{{.Lang}}" dir="{{.Dir}}" {{if ne .Theme "auto"}}data-theme="{{.Theme}}"{{end}}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{{if .NoIndex}}<meta name="robots" content="noindex,nofollow">{{end}}<meta name="description" content="{{.Lead}}"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-dark.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-light.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css">{{if .PageAssets}}{{.PageAssets}}{{end}}</head>
-<body><a class="skip-link" href="#main-content" aria-label="{{.SkipMain}}">{{.SkipMain}}</a><a class="skip-link" href="#site-navigation" aria-label="{{.SkipNavigation}}">{{.SkipNavigation}}</a>{{.TrackingNoscript}}<input class="nav-toggle" id="nav-toggle" type="checkbox" aria-label="{{.NavToggleLabel}}">
-<header class="site-header"><a class="site-header__brand" href="{{.BasePath}}/" aria-label="{{.Brand}}">{{.Brand}}</a><nav id="site-navigation" class="nav-links" aria-label="{{.NavAria}}"><a href="{{.BasePath}}/" {{if .NavHomeCurrent}}aria-current="page" class="active"{{end}}>{{.NavHome}}</a>{{if .ShowLogin}}<a href="{{.BasePath}}/server/auth/login" {{if .NavAuthCurrent}}aria-current="page" class="active"{{end}}>{{.NavAuth}}</a>{{end}}{{if .ShowRegister}}<a href="{{.BasePath}}/server/auth/register" {{if .NavRegisterCurrent}}aria-current="page" class="active"{{end}}>{{.NavRegister}}</a>{{end}}</nav><label class="nav-toggle-label" for="nav-toggle" aria-label="{{.NavOpenLabel}}">☰</label><div class="header-actions">{{if .Authenticated}}{{.AccountActions}}{{else}}<a class="preferences-link" href="{{.BasePath}}/server/preferences">{{.Preferences}}</a>{{if not .SuppressThemeToggle}}<form action="{{.BasePath}}/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{.NextTheme}}"><button class="theme-button" type="submit" aria-label="{{.ThemeButtonLabel}}" title="{{.ThemeButtonLabel}}"><svg class="icon-theme" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg></button></form>{{end}}{{end}}</div></header><nav class="nav-drawer" aria-label="{{.NavAria}}"><a href="{{.BasePath}}/" {{if .NavHomeCurrent}}aria-current="page" class="active"{{end}}>{{.NavHome}}</a>{{if .ShowLogin}}<a href="{{.BasePath}}/server/auth/login" {{if .NavAuthCurrent}}aria-current="page" class="active"{{end}}>{{.NavAuth}}</a>{{end}}{{if .ShowRegister}}<a href="{{.BasePath}}/server/auth/register" {{if .NavRegisterCurrent}}aria-current="page" class="active"{{end}}>{{.NavRegister}}</a>{{end}}</nav><label class="nav-scrim" for="nav-toggle" aria-label="{{.NavCloseLabel}}"></label>
-{{.ConsentBannerTop}}<main id="main-content">{{if .MainContent}}{{.MainContent}}{{else}}<div class="container {{if .ContainerClass}}{{.ContainerClass}}{{else}}container-md{{end}}"><header class="page-header">{{if .Breadcrumb}}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.BreadcrumbPath}}">← {{.Breadcrumb}}</a></nav>{{end}}<h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header>{{if .FormAction}}<form method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}{{range .Sections}}<section class="section-card" aria-labelledby="{{.ID}}"><h2 id="{{.ID}}">{{.Title}}</h2><div class="page-content">{{.Content}}</div></section>{{end}}{{if .FormActions}}{{.FormActions}}{{end}}{{if .FormAction}}</form>{{end}}{{.Bottom}}</div>{{end}}</main>
-{{if not .ConsentBannerTop}}{{.ConsentBanner}}{{end}}<footer class="site-footer"><a href="{{.BasePath}}/server/about">{{.FooterAbout}}</a> · <a href="{{.BasePath}}/server/privacy">{{.FooterPrivacy}}</a> · <a href="{{.BasePath}}/server/help">{{.FooterHelp}}</a> · <a href="{{.BasePath}}/server/preferences#language">{{.LanguageName}}</a></footer>{{.TrackingMarkup}}{{range .PageScripts}}<script src="{{.}}" defer></script>{{end}}{{if .PageScript}}<script src="{{.PageScript}}" defer></script>{{end}}</body></html>`))
 
 var pageURLAttributePattern = regexp.MustCompile(`(?i)(href|action|src|formaction|data-spec-url)="([^"]*)"`)
 
@@ -1119,6 +1659,32 @@ func requestRoutePath(r *http.Request) string {
 		path = strings.TrimPrefix(path, prefix)
 	}
 	return path
+}
+
+func validatedSEOMetaTags(input map[string]string) map[string]string {
+	allowed := regexp.MustCompile(`^[a-z0-9:_.-]+$`)
+	reserved := map[string]bool{"description": true, "keywords": true, "author": true, "robots": true, "viewport": true}
+	output := make(map[string]string)
+	for name, value := range input {
+		if len(output) == 20 {
+			break
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" || !allowed.MatchString(name) || reserved[name] {
+			continue
+		}
+		output[name] = value
+	}
+	return output
+}
+
+func (s *Server) publicSEORoute(path string) bool {
+	for _, page := range s.PageRegistry() {
+		if page.Path == path && page.SitemapPriority > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func prefixPagePath(prefix, value string) string {
@@ -1145,17 +1711,15 @@ func (s *Server) handlePublicPage(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/server/")
 	page, ok := publicPages[name]
 	if !ok {
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	page = s.localizePublicPage(r, name, page)
 	page.Content = s.publicPageContent(r, name, page.Content)
-	if name == "help" {
-		page.Content += s.helpHubContent(r)
-	}
-	if name == "security" {
+	switch name {
+	case "security":
 		page.Content = s.securityPageContent(r)
-	} else if name == "security/thanks" {
+	case "security/thanks":
 		content, err := s.securityThanksMarkdown(r)
 		if err != nil {
 			http.Error(w, publicPageText(r, "pages.security.thanks_load_failed", nil), http.StatusInternalServerError)
@@ -1166,36 +1730,115 @@ func (s *Server) handlePublicPage(w http.ResponseWriter, r *http.Request) {
 	if name == "help/mcp" {
 		content, _, _, err := s.mcpHelp(r)
 		if err != nil {
-			http.Error(w, "Unable to load MCP tools", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		page.Content = content
 	}
 	sections, err := renderPageSections(page.Content)
 	if err != nil {
-		http.Error(w, "Unable to render page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
+	}
+	if name == "about" {
+		language, _ := requestLanguage(r)
+		catalog, err := i18n.Resolve(language)
+		if err != nil {
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+			return
+		}
+		if len(sections) > 0 {
+			sections[0].Title = catalog.T("pages.about", nil)
+			sections[0].ID = "about-description"
+		}
+		sections = append(sections,
+			renderedPageSection{ID: "about-features", Title: catalog.T("about_page.features", nil), Content: template.HTML(executeTemplate(aboutFeaturesTemplate, map[string]string{
+				"Download": catalog.T("result_page.download", nil), "Upload": catalog.T("result_page.upload", nil),
+				"Ping": catalog.T("result_page.ping", nil), "Jitter": catalog.T("result_page.jitter", nil),
+				"PacketLoss": catalog.T("result_page.packet_loss", nil), "API": catalog.T("pages.tokens", nil),
+			}))},
+		)
+		version := strings.TrimSpace(s.version)
+		if version == "" {
+			version = "development"
+		}
+		buildDate := strings.TrimSpace(s.buildDate)
+		if buildDate == "" {
+			buildDate = catalog.T("common.not_available", nil)
+		}
+		sections = append(sections,
+			renderedPageSection{ID: "about-version", Title: catalog.T("about_page.version", nil), Content: template.HTML(executeTemplate(aboutVersionTemplate, map[string]string{
+				"Version": catalog.T("health_page.version", nil), "VersionValue": version,
+				"BuildDate": catalog.T("about_page.build_date", nil), "BuildDateValue": buildDate,
+			}))},
+			renderedPageSection{ID: "about-links", Title: catalog.T("about_page.links", nil), Content: template.HTML(executeTemplate(aboutLinksTemplate, map[string]string{
+				"DocsURL": BuildURL(r, "/server/docs/swagger"), "DocsLabel": catalog.T("page_titles.swagger", nil),
+			}))},
+			renderedPageSection{ID: "about-attribution", Title: catalog.T("about_page.attribution", nil), Content: template.HTML(executeTemplate(aboutAttributionTemplate, nil))},
+		)
+		if s.Config != nil {
+			s.configMu.RLock()
+			branding := s.Config.Server.Branding
+			s.configMu.RUnlock()
+			if strings.TrimSpace(branding.Title) != "" {
+				page.Title = strings.TrimSpace(branding.Title)
+			}
+			if strings.TrimSpace(branding.Tagline) != "" {
+				page.Lead = strings.TrimSpace(branding.Tagline)
+			} else if strings.TrimSpace(branding.Description) != "" {
+				page.Lead = strings.TrimSpace(branding.Description)
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	data := publicPageTemplateData{Title: page.Title, Lead: page.Lead, Sections: sections}
 	if name == "help/mcp" {
 		data.ContainerClass = "container-lg"
 	}
+	for _, registered := range publicPageRegistry {
+		if registered.Path != "/server/"+name || registered.Hub == "" {
+			continue
+		}
+		language, _ := requestLanguage(r)
+		catalog, err := i18n.Resolve(language)
+		if err != nil {
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+			return
+		}
+		key := "pages.help"
+		if registered.Hub == "/server/preferences" {
+			key = "pages.preferences"
+		}
+		data.Breadcrumb = catalog.T(key, nil)
+		data.BreadcrumbPath = registered.Hub
+		break
+	}
+	if name == "privacy" {
+		language, _ := requestLanguage(r)
+		catalog, err := i18n.Resolve(language)
+		if err != nil {
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+			return
+		}
+		data.Title = catalog.T("privacy_page.page_title", nil)
+	}
 	if err := s.preparePageChrome(w, r, &data); err != nil {
-		http.Error(w, "Unable to prepare page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
+	}
+	if name == "help" {
+		data.Bottom = s.publicHubCard(r, "/server/help")
 	}
 	if name == "privacy" {
 		content, err := s.privacyPageContent(r, data.CSRFToken)
 		if err != nil {
-			http.Error(w, "Unable to render privacy policy", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
-		data.Title = "Privacy Policy"
-		data.MainContent = content
+		data.MainContent = template.HTML(executeTemplate(privacyPageShellTemplate, map[string]any{"Title": data.Title, "Lead": data.Lead, "Content": content}))
 	}
-	if err := pageTemplate.Execute(w, data); err != nil {
-		http.Error(w, "Unable to render page", http.StatusInternalServerError)
+	if err := renderPublicPage(w, r, data); err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 	}
 }
 
@@ -1206,6 +1849,27 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 		return err
 	}
 	data.Lang, data.Dir = language, direction
+	data.SessionExpiryTitle = catalog.T("auth.session_expired_title", nil)
+	data.SessionExpiryMessage = catalog.T("auth.session_expired_message", nil)
+	data.SessionExpiryLogin = catalog.T("auth.session_expired_login", nil)
+	data.SessionExpiryURL = requestRoutePath(r)
+	if requestRoutePath(r) == "/server/auth/login" {
+		data.SessionExpiryURL = safeUserLoginRedirect(r.URL.Query().Get("redirect"))
+	}
+	adminID, adminAuthenticated := admin.AdminIDFromContext(r.Context())
+	data.SessionProtected = pageIdentityFromRequest(r) != nil || adminAuthenticated && adminID > 0
+	offlineStrings, _ := json.Marshal(map[string]string{
+		"lang": language, "dir": direction,
+		"title": catalog.T("offline.title", nil), "heading": catalog.T("offline.heading", nil),
+		"message": catalog.T("offline.message", nil), "unavailable_title": catalog.T("offline.unavailable_title", nil),
+		"unavailable_heading": catalog.T("offline.unavailable_heading", nil),
+		"unavailable_message": catalog.T("offline.unavailable_message", nil), "reload": catalog.T("offline.reload", nil),
+		"update_available": catalog.T("offline.update_available", nil), "update_now": catalog.T("offline.update_now", nil),
+		"later": catalog.T("offline.later", nil), "install": catalog.T("offline.install", nil),
+	})
+	data.OfflineStrings = template.JS(offlineStrings)
+	data.OfflineStringsData = string(offlineStrings)
+	data.HomeTranslationsData = string(data.HomeTranslations)
 	data.TrackingMarkup = s.trackingPageMarkup(r)
 	data.TrackingNoscript = s.trackingNoscript(r)
 	data.Theme = s.readPreferenceState(r).Theme
@@ -1216,8 +1880,66 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 	if data.CSRFToken == "" {
 		return fmt.Errorf("issue page CSRF token")
 	}
+	data.SiteAnnouncements = s.renderSiteAnnouncements(r, data.CSRFToken, catalog.T("common.dismiss", nil))
+	data.ThemeControls = renderThemeControls(r, data.CSRFToken, data.Theme, catalog)
 	data.Brand = "CasSpeed"
+	if s.Config != nil {
+		s.configMu.RLock()
+		brand, seo := s.Config.Server.Branding, s.Config.Server.SEO
+		footerHTML := s.Config.Server.Branding.Content.Footer
+		s.configMu.RUnlock()
+		data.FooterCustom = template.HTML(SanitizeFooterHTML(footerHTML))
+		if strings.TrimSpace(brand.Title) != "" {
+			data.Brand = brand.Title
+		}
+		data.SEO = seo
+		data.SEO.MetaTags = validatedSEOMetaTags(seo.MetaTags)
+		data.SEOKeywords = strings.Join(seo.Keywords, ", ")
+		jsonLD, _ := json.Marshal(map[string]string{"@context": "https://schema.org", "@type": "WebSite", "name": brand.Title, "description": brand.Description})
+		data.StructuredData = template.JS(jsonLD)
+		data.BrandLogo = s.brandingImageURL(r, brand.Logo)
+		data.BrandFavicon = s.brandingImageURL(r, brand.Favicon)
+		data.SEO.OGImage = s.brandingImageURL(r, seo.OGImage)
+		data.SEODescription = strings.TrimSpace(brand.Description)
+		if data.SEODescription == "" {
+			data.SEODescription = strings.TrimSpace(brand.Tagline)
+		}
+		if data.SEODescription == "" {
+			data.SEODescription = data.Lead
+		}
+		separator := seo.TitleSeparator
+		if separator == "" {
+			separator = " - "
+		}
+		data.SEOTitle = data.Brand + separator + strings.TrimSpace(brand.Tagline)
+		if strings.TrimSpace(brand.Tagline) == "" {
+			data.SEOTitle = data.Brand
+		}
+		if data.SEO.OpenGraph.SiteName == "" {
+			data.SEO.OpenGraph.SiteName = data.Brand
+		}
+		if seo.Canonical != "" {
+			base, parseErr := url.Parse(seo.Canonical)
+			if parseErr == nil {
+				base.Path = strings.TrimRight(base.Path, "/") + requestRoutePath(r)
+				data.CanonicalURL = base.String()
+			}
+		} else {
+			data.CanonicalURL = BuildURL(r, requestRoutePath(r))
+		}
+		if data.NoIndex || seo.NoIndex || !s.publicSEORoute(requestRoutePath(r)) {
+			data.NoIndex = true
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
+		jsonLD, _ = json.Marshal(map[string]string{"@context": "https://schema.org", "@type": "WebSite", "name": data.Brand, "description": data.SEODescription, "url": data.CanonicalURL})
+		data.StructuredData = template.JS(jsonLD)
+	} else {
+		data.SEODescription, data.SEOTitle = data.Lead, data.Title+" — "+data.Brand
+		jsonLD, _ := json.Marshal(map[string]string{"@context": "https://schema.org", "@type": "WebSite", "name": data.Brand, "description": data.Lead, "url": BuildURL(r, requestRoutePath(r))})
+		data.StructuredData = template.JS(jsonLD)
+	}
 	data.NavHome = catalog.T("nav.home", nil)
+	data.HomePageTitle = catalog.T("home.document_title", nil)
 	data.NavAria = catalog.T("nav.main_navigation", nil)
 	data.NavToggleLabel = catalog.T("nav.toggle_navigation", nil)
 	data.NavOpenLabel = catalog.T("nav.open_navigation", nil)
@@ -1230,11 +1952,21 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 	data.NavHomeCurrent = requestPath == "/"
 	data.SuppressThemeToggle = requestPath == "/server/preferences"
 	data.Preferences = catalog.T("common.preferences", nil)
+	data.ConfirmDialogLabel = catalog.T("common.confirm", nil)
+	data.ConfirmDialogClose = catalog.T("common.close", nil)
+	data.AccountNavAria = catalog.T("nav.main_navigation", nil)
+	data.FooterVersion = strings.TrimSpace(s.version)
+	data.CurrentPath = requestPath
 	data.SkipMain = catalog.T("nav.skip_to_content", nil)
 	data.SkipNavigation = catalog.T("nav.skip_to_navigation", nil)
 	data.FooterAbout = catalog.T("pages.about", nil)
 	data.FooterPrivacy = catalog.T("pages.privacy", nil)
 	data.FooterHelp = catalog.T("pages.help", nil)
+	data.ToastDismiss = catalog.T("common.dismiss", nil)
+	data.NotificationEmpty = catalog.T("notifications.empty", nil)
+	data.NotificationUnread = catalog.T("notifications.unread_count", map[string]string{"count": "{count}"})
+	data.NotificationTitle = catalog.T("notifications.title", nil)
+	data.ReconnectingLabel = catalog.T("notifications.reconnecting", nil)
 	themeLabel := catalog.T("theme."+data.NextTheme, nil)
 	data.ThemeButtonLabel = catalog.T("theme.switch_to", map[string]string{"theme": themeLabel})
 	showConsent := s.Config == nil || s.Config.Server.Privacy.Consent.ShowUntilAcknowledged
@@ -1302,18 +2034,50 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 		}
 		identity = resolved
 	}
-	data.ShowLogin = identity == nil || identity.User == nil
+	data.ShowLogin = (identity == nil || identity.User == nil) && s.Config != nil && s.Config.Server.Users.Enabled
 	data.ShowRegister = data.ShowLogin && s.Config != nil && s.Config.Server.Users.Enabled && s.Config.Server.Users.Registration.Mode == "open"
+	prefix := requestPathPrefix(r)
+	registeredPaths := make(map[string]bool)
+	for _, registered := range s.PageRegistry() {
+		registeredPaths[registered.Path] = true
+	}
+	if registeredPaths["/"] {
+		data.NavLinks = append(data.NavLinks, publicNavLink{Path: prefixPagePath(prefix, "/"), Label: data.NavHome, Current: requestPath == "/"})
+	}
+	if data.ShowLogin && registeredPaths["/server/auth/login"] {
+		data.NavLinks = append(data.NavLinks, publicNavLink{Path: prefixPagePath(prefix, "/server/auth/login"), Label: data.NavAuth, Current: data.NavAuthCurrent})
+	}
+	if data.ShowRegister && registeredPaths["/server/auth/register"] {
+		data.NavLinks = append(data.NavLinks, publicNavLink{Path: prefixPagePath(prefix, "/server/auth/register"), Label: data.NavRegister, Current: data.NavRegisterCurrent})
+	}
+	if requestPath == "/" && len(data.NavLinks) == 1 && data.NavLinks[0].Path == prefixPagePath(prefix, "/") {
+		data.NavLinks = nil
+	}
+	data.HasDrawer = len(data.NavLinks) > 1
 	if identity != nil && identity.User != nil {
 		data.Authenticated = true
-		if settingsStore, ok := s.Store.(store.UserSettingsStore); ok {
-			settings, settingsErr := settingsStore.GetOrCreateUserSettings(r.Context(), userIDString(identity.User.ID))
+		data.SignedIn = true
+		accountItems := []accountNavLink{
+			{Path: prefixPagePath(prefix, "/users"), Label: catalog.T("auth.profile", nil)},
+			{Path: prefixPagePath(prefix, "/history"), Label: catalog.T("user_admin.history_nav", nil)},
+			{Path: prefixPagePath(prefix, "/devices"), Label: catalog.T("user_admin.devices_nav", nil)},
+			{Path: prefixPagePath(prefix, "/users/settings"), Label: catalog.T("auth.settings", nil)},
+			{Path: prefixPagePath(prefix, "/users/tokens"), Label: catalog.T("pages.tokens", nil)},
+		}
+		for index := range accountItems {
+			itemPath := strings.TrimSuffix(strings.TrimPrefix(accountItems[index].Path, prefix), "/")
+			accountItems[index].Current = requestPath == itemPath || strings.HasPrefix(requestPath, itemPath+"/")
+		}
+		data.AccountNav = accountItems
+		if settingsStore, ok := s.Store.(store.UserSettingsReader); ok {
+			settings, settingsErr := settingsStore.GetUserSettings(r.Context(), userIDString(identity.User.ID))
 			if settingsErr != nil {
 				return settingsErr
 			}
 			if settings.Theme == "dark" || settings.Theme == "light" || settings.Theme == "auto" {
 				data.Theme = settings.Theme
 				data.NextTheme = nextTheme(data.Theme)
+				data.ThemeControls = renderThemeControls(r, data.CSRFToken, data.Theme, catalog)
 			}
 		}
 		items := make([]notificationView, 0)
@@ -1337,7 +2101,7 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 		}
 		data.AccountActions = template.HTML(executeTemplate(accountActionsTemplate, accountActionsData{
 			CSRF: data.CSRFToken, SessionCSRF: identity.SessionID, NextTheme: data.NextTheme, UnreadDisplay: unreadDisplay,
-			Username: identity.User.Username, Items: items, Unread: unread,
+			Username: identity.User.Username, Avatar: avatarURLs(identity.User, overlayRequestKind(r) == "tor")["32"], Items: items, Unread: unread,
 			UnreadLabel:   catalog.T("notifications.unread", nil),
 			Notifications: catalog.T("notifications.title", nil), Empty: catalog.T("notifications.empty", nil),
 			MarkAllRead: catalog.T("notifications.mark_all_read", nil), ViewAll: catalog.T("notifications.view_all", nil),
@@ -1346,22 +2110,34 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 			DataExport:    catalog.T("user_admin.data_title", nil),
 			EmailSettings: catalog.T("auth.email_settings", nil),
 			Preferences:   data.Preferences, Help: data.FooterHelp, SignOut: catalog.T("auth.sign_out", nil),
-			ThemeLabel: data.ThemeButtonLabel, ShowThemeToggle: !data.SuppressThemeToggle,
+			ThemeLabel: data.ThemeButtonLabel, ThemeControls: data.ThemeControls, ShowThemeToggle: !data.SuppressThemeToggle,
 		}))
 	}
 	data.BasePath = requestPathPrefix(r)
+	if s.Config != nil {
+		data.APIBase = prefixPagePath(data.BasePath, s.Config.APIBasePath())
+	}
 	data.BreadcrumbPath = prefixPagePath(data.BasePath, data.BreadcrumbPath)
 	data.FormAction = prefixPagePath(data.BasePath, data.FormAction)
-	data.PageScript = prefixPagePath(data.BasePath, data.PageScript)
+	if data.PageScript != "" {
+		data.PageScripts = append(data.PageScripts, data.PageScript)
+	}
+	data.PageScript = prefixPagePath(data.BasePath, "/static/js/app.js")
 	for index, script := range data.PageScripts {
 		data.PageScripts[index] = prefixPagePath(data.BasePath, script)
 	}
+	pageScripts, err := json.Marshal(data.PageScripts)
+	if err != nil {
+		return fmt.Errorf("encode page scripts: %w", err)
+	}
+	data.PageScriptsData = string(pageScripts)
 	data.PageAssets = prefixPageHTML(data.BasePath, data.PageAssets)
 	data.MainContent = prefixPageHTML(data.BasePath, data.MainContent)
 	data.AccountActions = prefixPageHTML(data.BasePath, data.AccountActions)
 	data.ConsentBanner = prefixPageHTML(data.BasePath, data.ConsentBanner)
 	data.ConsentBannerTop = prefixPageHTML(data.BasePath, data.ConsentBannerTop)
 	data.TrackingMarkup = prefixPageHTML(data.BasePath, data.TrackingMarkup)
+	data.TrackingMarkupData = string(data.TrackingMarkup)
 	data.TrackingNoscript = prefixPageHTML(data.BasePath, data.TrackingNoscript)
 	data.FormActions = prefixPageHTML(data.BasePath, data.FormActions)
 	data.Bottom = prefixPageHTML(data.BasePath, data.Bottom)
@@ -1389,10 +2165,11 @@ type notificationView struct {
 }
 
 type accountActionsData struct {
-	CSRF, SessionCSRF, NextTheme, Username, UnreadLabel, UnreadDisplay                                                       string
+	CSRF, SessionCSRF, NextTheme, Username, Avatar, UnreadLabel, UnreadDisplay                                               string
 	Notifications, Empty, MarkAllRead, ViewAll                                                                               string
 	Profile, Settings, EmailSettings, Security, Tokens, History, Devices, DataExport, Preferences, Help, SignOut, ThemeLabel string
 	Items                                                                                                                    []notificationView
+	ThemeControls                                                                                                            template.HTML
 	Unread                                                                                                                   int
 	ShowThemeToggle                                                                                                          bool
 }
@@ -1405,10 +2182,32 @@ func (s *Server) pageIdentityMiddleware(next http.Handler) http.Handler {
 		}
 		identity, err := s.resolvePageIdentity(r)
 		if err != nil {
-			http.Error(w, "Unable to resolve user session", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), pageIdentityContextKey{}, identity)))
+		ctx := context.WithValue(r.Context(), pageIdentityContextKey{}, identity)
+		if identity != nil && identity.User != nil {
+			if settingsStore, ok := s.Store.(store.UserSettingsReader); ok {
+				if settings, settingsErr := settingsStore.GetUserSettings(r.Context(), userIDString(identity.User.ID)); settingsErr == nil && settings != nil {
+					ctx = context.WithValue(ctx, timePreferenceContextKey{}, timePreferences{date: settings.DateFormat, time: settings.TimeFormat})
+				}
+			}
+		}
+		if cookie, cookieErr := r.Cookie("admin_session"); cookieErr == nil && cookie.Value != "" && s.Store != nil {
+			if session, sessionErr := s.Store.GetAdminSession(r.Context(), cookie.Value); sessionErr == nil && session != nil && session.ExpiresAt.After(time.Now()) {
+				if preferences, ok := s.Store.(store.AdminPreferenceStore); ok {
+					dateFormat, timeFormat := "auto", "auto"
+					if value, err := preferences.GetAdminPreference(r.Context(), session.AdminID, "date_format"); err == nil && value != "" {
+						dateFormat = value
+					}
+					if value, err := preferences.GetAdminPreference(r.Context(), session.AdminID, "time_format"); err == nil && value != "" {
+						timeFormat = value
+					}
+					ctx = context.WithValue(ctx, timePreferenceContextKey{}, timePreferences{date: dateFormat, time: timeFormat})
+				}
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -1493,16 +2292,15 @@ func nextTheme(theme string) string {
 
 func (s *Server) publicErrorShellMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		adminPath := ""
-		if s.Config != nil {
-			adminPath = s.Config.Server.AdminPath
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+			next.ServeHTTP(w, r)
+			return
 		}
-		if adminPath == "" {
-			adminPath = "administration"
+		isPublicPage := !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/static/")
+		if path.Ext(r.URL.Path) != "" && !strings.HasSuffix(strings.ToLower(r.URL.Path), ".html") {
+			isPublicPage = false
 		}
-		adminPrefix := "/server/" + adminPath
-		isPublicPage := strings.HasPrefix(r.URL.Path, "/server/") || strings.HasPrefix(r.URL.Path, "/speed-tests/") || strings.HasPrefix(r.URL.Path, "/shares/") || strings.HasPrefix(r.URL.Path, "/users/") || r.URL.Path == "/users"
-		if !isPublicPage || r.URL.Path == adminPrefix || strings.HasPrefix(r.URL.Path, adminPrefix+"/") {
+		if !isPublicPage {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1527,11 +2325,11 @@ func (s *Server) publicErrorShellMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		page := s.publicErrorPage(r, recorder.Code)
 		if err := s.preparePageChrome(w, r, &page); err != nil {
-			http.Error(w, "Page unavailable", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(recorder.Code)
-		_ = pageTemplate.Execute(w, page)
+		_ = renderPublicPage(w, r, page)
 	})
 }
 
@@ -1552,10 +2350,16 @@ func (s *Server) publicErrorPage(r *http.Request, status int) publicPageTemplate
 		title, lead = "Page not found", "The requested page could not be found."
 	case http.StatusForbidden:
 		title, lead = "Request denied", "This request could not be accepted."
+	case http.StatusUnauthorized:
+		title, lead = "Authentication required", "Sign in to continue."
 	case http.StatusBadRequest:
 		title, lead = "Invalid request", "Check the submitted information and try again."
 	case http.StatusInternalServerError:
 		title, lead = "Service error", "The page could not be displayed. Please try again later."
+	case http.StatusBadGateway:
+		title, lead = "Upstream service error", "A required service could not complete the request. Please try again later."
+	case http.StatusServiceUnavailable:
+		title, lead = "Service unavailable", "The service is temporarily unavailable. Try again later."
 	}
 	language, _ := requestLanguage(r)
 	if catalog, err := i18n.Resolve(language); err == nil {
@@ -1619,11 +2423,11 @@ func (s *Server) handleSpeedTestPage(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	test, err := s.Store.GetSpeedTest(r.Context(), id)
 	if err != nil {
-		http.Error(w, "Unable to load speed test result", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if test == nil || !s.canViewSpeedTestPage(r, test) {
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1631,14 +2435,18 @@ func (s *Server) handleSpeedTestPage(w http.ResponseWriter, r *http.Request) {
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Unable to prepare speed test result", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	data := speedTestPageData{
-		ID: test.ID, Timestamp: test.Timestamp.UTC().Format("2006-01-02 15:04:05 UTC"),
+		ID: test.ID, Timestamp: FormatTime(r, test.Timestamp, language),
 		Download: fmt.Sprintf("%.2f", test.DownloadMbps), Upload: fmt.Sprintf("%.2f", test.UploadMbps),
 		Ping: fmt.Sprintf("%.2f", test.PingMs), Jitter: fmt.Sprintf("%.2f", test.JitterMs),
 		PacketLoss: fmt.Sprintf("%.2f", test.PacketLoss),
+	}
+	manualUpload := r.URL.Query().Get("mode") == "upload"
+	if manualUpload {
+		data.Download, data.Ping, data.Jitter, data.PacketLoss = "—", "—", "—", "—"
 	}
 	detailData := map[string]string{
 		"Download": data.Download, "Upload": data.Upload, "Ping": data.Ping, "Jitter": data.Jitter,
@@ -1646,6 +2454,10 @@ func (s *Server) handleSpeedTestPage(w http.ResponseWriter, r *http.Request) {
 		"DownloadLabel": catalog.T("result_page.download", nil), "UploadLabel": catalog.T("result_page.upload", nil),
 		"PingLabel": catalog.T("result_page.ping", nil), "JitterLabel": catalog.T("result_page.jitter", nil),
 		"PacketLossLabel": catalog.T("result_page.packet_loss", nil), "TestedLabel": catalog.T("result_page.tested", nil),
+		"MeasurementNote": "",
+	}
+	if manualUpload {
+		detailData["MeasurementNote"] = "This no-JavaScript test measured upload speed. Download speed, ping, jitter, and packet loss require the interactive test."
 	}
 	details := executeTemplate(speedTestResultDetailsTemplate, detailData)
 	page := publicPageTemplateData{
@@ -1655,8 +2467,11 @@ func (s *Server) handleSpeedTestPage(w http.ResponseWriter, r *http.Request) {
 			{ID: "share-result", Title: catalog.T("result_page.share", nil)},
 		},
 	}
+	if manualUpload {
+		page.Lead = "Upload speed measurement results"
+	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare speed test result", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	data.CSRFToken = page.CSRFToken
@@ -1664,13 +2479,116 @@ func (s *Server) handleSpeedTestPage(w http.ResponseWriter, r *http.Request) {
 		"ID": data.ID, "CSRFToken": data.CSRFToken, "Warning": catalog.T("result_page.share_warning", nil),
 		"CreateShare": catalog.T("result_page.create_share", nil),
 	}))
-	if err := pageTemplate.Execute(w, page); err != nil {
-		http.Error(w, "Unable to render speed test result", http.StatusInternalServerError)
+	if err := renderPublicPage(w, r, page); err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 	}
 }
 
-var speedTestResultDetailsTemplate = template.Must(template.New("speed-test-result-details").Parse(`<dl class="health-details"><dt>{{.DownloadLabel}}</dt><dd>{{.Download}} Mbps</dd><dt>{{.UploadLabel}}</dt><dd>{{.Upload}} Mbps</dd><dt>{{.PingLabel}}</dt><dd>{{.Ping}} ms</dd><dt>{{.JitterLabel}}</dt><dd>{{.Jitter}} ms</dd><dt>{{.PacketLossLabel}}</dt><dd>{{.PacketLoss}}%</dd><dt>{{.TestedLabel}}</dt><dd><time>{{.Timestamp}}</time></dd></dl>`))
-var speedTestShareTemplate = template.Must(template.New("speed-test-share").Parse(`<p>{{.Warning}}</p><form method="post" action="/speed-tests/{{.ID}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="btn btn-primary" type="submit">{{.CreateShare}}</button></form>`))
+func (s *Server) handleStartSpeedTestPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") || s.Store == nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, (16<<20)+(16<<10))
+	parts, err := r.MultipartReader()
+	if err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+		return
+	}
+	csrfValid := false
+	var uploadBytes int64
+	var uploadDuration time.Duration
+	for {
+		part, partErr := parts.NextPart()
+		if errors.Is(partErr, io.EOF) {
+			break
+		}
+		if partErr != nil {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(partErr, &maxBytesError) {
+				writeLocalizedPageHTTPError(w, r, http.StatusRequestEntityTooLarge)
+			} else {
+				writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+			}
+			return
+		}
+		switch part.FormName() {
+		case "csrf_token":
+			value, readErr := io.ReadAll(io.LimitReader(part, 256))
+			if readErr != nil || !validPreferenceCSRFValue(r, string(value)) {
+				writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
+				return
+			}
+			csrfValid = true
+		case "payload":
+			if !csrfValid || part.FileName() == "" {
+				writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+				return
+			}
+			started := time.Now()
+			uploadBytes, err = io.Copy(io.Discard, part)
+			uploadDuration = time.Since(started)
+			if err != nil {
+				var maxBytesError *http.MaxBytesError
+				if errors.As(err, &maxBytesError) {
+					writeLocalizedPageHTTPError(w, r, http.StatusRequestEntityTooLarge)
+				} else {
+					writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+				}
+				return
+			}
+			if uploadBytes == 0 {
+				writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+				return
+			}
+		default:
+			_, _ = io.Copy(io.Discard, part)
+		}
+	}
+	if !csrfValid || uploadBytes == 0 {
+		writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+		return
+	}
+	userID := ""
+	if s.UserHandler != nil {
+		userID = s.UserHandler.CurrentUserID(r)
+	}
+	ownerHash := ""
+	if userID == "" {
+		cookie, cookieErr := r.Cookie("casspeed_owner")
+		if cookieErr != nil || len(cookie.Value) < 32 {
+			secret := make([]byte, 32)
+			if _, err := rand.Read(secret); err != nil {
+				writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+				return
+			}
+			cookie = &http.Cookie{Name: "casspeed_owner", Value: base64.RawURLEncoding.EncodeToString(secret), Path: prefixPagePath(requestPathPrefix(r), "/"), MaxAge: 30 * 24 * 60 * 60, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode}
+			http.SetCookie(w, cookie)
+		}
+		secret, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+		if err != nil || len(secret) != 32 {
+			writeLocalizedPageHTTPError(w, r, http.StatusBadRequest)
+			return
+		}
+		hash := sha256.Sum256(secret)
+		ownerHash = hex.EncodeToString(hash[:])
+	}
+	uploadMbps := 0.0
+	if uploadDuration > 0 {
+		uploadMbps = float64(uploadBytes*8) / uploadDuration.Seconds() / 1_000_000
+	}
+	now := time.Now().UTC()
+	test := &model.SpeedTest{ID: service.GenerateTestID(), UserID: userID, Timestamp: now, UploadMbps: uploadMbps, ClientIPHash: service.HashIP(r.RemoteAddr), UserAgent: r.UserAgent(), ServerID: "local", OwnerTokenHash: ownerHash, CreatedAt: now}
+	if err := s.Store.CreateSpeedTest(r.Context(), test); err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+		return
+	}
+	location := prefixPagePath(requestPathPrefix(r), "/speed-tests/"+url.PathEscape(test.ID)+"?mode=upload")
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+var speedTestResultDetailsTemplate = template.Must(template.New("speed-test-result-details").Parse(`{{if .MeasurementNote}}<p role="note">{{.MeasurementNote}}</p>{{end}}<dl class="health-details"><dt>{{.DownloadLabel}}</dt><dd>{{.Download}} Mbps</dd><dt>{{.UploadLabel}}</dt><dd>{{.Upload}} Mbps</dd><dt>{{.PingLabel}}</dt><dd>{{.Ping}} ms</dd><dt>{{.JitterLabel}}</dt><dd>{{.Jitter}} ms</dd><dt>{{.PacketLossLabel}}</dt><dd>{{.PacketLoss}}%</dd><dt>{{.TestedLabel}}</dt><dd><time>{{.Timestamp}}</time></dd></dl>`))
+var speedTestShareTemplate = template.Must(template.New("speed-test-share").Parse(`<p>{{.Warning}}</p><form class="stack" method="post" action="/speed-tests/{{.ID}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="btn btn-primary" type="submit">{{.CreateShare}}</button></form>`))
 
 func (s *Server) canViewSpeedTestPage(r *http.Request, test *model.SpeedTest) bool {
 	if cookie, err := r.Cookie("user_session"); err == nil && cookie.Value != "" {
@@ -1697,17 +2615,17 @@ func (s *Server) canViewSpeedTestPage(r *http.Request, test *model.SpeedTest) bo
 // createSpeedTestSharePage requires a same-origin browser submission before making a private result public.
 func (s *Server) createSpeedTestSharePage(w http.ResponseWriter, r *http.Request) {
 	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-		http.Error(w, "Cross-origin share request rejected", http.StatusForbidden)
+		writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	recorder := httptest.NewRecorder()
 	s.Handler.CreateShare(recorder, r)
 	if recorder.Code < 200 || recorder.Code >= 300 {
 		if recorder.Code == http.StatusNotFound || recorder.Code == http.StatusUnauthorized {
-			http.NotFound(w, r)
+			s.renderPrivatePageError(w, r, http.StatusNotFound)
 			return
 		}
-		http.Error(w, "Unable to create share link", recorder.Code)
+		writeLocalizedPageHTTPError(w, r, recorder.Code)
 		return
 	}
 	var response struct {
@@ -1716,7 +2634,7 @@ func (s *Server) createSpeedTestSharePage(w http.ResponseWriter, r *http.Request
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || !strings.HasPrefix(response.Data.URL, "/shares/") {
-		http.Error(w, "Unable to create share link", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	http.Redirect(w, r, response.Data.URL, http.StatusSeeOther)
@@ -1747,7 +2665,7 @@ func renderMarkdown(source string) (string, error) {
 	policy := bluemonday.UGCPolicy()
 	policy.AllowTables()
 	safe := policy.Sanitize(rendered.String())
-	safe = strings.ReplaceAll(safe, "<table>", `<div class="table-wrapper"><table class="data-table">`)
+	safe = strings.ReplaceAll(safe, "<table>", `<div class="table-wrapper" tabindex="0"><table class="data-table">`)
 	safe = strings.ReplaceAll(safe, "</table>", "</table></div>")
 	safe = strings.ReplaceAll(safe, "<th>", `<th scope="col">`)
 	return safe, nil
@@ -1760,55 +2678,110 @@ type renderedPageSection struct {
 }
 
 type publicPageTemplateData struct {
-	Title               string
-	Lead                string
-	BasePath            string
-	Lang                string
-	Dir                 string
-	Theme               string
-	NextTheme           string
-	CSRFToken           string
-	Brand               string
-	NavHome             string
-	NavAria             string
-	NavToggleLabel      string
-	NavOpenLabel        string
-	NavCloseLabel       string
-	NavAuth             string
-	NavRegister         string
-	NavAuthCurrent      bool
-	NavRegisterCurrent  bool
-	NavHomeCurrent      bool
-	ShowLogin           bool
-	ShowRegister        bool
-	Authenticated       bool
-	SuppressThemeToggle bool
-	AccountActions      template.HTML
-	Preferences         string
-	ThemeButtonLabel    string
-	SkipMain            string
-	SkipNavigation      string
-	FooterAbout         string
-	FooterPrivacy       string
-	FooterHelp          string
-	LanguageName        string
-	ConsentBanner       template.HTML
-	ConsentBannerTop    template.HTML
-	TrackingMarkup      template.HTML
-	TrackingNoscript    template.HTML
-	PageScript          string
-	PageScripts         []string
-	PageAssets          template.HTML
-	MainContent         template.HTML
-	NoIndex             bool
-	ContainerClass      string
-	Sections            []renderedPageSection
-	Breadcrumb          string
-	BreadcrumbPath      string
-	FormAction          string
-	CSRF                string
-	FormActions         template.HTML
-	Bottom              template.HTML
+	TemplatePage         string
+	Title                string
+	Lead                 string
+	BasePath             string
+	APIBase              string
+	Lang                 string
+	Dir                  string
+	Theme                string
+	NextTheme            string
+	CSRFToken            string
+	Brand                string
+	NavHome              string
+	HomePageTitle        string
+	NavLinks             []publicNavLink
+	HasDrawer            bool
+	NavAria              string
+	NavToggleLabel       string
+	NavOpenLabel         string
+	NavCloseLabel        string
+	NavAuth              string
+	NavRegister          string
+	NavAuthCurrent       bool
+	NavRegisterCurrent   bool
+	NavHomeCurrent       bool
+	ShowLogin            bool
+	ShowRegister         bool
+	SessionExpired       bool
+	SessionExpiryTitle   string
+	SessionExpiryMessage string
+	SessionExpiryLogin   string
+	SessionExpiryURL     string
+	SessionProtected     bool
+	Authenticated        bool
+	SignedIn             bool
+	CurrentPath          string
+	SuppressThemeToggle  bool
+	AccountActions       template.HTML
+	ThemeControls        template.HTML
+	Preferences          string
+	ThemeButtonLabel     string
+	SkipMain             string
+	SkipNavigation       string
+	FooterAbout          string
+	FooterPrivacy        string
+	FooterHelp           string
+	FooterVersion        string
+	ConfirmDialogLabel   string
+	ConfirmDialogClose   string
+	AccountNavAria       string
+	AccountNav           []accountNavLink
+	FooterCustom         template.HTML
+	SiteAnnouncements    template.HTML
+	LanguageName         string
+	ToastDismiss         string
+	NotificationEmpty    string
+	NotificationUnread   string
+	NotificationTitle    string
+	ReconnectingLabel    string
+	OfflineStrings       template.JS
+	OfflineStringsData   string
+	ConsentBanner        template.HTML
+	ConsentBannerTop     template.HTML
+	TrackingMarkup       template.HTML
+	TrackingNoscript     template.HTML
+	TrackingMarkupData   string
+	PageScript           string
+	PageScripts          []string
+	PageScriptsData      string
+	PageAssets           template.HTML
+	MainContent          template.HTML
+	NoIndex              bool
+	SEO                  config.SEO
+	SEODescription       string
+	SEOKeywords          string
+	StructuredData       template.JS
+	SEOTitle             string
+	CanonicalURL         string
+	BrandLogo            string
+	BrandFavicon         string
+	ContainerClass       string
+	Sections             []renderedPageSection
+	Breadcrumb           string
+	BreadcrumbPath       string
+	FormAction           string
+	CSRF                 string
+	FormActions          template.HTML
+	Bottom               template.HTML
+	NoJS                 bool
+	BrandTitle           string
+	BrandTagline         string
+	HomeTranslations     template.JS
+	HomeTranslationsData string
+}
+
+type accountNavLink struct {
+	Path    string
+	Label   string
+	Current bool
+}
+
+type publicNavLink struct {
+	Path    string
+	Label   string
+	Current bool
 }
 
 func renderPageSections(source string) ([]renderedPageSection, error) {
@@ -1884,7 +2857,7 @@ func (s *Server) handlePublicPageAPI(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/v1/server/")
 	page, ok := publicPages[name]
 	if !ok {
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	page = s.localizePublicPage(r, name, page)
@@ -1895,18 +2868,20 @@ func (s *Server) handlePublicPageAPI(w http.ResponseWriter, r *http.Request) {
 	case "privacy":
 		data = s.privacyPageAPI(r)
 	case "help":
-		pages := registeredPagesForHub("/server/help")
+		pages := registeredPagesForHub("/server/help", s)
 		links := make([]map[string]string, 0, len(pages))
+		language, _ := requestLanguage(r)
+		catalog, _ := i18n.Resolve(language)
 		for _, registered := range pages {
 			name := strings.TrimPrefix(registered.Path, "/server/")
 			page := s.localizePublicPage(r, name, publicPages[name])
-			links = append(links, map[string]string{"title": page.Title, "path": registered.Path})
+			links = append(links, map[string]string{"title": page.Title, "path": registered.Path, "description": catalog.T(registered.DescriptionKey, nil)})
 		}
 		data.(map[string]interface{})["pages"] = links
 	case "help/mcp":
 		_, project, tools, err := s.mcpHelp(r)
 		if err != nil {
-			http.Error(w, "Unable to load MCP tools", http.StatusInternalServerError)
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		data = map[string]interface{}{"enabled": true, "url": absoluteRequestURL(r, "/api/v1/server/mcp"), "aliases": []string{absoluteRequestURL(r, "/api/mcp"), absoluteRequestURL(r, "/mcp")}, "auth": map[string]string{"scheme": "Bearer"}, "tools": tools, "project": project}
@@ -1929,23 +2904,12 @@ func (s *Server) handlePublicPageAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, entry := range entries {
-				publicEntries = append(publicEntries, map[string]string{"credit": entry.Credit, "date": entry.DisclosedOn.UTC().Format("2006-01-02"), "severity": entry.Severity})
+				publicEntries = append(publicEntries, map[string]string{"credit": entry.Credit, "date": formatRequestDate(r, entry.DisclosedOn), "severity": entry.Severity})
 			}
 		}
 		data = map[string]interface{}{"entries": publicEntries}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": data})
-}
-
-func (s *Server) helpHubContent(r *http.Request) string {
-	var content strings.Builder
-	content.WriteString("\n\n## More help\n\n")
-	for _, page := range registeredPagesForHub("/server/help") {
-		name := strings.TrimPrefix(page.Path, "/server/")
-		registered := s.localizePublicPage(r, name, publicPages[name])
-		content.WriteString("- [" + registered.Title + "](" + page.Path + ") — " + registered.Lead + "\n")
-	}
-	return content.String()
 }
 
 func (s *Server) securityThanksMarkdown(r *http.Request) (string, error) {
@@ -1964,7 +2928,7 @@ func (s *Server) securityThanksMarkdown(r *http.Request) (string, error) {
 	content.WriteString(publicPageText(r, "pages.security.thanks_intro", nil) + "\n\n")
 	for _, entry := range entries {
 		credit := strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "<", "&lt;", ">", "&gt;").Replace(entry.Credit)
-		content.WriteString("- **" + credit + "** — " + entry.DisclosedOn.UTC().Format("2006-01-02") + " — " + entry.Severity + "\n")
+		content.WriteString("- **" + credit + "** — " + formatRequestDate(r, entry.DisclosedOn) + " — " + entry.Severity + "\n")
 	}
 	return content.String(), nil
 }
@@ -1990,6 +2954,8 @@ func (s *Server) securityPageData(r *http.Request) securityPageData {
 	if value := strings.TrimSpace(s.Config.Web.Security.Expires); value != "" {
 		if value == "1y" {
 			expires = now.AddDate(1, 0, 0)
+		} else if timestamp, err := time.Parse(time.RFC3339, value); err == nil {
+			expires = timestamp.UTC()
 		} else if duration, err := time.ParseDuration(value); err == nil && duration > 0 {
 			expires = now.Add(duration)
 		}
@@ -2000,7 +2966,7 @@ func (s *Server) securityPageData(r *http.Request) securityPageData {
 		PolicyURL: absoluteRequestURL(r, "/server/security/policy"),
 		ThanksURL: absoluteRequestURL(r, "/server/security/thanks"),
 	}
-	if s.Config.Web.Security.PublishPGPKey && s.SecurityKeypair != nil {
+	if s.SecurityKeypair != nil {
 		if metadata, err := s.SecurityKeypair.Metadata(r.Context()); err == nil && metadata != nil && !metadata.Revoked {
 			data.PGP = map[string]any{"available": true, "url": absoluteRequestURL(r, "/.well-known/pgp-key.asc"), "fingerprint": metadata.Fingerprint}
 		}
@@ -2024,9 +2990,10 @@ func (s *Server) securityPageData(r *http.Request) securityPageData {
 		}
 	}
 	securityEmail := ""
-	if overlayKind == "tor" {
+	switch overlayKind {
+	case "tor":
 		securityEmail = strings.TrimSpace(s.Config.Server.Tor.ContactEmail)
-	} else if overlayKind == "" {
+	case "":
 		securityEmail = strings.TrimSpace(s.Config.Server.Contact.Security.Email)
 		if securityEmail == "" {
 			securityEmail = strings.TrimSpace(s.Config.Server.Contact.Admin.Email)
@@ -2075,6 +3042,54 @@ func (s *Server) securityPageContent(r *http.Request) string {
 
 func (s *Server) publicPageContent(r *http.Request, name, content string) string {
 	switch name {
+	case "security/policy":
+		s.configMu.RLock()
+		configured := strings.TrimSpace(s.Config.Server.Pages.SecurityPolicy)
+		appName := strings.TrimSpace(s.Config.Server.Branding.Title)
+		fqdn := strings.TrimSpace(s.Config.Server.FQDN)
+		s.configMu.RUnlock()
+		if configured != "" {
+			if appName == "" {
+				appName = "CasSpeed"
+			}
+			if fqdn == "" {
+				fqdn = requestHostName(r)
+			}
+			configured = strings.ReplaceAll(configured, "{app_name}", appName)
+			return strings.ReplaceAll(configured, "{fqdn}", fqdn)
+		}
+		if appName == "" {
+			appName = "CasSpeed"
+		}
+		hosts := make([]string, 0, len(requestDomains())+3)
+		addHost := func(host string) {
+			host = strings.TrimSpace(host)
+			if host == "" {
+				return
+			}
+			for _, existing := range hosts {
+				if strings.EqualFold(existing, host) {
+					return
+				}
+			}
+			hosts = append(hosts, host)
+		}
+		if resolved, err := url.Parse(BuildURL(r, "/")); err == nil {
+			addHost(resolved.Host)
+		}
+		for _, host := range requestDomains() {
+			addHost(host)
+		}
+		if hostname := s.torHealth().Hostname; hostname != "" {
+			addHost(hostname)
+		}
+		addHost(s.exposedI2PAddress())
+		scope := "the application and API operated by " + appName
+		if len(hosts) > 0 {
+			scope = appName + " and its API, served at " + strings.Join(hosts, ", ")
+		}
+		text := func(key string) string { return publicPageText(r, "pages.security.default_policy."+key, nil) }
+		return fmt.Sprintf("## %s\n\n%s\n\n## %s\n\n%s\n\n## %s\n\n%s\n\n## %s\n\n%s\n\n## %s\n\n%s", text("scope_title"), publicPageText(r, "pages.security.default_policy.scope", map[string]string{"scope": scope}), text("out_of_scope_title"), text("out_of_scope"), text("coordinated_title"), text("coordinated"), text("safe_harbor_title"), text("safe_harbor"), text("reporting_title"), text("reporting"))
 	case "about":
 		if extension := strings.TrimSpace(s.Config.Server.Branding.Content.About); extension != "" {
 			return content + "\n\n## Additional information\n\n" + extension
@@ -2142,7 +3157,7 @@ func writeHealthPage(s *Server, w http.ResponseWriter, r *http.Request, response
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Unable to prepare health page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	health := map[string]string{
@@ -2152,15 +3167,20 @@ func writeHealthPage(s *Server, w http.ResponseWriter, r *http.Request, response
 		"GoVersionLabel": catalog.T("health_page.go_version", nil), "ModeLabel": catalog.T("health_page.mode", nil),
 		"UptimeLabel": catalog.T("health_page.uptime", nil), "DatabaseLabel": catalog.T("health_page.database", nil),
 	}
-	section := executeTemplate(healthDetailsTemplate, health)
+	labels := make([]string, 0, len(response.DegradedReasons))
+	for _, reason := range response.DegradedReasons {
+		labels = append(labels, catalog.T("health_page."+reason, nil))
+	}
+	healthDetails := map[string]any{"Values": health, "ReasonsTitle": catalog.T("health_page.degraded_reasons", nil), "DegradedReasons": labels}
+	section := executeTemplate(healthDetailsTemplate, healthDetails)
 	data := publicPageTemplateData{Title: catalog.T("health_page.title", nil), Lead: catalog.T("health_page.lead", nil), Sections: []renderedPageSection{{ID: "health-details", Title: catalog.T("health_page.service", nil), Content: template.HTML(section)}}}
 	if err := s.preparePageChrome(w, r, &data); err != nil {
-		http.Error(w, "Unable to prepare health page", http.StatusInternalServerError)
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
-	if err := pageTemplate.Execute(w, data); err != nil {
-		http.Error(w, "Unable to render health page", http.StatusInternalServerError)
+	if err := renderPublicPage(w, r, data); err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 	}
 }
 
-var healthDetailsTemplate = template.Must(template.New("health-details").Parse(`<p class="health-status">{{.Status}}</p><dl class="health-details"><dt>{{.StatusLabel}}</dt><dd>{{.Status}}</dd><dt>{{.VersionLabel}}</dt><dd>{{.Version}}</dd><dt>{{.GoVersionLabel}}</dt><dd>{{.GoVersion}}</dd><dt>{{.ModeLabel}}</dt><dd>{{.Mode}}</dd><dt>{{.UptimeLabel}}</dt><dd>{{.Uptime}}</dd><dt>{{.DatabaseLabel}}</dt><dd>{{.Database}}</dd></dl>`))
+var healthDetailsTemplate = template.Must(template.New("health-details").Parse(`<p class="health-status">{{.Values.Status}}</p>{{if .DegradedReasons}}<section aria-labelledby="health-degraded-reasons"><h2 id="health-degraded-reasons">{{.ReasonsTitle}}</h2><ul>{{range .DegradedReasons}}<li>{{.}}</li>{{end}}</ul></section>{{end}}<dl class="health-details"><dt>{{.Values.StatusLabel}}</dt><dd>{{.Values.Status}}</dd><dt>{{.Values.VersionLabel}}</dt><dd>{{.Values.Version}}</dd><dt>{{.Values.GoVersionLabel}}</dt><dd>{{.Values.GoVersion}}</dd><dt>{{.Values.ModeLabel}}</dt><dd>{{.Values.Mode}}</dd><dt>{{.Values.UptimeLabel}}</dt><dd>{{.Values.Uptime}}</dd><dt>{{.Values.DatabaseLabel}}</dt><dd>{{.Values.Database}}</dd></dl>`))

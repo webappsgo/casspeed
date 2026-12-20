@@ -221,3 +221,37 @@ func TestUnusedPortSelectsAnAvailableLoopbackPortInRequiredRange(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartI2PDFailsWhenConfiguredExecutableCannotStart(t *testing.T) {
+	cfg := validTestConfig(t)
+	if err := ensureDirs(cfg); err != nil {
+		t.Fatal(err)
+	}
+	address, command, done, err := startI2PD(context.Background(), cfg, filepath.Join(t.TempDir(), "missing-i2pd"))
+	if err == nil || address != "" || command != nil || done != nil {
+		t.Fatalf("startI2PD() = %q, %v, %v, %v; want a clean startup error", address, command, done, err)
+	}
+	for _, path := range []string{
+		filepath.Join(cfg.ConfigDir, "i2p", "i2pd.conf"),
+		filepath.Join(cfg.ConfigDir, "i2p", "tunnels.conf"),
+	} {
+		info, statErr := os.Stat(path)
+		if statErr != nil || info.Mode().Perm() != 0600 {
+			t.Errorf("generated config file %s mode = %v, %v; want 0600", path, info, statErr)
+		}
+	}
+}
+
+func TestProbeSAMRejectsUnavailableAddress(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if probeSAM(address) {
+		t.Fatalf("probeSAM(%q) succeeded without a SAM server", address)
+	}
+}

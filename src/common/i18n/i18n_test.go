@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLocalesFS(t *testing.T) {
@@ -246,5 +247,24 @@ func TestCatalogPluralForms(t *testing.T) {
 	}
 	if got := arabic.Plural("time.minutes_ago", 2, nil); got != "قبل دقيقتين" {
 		t.Fatalf("Arabic dual = %q", got)
+	}
+}
+
+func TestDateAndTimeFormattingUsesLocaleLayoutsAndDigits(t *testing.T) {
+	instant := time.Date(2024, time.December, 31, 14, 30, 0, 0, time.UTC)
+	if got := FormatDateInZone(instant, "en", time.UTC, "auto"); got != "12/31/2024" {
+		t.Fatalf("English date = %q", got)
+	}
+	if got := FormatClockInZone(instant, "de", time.UTC, "auto"); got != "14:30" {
+		t.Fatalf("German clock = %q", got)
+	}
+	if got := FormatTimeInZone(instant, "de", time.UTC); got != "31.12.2024 14:30:00 UTC" {
+		t.Fatalf("German datetime = %q", got)
+	}
+	if got := FormatTimeWithPreferencesInZone(instant, "en", time.UTC, "DD/MM/YYYY", "12h"); got != "31/12/2024 2:30 PM UTC" {
+		t.Fatalf("custom datetime = %q", got)
+	}
+	if got := FormatDateInZone(instant, "ar", time.UTC, "auto"); got != "٣١/١٢/٢٠٢٤" {
+		t.Fatalf("Arabic date = %q", got)
 	}
 }

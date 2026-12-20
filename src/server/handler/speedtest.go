@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	requestutil "github.com/casapps/casspeed/src/common/httputil"
 	"github.com/casapps/casspeed/src/metrics"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/service"
@@ -70,18 +72,19 @@ func (h *SpeedTestHandler) StartTest(w http.ResponseWriter, r *http.Request) {
 	}
 	durationSeconds, threads, chunkSize := h.service.TestSettings()
 	w.Header().Set("Content-Type", "application/json")
-	data, _ := json.MarshalIndent(map[string]interface{}{
-		"ok": true,
-		"data": map[string]interface{}{
-			"test_id":          testID,
-			"status":           "started",
-			"duration_seconds": durationSeconds,
-			"threads":          threads,
-			"chunk_size":       chunkSize,
-		},
-	}, "", "  ")
-	w.Write(data)
-	w.Write([]byte("\n"))
+	data, err := json.MarshalIndent(model.StartSpeedTestEnvelope{OK: true, Data: model.StartSpeedTestData{
+		TestID: testID, Status: "started", DurationSeconds: durationSeconds, Threads: threads, ChunkSize: chunkSize,
+	}}, "", "  ")
+	if err != nil {
+		writeUserError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to create speed test response")
+		return
+	}
+	if _, err := w.Write(data); err != nil {
+		return
+	}
+	if _, err := w.Write([]byte("\n")); err != nil {
+		return
+	}
 }
 
 func (h *SpeedTestHandler) TestStatus(w http.ResponseWriter, r *http.Request) {
@@ -99,9 +102,14 @@ func (h *SpeedTestHandler) TestStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	durationSeconds, _, _ := h.service.TestSettings()
+	readTimeout := time.Duration(durationSeconds*2+30) * time.Second
+	if readTimeout < 2*time.Minute {
+		readTimeout = 2 * time.Minute
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 	var payload map[string]json.RawMessage
 	if err := conn.ReadJSON(&payload); err != nil {
 		return
@@ -131,7 +139,9 @@ func (h *SpeedTestHandler) TestStatus(w http.ResponseWriter, r *http.Request) {
 	test.JitterMs = jitter
 	test.PacketLoss = loss
 	test.Timestamp = time.Now().UTC()
-	if err := h.store.UpdateSpeedTest(r.Context(), test); err != nil {
+	writeContext, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := h.store.UpdateSpeedTest(writeContext, test); err != nil {
 		_ = conn.WriteJSON(map[string]interface{}{"stage": "error", "message": catalog.T("home.api_errors.save_result_failed", nil)})
 		return
 	}
@@ -176,6 +186,7 @@ func (h *SpeedTestHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024*1024)
+	startedAt := time.Now()
 	totalBytes, err := h.service.ConsumeUploadData(r)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -184,16 +195,16 @@ func (h *SpeedTestHandler) Upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"ok": false, "error": "SERVER_ERROR", "message": handlerCatalog(r).T("home.api_errors.upload_failed", nil),
 		})
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"ok": true, "data": map[string]int64{"bytes": totalBytes},
-	})
+	_ = json.NewEncoder(w).Encode(model.UploadSpeedTestEnvelope{OK: true, Data: model.UploadSpeedTestData{
+		Bytes: totalBytes, DurationMS: time.Since(startedAt).Milliseconds(),
+	}})
 }
 
 func (h *SpeedTestHandler) ownedTest(w http.ResponseWriter, r *http.Request, id string) (*model.SpeedTest, bool) {
@@ -279,7 +290,9 @@ func (h *SpeedTestHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": map[string]string{"code": test.ShareCode, "url": "/shares/" + test.ShareCode}})
+	_ = json.NewEncoder(w).Encode(model.CreateSpeedTestShareEnvelope{OK: true, Data: model.CreateSpeedTestShareData{
+		Code: test.ShareCode, URL: "/shares/" + test.ShareCode,
+	}})
 }
 
 func anonymousOwnerTokenHash(r *http.Request) string {
@@ -313,7 +326,7 @@ func authenticatedUserID(st store.Store, r *http.Request) string {
 			return ""
 		}
 		user, err := st.GetUser(r.Context(), token.UserID)
-		if err != nil || user == nil {
+		if err != nil || user == nil || user.Disabled || !user.Approved || !user.EmailVerified {
 			return ""
 		}
 		return model.UserIDString(user.ID)
@@ -341,7 +354,7 @@ func validUserTokenFormat(token string) bool {
 		return false
 	}
 	for _, char := range token[len("usr_"):] {
-		if !(char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z') {
+		if (char < '0' || char > '9') && (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') {
 			return false
 		}
 	}
@@ -354,10 +367,9 @@ func validUserTokenScope(scope string) bool {
 
 func writePublicResult(w http.ResponseWriter, test *model.SpeedTest) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": map[string]interface{}{
-		"id": test.ID, "timestamp": test.Timestamp, "download_mbps": test.DownloadMbps,
-		"upload_mbps": test.UploadMbps, "ping_ms": test.PingMs, "jitter_ms": test.JitterMs,
-		"packet_loss": test.PacketLoss,
+	_ = json.NewEncoder(w).Encode(model.SharedSpeedTestEnvelope{OK: true, Data: model.SharedSpeedTestData{
+		ID: test.ID, Timestamp: test.Timestamp, DownloadMbps: test.DownloadMbps, UploadMbps: test.UploadMbps,
+		PingMs: test.PingMs, JitterMs: test.JitterMs, PacketLoss: test.PacketLoss,
 	}})
 }
 
@@ -375,9 +387,11 @@ func (h *SpeedTestHandler) GetShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
-		localizedHTTPError(w, r, http.StatusInternalServerError, "errors.http_500_message")
-		return
+	if !requestutil.IsHeadRequest(r.Context()) {
+		if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
+			localizedHTTPError(w, r, http.StatusInternalServerError, "errors.http_500_message")
+			return
+		}
 	}
 
 	catalog := handlerCatalog(r)
@@ -405,17 +419,22 @@ func (h *SpeedTestHandler) GetShare(w http.ResponseWriter, r *http.Request) {
 		"image": catalog.T("result_page.image", nil), "download_png": catalog.T("result_page.download_png", nil),
 		"download_svg": catalog.T("result_page.download_svg", nil), "preferences": catalog.T("home.preferences", nil),
 	}
+	labels["skip_navigation"] = catalog.T("nav.skip_to_navigation", nil)
 	description := catalog.T("result_page.share_description", map[string]string{
 		"download": fmt.Sprintf("%.1f", test.DownloadMbps), "upload": fmt.Sprintf("%.1f", test.UploadMbps), "ping": fmt.Sprintf("%.1f", test.PingMs),
 	})
 	direction := catalog.Meta.Direction
+	themeName := "dark"
+	if cookie, err := r.Cookie("theme"); err == nil && (cookie.Value == "dark" || cookie.Value == "light" || cookie.Value == "auto") {
+		themeName = cookie.Value
+	}
 	date := test.Timestamp.UTC().Format("2006-01-02 15:04:05 UTC")
-	page := template.Must(template.New("shared-result").Parse(`<!doctype html><html lang="{{.Language}}" dir="{{.Direction}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{index .Labels "title"}} — CasSpeed</title><meta name="description" content="{{.Description}}"><link rel="canonical" href="{{.PageURL}}"><meta property="og:title" content="{{index .Labels "title"}} — CasSpeed"><meta property="og:description" content="{{.Description}}"><meta property="og:image" content="{{.ImageURL}}"><meta property="og:url" content="{{.PageURL}}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{{index .Labels "title"}} — CasSpeed"><meta name="twitter:description" content="{{.Description}}"><meta name="twitter:image" content="{{.ImageURL}}"><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-dark.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-light.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"><script src="{{.BasePath}}/static/js/theme.js"></script></head><body><a class="skip-link" href="#main-content">{{index .Labels "skip"}}</a><header class="site-header"><a class="site-header__brand" href="{{.BasePath}}/" aria-label="{{index .Labels "brand"}}">CasSpeed</a><nav aria-label="{{index .Labels "main_navigation"}}"><a href="{{.BasePath}}/">{{index .Labels "home"}}</a><a href="{{.BasePath}}/server/help">{{index .Labels "help"}}</a></nav><div class="theme-toggle" role="group" aria-label="{{index .Labels "color_theme"}}"><button class="theme-toggle__btn" data-theme-btn="dark" aria-pressed="false" aria-label="{{index .Labels "theme_dark"}}" type="button">◐</button><button class="theme-toggle__btn" data-theme-btn="light" aria-pressed="false" aria-label="{{index .Labels "theme_light"}}" type="button">◑</button><button class="theme-toggle__btn" data-theme-btn="auto" aria-pressed="false" aria-label="{{index .Labels "theme_auto"}}" type="button">◎</button></div></header><main id="main-content"><div class="container container-md"><header class="page-header"><h1 class="page-title">{{index .Labels "title"}}</h1></header><section class="section-card" aria-label="{{index .Labels "measurements"}}"><dl class="health-details"><dt>{{index .Labels "download"}}</dt><dd>{{.Download}} Mbps</dd><dt>{{index .Labels "upload"}}</dt><dd>{{.Upload}} Mbps</dd><dt>{{index .Labels "ping"}}</dt><dd>{{.Ping}} ms</dd><dt>{{index .Labels "jitter"}}</dt><dd>{{.Jitter}} ms</dd><dt>{{index .Labels "packet_loss"}}</dt><dd>{{.PacketLoss}}%</dd><dt>{{index .Labels "tested"}}</dt><dd><time>{{.Tested}}</time></dd></dl></section><section class="section-card" aria-label="{{index .Labels "image"}}"><h2>{{index .Labels "image"}}</h2><p><a href="{{.PNGRoute}}">{{index .Labels "download_png"}}</a> · <a href="{{.SVGRoute}}">{{index .Labels "download_svg"}}</a></p></section></div></main><footer class="site-footer"><a href="{{.BasePath}}/server/privacy">{{index .Labels "privacy"}}</a> · <a href="{{.BasePath}}/server/about">{{index .Labels "about"}}</a> · <a href="{{.BasePath}}/server/preferences#language">{{index .Labels "preferences"}}</a></footer></body></html>`))
+	page := template.Must(template.New("shared-result").Parse(`<!doctype html><html lang="{{.Language}}" dir="{{.Direction}}" class="theme-{{.Theme}}" {{if ne .Theme "auto"}}data-theme="{{.Theme}}"{{end}}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{index .Labels "title"}} — CasSpeed</title><meta name="description" content="{{.Description}}"><link rel="canonical" href="{{.PageURL}}"><meta property="og:title" content="{{index .Labels "title"}} — CasSpeed"><meta property="og:description" content="{{.Description}}"><meta property="og:image" content="{{.ImageURL}}"><meta property="og:url" content="{{.PageURL}}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{{index .Labels "title"}} — CasSpeed"><meta name="twitter:description" content="{{.Description}}"><meta name="twitter:image" content="{{.ImageURL}}"><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"></head><body><a class="skip-link" href="#main-content">{{index .Labels "skip"}}</a><a class="skip-link" href="#site-navigation">{{index .Labels "skip_navigation"}}</a><header class="site-header"><a class="site-header__brand" href="{{.BasePath}}/">CasSpeed</a><nav id="site-navigation" aria-label="{{index .Labels "main_navigation"}}"><a href="{{.BasePath}}/">{{index .Labels "home"}}</a><a href="{{.BasePath}}/server/help">{{index .Labels "help"}}</a></nav><a class="site-header-link" href="{{.BasePath}}/server/preferences">{{index .Labels "preferences"}}</a></header><main id="main-content"><div class="container container-md"><header class="page-header"><h1 class="page-title">{{index .Labels "title"}}</h1></header><section class="section-card" aria-labelledby="shared-measurements-heading"><h2 id="shared-measurements-heading" class="visually-hidden">{{index .Labels "measurements"}}</h2><dl class="health-details"><dt>{{index .Labels "download"}}</dt><dd>{{.Download}} Mbps</dd><dt>{{index .Labels "upload"}}</dt><dd>{{.Upload}} Mbps</dd><dt>{{index .Labels "ping"}}</dt><dd>{{.Ping}} ms</dd><dt>{{index .Labels "jitter"}}</dt><dd>{{.Jitter}} ms</dd><dt>{{index .Labels "packet_loss"}}</dt><dd>{{.PacketLoss}}%</dd><dt>{{index .Labels "tested"}}</dt><dd><time>{{.Tested}}</time></dd></dl></section><section class="section-card" aria-labelledby="shared-image-heading"><h2 id="shared-image-heading">{{index .Labels "image"}}</h2><p><a href="{{.PNGRoute}}">{{index .Labels "download_png"}}</a> · <a href="{{.SVGRoute}}">{{index .Labels "download_svg"}}</a></p></section></div></main><footer class="site-footer"><a href="{{.BasePath}}/server/privacy">{{index .Labels "privacy"}}</a> · <a href="{{.BasePath}}/server/about">{{index .Labels "about"}}</a> · <a href="{{.BasePath}}/server/preferences#language">{{index .Labels "preferences"}}</a></footer></body></html>`))
 	data := struct {
-		Language, Direction, BasePath, Description, PageURL, ImageURL, PNGRoute, SVGRoute string
-		Download, Upload, Ping, Jitter, PacketLoss, Tested                                string
-		Labels                                                                            map[string]string
-	}{language, direction, prefix, description, pageURL, imageURL, pngRoute, svgRoute,
+		Language, Direction, Theme, BasePath, Description, PageURL, ImageURL, PNGRoute, SVGRoute string
+		Download, Upload, Ping, Jitter, PacketLoss, Tested                                       string
+		Labels                                                                                   map[string]string
+	}{language, direction, themeName, prefix, description, pageURL, imageURL, pngRoute, svgRoute,
 		fmt.Sprintf("%.1f", test.DownloadMbps), fmt.Sprintf("%.1f", test.UploadMbps), fmt.Sprintf("%.1f", test.PingMs),
 		fmt.Sprintf("%.1f", test.JitterMs), fmt.Sprintf("%.1f", test.PacketLoss), date, labels}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -434,9 +453,11 @@ func (h *SpeedTestHandler) GetShareAPI(w http.ResponseWriter, r *http.Request) {
 		localizedHTTPError(w, r, http.StatusNotFound, "errors.http_404_message")
 		return
 	}
-	if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
-		localizedHTTPError(w, r, http.StatusInternalServerError, "errors.http_500_message")
-		return
+	if !requestutil.IsHeadRequest(r.Context()) {
+		if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
+			localizedHTTPError(w, r, http.StatusInternalServerError, "errors.http_500_message")
+			return
+		}
 	}
 	writePublicResult(w, test)
 }
@@ -447,20 +468,58 @@ func (h *SpeedTestHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		localizedHTTPError(w, r, http.StatusUnauthorized, "auth.pages.authentication_required")
 		return
 	}
-	tests, err := h.store.GetUserSpeedTests(r.Context(), userID, 50, 0)
+	limit, offset, valid := speedTestHistoryPagination(r)
+	if !valid {
+		writeUserError(w, http.StatusBadRequest, "INVALID_REQUEST", handlerCatalog(r).T("errors.invalid_request", nil))
+		return
+	}
+	tests, err := h.store.GetUserSpeedTests(r.Context(), userID, limit+1, offset)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"ok": false, "error": "SERVER_ERROR", "message": handlerCatalog(r).T("home.api_errors.start_failed", nil),
 		})
 		return
 	}
 
-	if tests == nil {
-		tests = []*model.SpeedTest{}
+	hasMore := len(tests) > limit
+	if hasMore {
+		tests = tests[:limit]
+	}
+	items := make([]model.SpeedTestHistoryItem, 0, len(tests))
+	for _, test := range tests {
+		if test == nil {
+			continue
+		}
+		items = append(items, model.SpeedTestHistoryItem{
+			ID: test.ID, Timestamp: test.Timestamp, DownloadMbps: test.DownloadMbps,
+			UploadMbps: test.UploadMbps, PingMs: test.PingMs, JitterMs: test.JitterMs,
+			PacketLoss: test.PacketLoss, CreatedAt: test.CreatedAt,
+		})
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": tests})
+	_ = json.NewEncoder(w).Encode(model.SpeedTestHistoryEnvelope{OK: true, Data: items, Pagination: model.SpeedTestPagination{
+		Limit: limit, Offset: offset, HasMore: hasMore,
+	}})
+}
+
+func speedTestHistoryPagination(r *http.Request) (limit, offset int, ok bool) {
+	limit = 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 100 {
+			return 0, 0, false
+		}
+		limit = parsed
+	}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			return 0, 0, false
+		}
+		offset = parsed
+	}
+	return limit, offset, true
 }

@@ -96,6 +96,11 @@ func TestContactChooserAndTypeForms(t *testing.T) {
 			}
 			main := body[mainBodyStart:mainBodyEnd]
 			names := regexp.MustCompile(`name="([^"]+)"`).FindAllStringSubmatch(main, -1)
+			honeypot := regexp.MustCompile(`<div class="contact-honeypot" aria-hidden="true"><label for="website">[^<]+</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>`)
+			match := honeypot.FindString(main)
+			if match == "" || strings.Contains(match, `disabled`) || strings.Count(match, `<input`) != 1 {
+				t.Errorf("%s form honeypot does not match the accessible off-screen pattern: %q", test.kind, match)
+			}
 			got := map[string]bool{}
 			for _, match := range names {
 				got[match[1]] = true

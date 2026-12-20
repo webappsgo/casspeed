@@ -11,8 +11,47 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/config"
 )
+
+func TestPrivacyAdminLabelsResolveForEverySupportedLocale(t *testing.T) {
+	languages, err := i18n.Supported()
+	if err != nil {
+		t.Fatalf("load supported locales: %v", err)
+	}
+	keys := []string{
+		"data_policies", "stored_readonly", "data_sold", "data_sales_warning", "sharing_rules",
+		"consent_banner", "show_until_choice", "message_not_sold", "message_sold", "policy_link_text",
+		"policy_url", "policy_version", "accept_label", "decline_label", "position", "bottom", "top",
+		"show_manage_preferences", "manage_preferences_label", "cookie_descriptions", "essential_cookies",
+		"offer_preference_cookies", "preference_cookies", "offer_analytics_cookies", "analytics_cookies",
+		"analytics_suffix_not_sold", "analytics_suffix_sold", "additional_text", "privacy_extension",
+		"data_retention", "retention_period", "data_export_available", "account_deletion_available",
+		"third_parties", "services_json", "preview", "data_not_sold", "data_sold_summary", "save",
+	}
+	for _, language := range languages {
+		t.Run(language.Language, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+			request.Header.Set("Accept-Language", language.Language)
+			labels := privacyAdminLabels(request, keys...)
+			for _, key := range keys {
+				if value := labels[key]; value == "" || strings.Contains(value, "privacy_admin.") {
+					t.Errorf("privacy admin label %q was not localized: %q", key, value)
+				}
+			}
+			catalog, err := i18n.Resolve(language.Language)
+			if err != nil {
+				t.Fatalf("load %s catalog: %v", language.Language, err)
+			}
+			for _, key := range []string{"title", "description"} {
+				if value := catalog.T("privacy_admin."+key, nil); value == "" || strings.Contains(value, "privacy_admin.") {
+					t.Errorf("privacy admin %s was not localized: %q", key, value)
+				}
+			}
+		})
+	}
+}
 
 func TestPrivacyPageUsesTorContactEmail(t *testing.T) {
 	s := minimalServer()
@@ -49,6 +88,55 @@ func TestPrivacyPageOmitsEmailOnTorWhenTorContactIsUnset(t *testing.T) {
 	page := string(content)
 	if strings.Contains(page, "mailto:") || strings.Contains(page, "clearnet.example") {
 		t.Fatalf("email address leaked into Tor page without a Tor contact address: %s", page)
+	}
+}
+
+func TestPrivacyPageUsesAccessibleCardsAndNoJavaScriptForms(t *testing.T) {
+	s := minimalServer()
+	s.Config.Server.Privacy.Data.Sold = true
+	s.Config.Server.Privacy.ThirdParty.Services = []config.PrivacyThirdPartyService{{Name: "Analytics", Purpose: "Usage metrics", DataSent: "Page views", PolicyURL: "https://vendor.example/privacy"}}
+	request := httptest.NewRequest(http.MethodGet, "https://example.test/server/privacy", nil)
+	content, err := s.privacyPageContent(request, "csrf-value")
+	if err != nil {
+		t.Fatalf("render privacy page: %v", err)
+	}
+	page := string(content)
+	if strings.Contains(page, "<h1") {
+		t.Fatal("privacy page content repeats the shared page heading")
+	}
+	if strings.Count(page, `class="section-card"`) != 11 || strings.Count(page, `aria-labelledby="privacy-`) != 11 {
+		t.Fatalf("privacy cards do not all have labelled section headings: %s", page)
+	}
+	if strings.Count(page, `method="post"`) != 2 || strings.Count(page, `name="csrf_token" value="csrf-value"`) != 2 {
+		t.Fatalf("privacy POST forms are missing CSRF protection: %s", page)
+	}
+	if !strings.Contains(page, `class="table-wrapper" tabindex="0"><table class="data-table"`) || !strings.Contains(page, `<th scope="col">`) {
+		t.Fatalf("third-party table does not use the shared accessible table component: %s", page)
+	}
+	for _, control := range []string{"privacy-cookie-essential", "privacy-cookie-preferences", "privacy-cookie-analytics"} {
+		if !strings.Contains(page, `for="`+control+`"`) {
+			t.Errorf("cookie control %q has no label", control)
+		}
+	}
+	if strings.Contains(page, "<script") || strings.Contains(page, "onclick=") {
+		t.Fatal("privacy policy interactions require JavaScript")
+	}
+}
+
+func TestPrivacyPageLocalizesPageCopy(t *testing.T) {
+	s := minimalServer()
+	request := httptest.NewRequest(http.MethodGet, "https://example.test/server/privacy", nil)
+	request.Header.Set("Accept-Language", "fr")
+	request = request.WithContext(contextWithLanguage(request, "fr"))
+	content, err := s.privacyPageContent(request, "csrf-value")
+	if err != nil {
+		t.Fatalf("render French privacy page: %v", err)
+	}
+	page := string(content)
+	for _, expected := range []string{"Résumé", "Politique relative aux cookies", "Données collectées", "Vos droits", "Dernière mise à jour"} {
+		if !strings.Contains(page, expected) {
+			t.Errorf("French privacy page is missing %q", expected)
+		}
 	}
 }
 

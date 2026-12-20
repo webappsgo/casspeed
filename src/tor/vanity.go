@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/sha512"
 	"encoding/base32"
 	"errors"
@@ -18,7 +19,6 @@ import (
 	"time"
 
 	"filippo.io/edwards25519"
-	"golang.org/x/crypto/sha3"
 )
 
 const (
@@ -360,11 +360,7 @@ func (m *VanityManager) ApplyCandidate(address, liveDir string, stop func() erro
 
 func onionV3Address(publicKey ed25519.PublicKey) string {
 	version := byte(3)
-	checksumInput := make([]byte, 0, len(".onion checksum")+len(publicKey)+1)
-	checksumInput = append(checksumInput, ".onion checksum"...)
-	checksumInput = append(checksumInput, publicKey...)
-	checksumInput = append(checksumInput, version)
-	checksum := sha3.Sum256(checksumInput)
+	checksum := sha3.Sum256(append(append([]byte(".onion checksum"), publicKey...), version))
 	addressBytes := make([]byte, 0, len(publicKey)+3)
 	addressBytes = append(addressBytes, publicKey...)
 	addressBytes = append(addressBytes, checksum[0], checksum[1], version)
@@ -481,7 +477,7 @@ func writeVanityFiles(root, address string, secret, public, hostname []byte) err
 	if err != nil {
 		return fmt.Errorf("create temporary Tor vanity candidate: %w", err)
 	}
-	defer os.RemoveAll(temporaryDir)
+	defer func() { _ = os.RemoveAll(temporaryDir) }()
 	if err := os.Chmod(temporaryDir, 0700); err != nil {
 		return fmt.Errorf("secure temporary Tor vanity candidate: %w", err)
 	}
@@ -536,7 +532,7 @@ func syncVanityDirectory(path string) error {
 	if err != nil {
 		return fmt.Errorf("open Tor vanity directory for sync: %w", err)
 	}
-	defer directory.Close()
+	defer func() { _ = directory.Close() }()
 	if err := directory.Sync(); err != nil {
 		return fmt.Errorf("sync Tor vanity directory: %w", err)
 	}

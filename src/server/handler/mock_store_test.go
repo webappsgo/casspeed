@@ -38,6 +38,7 @@ type mockStore struct {
 	errGetUserAPITokens  error
 	errCreateAPIToken    error
 	errDeleteAPIToken    error
+	passwordResetChecks  int
 }
 
 func newMockStore() *mockStore {
@@ -284,6 +285,10 @@ func (m *mockStore) DeleteAPIToken(_ context.Context, id string) error {
 func (m *mockStore) DeleteExpiredAPITokens(_ context.Context, _ time.Time) error { return nil }
 func (m *mockStore) CreatePasswordResetToken(_ context.Context, _, _ string, _ time.Time) error {
 	return nil
+}
+func (m *mockStore) PasswordResetTokenValid(_ context.Context, _ string, _ time.Time) (bool, error) {
+	m.passwordResetChecks++
+	return true, nil
 }
 func (m *mockStore) CompletePasswordReset(_ context.Context, _ string, _ time.Time, _ string) (bool, error) {
 	return false, nil

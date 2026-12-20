@@ -105,8 +105,10 @@ nav:
   - Usage:
       - API Reference: api.md
       - CLI Reference: cli.md
+      - Agent Guide: agent.md
       - Admin Panel: admin.md
       - Security: security.md
+      - Progressive Web App: pwa.md
       - Integrations: integrations.md
   - Development:
       - Contributing: development.md

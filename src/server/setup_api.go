@@ -1,0 +1,609 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/casapps/casspeed/src/admin"
+	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/model"
+	"github.com/casapps/casspeed/src/server/store"
+	"golang.org/x/crypto/argon2"
+)
+
+type setupAPIDraft struct {
+	Data                      admin.SetupWizardData
+	AdminPasswordHash         string
+	CurrentStep               int
+	TokenIssued               bool
+	TokenAcknowledged         bool
+	APITokenHash              string
+	APITokenPrefix            string
+	Enable2FA                 bool
+	TOTPEncryptedSecret       string
+	RecoveryCodeHashes        []string
+	TOTPAcknowledgementIDHash string
+	RecoveryKeysAcknowledged  bool
+}
+
+type setupWebFlowContextKey struct{}
+
+var setupAPIDrafts = struct {
+	sync.Mutex
+	items map[string]*setupAPIDraft
+}{items: make(map[string]*setupAPIDraft)}
+
+func setupAPIKey(r *http.Request) (string, bool) {
+	header := r.Header.Get("Authorization")
+	if !strings.HasPrefix(header, "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	if !admin.ValidateSetupToken(token) {
+		return "", false
+	}
+	hash := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(hash[:]), true
+}
+
+func (s *Server) loadSetupAPIDraft(r *http.Request, key string) (*setupAPIDraft, error) {
+	if progressStore, ok := s.Store.(store.SetupProgressStore); ok {
+		key = "active"
+		encoded, err := progressStore.GetSetupProgress(r.Context(), key)
+		if err != nil || encoded == "" {
+			return nil, err
+		}
+		plaintext, err := s.decryptTOTPSecret(encoded)
+		if err != nil {
+			return nil, err
+		}
+		var draft setupAPIDraft
+		if err := json.Unmarshal(plaintext, &draft); err != nil {
+			return nil, err
+		}
+		return &draft, nil
+	}
+	setupAPIDrafts.Lock()
+	defer setupAPIDrafts.Unlock()
+	return setupAPIDrafts.items[key], nil
+}
+
+func (s *Server) ensurePendingSetupAdmin(ctx context.Context, draft *setupAPIDraft) error {
+	if draft == nil || draft.AdminPasswordHash == "" {
+		return nil
+	}
+	pendingStore, ok := s.Store.(store.SetupPendingAdminStore)
+	if !ok {
+		return fmt.Errorf("pending primary admin storage is unavailable")
+	}
+	existing, err := s.Store.GetAdminByUsername(ctx, draft.Data.AdminUsername)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if !existing.Enabled && existing.Role == "primary" && existing.Password == draft.AdminPasswordHash {
+			return nil
+		}
+		return fmt.Errorf("primary admin username is already in use")
+	}
+	now := time.Now().UTC()
+	return pendingStore.CreatePendingSetupAdmin(ctx, &model.Admin{Username: draft.Data.AdminUsername, Email: draft.Data.AdminEmail, Password: draft.AdminPasswordHash, PasswordChangedAt: &now, Role: "primary"})
+}
+
+func (s *Server) saveSetupAPIDraft(r *http.Request, key string, draft *setupAPIDraft) error {
+	if progressStore, ok := s.Store.(store.SetupProgressStore); ok {
+		key = "active"
+		plaintext, err := json.Marshal(draft)
+		if err != nil {
+			return err
+		}
+		encoded, err := s.encryptTOTPSecret(plaintext)
+		if err != nil {
+			return err
+		}
+		return progressStore.SaveSetupProgress(r.Context(), key, encoded)
+	}
+	setupAPIDrafts.Lock()
+	setupAPIDrafts.items[key] = draft
+	setupAPIDrafts.Unlock()
+	return nil
+}
+
+func setupPendingSteps(draft *setupAPIDraft) []string {
+	if draft == nil {
+		return []string{"account", "token", "config", "security", "services"}
+	}
+	steps := make([]string, 0, 6)
+	if draft.CurrentStep < 1 {
+		steps = append(steps, "account")
+	}
+	if !draft.TokenIssued {
+		steps = append(steps, "token")
+	} else if !draft.TokenAcknowledged {
+		steps = append(steps, "token_acknowledgement")
+	}
+	if draft.CurrentStep < 3 {
+		steps = append(steps, "config")
+	}
+	if draft.CurrentStep < 4 || draft.Enable2FA && !draft.RecoveryKeysAcknowledged {
+		steps = append(steps, "security")
+	}
+	if draft.CurrentStep < 5 {
+		steps = append(steps, "services")
+	}
+	return steps
+}
+
+func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		completed, err := s.Store.GetSetupComplete(r.Context())
+		if err != nil {
+			if s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("setup status read failed: %v", err)
+			}
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+			return
+		}
+		step := 0
+		var draft *setupAPIDraft
+		if key, ok := setupAPIKey(r); ok {
+			var loadErr error
+			draft, loadErr = s.loadSetupAPIDraft(r, key)
+			if loadErr != nil {
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+				return
+			}
+			if draft != nil {
+				step = draft.CurrentStep
+			}
+		}
+		status := map[string]string{"account": "pending", "token": "pending", "config": "pending", "security": "pending", "services": "pending", "complete": "pending"}
+		for index, name := range []string{"account", "token", "config", "security", "services"} {
+			if step > index {
+				status[name] = "done"
+			}
+		}
+		if draft != nil && draft.TokenIssued && !draft.TokenAcknowledged {
+			status["token"] = "pending"
+		}
+		if draft != nil && draft.Enable2FA && !draft.RecoveryKeysAcknowledged {
+			status["security"] = "pending"
+		}
+		if completed {
+			for name := range status {
+				status[name] = "done"
+			}
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"is_complete": completed, "current_step": step, "steps": status})
+		return
+	}
+	if admin.IsSetupComplete() {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+
+	action := path.Base(strings.TrimSuffix(r.URL.Path, "/"))
+	if action == "verify" {
+		s.handleSetupAPIVerify(w, r)
+		return
+	}
+	key, ok := setupAPIKey(r)
+	if !ok {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": "valid setup session required"})
+		return
+	}
+	completed, err := s.Store.GetSetupComplete(r.Context())
+	if err != nil {
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("setup status read failed: %v", err)
+		}
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+		return
+	}
+	if completed {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		return
+	}
+
+	draft, loadErr := s.loadSetupAPIDraft(r, key)
+	if loadErr != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+		return
+	}
+	if draft == nil {
+		draft = &setupAPIDraft{}
+	}
+	if err := s.ensurePendingSetupAdmin(r.Context(), draft); err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "pending primary admin is unavailable"})
+		return
+	}
+	var issuedToken string
+	switch action {
+	case "account":
+		err = s.setupAPIAccount(r, draft)
+	case "token":
+		err = s.setupAPIToken(draft)
+		if err == nil {
+			issuedToken = draft.Data.AdminAPIToken
+			draft.Data.AdminAPIToken = ""
+			draft.TokenAcknowledged = r.Context().Value(setupWebFlowContextKey{}) != true
+		}
+	case "config":
+		err = s.setupAPIConfig(r, draft)
+	case "security":
+		err = s.setupAPISecurity(r, draft)
+	case "services":
+		err = s.setupAPIServices(r, draft)
+	case "complete":
+		s.handleSetupAPIComplete(w, r, key)
+		return
+	default:
+		err = fmt.Errorf("unknown setup step")
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "out of sequence") || strings.Contains(err.Error(), "requires completed account") {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
+			return
+		}
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if action == "token" {
+		tokenHash := sha256.Sum256([]byte(issuedToken))
+		draft.APITokenHash = hex.EncodeToString(tokenHash[:])
+		draft.APITokenPrefix = issuedToken[:8]
+	}
+	if err := s.saveSetupAPIDraft(r, key, draft); err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to persist setup progress"})
+		return
+	}
+	if action == "account" {
+		if err := s.ensurePendingSetupAdmin(r.Context(), draft); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to reserve the primary admin account"})
+			return
+		}
+	}
+	currentStep := draft.CurrentStep
+	response := map[string]any{"ok": true, "current_step": currentStep}
+	if action == "token" {
+		response["api_token"] = issuedToken
+	}
+	writeUserJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) handleSetupAPIVerify(w http.ResponseWriter, r *http.Request) {
+	completed, err := s.Store.GetSetupComplete(r.Context())
+	if err != nil {
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("setup status read failed: %v", err)
+		}
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+		return
+	}
+	if completed {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		return
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if !admin.ValidateSetupToken(token) {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid setup token"})
+		return
+	}
+	keyHash := sha256.Sum256([]byte(token))
+	draft, err := s.loadSetupAPIDraft(r, hex.EncodeToString(keyHash[:]))
+	if err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+		return
+	}
+	step := 0
+	if draft != nil {
+		step = draft.CurrentStep
+	}
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "current_step": step})
+}
+
+func (s *Server) setupAPIAccount(r *http.Request, draft *setupAPIDraft) error {
+	if draft.CurrentStep != 0 {
+		return fmt.Errorf("setup account step is out of sequence")
+	}
+	var input struct {
+		Username string `json:"admin_username"`
+		Email    string `json:"admin_email"`
+		Password string `json:"admin_password"`
+	}
+	if err := decodeSetupJSON(nil, r, &input); err != nil {
+		return fmt.Errorf("invalid admin account request")
+	}
+	input.Username = strings.TrimSpace(input.Username)
+	if len(input.Username) < 3 || len(input.Username) > 30 || input.Password == "" {
+		return fmt.Errorf("admin username and password are required")
+	}
+	if strings.EqualFold(input.Username, "administrator") || setupReservedAdminName(input.Username) {
+		return fmt.Errorf("admin username is reserved")
+	}
+	data := admin.SetupWizardData{AdminUsername: input.Username, AdminEmail: input.Email, AdminPassword: input.Password}
+	if err := admin.ValidateSetupData(&data); err != nil {
+		return err
+	}
+	draft.Data.AdminUsername = data.AdminUsername
+	draft.Data.AdminEmail = data.AdminEmail
+	if _, ok := s.Store.(store.SetupPendingAdminStore); ok {
+		salt := make([]byte, 16)
+		if _, err := rand.Read(salt); err != nil {
+			return fmt.Errorf("secure admin password")
+		}
+		draft.AdminPasswordHash = hex.EncodeToString(salt) + ":" + hex.EncodeToString(argon2.IDKey([]byte(data.AdminPassword), salt, 1, 64*1024, 4, 32))
+	} else {
+		draft.Data.AdminPassword = data.AdminPassword
+	}
+	draft.CurrentStep = 1
+	return nil
+}
+
+func setupReservedAdminName(name string) bool {
+	reserved := map[string]struct{}{"admins": {}, "agents": {}, "announcements": {}, "backup": {}, "branding": {}, "breaches": {}, "cluster": {}, "compliance": {}, "database": {}, "domains": {}, "email": {}, "footer": {}, "info": {}, "logs": {}, "maintenance": {}, "metrics": {}, "moderation": {}, "network": {}, "nodes": {}, "notifications": {}, "notify": {}, "orgs": {}, "pages": {}, "privacy": {}, "reports": {}, "restart": {}, "roles": {}, "scheduler": {}, "security": {}, "seo": {}, "settings": {}, "setup": {}, "ssl": {}, "stats": {}, "status": {}, "tracking": {}, "update": {}, "updates": {}, "url": {}, "users": {}, "web": {}}
+	_, exists := reserved[strings.ToLower(strings.TrimSpace(name))]
+	return exists
+}
+
+func (s *Server) setupAPIToken(draft *setupAPIDraft) error {
+	if draft.CurrentStep < 1 || draft.CurrentStep > 5 || draft.CurrentStep > 1 && !draft.TokenIssued {
+		return fmt.Errorf("setup API token requires completed account details")
+	}
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	const length = 32
+	token := make([]byte, length)
+	limit := big.NewInt(int64(len(alphabet)))
+	for i := range token {
+		index, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			return fmt.Errorf("generate API token")
+		}
+		token[i] = alphabet[index.Int64()]
+	}
+	draft.Data.AdminAPIToken = "adm_" + string(token)
+	draft.TokenIssued = true
+	if draft.CurrentStep < 2 {
+		draft.CurrentStep = 2
+	}
+	return nil
+}
+
+func (s *Server) setupAPIConfig(r *http.Request, draft *setupAPIDraft) error {
+	if draft.CurrentStep < 2 || draft.CurrentStep > 5 || !draft.TokenIssued {
+		return fmt.Errorf("server configuration step is out of sequence")
+	}
+	var input struct {
+		AppName           string `json:"app_name"`
+		Domain            string `json:"domain"`
+		Mode              string `json:"mode"`
+		Timezone          string `json:"timezone"`
+		TokenAcknowledged bool   `json:"token_acknowledged"`
+	}
+	if err := decodeSetupJSON(nil, r, &input); err != nil {
+		return fmt.Errorf("invalid server configuration")
+	}
+	passwordForValidation := draft.Data.AdminPassword
+	if draft.AdminPasswordHash != "" {
+		passwordForValidation = "validated"
+	}
+	data := admin.SetupWizardData{AdminUsername: draft.Data.AdminUsername, AdminEmail: draft.Data.AdminEmail, AdminPassword: passwordForValidation, AdminAPIToken: draft.Data.AdminAPIToken, AppName: input.AppName, Domain: input.Domain, Mode: input.Mode, Timezone: input.Timezone}
+	if err := admin.ValidateSetupData(&data); err != nil {
+		return err
+	}
+	if _, err := time.LoadLocation(data.Timezone); err != nil {
+		return fmt.Errorf("invalid timezone")
+	}
+	if data.Domain != "" && !validHostname(data.Domain) {
+		return fmt.Errorf("domain must be a valid hostname")
+	}
+	if r.Context().Value(setupWebFlowContextKey{}) == true {
+		if !input.TokenAcknowledged {
+			return fmt.Errorf("acknowledge saving the generated API token before continuing")
+		}
+		draft.TokenAcknowledged = true
+	}
+	s.configMu.Lock()
+	previous := *s.Config
+	if data.AppName != "" {
+		s.Config.Server.Branding.Title = data.AppName
+	}
+	if data.Domain != "" {
+		s.Config.Server.FQDN = data.Domain
+	}
+	s.Config.Server.Mode = data.Mode
+	s.Config.Server.Scheduler.Timezone = data.Timezone
+	if err := s.Config.Validate(); err != nil {
+		*s.Config = previous
+		s.configMu.Unlock()
+		return err
+	}
+	if err := config.SavePreservingSecrets(s.Config, s.ConfigPath); err != nil {
+		*s.Config = previous
+		s.configMu.Unlock()
+		return fmt.Errorf("unable to save server configuration")
+	}
+	s.configMu.Unlock()
+	draft.Data.AppName, draft.Data.Domain, draft.Data.Mode, draft.Data.Timezone = data.AppName, data.Domain, data.Mode, data.Timezone
+	if draft.CurrentStep < 3 {
+		draft.CurrentStep = 3
+	}
+	return nil
+}
+
+func (s *Server) setupAPISecurity(r *http.Request, draft *setupAPIDraft) error {
+	if draft.CurrentStep < 3 || draft.CurrentStep > 5 {
+		return fmt.Errorf("security settings step is out of sequence")
+	}
+	var input struct {
+		BackupEncryptionPassword string `json:"backup_encryption_password"`
+		Enable2FA                bool   `json:"enable_2fa"`
+	}
+	if err := decodeSetupJSON(nil, r, &input); err != nil {
+		return fmt.Errorf("invalid security settings")
+	}
+	if input.Enable2FA && (draft.TOTPEncryptedSecret == "" || len(draft.RecoveryCodeHashes) == 0 || !draft.RecoveryKeysAcknowledged) {
+		return fmt.Errorf("complete TOTP enrollment and recovery-key acknowledgment before enabling 2FA")
+	}
+	s.configMu.Lock()
+	previousPassword := s.Config.Server.Backup.Encryption.Password
+	previousEnabled := s.Config.Server.Backup.Encryption.Enabled
+	previousUnreadable := s.Config.Server.Backup.Encryption.PasswordUnreadable
+	if err := config.SaveBackupEncryptionPassword(filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml"), s.currentEncryptionKey(), input.BackupEncryptionPassword); err != nil {
+		s.configMu.Unlock()
+		return fmt.Errorf("unable to save backup encryption password")
+	}
+	s.Config.Server.Backup.Encryption.Password = input.BackupEncryptionPassword
+	s.Config.Server.Backup.Encryption.PasswordUnreadable = false
+	s.Config.Server.Backup.Encryption.Enabled = input.BackupEncryptionPassword != ""
+	if err := config.Save(s.Config, s.ConfigPath); err != nil {
+		_ = config.SaveBackupEncryptionPassword(filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml"), s.currentEncryptionKey(), previousPassword)
+		s.Config.Server.Backup.Encryption.Password = previousPassword
+		s.Config.Server.Backup.Encryption.PasswordUnreadable = previousUnreadable
+		s.Config.Server.Backup.Encryption.Enabled = previousEnabled
+		s.configMu.Unlock()
+		return fmt.Errorf("unable to save backup encryption settings")
+	}
+	s.configMu.Unlock()
+	draft.Enable2FA = input.Enable2FA
+	if draft.CurrentStep < 4 {
+		draft.CurrentStep = 4
+	}
+	return nil
+}
+
+func (s *Server) setupAPIServices(r *http.Request, draft *setupAPIDraft) error {
+	if draft.CurrentStep < 4 || draft.CurrentStep > 5 {
+		return fmt.Errorf("optional services step is out of sequence")
+	}
+	var input struct {
+		EnableSSL   bool `json:"enable_ssl"`
+		EnableUsers bool `json:"enable_users"`
+	}
+	if err := decodeSetupJSON(nil, r, &input); err != nil {
+		return fmt.Errorf("invalid services configuration")
+	}
+	s.configMu.Lock()
+	previous := *s.Config
+	s.Config.Server.SSL.Enabled = input.EnableSSL
+	s.Config.Server.Users.Enabled = input.EnableUsers
+	if err := s.Config.Validate(); err != nil {
+		*s.Config = previous
+		s.configMu.Unlock()
+		return err
+	}
+	if err := config.Save(s.Config, s.ConfigPath); err != nil {
+		*s.Config = previous
+		s.configMu.Unlock()
+		return fmt.Errorf("unable to save services configuration")
+	}
+	s.configMu.Unlock()
+	draft.Data.EnableSSL, draft.Data.EnableUsers = input.EnableSSL, input.EnableUsers
+	draft.CurrentStep = 5
+	return nil
+}
+
+func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, key string) {
+	draft, err := s.loadSetupAPIDraft(r, key)
+	if err != nil || draft == nil || draft.CurrentStep != 5 || !draft.TokenIssued || !draft.TokenAcknowledged || draft.APITokenHash == "" {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "complete each setup step before finishing", "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
+		return
+	}
+	data := draft.Data
+	enable2FA := draft.Enable2FA
+	encryptedTOTPSecret := draft.TOTPEncryptedSecret
+	recoveryHashes := append([]string(nil), draft.RecoveryCodeHashes...)
+	recoveryAcknowledged := draft.RecoveryKeysAcknowledged
+	if admin.IsSetupComplete() {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		return
+	}
+	passwordHash := draft.AdminPasswordHash
+	if passwordHash == "" {
+		passwordSalt := make([]byte, 16)
+		if _, err := rand.Read(passwordSalt); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to secure admin password"})
+			return
+		}
+		passwordHash = hex.EncodeToString(passwordSalt) + ":" + hex.EncodeToString(argon2.IDKey([]byte(data.AdminPassword), passwordSalt, 1, 64*1024, 4, 32))
+	}
+	now := time.Now().UTC()
+	account := &model.Admin{Username: data.AdminUsername, Email: data.AdminEmail, Password: passwordHash, PasswordChangedAt: &now, Role: "primary", Enabled: true, APITokenHash: draft.APITokenHash, APITokenPrefix: draft.APITokenPrefix, CreatedAt: now, UpdatedAt: now}
+	var totp *model.AdminTOTPSecret
+	if enable2FA {
+		if encryptedTOTPSecret == "" || len(recoveryHashes) == 0 || !recoveryAcknowledged {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"error": "two-factor enrollment is incomplete"})
+			return
+		}
+		totp = &model.AdminTOTPSecret{EncryptedSecret: encryptedTOTPSecret, Enabled: true, RecoveryCodeHashes: recoveryHashes}
+	}
+	completionStore, ok := s.Store.(store.SetupCompletionStore)
+	if !ok {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "atomic setup completion is unavailable"})
+		return
+	}
+	if err := completionStore.CompleteSetup(r.Context(), account, totp); err != nil {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "unable to create primary admin account and complete setup"})
+		return
+	}
+	sessionBytes := make([]byte, 32)
+	if _, err := rand.Read(sessionBytes); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be created"})
+		return
+	}
+	sessionID := base64.RawURLEncoding.EncodeToString(sessionBytes)
+	expires, _ := s.sessionExpiry(true, now)
+	if err := s.Store.CreateAdminSession(r.Context(), &model.AdminSession{ID: sessionID, AdminID: account.ID, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expires}); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be created"})
+		return
+	}
+	if err := s.Store.UpdateAdminLastLogin(r.Context(), account.ID); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be finalized"})
+		return
+	}
+	admin.MarkSetupComplete()
+	s.setSessionCookie(w, r, true, sessionID, expires)
+	if progressStore, ok := s.Store.(store.SetupProgressStore); ok {
+		_ = progressStore.DeleteSetupProgress(r.Context(), "active")
+	} else {
+		setupAPIDrafts.Lock()
+		delete(setupAPIDrafts.items, key)
+		setupAPIDrafts.Unlock()
+	}
+	writeUserJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Setup completed"})
+}
+
+func decodeSetupJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	reader := io.LimitReader(r.Body, (32<<10)+1)
+	if w != nil {
+		reader = http.MaxBytesReader(w, r.Body, 32<<10)
+	}
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("request body must contain exactly one JSON value")
+	}
+	return nil
+}

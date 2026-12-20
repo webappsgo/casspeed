@@ -1,0 +1,42 @@
+# All-in-One image: application, PostgreSQL, Valkey, Tor, and i2pd.
+FROM casjaysdev/go:latest AS builder
+ARG TARGETARCH
+ARG VERSION=devel
+ARG BUILD_DATE=unknown
+ARG BUILD_EPOCH=0
+ARG COMMIT_ID=unknown
+ARG OFFICIAL_SITE
+WORKDIR /app
+RUN apk add --no-cache git
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN set -eu; \
+	PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"; \
+	INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"; \
+	if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then echo 'ERROR: IDEA.md must define project_org and internal_name' >&2; exit 1; fi; \
+	PROJECT_TMP_DIR="${TMPDIR:-/tmp}/$PROJECT_ORG/$INTERNAL_NAME"; \
+	mkdir -p "$PROJECT_TMP_DIR/runs"; PROJECT_TMP_DIR="$PROJECT_TMP_DIR" go run ./src/apigen -check
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" -o /app/binary/casspeed ./src
+
+FROM debian:latest
+RUN apt-get update && apt-get install -y --no-install-recommends \
+	bash ca-certificates curl openssl postgresql postgresql-contrib python3 \
+	supervisor tini tor i2pd tzdata valkey \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& ln -s "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" /usr/local/lib/postgresql-bin
+RUN if getent passwd 899 >/dev/null || getent group 899 >/dev/null; then \
+	echo 'ERROR: AIO requires service account ID 899 to remain available' >&2; exit 1; \
+	fi
+RUN mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres /data/log/valkey /run/postgresql /run/valkey \
+	&& chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql \
+	&& chown -R valkey:valkey /data/db/valkey /data/log/valkey /run/valkey
+COPY docker/rootfs/ /
+COPY docker/rootfs-aio/ /
+COPY --from=builder /app/binary/casspeed /usr/local/bin/casspeed
+RUN chmod 0755 /usr/local/bin/casspeed /usr/local/bin/entrypoint.sh
+ENV PORT=80 TZ=America/New_York PGDATA=/data/db/postgres DB_NAME=casspeed DB_USER=casspeed CACHE_URL=unix:///run/valkey/valkey.sock
+EXPOSE 80
+STOPSIGNAL SIGRTMIN+3
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 CMD /usr/local/bin/casspeed --status || exit 1
+ENTRYPOINT ["tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh"]

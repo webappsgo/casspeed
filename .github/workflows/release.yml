@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-      - '[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch: {}
 
 concurrency:
@@ -45,8 +44,30 @@ jobs:
           - goos: freebsd
             goarch: arm64
 
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ github.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ github.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ github.repository }}/go/build
+          RUN_DIR: ${{ runner.temp }}/${{ github.repository }}/runs/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE" \
+              RUN_DIR "$RUN_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs" "$RUN_DIR"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Verify generated API snapshots
+        run: go run ./src/apigen -check
 
       - name: Set build info
         run: |
@@ -70,7 +91,7 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
       - name: Build CLI
@@ -81,20 +102,20 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Upload CLI artifact
         if: hashFiles('src/client/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # Agent build - only if src/agent/ directory exists
       - name: Build Agent
@@ -105,32 +126,39 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/agent
 
       - name: Upload Agent artifact
         if: hashFiles('src/agent/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # SBOM is release-level - generate once on the linux/amd64 leg (cyclonedx-gomod is pre-installed in the image)
       - name: Generate SBOM
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: cyclonedx-gomod mod -json -output ${{ env.PROJECT_NAME }}-sbom.cdx.json
+        run: cyclonedx-gomod mod -json -output "$RUN_DIR/${{ env.PROJECT_NAME }}-sbom.cdx.json"
 
       - name: Upload SBOM artifact
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-sbom
-          path: ${{ env.PROJECT_NAME }}-sbom.cdx.json
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-sbom.cdx.json
+
+      - name: Clean temporary build output
+        if: always()
+        run: |
+          if [[ -d "$RUN_DIR" ]]; then
+            rm -r -- "$RUN_DIR"
+          fi
 
   release:
     needs: build
     runs-on: ubuntu-26.04
     permissions:
-      # create GitHub release + upload assets, plus tag ownership (Ensure release tag)
+      # create release + upload assets
       contents: write
       # OIDC token for artifact attestation
       id-token: write
@@ -138,6 +166,19 @@ jobs:
       attestations: write
 
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ github.repository }}
+          RUN_DIR: ${{ runner.temp }}/${{ github.repository }}/runs/${{ github.run_id }}-${{ github.run_attempt }}-release-publish
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              RUN_DIR "$RUN_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/runs" "$RUN_DIR"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # required: full history needed to inspect and push tags
@@ -155,17 +196,16 @@ jobs:
             echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
             exit 1
           fi
-          # Delete existing tag (local + remote) then recreate at current HEAD
-          git tag -d "$tag" 2>/dev/null || true
-          git push origin ":refs/tags/$tag" 2>/dev/null || true
-          git tag "$tag"
-          git push origin "refs/tags/$tag"
-          echo "Tag '$tag' ensured at $(git rev-parse HEAD)"
+          if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
+          echo "Tag '$tag' verified at $(git rev-parse HEAD)"
 
       - name: Download all artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          path: binaries
+          path: ${{ env.RUN_DIR }}
           merge-multiple: true
 
       - name: Set version
@@ -183,17 +223,17 @@ jobs:
           fi
 
       - name: Create version.txt
-        run: echo "${{ env.VERSION }}" > binaries/version.txt
+        run: mkdir -p "$RUN_DIR" && echo "${{ env.VERSION }}" > "$RUN_DIR/version.txt"
 
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
             --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-            -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
+            -czf "$RUN_DIR/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
 
       - name: Generate checksums
         run: |
-          cd binaries
+          cd "$RUN_DIR"
           FILES="$(ls)"
           sha256sum $FILES > sha256.txt
           sha512sum $FILES > sha512.txt
@@ -201,12 +241,19 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: binaries/${{ env.PROJECT_NAME }}-*
+          subject-path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-*
 
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: binaries/*
+          working_directory: ${{ env.RUN_DIR }}
+          files: '*'
           generate_release_notes: true
           make_latest: true
+      - name: Clean temporary release output
+        if: always()
+        run: |
+          if [[ -d "$RUN_DIR" ]]; then
+            rm -r -- "$RUN_DIR"
+          fi

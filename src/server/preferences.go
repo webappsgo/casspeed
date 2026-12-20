@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,7 +16,10 @@ import (
 	"strings"
 	"time"
 
+	requestutil "github.com/casapps/casspeed/src/common/httputil"
 	"github.com/casapps/casspeed/src/common/i18n"
+	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
 
@@ -28,8 +32,63 @@ const (
 
 var preferenceKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var preferenceValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+var announcementIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-var consentBannerTemplate = template.Must(template.New("cookie-consent-banner").Parse(`<aside class="consent-banner consent-banner--{{.Position}}" aria-label="Cookie consent"><p>{{.Message}}</p><form method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="choice" value="accept">{{.Accept}}</button><button class="btn btn-secondary" type="submit" name="choice" value="decline">{{.Decline}}</button>{{if .Manage}}<a href="/server/preferences#privacy">{{.Manage}}</a>{{end}}<a href="{{.PolicyURL}}">{{.PolicyText}}</a></form></aside>`))
+var consentBannerTemplate = template.Must(template.New("cookie-consent-banner").Parse(`<aside class="consent-banner consent-banner--{{.Position}}" aria-label="Cookie consent"><p>{{.Message}}</p><form class="stack" method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="choice" value="accept">{{.Accept}}</button><button class="btn btn-secondary" type="submit" name="choice" value="decline">{{.Decline}}</button>{{if .Manage}}<a class="policy-link" href="/server/preferences#privacy">{{.Manage}}</a>{{end}}<a class="policy-link" href="{{.PolicyURL}}">{{.PolicyText}}</a></form></aside>`))
+
+func (s *Server) indexConsentBanners(r *http.Request, catalog *i18n.Catalog, csrf string) (template.HTML, template.HTML) {
+	var privacy config.PrivacyConfig
+	show := s.Config == nil
+	if s.Config != nil {
+		s.configMu.RLock()
+		privacy = s.Config.Server.Privacy
+		s.configMu.RUnlock()
+		show = privacy.Consent.ShowUntilAcknowledged
+	}
+	if !show || hasConsentChoice(r) {
+		return "", ""
+	}
+	message := catalog.T("cookie_consent.message", nil)
+	accept := catalog.T("cookie_consent.accept", nil)
+	decline := catalog.T("cookie_consent.decline", nil)
+	manage := catalog.T("cookie_consent.manage_preferences", nil)
+	position := "bottom"
+	policyText := catalog.T("pages.privacy", nil)
+	policyURL := prefixPagePath(requestPathPrefix(r), "/server/privacy")
+	if configured := privacyConsentMessage(privacy.Consent, privacy.Data.Sold); configured != "" {
+		message = configured
+	}
+	if privacy.Consent.Buttons.Accept != "" {
+		accept = privacy.Consent.Buttons.Accept
+	}
+	if privacy.Consent.Buttons.Decline != "" {
+		decline = privacy.Consent.Buttons.Decline
+	}
+	if privacy.Consent.PreferencesText != "" {
+		manage = privacy.Consent.PreferencesText
+	}
+	if privacy.Consent.Position == "top" {
+		position = "top"
+	}
+	if !privacy.Consent.ShowPreferences {
+		manage = ""
+	}
+	if privacy.Consent.Policy.Text != "" {
+		policyText = privacy.Consent.Policy.Text
+	}
+	if privacy.Consent.Policy.URL != "" && overlayRequestKind(r) != "tor" {
+		policyURL = privacy.Consent.Policy.URL
+	}
+	banner := template.HTML(executeTemplate(consentBannerTemplate, map[string]string{
+		"CSRF": csrf, "Message": message, "Accept": accept, "Decline": decline,
+		"Manage": manage, "Position": position, "PolicyText": policyText, "PolicyURL": policyURL,
+	}))
+	banner = prefixPageHTML(requestPathPrefix(r), banner)
+	if position == "top" {
+		return "", banner
+	}
+	return banner, ""
+}
 
 func hasConsentChoice(r *http.Request) bool {
 	consent := readConsent(r)
@@ -83,7 +142,7 @@ var preferenceAppearanceTemplate = template.Must(template.New("preferences-appea
 <div class="form-group"><label><input type="radio" name="theme" value="light" {{if eq .Theme "light"}}checked{{end}}> {{.LightLabel}}</label></div>
 <div class="form-group"><label><input type="radio" name="theme" value="auto" {{if eq .Theme "auto"}}checked{{end}}> {{.AutoLabel}}</label></div></fieldset>`))
 
-var preferenceLanguageTemplate = template.Must(template.New("preferences-language").Parse(`<div class="form-group"><label for="lang">{{.LanguageLabel}}</label><select class="form-input" id="lang" name="lang"><option value="automatic" {{if eq .Lang ""}}selected{{end}}>{{.AutomaticLabel}}</option>{{range .Languages}}<option value="{{.Language}}" lang="{{.Language}}" {{if eq $.Lang .Language}}selected{{end}}>{{.Native}}</option>{{end}}</select></div>`))
+var preferenceLanguageTemplate = template.Must(template.New("preferences-language").Parse(`<div class="form-group"><label for="lang">{{.LanguageLabel}}</label><select class="input" id="lang" name="lang"><option value="automatic" {{if eq .Lang ""}}selected{{end}}>{{.AutomaticLabel}}</option>{{range .Languages}}<option value="{{.Language}}" lang="{{.Language}}" {{if eq $.Lang .Language}}selected{{end}}>{{.Native}}</option>{{end}}</select></div>`))
 
 var preferencePrivacyTemplate = template.Must(template.New("preferences-privacy").Parse(`<input type="hidden" name="consent_form" value="1">
 <div class="form-group"><label><input type="checkbox" disabled checked> {{.EssentialLabel}}</label></div>
@@ -102,7 +161,7 @@ type preferenceSyncPageData struct {
 }
 
 var preferenceSyncExportTemplate = template.Must(template.New("preference-sync-export").Parse(`<div class="form-group"><p>{{.ShareURL}}</p><div class="copy-value" id="preference-url">{{.URL}}</div><button class="btn btn-secondary copy-btn" type="button" data-copy="preference-url" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.Copy}}</button><span class="copy-feedback" aria-live="polite"></span></div><div class="form-group"><p>{{.ShortCode}}</p><div class="copy-value" id="preference-code">{{.Code}}</div><button class="btn btn-secondary copy-btn" type="button" data-copy="preference-code" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.Copy}}</button><span class="copy-feedback" aria-live="polite"></span></div>`))
-var preferenceSyncImportTemplate = template.Must(template.New("preference-sync-import").Parse(`<form method="post" action="/server/preferences/sync"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="code">{{.ImportHelp}}</label><textarea class="form-input" id="code" name="code" maxlength="2048" rows="3"></textarea></div><button class="btn btn-primary" type="submit">{{.Import}}</button></form>`))
+var preferenceSyncImportTemplate = template.Must(template.New("preference-sync-import").Parse(`<form class="stack" method="post" action="/server/preferences/sync"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="code">{{.ImportHelp}}</label><textarea class="input" id="code" name="code" maxlength="2048" rows="3"></textarea></div><button class="btn btn-primary" type="submit">{{.Import}}</button></form>`))
 
 func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -111,20 +170,20 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	state := s.readPreferenceState(r)
 	languages, err := i18n.Supported()
 	if err != nil {
-		http.Error(w, "Preferences unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	consent := readConsent(r)
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Preferences unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	languageName := language
@@ -172,7 +231,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		FormAction: "/server/preferences", FormActions: template.HTML(actions),
 	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Preferences unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	page.CSRF = page.CSRFToken
@@ -180,17 +239,17 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("consent_required") == "1" {
 		bottom = `<p class="alert alert-warning" role="status">` + template.HTMLEscapeString(catalog.T("preferences.save_notice", nil)) + `</p>`
 	}
-	page.Bottom = template.HTML(bottom + preferencesHubCard(r))
+	page.Bottom = template.HTML(bottom) + s.publicHubCard(r, "/server/preferences")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := pageTemplate.Execute(w, page); err != nil {
-		http.Error(w, "Unable to render preferences", http.StatusInternalServerError)
+	if err := renderPublicPage(w, r, page); err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 	}
 }
 
 func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		if !validPreferenceCSRF(r) || !sameOriginPageRequest(r) {
-			http.Error(w, "Invalid CSRF token", http.StatusForbidden)
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
 			return
 		}
 		if err := r.ParseForm(); err == nil {
@@ -207,7 +266,7 @@ func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if accepts(r, "text/plain") {
@@ -225,13 +284,13 @@ func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 		BreadcrumbPath: "/server/preferences",
 	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare preference sync", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Unable to prepare preference sync", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	page.Title = catalog.T("pages.sync", nil)
@@ -245,7 +304,6 @@ func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 	}
 	export := executeTemplate(preferenceSyncExportTemplate, labels)
 	importForm := executeTemplate(preferenceSyncImportTemplate, labels)
-	page.PageScript = "/static/js/copy.js"
 	page.Sections = []renderedPageSection{
 		{ID: "preference-export", Title: labels.Export, Content: template.HTML(export)},
 		{ID: "preference-import", Title: labels.Import, Content: template.HTML(importForm)},
@@ -254,15 +312,15 @@ func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 		page.Bottom = template.HTML(`<p class="alert alert-warning" role="status">` + template.HTMLEscapeString(catalog.T("preferences.sync_notice", nil)) + `</p>`)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := pageTemplate.Execute(w, page); err != nil {
-		http.Error(w, "Unable to render preference sync", http.StatusInternalServerError)
+	if err := renderPublicPage(w, r, page); err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 	}
 }
 
 func (s *Server) handlePreferenceSyncImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	result := s.applyPreferenceInputToResponse(w, r, preferenceInput(url.Values{}, r.URL.Query()))
@@ -312,7 +370,7 @@ func (s *Server) handlePreferencesAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) savePreferences(w http.ResponseWriter, r *http.Request, syncForm bool) {
 	if !validPreferenceCSRF(r) || !sameOriginPageRequest(r) {
-		http.Error(w, "Invalid CSRF token", http.StatusForbidden)
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -330,27 +388,6 @@ func (s *Server) savePreferences(w http.ResponseWriter, r *http.Request, syncFor
 	if !syncForm {
 		values.Del("code")
 	}
-	if theme := values.Get("theme"); validTheme(theme) {
-		identity, identityErr := s.userPageIdentity(r)
-		if identityErr != nil {
-			http.Error(w, "Unable to load account preferences", http.StatusInternalServerError)
-			return
-		}
-		if identity != nil && identity.User != nil {
-			if settingsStore, ok := s.Store.(store.UserSettingsStore); ok {
-				settings, err := settingsStore.GetOrCreateUserSettings(r.Context(), userIDString(identity.User.ID))
-				if err != nil {
-					http.Error(w, "Unable to load account preferences", http.StatusInternalServerError)
-					return
-				}
-				settings.Theme = theme
-				if err := settingsStore.UpdateUserSettings(r.Context(), settings); err != nil {
-					http.Error(w, "Unable to save account preferences", http.StatusInternalServerError)
-					return
-				}
-			}
-		}
-	}
 	result := s.applyPreferenceInputToResponse(w, r, values)
 	location := redirectTarget(r, "/server/preferences")
 	if syncForm {
@@ -362,8 +399,26 @@ func (s *Server) savePreferences(w http.ResponseWriter, r *http.Request, syncFor
 	s.redirectNoStore(w, r, location)
 }
 
+func (s *Server) preferenceDefaultLanguage(r *http.Request) string {
+	if s != nil && s.Config != nil && strings.TrimSpace(r.Header.Get("Accept-Language")) == "" && s.Config.Server.I18n.DefaultLanguage != "" {
+		return s.resolveConfiguredLanguage(s.Config.Server.I18n.DefaultLanguage)
+	}
+	language := s.detectConfiguredAcceptLanguage(r.Header.Get("Accept-Language"))
+	if language == "" {
+		return "en"
+	}
+	return language
+}
+
 func (s *Server) readPreferenceState(r *http.Request) preferenceState {
 	state := preferenceState{Theme: "dark", Lang: "en", Prefs: map[string]string{}}
+	if s != nil && s.Config != nil {
+		s.configMu.RLock()
+		if validTheme(s.Config.Web.UI.Theme) {
+			state.Theme = s.Config.Web.UI.Theme
+		}
+		s.configMu.RUnlock()
+	}
 	if cookie, err := r.Cookie("theme"); err == nil && validTheme(cookie.Value) {
 		state.Theme = cookie.Value
 	}
@@ -425,6 +480,10 @@ func (s *Server) applyPreferenceInput(w http.ResponseWriter, r *http.Request, va
 				result.Ignored = append(result.Ignored, name)
 			}
 		case "lang":
+			if value == "automatic" && values.Get("consent_form") == "1" {
+				valid[name] = value
+				continue
+			}
 			language := resolveLanguage(value)
 			if i18n.IsSupportedTag(value) {
 				valid[name] = language
@@ -439,9 +498,6 @@ func (s *Server) applyPreferenceInput(w http.ResponseWriter, r *http.Request, va
 			}
 		}
 	}
-	if values.Get("lang") == "automatic" {
-		http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: 0, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
-	}
 	consentGranted := preferencesConsent(r)
 	if values.Get("consent_form") == "1" {
 		consentGranted = values.Get("consent_preferences") == "true"
@@ -453,10 +509,13 @@ func (s *Server) applyPreferenceInput(w http.ResponseWriter, r *http.Request, va
 		}
 		return result
 	}
-	if values.Get("lang") == "automatic" {
-		result.Lang, _ = requestLanguage(r)
-	}
 	for name, value := range valid {
+		if name == "lang" && value == "automatic" {
+			http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: prefixPagePath(requestPathPrefix(r), "/"), MaxAge: 0, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+			result.Lang = s.preferenceDefaultLanguage(r)
+			result.Applied = append(result.Applied, name)
+			continue
+		}
 		s.setPreferenceCookie(w, r, name, value)
 		result.Applied = append(result.Applied, name)
 		if name == "theme" {
@@ -530,31 +589,93 @@ func (s *Server) setPreferenceCookie(w http.ResponseWriter, r *http.Request, nam
 	if name != "theme" && name != "lang" && !strings.HasPrefix(name, preferencePrefix) {
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: preferenceMaxAge, SameSite: http.SameSiteLaxMode, Secure: requestIsHTTPS(r)})
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: prefixPagePath(requestPathPrefix(r), "/"), MaxAge: preferenceMaxAge, SameSite: http.SameSiteLaxMode, Secure: requestIsHTTPS(r)})
 }
 
 func (s *Server) issuePreferenceCSRF(w http.ResponseWriter, r *http.Request) string {
+	if requestutil.IsHeadRequest(r.Context()) {
+		return strings.Repeat("x", 43)
+	}
 	value := make([]byte, 32)
 	if _, err := rand.Read(value); err != nil {
 		return ""
 	}
 	token := base64.RawURLEncoding.EncodeToString(value)
-	http.SetCookie(w, &http.Cookie{Name: preferenceCSRFCookie, Value: token, Path: "/", MaxAge: 600, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: preferenceCSRFCookie, Value: token, Path: prefixPagePath(requestPathPrefix(r), "/"), MaxAge: 600, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
 	return token
 }
 
 func validPreferenceCSRF(r *http.Request) bool {
+	return validPreferenceCSRFValue(r, r.FormValue("csrf_token"))
+}
+
+func validPreferenceCSRFValue(r *http.Request, provided string) bool {
 	cookie, err := r.Cookie(preferenceCSRFCookie)
 	if err != nil {
 		return false
 	}
-	provided := r.FormValue("csrf_token")
 	if len(cookie.Value) == 0 || len(cookie.Value) != len(provided) {
 		return false
 	}
 	left := sha256.Sum256([]byte(cookie.Value))
 	right := sha256.Sum256([]byte(provided))
 	return subtle.ConstantTimeCompare(left[:], right[:]) == 1
+}
+
+func (s *Server) handleUserConsentsAPI(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		identity, err := s.dataRightsIdentity(r)
+		if err != nil || identity == nil || identity.User == nil {
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+			return
+		}
+		consents, history, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
+		if err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"consents": consents, "history": history}})
+	case http.MethodPatch:
+		var input struct {
+			Consents map[string]json.RawMessage `json:"consents"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil || input.Consents == nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent request"})
+			return
+		}
+		identity, err := s.dataRightsIdentity(r)
+		if err != nil || identity == nil || identity.User == nil {
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+			return
+		}
+		records, err := s.userConsentRecords(input.Consents, "account_update")
+		if err != nil {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent request"})
+			return
+		}
+		consentStore, ok := s.Store.(store.UserConsentStore)
+		if !ok {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "consent history unavailable"})
+			return
+		}
+		if err := consentStore.AppendUserConsents(r.Context(), model.UserIDString(identity.User.ID), records); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			return
+		}
+		s.auditUserConsentChange(identity.User.ID, records)
+		consents, history, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
+		if err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"consents": consents, "history": history}})
+	default:
+		w.Header().Set("Allow", "GET, PATCH")
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+	}
 }
 
 func (s *Server) saveConsent(w http.ResponseWriter, r *http.Request) {
@@ -594,11 +715,11 @@ func (s *Server) saveConsent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
-		http.Error(w, "Invalid consent form", http.StatusForbidden)
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -607,7 +728,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	choice := r.FormValue("choice")
 	if choice != "accept" && choice != "decline" && choice != "save" {
-		http.Error(w, "Invalid consent choice", http.StatusBadRequest)
+		s.renderPrivatePageError(w, r, http.StatusBadRequest)
 		return
 	}
 	preferencesAccepted, analyticsAccepted := choice == "accept", choice == "accept"
@@ -622,7 +743,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	consent := map[string]any{"essential": true, "preferences": preferencesAccepted, "analytics": analyticsAccepted, "timestamp": time.Now().Unix()}
 	encoded, err := json.Marshal(consent)
 	if err != nil {
-		http.Error(w, "Unable to save consent", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(string(encoded)), Path: "/", MaxAge: preferenceMaxAge, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
@@ -635,6 +756,51 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	}
 	s.auditPrivacyEvent("compliance.consent_updated", map[string]any{"preferences": preferencesAccepted, "analytics": analyticsAccepted})
+	s.redirectNoStore(w, r, redirectTarget(r, "/"))
+}
+
+func (s *Server) handleAnnouncementDismiss(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
+		return
+	}
+	if !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderPrivatePageError(w, r, http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(r.FormValue("id"))
+	if !announcementIDPattern.MatchString(id) {
+		s.renderPrivatePageError(w, r, http.StatusBadRequest)
+		return
+	}
+	const cookieName = "dismissed_announcements"
+	ids := make([]string, 0, 8)
+	seen := make(map[string]struct{})
+	if cookie, err := r.Cookie(cookieName); err == nil {
+		for _, existing := range strings.Split(cookie.Value, ",") {
+			existing = strings.TrimSpace(existing)
+			if announcementIDPattern.MatchString(existing) {
+				if _, ok := seen[existing]; !ok {
+					seen[existing] = struct{}{}
+					ids = append(ids, existing)
+				}
+			}
+		}
+	}
+	if _, ok := seen[id]; !ok {
+		ids = append(ids, id)
+	}
+	value := strings.Join(ids, ",")
+	if len(value) > 3800 {
+		s.renderPrivatePageError(w, r, http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: value, Path: prefixPagePath(requestPathPrefix(r), "/"), MaxAge: preferenceMaxAge, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
 	s.redirectNoStore(w, r, redirectTarget(r, "/"))
 }
 
@@ -745,10 +911,21 @@ func (s *Server) resetPreferences(w http.ResponseWriter, r *http.Request) {
 		if isPreferenceCredential(cookie.Name) {
 			continue
 		}
-		http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: 0, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+		for _, path := range preferenceCookiePaths(r) {
+			http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: path, MaxAge: 0, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+		}
 	}
 	w.Header().Set("Clear-Site-Data", `"storage"`)
 	s.redirectNoStore(w, r, "/")
+}
+
+func preferenceCookiePaths(r *http.Request) []string {
+	paths := []string{"/"}
+	prefixed := prefixPagePath(requestPathPrefix(r), "/")
+	if prefixed != "/" {
+		paths = append(paths, prefixed)
+	}
+	return paths
 }
 
 func isPreferenceCredential(name string) bool {
@@ -802,25 +979,4 @@ func readPreferenceRequest(r *http.Request) (url.Values, error) {
 		return nil, err
 	}
 	return preferenceInput(r.Form, r.URL.Query()), nil
-}
-
-func preferencesHubCard(r *http.Request) string {
-	var content strings.Builder
-	content.WriteString(`<section class="section-card" aria-labelledby="more-preferences"><h2 id="more-preferences">More preferences</h2><ul class="hub-list">`)
-	for _, page := range registeredPagesForHub("/server/preferences") {
-		label, description := page.Path, ""
-		if language, _ := requestLanguage(r); language != "" {
-			if catalog, err := i18n.Resolve(language); err == nil {
-				if translated := catalog.T(page.TitleKey, nil); translated != page.TitleKey {
-					label = translated
-				}
-				if page.Path == "/server/preferences/sync" {
-					description = catalog.T("pages.sync_description", nil)
-				}
-			}
-		}
-		content.WriteString(`<li class="hub-item"><a class="hub-link" href="` + page.Path + `"><span class="hub-title">` + template.HTMLEscapeString(label) + `</span><span class="hub-desc">` + template.HTMLEscapeString(description) + `</span></a></li>`)
-	}
-	content.WriteString("</ul></section>")
-	return content.String()
 }

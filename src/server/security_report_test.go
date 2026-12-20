@@ -118,6 +118,31 @@ func TestSecurityReportAdminViewAndForwardOnlyState(t *testing.T) {
 	}
 }
 
+func TestSecurityReportStatusWebhookContainsOnlyTrackingSummary(t *testing.T) {
+	service, _ := newSecurityReportService(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	trackingID, _, err := service.SubmitInput(ctx, service.SecurityID(now), validSecurityReport(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	service.SetWebhookNotifier(func(_ context.Context, role, event, subject, body, severity, id string) error {
+		got = []string{role, event, subject, body, severity, id}
+		return nil
+	})
+	privateComment := "researcher@example.net sent reproduction details"
+	if err := service.UpdateStatus(ctx, trackingID, "triaged", "high", privateComment, nil, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 || got[0] != "security" || got[1] != "security.report_status" || got[5] != trackingID {
+		t.Fatalf("status webhook = %#v", got)
+	}
+	if strings.Contains(got[3], privateComment) || strings.Contains(got[3], "researcher@example.net") || got[4] != "high" {
+		t.Fatalf("status webhook leaked report details: %#v", got)
+	}
+}
+
 func TestSecurityReportInputValidationAndContactAdapter(t *testing.T) {
 	service, _ := newSecurityReportService(t)
 	now := time.Now().UTC()

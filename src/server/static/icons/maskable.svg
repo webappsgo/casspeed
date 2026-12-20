@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0f172a"/>
+  <g transform="translate(51.2 51.2) scale(.8)">
+    <path d="M94 293a162 162 0 0 1 324 0" fill="none" stroke="#1e293b" stroke-linecap="round" stroke-width="38"/>
+    <path d="M111 293a145 145 0 0 1 290 0" fill="none" stroke="#2dd4bf" stroke-linecap="round" stroke-width="26"/>
+    <path d="m256 278 91-96" fill="none" stroke="#f8fafc" stroke-linecap="round" stroke-width="24"/>
+    <circle cx="256" cy="278" r="27" fill="#f8fafc"/>
+    <text x="256" y="390" fill="#f8fafc" font-family="sans-serif" font-size="56" font-weight="700" text-anchor="middle">SPEED</text>
+  </g>
+</svg>

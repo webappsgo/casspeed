@@ -20,7 +20,9 @@ import (
 )
 
 func authenticatedUserRequest(store *mockStore, method, path, body string) *http.Request {
-	store.users["1"] = &model.User{ID: 1, Username: "alice", Email: "alice@example.com", Approved: true, EmailVerified: true}
+	if store.users["1"] == nil {
+		store.users["1"] = &model.User{ID: 1, Username: "alice", Email: "alice@example.com", Approved: true, EmailVerified: true}
+	}
 	store.sessions["session-1"] = &model.Session{ID: "session-1", UserID: "1", ExpiresAt: time.Now().Add(time.Hour)}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.AddCookie(&http.Cookie{Name: "user_session", Value: "session-1"})
@@ -122,12 +124,17 @@ func TestUpdateEmailCreatesSingleUsePendingVerification(t *testing.T) {
 	if err := st.CreateSession(context.Background(), session); err != nil {
 		t.Fatal(err)
 	}
+	rawToken := "usr_0123456789abcdefghijklmnopqrstuv"
+	tokenHash := sha256.Sum256([]byte(rawToken))
+	if err := st.CreateAPIToken(context.Background(), &model.APIToken{ID: "email-change-token", UserID: model.UserIDString(user.ID), Token: hex.EncodeToString(tokenHash[:]), TokenPrefix: rawToken[:8], Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
 	var sentTo, sentToken string
 	h := NewUserHandler(st)
 	h.SetEmailVerification(true, func(_ *http.Request, to, token string) error { sentTo, sentToken = to, token; return nil })
 	request := httptest.NewRequest(http.MethodPatch, "/api/v1/users/email", strings.NewReader(`{"type":"notification","email":"alerts@example.com"}`))
 	request.Header.Set("Content-Type", "application/json")
-	request.AddCookie(&http.Cookie{Name: "user_session", Value: session.ID})
+	request.Header.Set("Authorization", "Bearer "+rawToken)
 	response := httptest.NewRecorder()
 	h.UpdateEmail(response, request)
 	if response.Code != http.StatusAccepted || sentTo != "alerts@example.com" || sentToken == "" {
@@ -163,6 +170,61 @@ func TestUserHandlerRequiresAuthentication(t *testing.T) {
 	}
 }
 
+func TestLoginSoftLockoutAndSuccessfulLoginClearsFailures(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	passwordHash, err := auth.HashPassword("Correct horse battery staple 8!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Username: "login-lockout", Email: "login-lockout@example.test", EmailVerified: true, Approved: true, PasswordHash: passwordHash, CreatedAt: time.Now().UTC()}
+	if err := st.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(st)
+	login := func(password string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"username": user.Username, "password": password})
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.Login(response, request)
+		return response
+	}
+	for i := 0; i < 4; i++ {
+		if response := login("wrong password"); response.Code != http.StatusUnauthorized {
+			t.Fatalf("failed login %d status=%d, want 401", i+1, response.Code)
+		}
+	}
+	if response := login("wrong password"); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("fifth failed login status=%d, want 429", response.Code)
+	}
+	if response := login("Correct horse battery staple 8!"); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct password during lockout status=%d, want 429", response.Code)
+	}
+	if err := st.ClearUserLoginFailures(context.Background(), model.UserIDString(user.ID)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if response := login("wrong password"); response.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-success failed login %d status=%d, want 401", i+1, response.Code)
+		}
+	}
+	if response := login("Correct horse battery staple 8!"); response.Code != http.StatusOK {
+		t.Fatalf("correct password after clearing lockout status=%d body=%s", response.Code, response.Body.String())
+	}
+	for i := 0; i < 4; i++ {
+		if response := login("wrong password"); response.Code != http.StatusUnauthorized {
+			t.Fatalf("post-success failed login %d status=%d, want 401", i+1, response.Code)
+		}
+	}
+	if response := login("wrong password"); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("fifth post-success failed login status=%d, want 429", response.Code)
+	}
+}
+
 func TestUserHandlerProfileUsesSessionOwner(t *testing.T) {
 	store := newMockStore()
 	handler := NewUserHandler(store)
@@ -192,6 +254,12 @@ func TestUserHandlerUpdatesOwnProfileWithValidation(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("invalid website status = %d, want 400", response.Code)
 	}
+	partial := authenticatedUserRequest(st, http.MethodPatch, "/users", `{"bio":"Updated bio"}`)
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, partial)
+	if response.Code != http.StatusOK || st.users["1"].DisplayName != "Alice Example" || st.users["1"].Website != "https://example.test/profile" || st.users["1"].Bio != "Updated bio" {
+		t.Fatalf("partial profile update = %d %s user=%#v", response.Code, response.Body.String(), st.users["1"])
+	}
 }
 
 func TestUserHandlerAuthenticatedDevices(t *testing.T) {
@@ -200,12 +268,17 @@ func TestUserHandlerAuthenticatedDevices(t *testing.T) {
 	router := chi.NewRouter()
 	router.Post("/users/{id}/devices", handler.CreateDevice)
 	router.Get("/users/{id}/devices", handler.ListDevices)
-	router.Delete("/devices/{deviceId}", handler.DeleteDevice)
+	router.Delete("/devices/{device_id}", handler.DeleteDevice)
 
 	create := httptest.NewRecorder()
 	router.ServeHTTP(create, authenticatedUserRequest(store, http.MethodPost, "/users/attacker/devices", `{"name":"laptop"}`))
 	if create.Code != http.StatusCreated {
 		t.Fatalf("CreateDevice status = %d: %s", create.Code, create.Body.String())
+	}
+	unknownField := httptest.NewRecorder()
+	router.ServeHTTP(unknownField, authenticatedUserRequest(store, http.MethodPost, "/users/attacker/devices", `{"name":"laptop","scope":"global"}`))
+	if unknownField.Code != http.StatusBadRequest {
+		t.Fatalf("device unknown-field status = %d, want 400", unknownField.Code)
 	}
 	var envelope struct {
 		Data model.Device `json:"data"`
@@ -241,12 +314,15 @@ func TestUserHandlerHashedAPIKeys(t *testing.T) {
 	router := chi.NewRouter()
 	router.Post("/users/{id}/tokens", handler.CreateToken)
 	router.Get("/users/{id}/tokens", handler.ListTokens)
-	router.Delete("/tokens/{tokenId}", handler.RevokeToken)
+	router.Delete("/tokens/{token_id}", handler.RevokeToken)
 
 	create := httptest.NewRecorder()
 	router.ServeHTTP(create, authenticatedUserRequest(store, http.MethodPost, "/users/attacker/tokens", `{"name":"automation"}`))
 	if create.Code != http.StatusCreated {
 		t.Fatalf("CreateToken = %d: %s", create.Code, create.Body.String())
+	}
+	if create.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("one-time token response cache policy = %q, want no-store", create.Header().Get("Cache-Control"))
 	}
 	var response struct {
 		Data struct {

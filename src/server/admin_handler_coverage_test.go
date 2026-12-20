@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -47,23 +48,29 @@ func TestRolesAPIHandlerLifecycleAndErrors(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
 	}
+	if got := req(http.MethodPost, "", `{"name":"invalid","permissions":["unknown"]}`); got.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid role permission status = %d", got.Code)
+	}
 	var response map[string]any
 	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if got := req(http.MethodGet, "reviewer", ""); got.Code != http.StatusOK {
+	if got := req(http.MethodGet, "4", ""); got.Code != http.StatusOK {
 		t.Fatalf("get role status = %d", got.Code)
 	}
-	if got := req(http.MethodPatch, "reviewer", `{"permissions":["write"]}`); got.Code != http.StatusOK {
+	if got := req(http.MethodPatch, "4", `{"permissions":["write"]}`); got.Code != http.StatusOK {
 		t.Fatalf("update status = %d", got.Code)
 	}
-	if got := req(http.MethodPatch, "admin", `{"permissions":["read"]}`); got.Code != http.StatusConflict {
+	if got := req(http.MethodPatch, "1", `{"permissions":["read"]}`); got.Code != http.StatusForbidden {
 		t.Fatalf("protected update status = %d", got.Code)
 	}
-	if got := req(http.MethodDelete, "reviewer", ""); got.Code != http.StatusOK {
+	if got := req(http.MethodPatch, "4", `{"permissions":["unknown"]}`); got.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid permission status = %d", got.Code)
+	}
+	if got := req(http.MethodDelete, "4", `{"replacement_role_id":"3"}`); got.Code != http.StatusOK {
 		t.Fatalf("delete status = %d", got.Code)
 	}
-	if got := req(http.MethodDelete, "user", ""); got.Code != http.StatusConflict {
+	if got := req(http.MethodDelete, "3", `{"replacement_role_id":"1"}`); got.Code != http.StatusForbidden {
 		t.Fatalf("protected delete status = %d", got.Code)
 	}
 	if got := req(http.MethodPut, "", ""); got.Code != http.StatusMethodNotAllowed || got.Header().Get("Allow") == "" {
@@ -114,10 +121,17 @@ func TestDeleteRolePageRequiresCSRFAndDeletesWithValidRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
+	configuredRoles := make([]model.ServerRole, 0, len(cfg.Server.Users.Roles.Available))
+	for _, name := range cfg.Server.Users.Roles.Available {
+		configuredRoles = append(configuredRoles, model.ServerRole{Name: name, Permissions: cfg.Server.Users.Roles.Permissions[name]})
+	}
+	if err := database.InitializeUserRoles(context.Background(), configuredRoles); err != nil {
+		t.Fatal(err)
+	}
 	s := &Server{Config: cfg, ConfigPath: filepath.Join(t.TempDir(), "server.yml"), Store: database}
 	request := func(valid bool) *httptest.ResponseRecorder {
-		form := "csrf_token=token"
-		r := httptest.NewRequest(http.MethodPost, "/server/admin/roles/reviewer/delete", bytes.NewBufferString(form))
+		form := "csrf_token=token&confirm=reviewer&replacement_role_id=user"
+		r := httptest.NewRequest(http.MethodPost, "/server/admin/users/roles/4/delete", bytes.NewBufferString(form))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.Header.Set("Origin", "http://example.com")
 		r.Host = "example.com"
@@ -125,7 +139,7 @@ func TestDeleteRolePageRequiresCSRFAndDeletesWithValidRequest(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "token"})
 		}
 		route := chi.NewRouteContext()
-		route.URLParams.Add("id", "reviewer")
+		route.URLParams.Add("id", "4")
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
 		w := httptest.NewRecorder()
 		s.handleDeleteRolePage(w, r)

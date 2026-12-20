@@ -1,0 +1,191 @@
+{{define "content"}}
+    <div class="container stack">
+      <header class="page-header text-center stack">
+        <h1 class="page-title">{{.HomePageTitle}}</h1>
+        <p class="page-lead">{{if .BrandTagline}}{{.BrandTagline}}{{else}}{{t "subtitle"}}{{end}}</p>
+      </header>
+      <section class="section-card stack" id="homepage-section-speed-test" aria-labelledby="homepage-section-title-speed-test">
+        <h2 id="homepage-section-title-speed-test">{{t "title"}}</h2>
+        <div class="speed-test" role="region" aria-label="{{t "interface"}}">
+
+      <!-- ── Gauge / live display ────────────────────────────────── -->
+      <div class="gauge-wrap" aria-hidden="true">
+        <svg class="gauge-svg" viewBox="0 0 240 140" role="presentation" focusable="false">
+          <defs>
+            <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%"   stop-color="#667eea"/>
+              <stop offset="100%" stop-color="#764ba2"/>
+            </linearGradient>
+          </defs>
+          <!-- Semicircular track: center 120,130 radius 100 from 180deg to 0deg -->
+          <path
+            class="gauge__track"
+            d="M 20,130 A 100,100 0 0,1 220,130"
+          />
+          <!-- Animated fill arc -->
+          <path
+            id="gaugeArc"
+            class="gauge__fill"
+            d="M 20,130 A 100,100 0 0,1 220,130"
+          />
+          <!-- Value text -->
+          <text id="gaugeValue" class="gauge__value" x="120" y="108" aria-label="{{t "current_speed"}}">--</text>
+          <text id="gaugeUnitText" class="gauge__unit" x="120" y="124">Mbps</text>
+          <text id="gaugeLabelText" class="gauge__label" x="120" y="137">{{t "speed"}}</text>
+        </svg>
+      </div>
+
+      <!-- Live speed number (screen-reader accessible) -->
+      <div class="live-speed" aria-live="polite" aria-atomic="true">
+        <div id="liveNumber" class="live-speed__number" aria-label="{{t "current_speed"}}">--</div>
+        <div id="liveUnit"   class="live-speed__unit">Mbps</div>
+        <div id="liveStage" class="live-speed__stage" role="status" aria-live="polite" aria-label="{{t "current_phase"}}">&nbsp;</div>
+      </div>
+
+      <!-- ── START button ────────────────────────────────────────── -->
+      <button
+        id="startBtn"
+        class="btn btn-primary btn-lg start-btn start-btn--idle"
+        type="button"
+        aria-label="{{t "start_aria"}}">
+        {{t "start"}}
+      </button>
+
+      <!-- Test Again button (hidden until test completes) -->
+      <button
+        id="testAgainBtn"
+        class="btn btn-secondary test-again-btn"
+        type="button"
+        hidden
+        aria-label="{{t "test_again"}}">
+        {{t "test_again"}}
+      </button>
+
+      <!-- ── Progress section ─────────────────────────────────────── -->
+      <section
+        id="progressSection"
+        class="progress-section"
+        aria-label="{{t "progress"}}"
+        aria-live="polite">
+
+        <div class="progress-label">
+          <span id="progressStage" class="progress-stage" aria-live="polite">{{t "connecting"}}</span>
+          <span id="progressPct"   class="progress-pct"   aria-label="{{t "percent_complete"}}">0%</span>
+        </div>
+
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="{{t "overall_progress"}}" id="progressBar">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+
+        <!-- Phase step indicators -->
+        <div class="phase-steps" aria-hidden="true">
+          <div class="phase-step" data-phase="ping">
+            <div class="phase-step__dot"></div>
+            <span class="phase-step__name">{{t "ping"}}</span>
+          </div>
+          <div class="phase-step" data-phase="download">
+            <div class="phase-step__dot"></div>
+            <span class="phase-step__name">{{t "download"}}</span>
+          </div>
+          <div class="phase-step" data-phase="upload">
+            <div class="phase-step__dot"></div>
+            <span class="phase-step__name">{{t "upload"}}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── Status message ────────────────────────────────────────── -->
+      <p id="statusMsg" class="status-msg" aria-live="polite" aria-atomic="true"></p>
+
+      <!-- ── Results section ─────────────────────────────────────── -->
+      <section
+        id="resultsSection"
+        class="results-section"
+        aria-label="{{t "results"}}"
+        aria-live="polite">
+
+        <!-- Primary: download + upload -->
+        <div class="result-primary">
+          <div class="result-card result-card--download">
+            <span class="result-card__icon" aria-hidden="true">↓</span>
+            <div class="result-card__label">{{t "download"}}</div>
+            <div id="dlValue" class="result-card__value" aria-label="{{t "download_speed"}}">--</div>
+            <div class="result-card__unit">Mbps</div>
+          </div>
+          <div class="result-card result-card--upload">
+            <span class="result-card__icon" aria-hidden="true">↑</span>
+            <div class="result-card__label">{{t "upload"}}</div>
+            <div id="ulValue" class="result-card__value" aria-label="{{t "upload_speed"}}">--</div>
+            <div class="result-card__unit">Mbps</div>
+          </div>
+        </div>
+
+        <!-- Secondary: ping, jitter, packet loss -->
+        <div class="result-secondary">
+          <div class="result-card result-card--sm result-card--ping">
+            <div class="result-card__label">{{t "ping"}}</div>
+            <div id="pingValue" class="result-card__value" aria-label="{{t "ping_latency"}}">--</div>
+            <div class="result-card__unit">ms</div>
+          </div>
+          <div class="result-card result-card--sm result-card--jitter">
+            <div class="result-card__label">{{t "jitter"}}</div>
+            <div id="jitterValue" class="result-card__value" aria-label="{{t "jitter"}}">--</div>
+            <div class="result-card__unit">ms</div>
+          </div>
+          <div class="result-card result-card--sm result-card--loss">
+            <div class="result-card__label">{{t "packet_loss"}}</div>
+            <div id="lossValue" class="result-card__value" aria-label="{{t "packet_loss"}}">--</div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- ── Share section (shown after test) ─────────────────────── -->
+      <section
+        id="shareSection"
+        class="share-section"
+        aria-label="{{t "share_result"}}">
+
+        <p class="share-section__title">{{t "share_your_result"}}</p>
+
+        <button id="shareCreateBtn" class="btn btn-secondary share-url__copy" type="button">{{t "create_share_link"}}</button>
+
+        <div class="share-url" role="group" aria-label="{{t "share_url"}}">
+          <input
+            id="shareInput"
+            class="input share-url__input share-code"
+            type="text"
+            readonly
+            aria-label="{{t "shareable_result_url"}}"
+            placeholder="{{t "share_placeholder"}}">
+          <button
+            id="shareCopyBtn"
+            class="btn btn-secondary share-url__copy"
+            type="button"
+            hidden
+            aria-label="{{t "copy_share_link"}}">
+            {{t "copy"}}
+          </button>
+        </div>
+
+      </section>
+
+      <!-- ── No-JS fallback form ─────────────────────────────────── -->
+      <!-- Progressive enhancement: shown when JS is unavailable     -->
+      <noscript>
+        <div class="nojs-fallback" id="noJsFallback">
+          <p>{{t "nojs_required"}}</p>
+          <p>{{t "nojs_message"}} <code>{{.APIBase}}/speed-tests</code>.</p>
+          <form class="stack" method="post" action="{{.BasePath}}/speed-tests" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <label for="speed-test-upload">{{t "upload"}}</label>
+            <input class="input" id="speed-test-upload" type="file" name="payload" required>
+            <button class="btn btn-primary btn-lg start-btn start-btn--idle" type="submit">{{t "start"}}</button>
+          </form>
+        </div>
+      </noscript>
+        </div><!-- /.speed-test -->
+      </section>
+    </div>
+
+{{end}}

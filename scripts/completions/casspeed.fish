@@ -13,5 +13,7 @@ complete -c casspeed -l status -d "Show status and health"
 complete -c casspeed -l service -d "Service management" -xa "start stop restart reload --install --uninstall --disable --help"
 complete -c casspeed -l daemon -d "Daemonize (detach from terminal)"
 complete -c casspeed -l debug -d "Enable debug mode"
-complete -c casspeed -l maintenance -d "Maintenance operations" -xa "backup restore update mode setup"
+complete -c casspeed -l maintenance -d "Maintenance operations" -xa "backup restore update mode setup setup-token"
+complete -c casspeed -n '__fish_seen_argument -l maintenance; and __fish_seen_subcommand_from backup' -a test -d "Verify selected and current backup incrementals"
+complete -c casspeed -n '__fish_seen_argument -l maintenance; and __fish_seen_subcommand_from test' -F
 complete -c casspeed -l update -d "Update operations" -xa "check yes branch"

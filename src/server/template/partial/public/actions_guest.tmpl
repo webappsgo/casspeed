@@ -1,0 +1,4 @@
+{{define "public/actions_guest"}}
+  <a class="preferences-link" href="{{.BasePath}}/server/preferences">{{.Preferences}}</a>
+  {{if not .SuppressThemeToggle}}{{.ThemeControls}}{{end}}
+{{end}}

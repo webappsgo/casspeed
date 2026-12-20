@@ -1,0 +1,30 @@
+{{define "body"}}
+  <input id="admin-nav-toggle" class="admin-nav-checkbox" type="checkbox" aria-label="{{.Labels.toggle_navigation}}">
+  <label class="admin-nav-toggle" for="admin-nav-toggle" aria-label="{{.Labels.toggle_navigation}}">☰</label>
+  <div class="admin-layout">
+    {{template "admin/header" .}}
+    {{template "admin/sidebar" .}}
+    <div class="admin-main">
+      <main id="main-content" class="site-main admin-content">
+        {{if .RestartReasons}}
+          <div class="alert alert-warning" role="alert">
+            <strong>{{.Labels.restart_required}}</strong>
+            <p>{{.Labels.restart_explanation}}</p>
+            <ul>{{range .RestartReasons}}<li>{{.}}</li>{{end}}</ul>
+            <a href="{{.Root}}settings">{{.Labels.review_settings}}</a>
+          </div>
+        {{end}}
+        <div class="container container-md">
+          <header class="page-header">
+            <h1 class="admin-page-title page-title">{{.Title}}</h1>
+            {{if .Description}}<p class="admin-page-subtitle page-lead">{{.Description}}</p>{{end}}
+          </header>
+          {{template "content" .}}
+        </div>
+      </main>
+      {{template "admin/footer" .}}
+    </div>
+  </div>
+  <label class="admin-nav-overlay" for="admin-nav-toggle" aria-label="{{.Labels.close_navigation}}"></label>
+{{end}}
+{{define "content"}}{{.Content}}{{end}}

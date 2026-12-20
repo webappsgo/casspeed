@@ -33,7 +33,7 @@ func serverAdminLabels(r *http.Request, namespace string, keys ...string) map[st
 	return labels
 }
 
-var pagesAdminTemplate = template.Must(template.New("admin-pages").Parse(`<form method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section><h2>{{index .Labels "about"}}</h2><label for="about-content">{{index .Labels "additional_markdown"}}</label><textarea id="about-content" name="about" rows="8">{{.About}}</textarea><p><a href="{{.AboutPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><section><h2>{{index .Labels "privacy_policy"}}</h2><p>{{index .Labels "privacy_builtin_description"}}</p><a href="{{.PrivacyPath}}">{{index .Labels "edit_privacy"}}</a></section><section><h2>{{index .Labels "contact"}}</h2><label><input type="checkbox" name="contact_enabled" value="true" {{if .ContactEnabled}}checked{{end}}>{{index .Labels "enable_reporting"}}</label>{{if not .TorRequest}}<label for="contact-recipient">{{index .Labels "general_recipient_email"}}</label><input id="contact-recipient" type="email" name="contact_email" value="{{.ContactEmail}}">{{end}}<label for="contact-captcha">{{index .Labels "captcha"}}</label><select id="contact-captcha" name="contact_captcha"><option value="simple" {{if eq .ContactCaptcha "simple"}}selected{{end}}>{{index .Labels "simple"}}</option><option value="recaptcha" {{if eq .ContactCaptcha "recaptcha"}}selected{{end}}>reCAPTCHA</option><option value="hcaptcha" {{if eq .ContactCaptcha "hcaptcha"}}selected{{end}}>hCaptcha</option></select><label for="contact-success">{{index .Labels "success_message"}}</label><textarea id="contact-success" name="contact_success" rows="3">{{.ContactSuccess}}</textarea></section><section><h2>{{index .Labels "help"}}</h2><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea id="help-content" name="help" rows="10">{{.Help}}</textarea><p><a href="{{.HelpPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><section><h2>{{index .Labels "terms"}}</h2><label for="terms-content">{{index .Labels "override_markdown"}}</label><textarea id="terms-content" name="terms" rows="8">{{.Terms}}</textarea><p><a href="{{.TermsPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><button type="submit">{{index .Labels "save_page_settings"}}</button></form>`))
+var pagesAdminTemplate = template.Must(template.New("admin-pages").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section class="section-card"><h2>{{index .Labels "about"}}</h2><label for="about-content">{{index .Labels "additional_markdown"}}</label><textarea class="input" id="about-content" name="about" rows="8">{{.About}}</textarea><p><a href="{{.AboutPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><section class="section-card"><h2>{{index .Labels "privacy_policy"}}</h2><p>{{index .Labels "privacy_builtin_description"}}</p><label for="privacy-content">{{index .Labels "override_markdown"}}</label><textarea class="input" id="privacy-content" name="privacy_content" rows="8">{{.Privacy}}</textarea><p><a href="{{.PrivacyPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><section class="section-card"><h2>{{index .Labels "contact"}}</h2><label class="check"><input type="checkbox" name="contact_enabled" value="true" {{if .ContactEnabled}}checked{{end}}>{{index .Labels "enable_reporting"}}</label>{{if not .TorRequest}}<label for="contact-recipient">{{index .Labels "general_recipient_email"}}</label><input class="input" id="contact-recipient" type="email" name="contact_email" value="{{.ContactEmail}}">{{end}}<label for="contact-captcha">{{index .Labels "captcha"}}</label><select class="input" id="contact-captcha" name="contact_captcha"><option value="simple" {{if eq .ContactCaptcha "simple"}}selected{{end}}>{{index .Labels "simple"}}</option><option value="recaptcha" {{if eq .ContactCaptcha "recaptcha"}}selected{{end}}>reCAPTCHA</option><option value="hcaptcha" {{if eq .ContactCaptcha "hcaptcha"}}selected{{end}}>hCaptcha</option></select><label for="contact-success">{{index .Labels "success_message"}}</label><textarea class="input" id="contact-success" name="contact_success" rows="3">{{.ContactSuccess}}</textarea></section><section class="section-card"><h2>{{index .Labels "help"}}</h2><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea class="input" id="help-content" name="help" rows="10">{{.Help}}</textarea><p><a href="{{.HelpPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><section class="section-card"><h2>{{index .Labels "terms"}}</h2><label for="terms-content">{{index .Labels "override_markdown"}}</label><textarea class="input" id="terms-content" name="terms" rows="8">{{.Terms}}</textarea><p><a href="{{.TermsPreview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p></section><button class="btn btn-primary" type="submit">{{index .Labels "save_page_settings"}}</button></form>`))
 
 func (s *Server) handlePagesAdminPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -61,7 +61,7 @@ func (s *Server) handlePagesAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	adminPath := configuredAdminPath(s.Config)
 	base := prefixPagePath(requestPathPrefix(r), "/server/"+adminPath)
-	data := map[string]any{"Path": base + "/pages", "CSRF": csrf, "About": s.Config.Server.Branding.Content.About, "PrivacyPath": base + "/pages/privacy", "AboutPreview": prefixPagePath(requestPathPrefix(r), "/server/about"), "HelpPreview": prefixPagePath(requestPathPrefix(r), "/server/help"), "TermsPreview": prefixPagePath(requestPathPrefix(r), "/server/terms"), "ContactEnabled": s.Config.Server.Pages.Contact.Enabled, "ContactEmail": contactEmail, "TorRequest": torRequest, "ContactCaptcha": s.Config.Server.Pages.Contact.Captcha, "ContactSuccess": s.Config.Server.Pages.Contact.SuccessMessage, "Help": s.Config.Server.Pages.Help.Content, "Terms": s.Config.Server.Branding.Content.Terms, "Labels": serverAdminLabels(r, "admin.legacy.pages", "about", "additional_markdown", "preview_public_page", "privacy_policy", "privacy_builtin_description", "edit_privacy", "contact", "enable_reporting", "general_recipient_email", "captcha", "simple", "success_message", "help", "help_markdown", "terms", "override_markdown", "save_page_settings")}
+	data := map[string]any{"Path": base + "/pages", "CSRF": csrf, "About": s.Config.Server.Branding.Content.About, "Privacy": s.Config.Server.Branding.Content.Privacy, "AboutPreview": prefixPagePath(requestPathPrefix(r), "/server/about"), "PrivacyPreview": prefixPagePath(requestPathPrefix(r), "/server/privacy"), "HelpPreview": prefixPagePath(requestPathPrefix(r), "/server/help"), "TermsPreview": prefixPagePath(requestPathPrefix(r), "/server/terms"), "ContactEnabled": s.Config.Server.Pages.Contact.Enabled, "ContactEmail": contactEmail, "TorRequest": torRequest, "ContactCaptcha": s.Config.Server.Pages.Contact.Captcha, "ContactSuccess": s.Config.Server.Pages.Contact.SuccessMessage, "Help": s.Config.Server.Pages.Help.Content, "Terms": s.Config.Server.Branding.Content.Terms, "Labels": serverAdminLabels(r, "admin.legacy.pages", "about", "additional_markdown", "preview_public_page", "privacy_policy", "privacy_builtin_description", "contact", "enable_reporting", "general_recipient_email", "captcha", "simple", "success_message", "help", "help_markdown", "terms", "override_markdown", "save_page_settings")}
 	s.configMu.RUnlock()
 	content := executeTemplate(pagesAdminTemplate, data)
 	catalog := serverAdminCatalog(r)
@@ -73,6 +73,7 @@ func (s *Server) updateAdminPages(r *http.Request) error {
 	defer s.configMu.Unlock()
 	previous := *s.Config
 	s.Config.Server.Branding.Content.About = r.FormValue("about")
+	s.Config.Server.Branding.Content.Privacy = r.FormValue("privacy_content")
 	s.Config.Server.Branding.Content.Terms = r.FormValue("terms")
 	s.Config.Server.Pages.Help.Content = r.FormValue("help")
 	s.Config.Server.Pages.Contact.Enabled = r.FormValue("contact_enabled") == "true"
@@ -105,17 +106,21 @@ func (s *Server) handleAdminPagesAPI(w http.ResponseWriter, r *http.Request) {
 		if overlayRequestKind(r) == "tor" {
 			contactEmail = strings.TrimSpace(s.Config.Server.Tor.ContactEmail)
 		}
-		data := map[string]any{"about": s.Config.Server.Branding.Content.About, "privacy": map[string]any{"path": prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/pages/privacy"), "data_sold": s.Config.Server.Privacy.Data.Sold}, "contact": map[string]any{"enabled": s.Config.Server.Pages.Contact.Enabled, "recipient_email": contactEmail, "captcha": s.Config.Server.Pages.Contact.Captcha, "success_message": s.Config.Server.Pages.Contact.SuccessMessage}, "help": s.Config.Server.Pages.Help.Content, "terms": s.Config.Server.Branding.Content.Terms}
+		data := map[string]any{"about": s.Config.Server.Branding.Content.About, "privacy": map[string]any{"content": s.Config.Server.Branding.Content.Privacy}, "contact": map[string]any{"enabled": s.Config.Server.Pages.Contact.Enabled, "recipient_email": contactEmail, "captcha": s.Config.Server.Pages.Contact.Captcha, "success_message": s.Config.Server.Pages.Contact.SuccessMessage}, "help": s.Config.Server.Pages.Help.Content, "terms": s.Config.Server.Branding.Content.Terms}
 		s.configMu.RUnlock()
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 		return
 	}
+	if r.Method == http.MethodDelete {
+		s.resetAdminPageContent(w, r, section)
+		return
+	}
 	if section == "privacy" {
-		s.handlePrivacyAdminAPI(w, r)
+		s.handlePrivacyPageContentAPI(w, r)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodPatch {
-		w.Header().Set("Allow", "GET, PATCH")
+		w.Header().Set("Allow", "GET, PATCH, DELETE")
 		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": serverAdminText(r, "errors.http_405_message")})
 		return
 	}
@@ -137,7 +142,7 @@ func (s *Server) handleAdminPagesAPI(w http.ResponseWriter, r *http.Request) {
 			data = map[string]any{"content": s.Config.Server.Branding.Content.Terms}
 		default:
 			s.configMu.RUnlock()
-			http.NotFound(w, r)
+			s.renderPrivatePageError(w, r, http.StatusNotFound)
 			return
 		}
 		s.configMu.RUnlock()
@@ -176,7 +181,7 @@ func (s *Server) handleAdminPagesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		s.configMu.Unlock()
-		http.NotFound(w, r)
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
 	if err == nil {

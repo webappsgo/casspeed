@@ -27,6 +27,8 @@ import (
 	"github.com/casapps/casspeed/src/server/handler"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/skip2/go-qrcode"
 )
 
@@ -39,12 +41,16 @@ func writeUserJSON(w http.ResponseWriter, status int, value any) {
 
 func userIDString(id int64) string { return strconv.FormatInt(id, 10) }
 
-var mfaChallengeTemplate = template.Must(template.New("mfa-challenge").Parse(`<form method="post" action="{{.Action}}"><div class="form-group"><label for="mfa-code">{{.CodeLabel}}</label><input class="form-input" id="mfa-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button type="submit">{{.Submit}}</button></form><p><a href="/server/auth/passkey">{{.PasskeyLink}}</a></p><p><a href="/server/auth/recovery/use">{{.RecoveryLink}}</a></p>`))
-var recoveryChallengeTemplate = template.Must(template.New("recovery-challenge").Parse(`<form method="post" action="/server/auth/recovery/use"><div class="form-group"><label for="recovery-key">{{.CodeLabel}}</label><input class="form-input" id="recovery-key" name="recovery_code" autocomplete="off" required></div><button type="submit">{{.Submit}}</button></form>`))
-var adminSecurityContentTemplate = template.Must(template.New("admin-security").Parse(`<p><a href="{{.PasskeyPath}}">{{.PasskeyLabel}}</a></p><h2>{{.Heading}}</h2>{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .QR}}<img alt="{{.QRLabel}}" src="data:image/png;base64,{{.QR}}"><p>{{.ManualLabel}} <code>{{.Secret}}</code></p><form method="post" action="{{.EnablePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="admin-code">{{.CodeLabel}}</label><input id="admin-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></div><button type="submit">{{.VerifyLabel}}</button></form>{{else if .RecoveryCodes}}<h3>{{.RecoveryTitle}}</h3><p>{{.RecoveryWarning}}</p><ul>{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul>{{if .RecoveryConfirm}}<form method="post" action="{{.EnablePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="code" value="{{.Code}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label><input type="checkbox" name="recovery_keys_saved" value="true" required>{{.SavedLabel}}</label></div><button type="submit">{{.EnableLabel}}</button></form>{{end}}{{else if .Enabled}}<p>{{.EnabledLabel}} {{.Remaining}}</p><form method="post" action="{{.DisablePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="admin-code">{{.CodeLabel}}</label><input id="admin-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></div><div><label for="recovery-code">{{.RecoveryLabel}}</label><input id="recovery-code" name="recovery_code"></div><button type="submit">{{.DisableLabel}}</button></form><form method="post" action="{{.RegeneratePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="regenerate-password">{{.PasswordLabel}}</label><input id="regenerate-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="regenerate-code">{{.CodeLabel}}</label><input id="regenerate-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></div><button type="submit">{{.RegenerateLabel}}</button></form>{{else}}<p>{{.DisabledLabel}}</p><form method="post" action="{{.SetupPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><button type="submit">{{.SetupLabel}}</button></form>{{end}}`))
-var userTOTPPageTemplate = template.Must(template.New("user-totp-page").Parse(`{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Enabled}}<p>{{.EnabledLabel}}</p><form method="post" action="/users/security/2fa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="disable"><div class="form-group"><label for="disable-password">{{.PasswordLabel}}</label><input class="form-input" type="password" id="disable-password" name="current_password" autocomplete="current-password" required></div><div class="form-group"><label for="disable-code">{{.CodeLabel}}</label><input class="form-input" id="disable-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></div><div class="form-group"><label for="disable-recovery">{{.RecoveryLabel}}</label><input class="form-input" id="disable-recovery" name="recovery_code"></div><button type="submit">{{.Disable}}</button></form>{{else}}{{if .QR}}<img alt="{{.QRLabel}}" src="data:image/png;base64,{{.QR}}"><p>{{.SecretLabel}} <code>{{.Secret}}</code></p><form method="post" action="/users/security/2fa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="confirm"><input type="hidden" name="qr_code" value="{{.QR}}"><input type="hidden" name="secret" value="{{.Secret}}"><div class="form-group"><label for="setup-code">{{.CodeLabel}}</label><input class="form-input" id="setup-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button type="submit">{{.Verify}}</button></form>{{else}}<form method="post" action="/users/security/2fa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="start"><div class="form-group"><label for="setup-password">{{.PasswordLabel}}</label><input class="form-input" type="password" id="setup-password" name="current_password" autocomplete="current-password" required></div><button type="submit">{{.Setup}}</button></form>{{end}}{{end}}{{if .RecoveryCodes}}<section aria-labelledby="recovery-codes-heading"><h3 id="recovery-codes-heading">{{.RecoveryTitle}}</h3><p>{{.RecoveryWarning}}</p><ul>{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul><form method="post" action="/users/security/2fa"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="confirm"><input type="hidden" name="qr_code" value="{{.QR}}"><input type="hidden" name="secret" value="{{.Secret}}"><div class="form-group"><label><input type="checkbox" name="recovery_keys_saved" value="true" required>{{.ConfirmSaved}}</label></div><div class="form-group"><label for="confirm-code">{{.CodeLabel}}</label><input class="form-input" id="confirm-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></div><button type="submit">{{.Verify}}</button></form></section>{{end}}`))
+var mfaChallengeTemplate = template.Must(template.New("mfa-challenge").Parse(`<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="mfa-code">{{.CodeLabel}}</label><input class="input" id="mfa-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">{{.Submit}}</button></form><p><a href="/server/auth/passkey">{{.PasskeyLink}}</a></p><p><a href="/server/auth/recovery/use">{{.RecoveryLink}}</a></p>`))
+var recoveryChallengeTemplate = template.Must(template.New("recovery-challenge").Parse(`<form class="stack" method="post" action="/server/auth/recovery/use"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="recovery-key">{{.CodeLabel}}</label><input class="input" id="recovery-key" name="recovery_code" autocomplete="off" required></div><button class="btn btn-primary" type="submit">{{.Submit}}</button></form>`))
+var adminSecurityContentTemplate = template.Must(template.New("admin-security").Parse(`<p><a href="{{.PasskeyPath}}">{{.PasskeyLabel}}</a></p><h2>{{.Heading}}</h2>{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .QR}}<img alt="{{.QRLabel}}" src="data:image/png;base64,{{.QR}}"><p>{{.ManualLabel}} <code>{{.Secret}}</code></p><form class="stack" method="post" action="{{.EnablePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input class="input" id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="admin-code">{{.CodeLabel}}</label><input class="input" id="admin-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">{{.VerifyLabel}}</button></form>{{else if .RecoveryCodes}}<h3>{{.RecoveryTitle}}</h3><p>{{.RecoveryWarning}}</p><ul>{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul>{{if .RecoveryConfirm}}<form class="stack" method="post" action="{{.AckPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="acknowledgement_id" value="{{.AcknowledgementID}}"><div><label><input type="checkbox" name="acknowledged" value="true" required>{{.SavedLabel}}</label></div><button class="btn btn-primary" type="submit">{{.EnableLabel}}</button></form>{{end}}{{else if .Enabled}}<p>{{.EnabledLabel}} {{.Remaining}}</p><form class="stack" method="post" action="{{.DisablePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input class="input" id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="admin-code">{{.CodeLabel}}</label><input class="input" id="admin-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></div><div><label for="recovery-code">{{.RecoveryLabel}}</label><input class="input" id="recovery-code" name="recovery_code"></div><button class="btn btn-primary" type="submit">{{.DisableLabel}}</button></form><form class="stack" method="post" action="{{.RegeneratePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="regenerate-password">{{.PasswordLabel}}</label><input class="input" id="regenerate-password" name="current_password" type="password" autocomplete="current-password" required></div><div><label for="regenerate-code">{{.CodeLabel}}</label><input class="input" id="regenerate-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">{{.RegenerateLabel}}</button></form>{{else}}<p>{{.DisabledLabel}}</p><form class="stack" method="post" action="{{.SetupPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div><label for="admin-password">{{.PasswordLabel}}</label><input class="input" id="admin-password" name="current_password" type="password" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit">{{.SetupLabel}}</button></form>{{end}}`))
+var userTOTPPageTemplate = template.Must(template.New("user-totp-page").Parse(`{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Enabled}}<p>{{.EnabledLabel}}</p><form class="stack" method="post" action="/users/security/2fa/disable"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="disable"><div class="form-group"><label for="disable-password">{{.PasswordLabel}}</label><input class="input" type="password" id="disable-password" name="current_password" autocomplete="current-password" required></div><div class="form-group"><label for="disable-code">{{.CodeLabel}}</label><input class="input" id="disable-code" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></div><div class="form-group"><label for="disable-recovery">{{.RecoveryLabel}}</label><input class="input" id="disable-recovery" name="recovery_code"></div><button class="btn btn-primary" type="submit">{{.Disable}}</button></form>{{else}}{{if .QR}}<img alt="{{.QRLabel}}" src="data:image/png;base64,{{.QR}}"><p>{{.SecretLabel}} <code>{{.Secret}}</code></p><form class="stack" method="post" action="/users/security/2fa/verify"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="confirm"><input type="hidden" name="qr_code" value="{{.QR}}"><input type="hidden" name="secret" value="{{.Secret}}"><div class="form-group"><label for="setup-code">{{.CodeLabel}}</label><input class="input" id="setup-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">{{.Verify}}</button></form>{{else}}<form class="stack" method="post" action="/users/security/2fa/start"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="start"><div class="form-group"><label for="setup-password">{{.PasswordLabel}}</label><input class="input" type="password" id="setup-password" name="current_password" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit">{{.Setup}}</button></form>{{end}}{{end}}{{if .RecoveryCodes}}<section aria-labelledby="recovery-codes-heading"><h3 id="recovery-codes-heading">{{.RecoveryTitle}}</h3><p>{{.RecoveryWarning}}</p><ul>{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul><form class="stack" method="post" action="/users/security/recovery-keys/ack"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="acknowledgement_id" value="{{.AcknowledgementID}}"><div class="form-group"><label><input type="checkbox" name="acknowledged" value="true" required>{{.ConfirmSaved}}</label></div><button class="btn btn-primary" type="submit">{{.Verify}}</button></form></section>{{end}}`))
 
 func (s *Server) createPartialAuthentication(ctx context.Context, userID, userType string, remember bool) (string, error) {
+	return s.createPartialAuthenticationWithMethod(ctx, userID, userType, remember, "password")
+}
+
+func (s *Server) createPartialAuthenticationWithMethod(ctx context.Context, userID, userType string, remember bool, authMethod string) (string, error) {
 	partialStore, ok := s.Store.(store.PartialSessionStore)
 	if !ok {
 		return "", fmt.Errorf("partial-session storage is unavailable")
@@ -55,7 +61,7 @@ func (s *Server) createPartialAuthentication(ctx context.Context, userID, userTy
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	digest := sha256.Sum256([]byte(token))
-	if err := partialStore.CreatePartialSession(ctx, &model.PartialSession{TokenHash: hex.EncodeToString(digest[:]), UserID: userID, UserType: userType, Remember: remember, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}); err != nil {
+	if err := partialStore.CreatePartialSession(ctx, &model.PartialSession{TokenHash: hex.EncodeToString(digest[:]), UserID: userID, UserType: userType, AuthMethod: authMethod, Remember: remember, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -87,7 +93,7 @@ func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	isAPI := strings.Contains(r.Header.Get("Content-Type"), "application/json")
@@ -104,8 +110,8 @@ func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
 		}
 		partialToken, code = request.PartialToken, request.Code
 	} else {
-		if !sameOriginPageRequest(r) || r.ParseForm() != nil {
-			http.Error(w, "Two-factor request failed security validation", http.StatusForbidden)
+		if !sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r) {
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
 			return
 		}
 		partialToken, code = r.FormValue("partial_token"), r.FormValue("code")
@@ -140,6 +146,11 @@ func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	if !valid {
 		s.recordFailedAuthentication(r)
+		if partial.UserType == "user" {
+			if activityStore, ok := s.Store.(store.UserActivityStore); ok {
+				_ = activityStore.RecordUserLoginActivity(r.Context(), partial.UserID, "failure", time.Now().UTC())
+			}
+		}
 		s.mfaFailure(w, r, isAPI, "Authenticator code is invalid")
 		return
 	}
@@ -165,6 +176,20 @@ func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	s.issueUserSession(w, r, consumed, "/users")
 }
 
+func (s *Server) notifyUserRecoveryKeyEvents(ctx context.Context, userID string, remaining int) {
+	emailData := map[string]string{"remaining_keys": strconv.Itoa(remaining)}
+	if err := s.createUserNotificationWithEmailData(ctx, userID, "security", "notifications.recovery_key_used", "notifications.recovery_key_used_message", "/users/security/2fa", emailData); err != nil && s.Logger != nil && s.Logger.Error != nil {
+		s.Logger.Error.Printf("recovery key notification failed: %v", err)
+	}
+	if userRecoveryKeysLow(remaining) {
+		if err := s.createUserNotificationWithEmailData(ctx, userID, "security", "notifications.recovery_keys_low", "notifications.recovery_keys_low_message", "/users/security/2fa", emailData); err != nil && s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("low recovery key notification failed: %v", err)
+		}
+	}
+}
+
+func userRecoveryKeysLow(remaining int) bool { return remaining >= 0 && remaining <= 3 }
+
 func (s *Server) handleMFARecovery(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.renderMFAChallenge(w, r, true)
@@ -172,7 +197,7 @@ func (s *Server) handleMFARecovery(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	isAPI := strings.Contains(r.Header.Get("Content-Type"), "application/json")
@@ -188,8 +213,8 @@ func (s *Server) handleMFARecovery(w http.ResponseWriter, r *http.Request) {
 		}
 		partialToken, recoveryCode = request.PartialToken, request.RecoveryCode
 	} else {
-		if !sameOriginPageRequest(r) || r.ParseForm() != nil {
-			http.Error(w, "Recovery request failed security validation", http.StatusForbidden)
+		if !sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r) {
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
 			return
 		}
 		partialToken, recoveryCode = r.FormValue("partial_token"), r.FormValue("recovery_code")
@@ -253,6 +278,11 @@ func (s *Server) handleMFARecovery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !consumedCode {
 		s.recordFailedAuthentication(r)
+		if partial.UserType == "user" {
+			if activityStore, ok := s.Store.(store.UserActivityStore); ok {
+				_ = activityStore.RecordUserLoginActivity(r.Context(), partial.UserID, "failure", time.Now().UTC())
+			}
+		}
 		s.mfaFailure(w, r, isAPI, "Recovery key is invalid")
 		return
 	}
@@ -260,6 +290,22 @@ func (s *Server) handleMFARecovery(w http.ResponseWriter, r *http.Request) {
 	if err != nil || consumed == nil {
 		s.mfaFailure(w, r, isAPI, "Invalid or expired challenge")
 		return
+	}
+	switch consumed.UserType {
+	case "user":
+		s.notifyUserRecoveryKeyEvents(r.Context(), consumed.UserID, remaining)
+	case "admin":
+		adminID, _ := strconv.Atoi(consumed.UserID)
+		values := map[string]string{"remaining_keys": strconv.Itoa(remaining)}
+		link := "/server/" + configuredAdminPath(s.Config)
+		if err := s.notifyAdminAccountSecurityEvent(r.Context(), adminID, "recovery_key_used", "Administrator recovery key used", fmt.Sprintf("A recovery key was used to sign in. %d recovery keys remain.", remaining), link, values); err != nil && s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("administrator recovery-key notification failed: %v", err)
+		}
+		if remaining <= 3 {
+			if err := s.notifyAdminAccountSecurityEvent(r.Context(), adminID, "recovery_keys_low", "Administrator recovery keys running low", fmt.Sprintf("Only %d recovery keys remain. Generate a replacement set after signing in.", remaining), link, values); err != nil && s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("administrator low recovery-key notification failed: %v", err)
+			}
+		}
 	}
 	if isAPI {
 		if consumed.UserType == "admin" {
@@ -322,7 +368,11 @@ func (s *Server) adminMFAIdentity(r *http.Request) (*model.Admin, bool) {
 }
 
 func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
-	account, ok := s.adminMFAIdentity(r)
+	if setupKey, ok := setupAPIKey(r); ok {
+		s.handleSetupAdminTOTP(w, r, setupKey)
+		return
+	}
+	account, ok := s.passkeyAdminIdentity(r)
 	if !ok {
 		if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
@@ -366,20 +416,19 @@ func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		CurrentPassword   string `json:"current_password"`
-		Code              string `json:"code"`
-		RecoveryCode      string `json:"recovery_code"`
-		RecoveryKeysSaved bool   `json:"recovery_keys_saved"`
+		CurrentPassword string `json:"current_password"`
+		Code            string `json:"code"`
+		RecoveryCode    string `json:"recovery_code"`
 	}
 	if err := decodeMFARequest(w, r, &request); err != nil {
 		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid security request"})
 		return
 	}
-	if !admin.VerifyPassword(request.CurrentPassword, account.Password) {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if !strings.HasSuffix(path, "/totp/verify") && !admin.VerifyPassword(request.CurrentPassword, account.Password) {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Current password is invalid"})
 		return
 	}
-	path := strings.TrimSuffix(r.URL.Path, "/")
 	if strings.HasSuffix(path, "/totp/setup") {
 		current, err := totpStore.GetAdminTOTP(r.Context(), account.ID)
 		if err != nil {
@@ -413,7 +462,7 @@ func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"secret": secret, "otpauth_url": uri, "qr_code": base64.StdEncoding.EncodeToString(qr)}})
 		return
 	}
-	if strings.HasSuffix(path, "/totp/enable") {
+	if strings.HasSuffix(path, "/totp/enable") || strings.HasSuffix(path, "/totp/verify") {
 		current, err := totpStore.GetAdminTOTP(r.Context(), account.ID)
 		if err != nil || current == nil {
 			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Two-factor setup has not started"})
@@ -424,31 +473,24 @@ func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Authenticator code is invalid"})
 			return
 		}
-		if len(current.RecoveryCodeHashes) == 0 {
-			codes, err := auth.NewRecoveryCodes()
-			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
-				return
-			}
-			current.RecoveryCodeHashes = hashRecoveryCodes(codes)
-			current.Enabled = false
-			if err := totpStore.SaveAdminTOTP(r.Context(), current); err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save recovery keys"})
-				return
-			}
-			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"recovery_keys": codes, "requires_saved_confirmation": true}})
+		if len(current.RecoveryCodeHashes) > 0 {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Recovery keys are pending acknowledgment"})
 			return
 		}
-		if !request.RecoveryKeysSaved {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Confirm that recovery keys were saved"})
+		codes, err := auth.NewRecoveryCodes()
+		if err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
 			return
 		}
-		current.Enabled = true
+		current.RecoveryCodeHashes = hashRecoveryCodes(codes)
+		current.Enabled = false
+		acknowledgementID := uuid.NewString()
+		current.AcknowledgementID = hashAcknowledgementID(acknowledgementID)
 		if err := totpStore.SaveAdminTOTP(r.Context(), current); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to enable two-factor authentication"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save recovery keys"})
 			return
 		}
-		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"enabled": true}})
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"recovery_keys": codes, "acknowledgement_id": acknowledgementID, "requires_saved_confirmation": true}})
 		return
 	}
 	if strings.HasSuffix(path, "/totp/disable") {
@@ -470,10 +512,13 @@ func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to disable two-factor authentication"})
 			return
 		}
+		if err := s.notifyAdminAccountSecurityEvent(r.Context(), account.ID, "2fa_disabled", "Administrator two-factor authentication disabled", "Two-factor authentication was disabled for your administrator account.", "/server/"+configuredAdminPath(s.Config)+"/security/reports", nil); err != nil && s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("administrator two-factor notification failed: %v", err)
+		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"enabled": false}})
 		return
 	}
-	if strings.HasSuffix(path, "/recovery/regenerate") {
+	if strings.HasSuffix(path, "/totp/recovery-keys") {
 		current, err := totpStore.GetAdminTOTP(r.Context(), account.ID)
 		if err != nil || current == nil || !current.Enabled {
 			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Two-factor authentication is not enabled"})
@@ -500,6 +545,113 @@ func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
 	writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not found"})
 }
 
+func (s *Server) handleSetupAdminTOTP(w http.ResponseWriter, r *http.Request, setupKey string) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOriginPageRequest(r) {
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request origin is invalid"})
+		return
+	}
+	username := chi.URLParam(r, "username")
+	draft, err := s.loadSetupAPIDraft(r, setupKey)
+	if err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to load setup progress"})
+		return
+	}
+	if draft != nil && username == "" {
+		username = draft.Data.AdminUsername
+	}
+	if draft == nil || draft.CurrentStep != 3 || draft.Data.AdminUsername != username {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Valid setup enrollment is unavailable"})
+		return
+	}
+	requestPath := strings.TrimSuffix(r.URL.Path, "/")
+	var input struct {
+		Code              string `json:"code"`
+		AcknowledgementID string `json:"acknowledgement_id"`
+		Acknowledged      bool   `json:"acknowledged"`
+	}
+	if err := decodeMFARequest(w, r, &input); err != nil {
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid two-factor request"})
+		return
+	}
+	switch {
+	case strings.HasSuffix(requestPath, "/totp/setup"):
+		secret := ""
+		if draft.TOTPEncryptedSecret != "" {
+			plain, err := s.decryptTOTPSecret(draft.TOTPEncryptedSecret)
+			if err != nil {
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load pending authenticator setup"})
+				return
+			}
+			secret = string(plain)
+		} else {
+			generated, err := auth.NewTOTPSecret()
+			if err != nil {
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to start authenticator setup"})
+				return
+			}
+			encrypted, err := s.encryptTOTPSecret([]byte(generated))
+			if err != nil {
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to protect authenticator secret"})
+				return
+			}
+			draft.TOTPEncryptedSecret = encrypted
+			secret = generated
+		}
+		uri := "otpauth://totp/" + url.PathEscape("CasSpeed:"+username) + "?" + url.Values{"secret": {secret}, "issuer": {"CasSpeed"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}.Encode()
+		qr, err := qrcode.Encode(uri, qrcode.Medium, 256)
+		if err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create authenticator QR code"})
+			return
+		}
+		if err := s.saveSetupAPIDraft(r, setupKey, draft); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to persist setup progress"})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"secret": secret, "otpauth_url": uri, "qr_code": base64.StdEncoding.EncodeToString(qr)}})
+	case strings.HasSuffix(requestPath, "/totp/enable") || strings.HasSuffix(requestPath, "/totp/verify"):
+		if draft.TOTPEncryptedSecret == "" || len(draft.RecoveryCodeHashes) != 0 {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Authenticator setup is not pending"})
+			return
+		}
+		plain, err := s.decryptTOTPSecret(draft.TOTPEncryptedSecret)
+		if err != nil || !auth.VerifyTOTP(string(plain), input.Code, time.Now().UTC()) {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Authenticator code is invalid"})
+			return
+		}
+		codes, err := auth.NewRecoveryCodes()
+		if err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
+			return
+		}
+		draft.RecoveryCodeHashes = hashRecoveryCodes(codes)
+		acknowledgementID := uuid.NewString()
+		draft.TOTPAcknowledgementIDHash = hashAcknowledgementID(acknowledgementID)
+		if err := s.saveSetupAPIDraft(r, setupKey, draft); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to persist setup progress"})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"recovery_keys": codes, "acknowledgement_id": acknowledgementID, "requires_saved_confirmation": true}})
+	case strings.HasSuffix(requestPath, "/totp/recovery-keys/ack"):
+		if !input.Acknowledged || input.AcknowledgementID == "" || len(draft.RecoveryCodeHashes) == 0 || subtle.ConstantTimeCompare([]byte(hashAcknowledgementID(input.AcknowledgementID)), []byte(draft.TOTPAcknowledgementIDHash)) != 1 {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Recovery-key acknowledgement is invalid"})
+			return
+		}
+		draft.RecoveryKeysAcknowledged = true
+		if err := s.saveSetupAPIDraft(r, setupKey, draft); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to persist setup progress"})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"acknowledged": true}})
+	default:
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not found"})
+	}
+}
+
 func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request) {
 	account, ok := s.adminMFAIdentity(r)
 	if !ok {
@@ -510,31 +662,36 @@ func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request)
 	form := url.Values{}
 	message, failure := "", ""
 	rootPath := r.URL.Path[:strings.LastIndex(r.URL.Path, "/profile/security")]
-	data := map[string]any{"CSRF": "", "SetupPath": rootPath + "/profile/security/totp/setup", "EnablePath": rootPath + "/profile/security/totp/enable", "DisablePath": rootPath + "/profile/security/totp/disable", "RegeneratePath": rootPath + "/profile/security/recovery/regenerate", "PasskeyPath": rootPath + "/profile/security/passkeys"}
+	data := map[string]any{"CSRF": "", "SetupPath": rootPath + "/profile/security/totp/setup", "EnablePath": rootPath + "/profile/security/totp/verify", "DisablePath": rootPath + "/profile/security/totp/disable", "RegeneratePath": rootPath + "/profile/security/totp/recovery-keys", "AckPath": rootPath + "/profile/security/recovery-keys/ack", "PasskeyPath": rootPath + "/profile/security/passkey/setup"}
 	if cookieErr == nil {
 		data["CSRF"] = adminCookie.Value
 	}
 	if r.Method == http.MethodPost {
 		if !sameOriginPageRequest(r) || r.ParseForm() != nil || cookieErr != nil || len(r.FormValue("csrf_token")) != len(adminCookie.Value) || subtle.ConstantTimeCompare([]byte(r.FormValue("csrf_token")), []byte(adminCookie.Value)) != 1 {
-			http.Error(w, "Security settings request failed validation", http.StatusForbidden)
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
 			return
 		}
-		for _, key := range []string{"current_password", "code", "recovery_code", "recovery_keys_saved"} {
+		for _, key := range []string{"current_password", "code", "recovery_code", "acknowledgement_id", "acknowledged"} {
 			if value := r.FormValue(key); value != "" {
 				form.Set(key, value)
 			}
 		}
 		apiPath := "/api/v1" + r.URL.Path
+		acknowledgment := strings.HasSuffix(r.URL.Path, "/profile/security/recovery-keys/ack")
 		apiReq := r.Clone(r.Context())
 		apiReq.URL = new(url.URL)
 		*apiReq.URL = *r.URL
 		apiReq.URL.Path = apiPath
 		apiReq.Header = r.Header.Clone()
 		apiReq.Header.Set("Content-Type", "application/json")
-		payload, _ := json.Marshal(map[string]any{"current_password": form.Get("current_password"), "code": form.Get("code"), "recovery_code": form.Get("recovery_code"), "recovery_keys_saved": form.Get("recovery_keys_saved") == "true"})
+		payload, _ := json.Marshal(map[string]any{"current_password": form.Get("current_password"), "code": form.Get("code"), "recovery_code": form.Get("recovery_code"), "acknowledgement_id": form.Get("acknowledgement_id"), "acknowledged": form.Get("acknowledged") == "true"})
 		apiReq.Body = io.NopCloser(strings.NewReader(string(payload)))
 		apiRecorder := httptest.NewRecorder()
-		s.handleAdminTOTP(apiRecorder, apiReq)
+		if acknowledgment {
+			s.handleAdminRecoveryKeysAck(apiRecorder, apiReq)
+		} else {
+			s.handleAdminTOTP(apiRecorder, apiReq)
+		}
 		var response struct {
 			OK    bool           `json:"ok"`
 			Error string         `json:"error"`
@@ -543,7 +700,7 @@ func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request)
 		if err := json.Unmarshal(apiRecorder.Body.Bytes(), &response); err != nil {
 			failure = "Unable to process security settings"
 		} else if !response.OK {
-			failure = response.Error
+			failure = serverAdminCatalog(r).T("auth.mfa_setup_failed", nil)
 		} else {
 			if secret, ok := response.Data["secret"].(string); ok {
 				data["Secret"] = secret
@@ -552,11 +709,14 @@ func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request)
 			if codes, ok := response.Data["recovery_keys"].([]any); ok {
 				data["RecoveryCodes"] = codes
 				data["Code"] = form.Get("code")
-				data["RecoveryConfirm"] = strings.HasSuffix(r.URL.Path, "/totp/enable")
+				data["RecoveryConfirm"] = strings.HasSuffix(r.URL.Path, "/totp/verify")
+			}
+			if acknowledgementID, ok := response.Data["acknowledgement_id"].(string); ok {
+				data["AcknowledgementID"] = acknowledgementID
 			}
 			if enabled, _ := response.Data["enabled"].(bool); enabled {
 				data["Enabled"] = true
-				message = "Two-factor authentication is enabled."
+				message = serverAdminCatalog(r).T("auth.mfa_enabled", nil)
 			}
 		}
 	}
@@ -580,7 +740,7 @@ func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request)
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Security settings unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	for key, catalogKey := range map[string]string{"Heading": "auth.admin_security_heading", "ManualLabel": "auth.admin_manual_key", "PasswordLabel": "auth.admin_password", "CodeLabel": "auth.admin_code", "VerifyLabel": "auth.admin_verify", "RecoveryTitle": "auth.admin_recovery_title", "RecoveryWarning": "auth.admin_recovery_warning", "SavedLabel": "auth.admin_saved", "EnableLabel": "auth.admin_enable", "EnabledLabel": "auth.admin_enabled", "DisableLabel": "auth.admin_disable", "RegenerateLabel": "auth.admin_regenerate", "DisabledLabel": "auth.admin_disabled", "SetupLabel": "auth.admin_setup", "QRLabel": "auth.admin_qr", "RecoveryLabel": "auth.recovery_key", "PasskeyLabel": "auth.passkeys"} {
@@ -590,61 +750,121 @@ func (s *Server) handleAdminSecurityPage(w http.ResponseWriter, r *http.Request)
 	s.AdminHandler.RenderContentPage(w, r, catalog.T("auth.security", nil), account.Username, content)
 }
 
+func (s *Server) issueRestrictedAdminAPISession(w http.ResponseWriter, r *http.Request, adminID int) {
+	now := time.Now().UTC()
+	expires, _ := s.sessionExpiry(true, now)
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create restricted session"})
+		return
+	}
+	sessionID := base64.RawURLEncoding.EncodeToString(raw)
+	session := &model.AdminSession{ID: sessionID, AdminID: adminID, AuthMethod: "password", MustChangePassword: true, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expires}
+	if err := s.Store.CreateAdminSession(r.Context(), session); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create restricted session"})
+		return
+	}
+	if err := s.Store.UpdateAdminLastLogin(r.Context(), adminID); err != nil {
+		_ = s.Store.DeleteAdminSession(r.Context(), sessionID)
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+		return
+	}
+	s.setSessionCookie(w, r, true, sessionID, expires)
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"must_change_password": true}})
+}
+
 func (s *Server) issueAdminLoginToken(w http.ResponseWriter, r *http.Request, adminID int, remaining *int) {
-	suffix, err := handler.GenerateTokenSuffix(32)
-	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create login token"})
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		accounts, ok := s.Store.(store.AdminPasswordLifecycleStore)
+		if ok {
+			account, err := accounts.GetAdminByID(r.Context(), adminID)
+			if err != nil || account == nil {
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password policy is unavailable"})
+				return
+			}
+			if account.MustChangePassword || passwordExpired(account.PasswordChangedAt, s.Config.Server.Security.Password.MaxAgeDays, time.Now().UTC()) {
+				s.issueRestrictedAdminAPISession(w, r, adminID)
+				return
+			}
+		} else if s.Config.Server.Security.Password.MaxAgeDays > 0 {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password policy is unavailable"})
+			return
+		}
+		if err := s.Store.UpdateAdminLastLogin(r.Context(), adminID); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+			return
+		}
+		if err := s.notifyOtherAdminsOfLogin(r.Context(), adminID); err != nil {
+			log.Printf("admin API login notification failed: %v", err)
+		}
+		s.issueAdminAPIToken(w, r, adminID, remaining)
 		return
 	}
-	token := "adm_" + suffix
-	digest := sha256.Sum256([]byte(token))
-	if err := s.Store.UpdateAdminAPITokenHash(r.Context(), adminID, hex.EncodeToString(digest[:])); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save login token"})
-		return
-	}
-	data := map[string]any{"token": token}
-	if remaining != nil {
-		data["remaining_keys"] = *remaining
-	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
+	s.issueAdminAPIToken(w, r, adminID, remaining)
 }
 
 func (s *Server) issueAdminSession(w http.ResponseWriter, r *http.Request, partial *model.PartialSession, adminID int) {
 	now := time.Now().UTC()
-	expires := now.Add(8 * time.Hour)
-	if partial.Remember {
-		expires = now.Add(30 * 24 * time.Hour)
-	}
+	expires, _ := s.sessionExpiry(true, now)
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		http.Error(w, "Unable to create account session", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	sessionID := base64.RawURLEncoding.EncodeToString(raw)
-	session := &model.AdminSession{ID: sessionID, AdminID: adminID, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), ExpiresAt: expires}
+	authMethod := partial.AuthMethod
+	if authMethod == "" {
+		authMethod = "password"
+	}
+	changeRequired := false
+	if authMethod == "password" {
+		accountStore, ok := s.Store.(store.AdminPasswordLifecycleStore)
+		if !ok {
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
+			return
+		}
+		account, accountErr := accountStore.GetAdminByID(r.Context(), adminID)
+		if accountErr != nil || account == nil {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+			return
+		}
+		maxAgeDays := 0
+		if s.Config != nil {
+			maxAgeDays = s.Config.Server.Security.Password.MaxAgeDays
+		}
+		changeRequired = account.MustChangePassword || passwordExpired(account.PasswordChangedAt, maxAgeDays, now)
+	}
+	session := &model.AdminSession{ID: sessionID, AdminID: adminID, AuthMethod: authMethod, MustChangePassword: changeRequired, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), SAMLProvider: partial.SAMLProvider, SAMLNameID: partial.SAMLNameID, SAMLSessionIndex: partial.SAMLSessionIndex, Source: partial.Source, IDPSID: partial.IDPSID, IDPSub: partial.IDPSub, CreatedAt: now, ExpiresAt: expires}
 	if err := s.Store.CreateAdminSession(r.Context(), session); err != nil {
-		http.Error(w, "Unable to create account session", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if err := s.Store.UpdateAdminLastLogin(r.Context(), adminID); err != nil {
-		http.Error(w, "Unable to update account login", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
+	}
+	if err := s.notifyOtherAdminsOfLogin(r.Context(), adminID); err != nil {
+		log.Printf("admin login notification failed: %v", err)
 	}
 	nameStore, ok := s.Store.(store.AdminUsernameStore)
 	if !ok {
-		http.Error(w, "Unable to load account profile", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	username, err := nameStore.GetAdminUsername(r.Context(), adminID)
 	if err != nil || username == "" {
-		http.Error(w, "Unable to load account profile", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "partial_session", Value: "", Path: "/server/auth", MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
-	http.SetCookie(w, &http.Cookie{Name: "admin_session", Value: sessionID, Path: "/", Expires: expires, MaxAge: int(time.Until(expires).Seconds()), HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	s.setSessionCookie(w, r, true, sessionID, expires)
 	adminPath := strings.Trim(s.Config.Server.AdminPath, "/")
 	if adminPath == "" {
 		adminPath = "administration"
+	}
+	if changeRequired {
+		http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/auth/password/change-required"), http.StatusSeeOther)
+		return
 	}
 	http.Redirect(w, r, "/server/"+adminPath+"/"+url.PathEscape(username)+"/profile/security", http.StatusSeeOther)
 }
@@ -673,13 +893,29 @@ func (s *Server) consumePartial(r *http.Request, token string) (*model.PartialSe
 
 func (s *Server) issueUserLoginToken(w http.ResponseWriter, r *http.Request, userID string, remaining *int) {
 	user, err := s.Store.GetUser(r.Context(), userID)
-	if err != nil || user == nil || user.Disabled || !user.Approved || !user.EmailVerified {
+	if err != nil || user == nil || user.Disabled || !user.Approved || user.Source == "local" && !user.EmailVerified {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
 		return
 	}
-	apiTokenStore, ok := s.Store.(interface {
-		CreateAPIToken(context.Context, *model.APIToken) error
-	})
+	if user.MustChangePassword || passwordExpired(user.PasswordChangedAt, s.Config.Server.Security.Password.MaxAgeDays, time.Now().UTC()) {
+		now := time.Now().UTC()
+		expires, _ := s.sessionExpiry(false, now)
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create restricted session"})
+			return
+		}
+		sessionID := base64.RawURLEncoding.EncodeToString(raw)
+		data, _ := s.newUserLoginFingerprint(r.Context(), userID, peerIP(r.RemoteAddr), r.UserAgent())
+		if err := s.Store.CreateSession(r.Context(), &model.Session{ID: sessionID, UserID: userID, Data: data, MustChangePassword: true, CreatedAt: now, ExpiresAt: expires}); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create restricted session"})
+			return
+		}
+		s.setSessionCookie(w, r, false, sessionID, expires)
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"must_change_password": true}})
+		return
+	}
+	apiTokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 	if !ok {
 		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Token storage is unavailable"})
 		return
@@ -697,56 +933,70 @@ func (s *Server) issueUserLoginToken(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	expires := time.Now().UTC().Add(24 * time.Hour)
-	token := &model.APIToken{ID: hex.EncodeToString(idRaw), UserID: userID, Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], Name: "login", Scope: "read-write", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
-	if err := apiTokenStore.CreateAPIToken(r.Context(), token); err != nil {
+	tokenID := hex.EncodeToString(idRaw)
+	token := &model.APIToken{ID: tokenID, OwnerType: "user", OwnerID: userID, UserID: userID, Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: "login", Scope: "read-write", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
+	if err := apiTokenStore.CreateLoginAPIToken(r.Context(), token); err != nil {
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create login token"})
 		return
 	}
 	if err := s.Store.UpdateUserLastLogin(r.Context(), userID, time.Now().UTC()); err != nil {
+		_ = s.Store.DeleteAPIToken(r.Context(), token.ID)
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
 		return
 	}
+	if activityStore, ok := s.Store.(store.UserActivityStore); ok {
+		if err := activityStore.RecordUserLoginActivity(r.Context(), userID, "success", time.Now().UTC()); err != nil {
+			_ = s.Store.DeleteAPIToken(r.Context(), token.ID)
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to record account login"})
+			return
+		}
+	}
+	s.notifyNewAPILogin(r.Context(), userID, peerIP(r.RemoteAddr), r.UserAgent())
 	data := map[string]any{"token": secret}
 	if remaining != nil {
 		data["remaining_keys"] = *remaining
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
-	if err := s.createUserNotification(r.Context(), userID, "security", "notifications.session_started", "notifications.session_started_message", "/users/security"); err != nil {
-		log.Printf("user session notification failed: %v", err)
-	}
 }
 
 func (s *Server) issueUserSession(w http.ResponseWriter, r *http.Request, partial *model.PartialSession, redirect string) {
 	user, err := s.Store.GetUser(r.Context(), partial.UserID)
 	if err != nil || user == nil || user.Disabled || !user.Approved || !user.EmailVerified {
-		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
+		s.renderPrivatePageError(w, r, http.StatusUnauthorized)
 		return
 	}
 	now := time.Now().UTC()
-	expires := now.Add(7 * 24 * time.Hour)
-	if partial.Remember {
-		expires = now.Add(30 * 24 * time.Hour)
-	}
+	expires, _ := s.sessionExpiry(false, now)
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		http.Error(w, "Unable to create account session", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	sessionID := base64.RawURLEncoding.EncodeToString(raw)
-	if err := s.Store.CreateSession(r.Context(), &model.Session{ID: sessionID, UserID: partial.UserID, ExpiresAt: expires, CreatedAt: now}); err != nil {
-		http.Error(w, "Unable to create account session", http.StatusInternalServerError)
+	sessionData, newLogin := s.newUserLoginFingerprint(r.Context(), partial.UserID, peerIP(r.RemoteAddr), r.UserAgent())
+	changeRequired := user.MustChangePassword || passwordExpired(user.PasswordChangedAt, s.Config.Server.Security.Password.MaxAgeDays, now)
+	if err := s.Store.CreateSession(r.Context(), &model.Session{ID: sessionID, UserID: partial.UserID, Data: sessionData, MustChangePassword: changeRequired, SAMLProvider: partial.SAMLProvider, SAMLNameID: partial.SAMLNameID, SAMLSessionIndex: partial.SAMLSessionIndex, Source: partial.Source, IDPSID: partial.IDPSID, IDPSub: partial.IDPSub, ExpiresAt: expires, CreatedAt: now}); err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if err := s.Store.UpdateUserLastLogin(r.Context(), partial.UserID, now); err != nil {
-		http.Error(w, "Unable to update account login", http.StatusInternalServerError)
+		_ = s.Store.DeleteSession(r.Context(), sessionID)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "partial_session", Value: "", Path: "/server/auth", MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
-	http.SetCookie(w, &http.Cookie{Name: "user_session", Value: sessionID, Path: "/", Expires: expires, MaxAge: int(time.Until(expires).Seconds()), HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
-	if err := s.createUserNotification(r.Context(), partial.UserID, "security", "notifications.session_started", "notifications.session_started_message", "/users/security"); err != nil {
-		log.Printf("user session notification failed: %v", err)
+	if activityStore, ok := s.Store.(store.UserActivityStore); ok {
+		if err := activityStore.RecordUserLoginActivity(r.Context(), partial.UserID, "success", now); err != nil {
+			_ = s.Store.DeleteSession(r.Context(), sessionID)
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+			return
+		}
 	}
-	if redirect != "/users/security/2fa" {
+	http.SetCookie(w, &http.Cookie{Name: "partial_session", Value: "", Path: "/server/auth", MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	s.setSessionCookie(w, r, false, sessionID, expires)
+	s.notifyNewUserLogin(r.Context(), partial.UserID, newLogin, peerIP(r.RemoteAddr), r.UserAgent())
+	if changeRequired {
+		redirect = "/server/auth/password/change-required"
+	} else if redirect != "/users/security/2fa" {
 		redirect = "/users"
 	}
 	http.Redirect(w, r, redirect, http.StatusSeeOther)
@@ -771,16 +1021,18 @@ func (s *Server) renderMFAChallengeWithMessage(w http.ResponseWriter, r *http.Re
 	}
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Two-factor page unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	content := ""
 	pageTitle := catalog.T("auth.two_factor", nil)
 	if recovery {
-		content = executeTemplate(recoveryChallengeTemplate, map[string]string{"CodeLabel": catalog.T("auth.recovery_key", nil), "Submit": catalog.T("auth.verify", nil)})
+		csrf := s.issuePreferenceCSRF(w, r)
+		content = executeTemplate(recoveryChallengeTemplate, map[string]string{"CodeLabel": catalog.T("auth.recovery_key", nil), "Submit": catalog.T("auth.verify", nil), "CSRF": csrf})
 		pageTitle = catalog.T("auth.use_recovery_key", nil)
 	} else {
-		content = executeTemplate(mfaChallengeTemplate, map[string]string{"Action": "/server/auth/2fa", "CodeLabel": catalog.T("auth.authenticator_code", nil), "Submit": catalog.T("auth.verify", nil), "RecoveryLink": catalog.T("auth.use_recovery_key", nil), "PasskeyLink": catalog.T("auth.passkey_sign_in", nil)})
+		csrf := s.issuePreferenceCSRF(w, r)
+		content = executeTemplate(mfaChallengeTemplate, map[string]string{"Action": "/server/auth/2fa", "CodeLabel": catalog.T("auth.authenticator_code", nil), "Submit": catalog.T("auth.verify", nil), "RecoveryLink": catalog.T("auth.use_recovery_key", nil), "PasskeyLink": catalog.T("auth.passkey_sign_in", nil), "CSRF": csrf})
 	}
 	if message != "" {
 		content = "<p role=\"alert\">" + template.HTMLEscapeString(message) + "</p>" + content
@@ -788,7 +1040,7 @@ func (s *Server) renderMFAChallengeWithMessage(w http.ResponseWriter, r *http.Re
 	page := publicPageTemplateData{Title: pageTitle, Lead: catalog.T("auth.two_factor_lead", nil), NoIndex: true, Sections: []renderedPageSection{{ID: "mfa-challenge", Title: pageTitle, Content: template.HTML(content)}}}
 	if r != nil {
 		if err := s.preparePageChrome(w, r, &page); err != nil {
-			http.Error(w, "Two-factor page unavailable", http.StatusInternalServerError)
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 			return
 		}
 	}
@@ -796,7 +1048,7 @@ func (s *Server) renderMFAChallengeWithMessage(w http.ResponseWriter, r *http.Re
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
@@ -807,26 +1059,36 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 	}
 	totpStore, ok := s.Store.(store.UserTOTPStore)
 	if !ok {
-		http.Error(w, "Two-factor authentication is unavailable", http.StatusServiceUnavailable)
+		s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Two-factor page unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	message, errorMessage := "", ""
-	qrCode, secretValue := "", ""
+	qrCode, secretValue, acknowledgementID := "", "", ""
 	var recoveryCodes []string
 	enabled := false
 	if r.Method == http.MethodPost {
 		if !sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r) {
-			http.Error(w, "Two-factor request failed security validation", http.StatusForbidden)
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
 			return
 		}
-		action := r.FormValue("action")
-		payload := map[string]any{"current_password": r.FormValue("current_password"), "code": r.FormValue("code"), "recovery_code": r.FormValue("recovery_code"), "recovery_keys_saved": r.FormValue("recovery_keys_saved") == "true"}
+		action := ""
+		code := r.FormValue("code")
+		switch strings.TrimSuffix(r.URL.Path, "/") {
+		case "/users/security/2fa/start":
+			action = "start"
+		case "/users/security/2fa/verify":
+			action = "confirm"
+		case "/users/security/2fa/disable":
+			action = "disable"
+			code = r.FormValue("totp_code")
+		}
+		payload := map[string]any{"current_password": r.FormValue("current_password"), "code": code, "recovery_code": r.FormValue("recovery_code")}
 		encoded, _ := json.Marshal(payload)
 		apiRequest := r.Clone(r.Context())
 		apiRequest.Body = io.NopCloser(strings.NewReader(string(encoded)))
@@ -834,12 +1096,22 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 		apiRequest.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		switch action {
-		case "start", "confirm":
+		case "start":
 			s.enableUserTOTP(response, apiRequest, userID, totpStore)
+		case "confirm":
+			if r.FormValue("acknowledged") == "true" {
+				s.handleUserRecoveryKeysAck(response, r)
+			} else {
+				s.enableUserTOTP(response, apiRequest, userID, totpStore)
+			}
 		case "disable":
 			s.disableUserTOTP(response, apiRequest, userID, totpStore)
 		default:
-			http.Error(w, "Invalid two-factor action", http.StatusBadRequest)
+			s.renderPrivatePageError(w, r, http.StatusBadRequest)
+			return
+		}
+		if action == "disable" && response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices {
+			http.Redirect(w, r, "/users/security", http.StatusSeeOther)
 			return
 		}
 		var body map[string]any
@@ -861,6 +1133,9 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 						recoveryCodes = append(recoveryCodes, code)
 					}
 				}
+			}
+			if value, ok := data["acknowledgement_id"].(string); ok {
+				acknowledgementID = value
 			}
 			if value, ok := data["enabled"].(bool); ok {
 				enabled = value
@@ -884,7 +1159,7 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 	}
 	current, err := totpStore.GetUserTOTP(r.Context(), userID)
 	if err != nil {
-		http.Error(w, "Unable to load two-factor status", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if current != nil && current.Enabled {
@@ -892,7 +1167,7 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(userTOTPPageTemplate, map[string]any{
-		"CSRF": csrf, "Enabled": enabled, "QR": qrCode, "Secret": secretValue, "RecoveryCodes": recoveryCodes,
+		"CSRF": csrf, "Enabled": enabled, "QR": qrCode, "Secret": secretValue, "RecoveryCodes": recoveryCodes, "AcknowledgementID": acknowledgementID,
 		"Message": message, "Error": errorMessage, "EnabledLabel": catalog.T("auth.mfa_enabled", nil),
 		"PasswordLabel": catalog.T("auth.current_password", nil), "CodeLabel": catalog.T("auth.authenticator_code", nil),
 		"RecoveryLabel": catalog.T("auth.recovery_key", nil), "Disable": catalog.T("auth.mfa_disable", nil),
@@ -902,20 +1177,21 @@ func (s *Server) handleUserTOTPPage(w http.ResponseWriter, r *http.Request) {
 		"ConfirmSaved": catalog.T("auth.recovery_saved_confirm", nil),
 	})
 	pageTitle := catalog.T("auth.two_factor", nil)
-	page := publicPageTemplateData{Title: pageTitle, Lead: catalog.T("auth.two_factor_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "two-factor-settings", Title: pageTitle, Content: template.HTML(content)}}}
+	page := publicPageTemplateData{Title: pageTitle, Lead: catalog.T("auth.two_factor_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "two-factor-settings", Title: catalog.T("auth.authenticator_settings", nil), Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Unable to prepare two-factor page", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := pageTemplate.Execute(w, page); err != nil {
+	if err := renderPublicPage(w, r, page); err != nil {
 		return
 	}
 }
 
 func (s *Server) encryptTOTPSecret(plaintext []byte) (string, error) {
-	block, err := aes.NewCipher(s.encryptionKey)
+	key := s.currentEncryptionKey()
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", fmt.Errorf("initialize TOTP encryption: %w", err)
 	}
@@ -936,23 +1212,23 @@ func (s *Server) decryptTOTPSecret(encoded string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode TOTP ciphertext: %w", err)
 	}
-	block, err := aes.NewCipher(s.encryptionKey)
-	if err != nil {
-		return nil, fmt.Errorf("initialize TOTP decryption: %w", err)
+	plaintext, err := decryptAEADEnvelope(s.currentEncryptionKey(), ciphertext, []byte("casspeed/user/totp/v1"))
+	if err == nil {
+		return plaintext, nil
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("initialize TOTP decryption: %w", err)
+	if previousKey := s.previousEncryptionKeyForRead(); len(previousKey) == 32 {
+		if plaintext, previousErr := decryptAEADEnvelope(previousKey, ciphertext, []byte("casspeed/user/totp/v1")); previousErr == nil {
+			if reencrypted, encryptErr := s.encryptTOTPSecret(plaintext); encryptErr == nil {
+				if rotationStore, ok := s.Store.(store.EncryptionKeyRotationStore); ok {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_, _ = rotationStore.ReencryptEncryptionKeyValue(ctx, "totp_secrets", "secret", []byte(encoded), []byte(reencrypted))
+					cancel()
+				}
+				return plaintext, nil
+			}
+		}
 	}
-	if len(ciphertext) < aead.NonceSize() {
-		return nil, fmt.Errorf("invalid TOTP ciphertext")
-	}
-	nonce, body := ciphertext[:aead.NonceSize()], ciphertext[aead.NonceSize():]
-	plaintext, err := aead.Open(nil, nonce, body, []byte("casspeed/user/totp/v1"))
-	if err != nil {
-		return nil, fmt.Errorf("decrypt TOTP secret: %w", err)
-	}
-	return plaintext, nil
+	return nil, fmt.Errorf("decrypt TOTP secret: %w", err)
 }
 
 func (s *Server) handleUserTOTP(w http.ResponseWriter, r *http.Request) {
@@ -985,7 +1261,9 @@ func (s *Server) handleUserTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch strings.TrimSuffix(r.URL.Path, "/") {
-	case "/api/v1/users/security/2fa/enable":
+	case "/api/v1/users/security/2fa/start", "/api/v1/users/security/2fa/enable":
+		s.enableUserTOTP(w, r, userID, totpStore)
+	case "/api/v1/users/security/2fa/verify":
 		s.enableUserTOTP(w, r, userID, totpStore)
 	case "/api/v1/users/security/2fa/disable":
 		s.disableUserTOTP(w, r, userID, totpStore)
@@ -998,9 +1276,8 @@ func (s *Server) handleUserTOTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) enableUserTOTP(w http.ResponseWriter, r *http.Request, userID string, totpStore store.UserTOTPStore) {
 	var request struct {
-		CurrentPassword   string `json:"current_password"`
-		Code              string `json:"code"`
-		RecoveryKeysSaved bool   `json:"recovery_keys_saved"`
+		CurrentPassword string `json:"current_password"`
+		Code            string `json:"code"`
 	}
 	if err := decodeMFARequest(w, r, &request); err != nil {
 		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid two-factor request"})
@@ -1045,6 +1322,10 @@ func (s *Server) enableUserTOTP(w http.ResponseWriter, r *http.Request, userID s
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"secret": secret, "otpauth_url": uri, "qr_code": base64.StdEncoding.EncodeToString(qr), "next": "verify"}})
 		return
 	}
+	if current.Enabled {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Two-factor authentication is already enabled"})
+		return
+	}
 	secret, err := s.decryptTOTPSecret(current.EncryptedSecret)
 	if err != nil {
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read authenticator secret"})
@@ -1054,35 +1335,29 @@ func (s *Server) enableUserTOTP(w http.ResponseWriter, r *http.Request, userID s
 		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Authenticator code is invalid"})
 		return
 	}
-	if !request.RecoveryKeysSaved {
-		codes, err := auth.NewRecoveryCodes()
-		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
-			return
-		}
-		hashes := hashRecoveryCodes(codes)
-		current.Enabled = false
-		current.RecoveryCodeHashes = hashes
-		if err := totpStore.SaveUserTOTP(r.Context(), current); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save recovery keys"})
-			return
-		}
-		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"recovery_keys": codes, "requires_saved_confirmation": true}})
+	if len(current.RecoveryCodeHashes) != 0 {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Recovery keys are pending acknowledgment"})
 		return
 	}
-	if len(current.RecoveryCodeHashes) != 10 {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Recovery keys must be generated before activation"})
+	codes, err := auth.NewRecoveryCodes()
+	if err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
 		return
 	}
-	current.Enabled = true
+	current.Enabled = false
+	current.RecoveryCodeHashes = hashRecoveryCodes(codes)
+	acknowledgementID := uuid.NewString()
+	current.AcknowledgementID = hashAcknowledgementID(acknowledgementID)
 	if err := totpStore.SaveUserTOTP(r.Context(), current); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to enable two-factor authentication"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save recovery keys"})
 		return
 	}
-	if err := s.createUserNotification(r.Context(), userID, "security", "notifications.mfa_enabled", "notifications.mfa_enabled_message", "/users/security/2fa"); err != nil {
-		log.Printf("two-factor notification failed: %v", err)
-	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"enabled": true}})
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"recovery_keys": codes, "acknowledgement_id": acknowledgementID, "requires_saved_confirmation": true}})
+}
+
+func hashAcknowledgementID(id string) string {
+	digest := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *Server) disableUserTOTP(w http.ResponseWriter, r *http.Request, userID string, totpStore store.UserTOTPStore) {
@@ -1111,13 +1386,16 @@ func (s *Server) disableUserTOTP(w http.ResponseWriter, r *http.Request, userID 
 		return
 	}
 	valid := auth.VerifyTOTP(string(secret), request.Code, time.Now().UTC())
+	var recoveryRemaining int
+	recoveryUsed := false
 	if !valid && request.RecoveryCode != "" {
-		_, consumed, consumeErr := totpStore.ConsumeUserRecoveryCode(r.Context(), userID, recoveryCodeHash(request.RecoveryCode))
+		remaining, consumed, consumeErr := totpStore.ConsumeUserRecoveryCode(r.Context(), userID, recoveryCodeHash(request.RecoveryCode))
 		if consumeErr != nil {
 			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to validate recovery key"})
 			return
 		}
 		valid = consumed
+		recoveryUsed, recoveryRemaining = consumed, remaining
 	}
 	if !valid {
 		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Authenticator or recovery code is invalid"})
@@ -1129,6 +1407,9 @@ func (s *Server) disableUserTOTP(w http.ResponseWriter, r *http.Request, userID 
 	}
 	if err := s.createUserNotification(r.Context(), userID, "security", "notifications.mfa_disabled", "notifications.mfa_disabled_message", "/users/security/2fa"); err != nil {
 		log.Printf("two-factor notification failed: %v", err)
+	}
+	if recoveryUsed {
+		s.notifyUserRecoveryKeyEvents(r.Context(), userID, recoveryRemaining)
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"enabled": false}})
 }

@@ -2,31 +2,147 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/casapps/casspeed/src/scheduler"
+	"github.com/casapps/casspeed/src/securitydata"
+	"github.com/casapps/casspeed/src/server/store"
+	serviceManager "github.com/casapps/casspeed/src/svcmgr"
+	"github.com/casapps/casspeed/src/tor"
+	"github.com/casapps/casspeed/src/update"
 )
 
+type scheduledUpdateChecker interface {
+	CheckForUpdatesForChannelContext(context.Context, string, int, bool, time.Time) (*update.Release, error)
+}
+
+type scheduledUpdateStager interface {
+	StageUpdate(context.Context, *update.Release, string) error
+}
+
+var newScheduledUpdateChecker = func(cfg *update.Config) scheduledUpdateChecker {
+	return update.NewService(cfg)
+}
+
+var scheduledUpdateStartedElevated = serviceManager.StartedElevated
+
+var notifyScheduledUpdateAvailable = func(s *Server, ctx context.Context, message, link string) error {
+	return s.NotifyAdminEvent(ctx, "update_available", "info", "Update available", message, link)
+}
+
 func (s *Server) initializeScheduler(timezone string) error {
-	if timezone == "" {
-		timezone = "America/New_York"
-	}
-	if _, err := time.LoadLocation(timezone); err != nil {
+	refreshPublicIPAddresses()
+	timezone = resolveSchedulerTimezone(timezone, time.LoadLocation, func(message string) {
 		if s.Logger != nil && s.Logger.Error != nil {
-			s.Logger.Error.Printf("invalid server.scheduler.timezone %q; using America/New_York", timezone)
+			s.Logger.Error.Print(message)
 		}
-		timezone = "America/New_York"
-	}
+	})
 	instance, err := scheduler.New(timezone)
 	if err != nil {
 		return err
 	}
+	if s.Logger != nil {
+		instance.SetLogger(s.Logger.Scheduler)
+	}
+	catchUpWindow := s.Config.Server.Scheduler.CatchUpWindow
+	if catchUpWindow == "" {
+		catchUpWindow = "1h"
+	}
+	window, err := time.ParseDuration(catchUpWindow)
+	if err != nil || window < 0 {
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("invalid server.scheduler.catch_up_window %q; using 1h", catchUpWindow)
+		}
+		window = time.Hour
+	}
+	if err := instance.SetCatchUpWindow(window); err != nil {
+		instance.Stop()
+		return err
+	}
+	if s.SchedulerStore != nil {
+		if err := instance.SetPersistence(context.Background(), s.SchedulerStore); err != nil {
+			instance.Stop()
+			return fmt.Errorf("configuring scheduler persistence: %w", err)
+		}
+	}
+	clusterMode := false
+	if shared, ok := s.Store.(store.SharedClusterNodeStore); ok && shared.IsSharedClusterStore() {
+		clusterMode = true
+		nodeID := strings.TrimSpace(s.Config.Server.Cluster.NodeID)
+		if !validClusterNodeID(nodeID) {
+			hostname, err := os.Hostname()
+			if err != nil {
+				instance.Stop()
+				return fmt.Errorf("resolving local cluster node ID: %w", err)
+			}
+			if strings.TrimSpace(hostname) == "" {
+				instance.Stop()
+				return fmt.Errorf("resolving local cluster node ID: hostname is empty")
+			}
+			nodeID, err = defaultClusterNodeID(strings.ToLower(hostname))
+			if err != nil {
+				instance.Stop()
+				return fmt.Errorf("deriving local cluster node ID: %w", err)
+			}
+		}
+		if err := instance.SetClusterExecution(true, nodeID); err != nil {
+			instance.Stop()
+			return err
+		}
+	}
 	s.Scheduler = instance
+	instance.SetRunObserver(func(record scheduler.RunRecord) {
+		if record.Status != "failed" || record.TaskID == "webhook_delivery_worker" {
+			return
+		}
+		adminURL := "/server/" + configuredAdminPath(s.Config) + "/scheduler/" + record.TaskID
+		_ = s.NotifyAdminEvent(context.Background(), "scheduler_error", "error", "Scheduled task failed", "The scheduled task "+record.TaskID+" failed. Review its run history for details.", adminURL)
+	})
 	tasks := []*scheduler.Task{
-		{ID: "session_cleanup", Name: "Session and anonymous result cleanup", Schedule: s.taskSchedule("session_cleanup", "*/15 * * * *"), Enabled: true, Handler: s.cleanupSessions},
-		{ID: "token_cleanup", Name: "Token and CAPTCHA cleanup", Schedule: s.taskSchedule("token_cleanup", "*/15 * * * *"), Enabled: true, Handler: s.cleanupTokens},
-		{ID: "security_cleanup", Name: "Security report and key cleanup", Schedule: s.taskSchedule("security_cleanup", "30 3 * * *"), Enabled: true, Handler: s.cleanupSecurityData},
+		s.configuredSchedulerTask("session_cleanup", "Session and anonymous result cleanup", "*/15 * * * *", s.cleanupSessions),
+		s.configuredSchedulerTask("token_cleanup", "Token and CAPTCHA cleanup", "*/15 * * * *", s.cleanupTokens),
+		s.configuredSchedulerTask("privacy_request_worker", "Process privacy export and deletion requests", "*/1 * * * *", s.processPrivacyRequests),
+		s.configuredSchedulerTask("breach_notification_worker", "Deliver queued breach notifications", "*/1 * * * *", s.processBreachNotifications),
+		s.configuredSchedulerTask("webhook_delivery_worker", "Deliver configured webhook notifications", "*/1 * * * *", s.processWebhookDeliveries),
+		s.configuredSchedulerTask("learned_origins_cleanup", "Expire trusted-proxy learned origins", "0 3 * * *", s.cleanupLearnedOrigins),
+		s.configuredSchedulerTask("privacy_request_cleanup", "Expire privacy exports and request history", "45 3 * * *", s.cleanupUserPrivacyRequests),
+		s.configuredSchedulerTask("public_ip_refresh", "Refresh interface addresses used in public URLs", "@every 12h", s.refreshPublicIPTask),
+		s.configuredSchedulerTask("log_rotation", "Rotate and discard expired log files", "0 0 * * *", s.rotateLogs),
+		s.configuredSchedulerTask("ip_block_cleanup", "Expire network IP blocks", "@every 1m", s.cleanupExpiredIPBlocks),
+		s.configuredSchedulerTask("security_cleanup", "Security report and key cleanup", "30 3 * * *", s.cleanupSecurityData),
+		s.configuredSchedulerTask("keyserver_retry", "Retry project public-key publication", "@every 15m", s.retryKeyserverPublication),
+		s.configuredSchedulerTask("update_check", "Check for eligible server updates", "0 6 * * *", s.runScheduledUpdateCheck),
+		s.configuredSchedulerTask("backup_daily", "Create and verify daily backups", "0 2 * * *", s.runScheduledDailyBackup),
+		s.configuredSchedulerTask("backup_hourly", "Create and verify hourly incremental backup", "@hourly", s.runScheduledHourlyBackup),
+		s.configuredSchedulerTask("blocklist_update", "Update security blocklists", "0 4 * * *", s.updateScheduledBlocklists),
+		s.configuredSchedulerTask("geoip_update", "Update GeoIP databases", "0 3 * * 0", s.updateScheduledGeoIP),
+		s.configuredSchedulerTask("cve_update", "Update NVD and Trivy vulnerability databases", "0 5 * * *", s.updateScheduledCVEDatabases),
+		s.configuredSchedulerTask("ssl_renewal", "Renew managed SSL certificate and notify on expiry", "0 3 * * *", s.runScheduledSSLRenewalAndReminders),
+		s.configuredSchedulerTask("health_probe", "Refresh cached health probes", "@every 30s", s.runScheduledHealthProbeRefresh),
+		s.configuredSchedulerTask("healthcheck_self", "Verify server health", "@every 5m", s.runScheduledHealthCheck),
+		s.configuredSchedulerTask("saml_cert_rotation", "Rotate expiring SAML service-provider certificates", "30 3 * * *", s.rotateExpiringSAMLProviderCertificates),
+	}
+	if agentComponentEnabled {
+		tasks = append(tasks, s.configuredSchedulerTask("agent_cleanup", "Remove agents whose credentials were revoked", "0 4 * * *", s.cleanupOrphanedAgents))
+		tasks = append(tasks, s.configuredSchedulerTask("agent_status", "Notify owners when agent connections change", "@every 1m", s.notifyStaleAgents))
+	}
+	if tor.CheckTorAvailable() {
+		tasks = append(tasks, s.configuredSchedulerTask("tor_health", "Check and recover Tor", "@every 10m", s.runScheduledTorHealthCheck))
+	}
+	if s.Config != nil && s.Config.Server.I2P.Enabled {
+		tasks = append(tasks, s.configuredSchedulerTask("i2p_health", "Check and recover I2P", "@every 10m", s.runScheduledI2PHealthCheck))
+	}
+	if clusterMode {
+		tasks = append(tasks, s.configuredSchedulerTask("cluster_heartbeat", "Publish shared cluster node health", "@every 30s", s.sendClusterHeartbeat))
+		tasks = append(tasks, s.configuredSchedulerTask("cluster_prune", "Remove expired cluster nodes", "@every 1m", s.pruneClusterNodes))
+		tasks = append(tasks, s.configuredSchedulerTask("cluster_update_rollout", "Coordinate sequential cluster updates", "@every 30s", s.processClusterUpdateRollout))
 	}
 	for _, task := range tasks {
 		if err := instance.AddTask(task); err != nil {
@@ -34,17 +150,472 @@ func (s *Server) initializeScheduler(timezone string) error {
 			return fmt.Errorf("register %s task: %w", task.ID, err)
 		}
 	}
-	if s.Logger != nil && s.Logger.Server != nil {
-		s.Logger.Server.Printf("scheduler registered tasks: session_cleanup, token_cleanup, security_cleanup")
+	go s.updateMissingBlocklists()
+	go s.updateMissingGeoIPDatabases()
+	go s.updateMissingSecurityDatabases()
+	if s.Logger != nil && s.Logger.Scheduler != nil {
+		taskIDs := make([]string, 0, len(tasks))
+		for _, task := range tasks {
+			taskIDs = append(taskIDs, task.ID)
+		}
+		s.Logger.Scheduler.Printf("INFO: scheduler registered tasks: %s", strings.Join(taskIDs, ", "))
 	}
 	return nil
 }
 
-func (s *Server) taskSchedule(name, fallback string) string {
-	if task, exists := s.Config.Server.Scheduler.Tasks[name]; exists && task.Schedule != "" {
-		return task.Schedule
+func (s *Server) cleanupOrphanedAgents(ctx context.Context) error {
+	cleaner, ok := s.Store.(store.AgentStore)
+	if !ok {
+		return nil
 	}
-	return fallback
+	removed, err := cleaner.CleanupOrphanedManagedAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("remove agents with revoked credentials: %w", err)
+	}
+	if removed > 0 && s.Logger != nil && s.Logger.Scheduler != nil {
+		s.Logger.Scheduler.Printf("INFO: removed %d agent records with revoked credentials", removed)
+	}
+	return nil
+}
+
+func (s *Server) notifyStaleAgents(ctx context.Context) error {
+	agents, ok := s.Store.(store.AgentStore)
+	if !ok {
+		return nil
+	}
+	stale, err := agents.MarkStaleManagedAgentsOffline(ctx, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("mark stale agents offline: %w", err)
+	}
+	for _, agent := range stale {
+		s.notifyAgentConnectionContext(ctx, "en", agent, false)
+	}
+	return nil
+}
+
+func resolveSchedulerTimezone(configured string, loadLocation func(string) (*time.Location, error), warn func(string)) string {
+	const defaultZone = "America/New_York"
+	if configured == "" {
+		configured = defaultZone
+	}
+	if _, err := loadLocation(configured); err == nil {
+		return configured
+	}
+	if configured != defaultZone {
+		if _, err := loadLocation(defaultZone); err == nil {
+			if warn != nil {
+				warn(fmt.Sprintf("invalid server.scheduler.timezone %q; using default %q", configured, defaultZone))
+			}
+			return defaultZone
+		}
+	}
+	if warn != nil {
+		if configured != defaultZone {
+			warn(fmt.Sprintf("invalid server.scheduler.timezone %q; default %q could not be loaded, using UTC", configured, defaultZone))
+		} else {
+			warn(fmt.Sprintf("server.scheduler.timezone default %q could not be loaded; using UTC", defaultZone))
+		}
+	}
+	return "UTC"
+}
+
+func (s *Server) runScheduledUpdateCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.SchedulerStore == nil || s.Config == nil {
+		return fmt.Errorf("update check persistence is unavailable")
+	}
+	s.configMu.RLock()
+	branch := s.Config.Server.Update.Branch
+	deferDays := s.Config.Server.Update.DeferDays
+	autoInstall := s.Config.Server.Update.AutoInstall
+	updateNotificationsEnabled := s.Config.Server.Notifications.UpdateAvailable
+	s.configMu.RUnlock()
+	if branch == "" {
+		branch = "stable"
+	}
+	checker := newScheduledUpdateChecker(&update.Config{
+		Enabled: true, RepoOwner: "casapps", RepoName: "casspeed", Branch: branch, CurrentVer: s.version,
+		BuildEpoch: parseBuildEpoch(s.Config.Runtime.BuildEpoch),
+	})
+	checkedAt := time.Now().UTC()
+	release, err := checker.CheckForUpdatesForChannelContext(ctx, branch, deferDays, true, checkedAt)
+	if err != nil {
+		return fmt.Errorf("check update channel %s: %w", branch, err)
+	}
+	latestVersion := s.version
+	available := false
+	if release != nil && release.Eligible && !release.Deferred && release.Version != "" {
+		latestVersion = release.Version
+		available = true
+	}
+	previous, previousErr := s.SchedulerStore.GetUpdateCheckState(ctx)
+	if err := s.SchedulerStore.SaveUpdateCheckState(ctx, store.UpdateCheckState{
+		ID: "server", Channel: branch, CurrentVersion: s.version, LatestVersion: latestVersion,
+		Available: available, CheckedAt: checkedAt,
+	}); err != nil {
+		return err
+	}
+	shouldNotify := false
+	if stateStore, ok := s.Store.(store.ClusterStateStore); ok {
+		notifiedVersion, err := stateStore.GetClusterState(ctx, "update.notified_version")
+		if err != nil {
+			return fmt.Errorf("read update notification state: %w", err)
+		}
+		shouldNotify = updateNotificationsEnabled && available && notifiedVersion != latestVersion
+	} else {
+		shouldNotify = updateNotificationsEnabled && available && (previousErr != nil || !previous.Available || previous.LatestVersion != latestVersion || previous.CurrentVersion != s.version)
+	}
+	link := "/server/" + configuredAdminPath(s.Config) + "/updates"
+	if shouldNotify {
+		message := fmt.Sprintf("Version %s is available for the %s channel. Run casspeed --update yes to apply it.", latestVersion, branch)
+		if autoInstall && (!scheduledUpdateStartedElevated() || runtime.GOOS == "windows") {
+			manual := "Run casspeed --update yes to apply it."
+			if runtime.GOOS != "windows" {
+				manual = "Run sudo casspeed --update yes to apply the system update."
+			}
+			message = fmt.Sprintf("Version %s is available. %s", latestVersion, manual)
+		}
+		if err := notifyScheduledUpdateAvailable(s, ctx, message, link); err != nil {
+			return fmt.Errorf("notify administrators about update %s: %w", latestVersion, err)
+		}
+		if stateStore, ok := s.Store.(store.ClusterStateStore); ok {
+			if err := stateStore.SetClusterState(ctx, "update.notified_version", latestVersion, nil); err != nil {
+				return fmt.Errorf("persist update notification state: %w", err)
+			}
+		}
+	}
+	if available && autoInstall {
+		if shared, ok := s.Store.(store.SharedClusterNodeStore); ok && shared.IsSharedClusterStore() {
+			return s.startClusterUpdateRollout(ctx, latestVersion, branch)
+		}
+		if !scheduledUpdateStartedElevated() || runtime.GOOS == "windows" {
+			if s.Logger != nil {
+				s.Logger.AuditLog("update.install_skipped", map[string]interface{}{"reason": "not_elevated", "version": latestVersion})
+			}
+			return nil
+		}
+		if update.VersionPreviouslyFailed(s.DataDir, latestVersion) {
+			return nil
+		}
+		stager, ok := checker.(scheduledUpdateStager)
+		if !ok {
+			return fmt.Errorf("update checker does not support safe staging")
+		}
+		if err := stager.StageUpdate(ctx, release, s.DataDir); err != nil {
+			if s.Logger != nil {
+				s.Logger.AuditLog("update.failed", map[string]interface{}{"attempted_version": latestVersion, "failure_stage": "staging"})
+			}
+			notifyErr := s.NotifyAdminEvent(ctx, "update_failed", "error", "Update failed", fmt.Sprintf("Update to version %s failed during staging. The current version remains running.", latestVersion), link)
+			return errors.Join(fmt.Errorf("stage update %s: %w", latestVersion, err), update.MarkVersionFailed(s.DataDir, latestVersion), notifyErr)
+		}
+		if s.Logger != nil {
+			s.Logger.AuditLog("update.staged", map[string]interface{}{"version": latestVersion})
+		}
+		manager := serviceManager.New("casspeed", "", "casspeed")
+		initSystem := manager.InitSystem()
+		if initSystem == "openrc" || initSystem == "sysv" {
+			return s.NotifyAdminEvent(ctx, "update_staged", "info", "Update staged", fmt.Sprintf("Version %s is staged. Restart the service to apply it.", latestVersion), link)
+		}
+		s.RequestUpdateRestart()
+	}
+	return nil
+}
+
+func parseBuildEpoch(value string) int64 {
+	epoch, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil || epoch <= 0 {
+		return 0
+	}
+	return epoch
+}
+
+func (s *Server) refreshPublicIPTask(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	refreshPublicIPAddresses()
+	return nil
+}
+
+func (s *Server) rotateLogs(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.Logger == nil {
+		return nil
+	}
+	return s.Logger.RotateLogs(time.Now().UTC())
+}
+
+func (s *Server) retryKeyserverPublication(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.SecurityKeypair == nil {
+		return nil
+	}
+	hosts := s.configuredKeyservers()
+	if len(hosts) == 0 {
+		return nil
+	}
+	return s.SecurityKeypair.PublishKey(ctx, hosts, time.Now().UTC())
+}
+
+func (s *Server) runScheduledHealthCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	health := s.cachedHealthResponse()
+	if health.Status != "healthy" {
+		return fmt.Errorf("server health is %s", health.Status)
+	}
+	return nil
+}
+
+func (s *Server) runScheduledHealthProbeRefresh(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.refreshHealthSnapshot()
+	return nil
+}
+
+func (s *Server) runScheduledTorHealthCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state := s.currentTorState()
+	if state.Status == "disabled" || state.Status == "starting" || state.Running {
+		return nil
+	}
+	s.overlayMu.RLock()
+	manager := s.torManager
+	s.overlayMu.RUnlock()
+	if manager == nil {
+		return fmt.Errorf("tor manager is unavailable while Tor health is %s", state.Status)
+	}
+	if err := manager.Restart(); err != nil {
+		return fmt.Errorf("restart unhealthy Tor service: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) runScheduledI2PHealthCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state := s.currentI2PState()
+	if state.Status == "disabled" || state.Status == "starting" || state.Status == "building" || state.Running {
+		return nil
+	}
+	s.overlayMu.RLock()
+	manager := s.i2pManager
+	s.overlayMu.RUnlock()
+	if manager == nil {
+		return fmt.Errorf("i2p manager is unavailable while I2P health is %s", state.Status)
+	}
+	s.configMu.RLock()
+	configured := s.Config.Server.I2P
+	s.configMu.RUnlock()
+	if err := manager.UpdateConfig(s.i2pRuntimeConfig(filepath.Dir(s.ConfigPath), s.DataDir, s.LogDir, configured)); err != nil {
+		return fmt.Errorf("restart unhealthy I2P service: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) cleanupExpiredIPBlocks(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := s.removeExpiredIPBlocks(time.Now().UTC()); err != nil {
+		return fmt.Errorf("remove expired IP blocks: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) updateMissingGeoIPDatabases() {
+	if strings.HasSuffix(os.Args[0], ".test") || s.Scheduler == nil {
+		return
+	}
+	directory := filepath.Join(s.DataDir, "security", "geoip")
+	for _, id := range securitydata.GeoIPDatabaseIDs() {
+		if securitydata.GeoIPDatabaseHealth(directory, id, time.Now().UTC()) != "ok" {
+			if err := s.Scheduler.RunTaskNow("geoip_update"); err != nil && s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("could not start initial GeoIP database update: %v", err)
+			}
+			return
+		}
+	}
+}
+
+func (s *Server) updateMissingSecurityDatabases() {
+	if strings.HasSuffix(os.Args[0], ".test") || s.Scheduler == nil || s.Config == nil {
+		return
+	}
+	cveDirectory := filepath.Join(s.DataDir, "security", "cve")
+	needsUpdate := securityDatasetHealth(filepath.Join(cveDirectory, "nvd.json"), filepath.Join(cveDirectory, ".last_updated")) != "ok"
+	if s.Config.Data.Trivy.Enabled {
+		trivyDirectory := filepath.Join(cveDirectory, "trivy")
+		if securitydata.ValidateTrivyDatabase(trivyDirectory) != nil || securityDatasetHealth(filepath.Join(trivyDirectory, "trivy.db"), filepath.Join(trivyDirectory, ".last_updated")) != "ok" {
+			needsUpdate = true
+		}
+	}
+	if !needsUpdate {
+		return
+	}
+	if err := s.Scheduler.RunTaskNow("cve_update"); err != nil && s.Logger != nil && s.Logger.Error != nil {
+		s.Logger.Error.Printf("could not start initial security database update: %v", err)
+	}
+}
+
+func (s *Server) configuredSchedulerTask(id, name, fallback string, handler func(context.Context) error) *scheduler.Task {
+	configuration, configured := s.Config.Server.Scheduler.Tasks[id]
+	task := &scheduler.Task{
+		ID: id, Name: name, TaskType: schedulerTaskType(id), Schedule: fallback, Enabled: true, Handler: handler,
+		RetryDelay: 5 * time.Minute, MaxRetries: 3, Timeout: time.Hour,
+	}
+	if task.TaskType == "global" {
+		task.ShouldRun = s.shouldRunClusterWideSchedulerTask
+	}
+	if !configured {
+		return task
+	}
+	if configuration.Schedule != "" {
+		task.Schedule = configuration.Schedule
+	}
+	if schedulerTaskCanDisable(id) {
+		task.Enabled = configuration.Enabled
+	} else {
+		task.Enabled = true
+	}
+	task.RetryOnFail = configuration.RetryOnFail
+	if configuration.RetryDelay != "" {
+		if delay, err := time.ParseDuration(configuration.RetryDelay); err == nil && delay >= 0 {
+			task.RetryDelay = delay
+		} else if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("invalid retry delay for scheduled task %s: %q; using 5m", id, configuration.RetryDelay)
+		}
+	}
+	if configuration.Timeout != "" {
+		if timeout, err := time.ParseDuration(configuration.Timeout); err == nil && timeout > 0 {
+			task.Timeout = timeout
+		} else if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("invalid timeout for scheduled task %s: %q; using 1h", id, configuration.Timeout)
+		}
+	}
+	if id == "cve_update" {
+		task.MaxRetries = 4
+		task.ShouldRetry = securitydata.IsRetryable
+	}
+	return task
+}
+
+func (s *Server) shouldRunClusterWideSchedulerTask(ctx context.Context) (bool, string, error) {
+	shared, ok := s.Store.(store.SharedClusterNodeStore)
+	if !ok || !shared.IsSharedClusterStore() {
+		return true, "", nil
+	}
+	state, ok := s.Store.(store.ClusterStateStore)
+	if !ok {
+		return false, "", errors.New("cluster state storage is unavailable")
+	}
+	primaryID, err := s.currentClusterPrimaryID(ctx, state, shared)
+	if err != nil {
+		return false, "", err
+	}
+	if primaryID == "" {
+		return false, "no healthy cluster primary is available", nil
+	}
+	if primaryID != s.localClusterNodeID() {
+		return false, "cluster-wide scheduled tasks run only on the elected primary", nil
+	}
+	return true, "", nil
+}
+
+func schedulerTaskType(id string) string {
+	switch id {
+	case "backup_daily", "backup_hourly", "session_cleanup", "public_ip_refresh", "token_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_prune", "cluster_update_rollout":
+		return "local"
+	default:
+		return "global"
+	}
+}
+
+func schedulerTaskCanDisable(id string) bool {
+	switch id {
+	case "geoip_update", "blocklist_update", "cve_update", "update_check", "public_ip_refresh", "backup_daily", "backup_hourly":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) updateScheduledCVEDatabases(ctx context.Context) error {
+	if s.Config == nil {
+		return fmt.Errorf("security database configuration is unavailable")
+	}
+	updater := &securitydata.NVDUpdater{
+		Directory: filepath.Join(s.DataDir, "security", "cve"),
+		Source:    s.Config.Data.CVE.Source,
+	}
+	s.nvdAPIKeyMu.RLock()
+	updater.APIKey = s.nvdAPIKey
+	s.nvdAPIKeyMu.RUnlock()
+	if err := updater.Update(ctx); err != nil {
+		if s.Logger != nil && s.Logger.Server != nil {
+			s.Logger.Server.Printf("WARN: NVD security database update failed: %v", err)
+		}
+		return err
+	}
+	if s.Config.Data.Trivy.Enabled {
+		trivy := &securitydata.TrivyUpdater{
+			Directory: filepath.Join(s.DataDir, "security", "cve", "trivy"),
+			Source:    s.Config.Data.Trivy.Source,
+		}
+		if err := trivy.Update(ctx); err != nil {
+			if s.Logger != nil && s.Logger.Server != nil {
+				s.Logger.Server.Printf("WARN: Trivy security database update failed: %v", err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) updateScheduledGeoIP(ctx context.Context) error {
+	updateErr := securitydata.UpdateGeoIP(ctx, filepath.Join(s.DataDir, "security", "geoip"), nil)
+	if cacheErr := s.refreshGeoIPMetadataCache(ctx); cacheErr != nil && s.Logger != nil && s.Logger.Server != nil {
+		s.Logger.Server.Printf("WARN: unable to refresh GeoIP metadata cache: %v", cacheErr)
+	}
+	if err := updateErr; err != nil {
+		if s.Logger != nil && s.Logger.Server != nil {
+			s.Logger.Server.Printf("WARN: GeoIP database update failed: %v", err)
+		}
+		if s.geoIPDatabasesDegraded() {
+			link := "/server/" + configuredAdminPath(s.Config) + "/network/geoip"
+			if notifyErr := s.NotifyAdminEvent(ctx, "geoip_outdated", "warning", "GeoIP databases need attention", "One or more GeoIP databases are missing, invalid, or out of date. Review the network settings.", link); notifyErr != nil && s.Logger != nil && s.Logger.Server != nil {
+				s.Logger.Server.Printf("WARN: GeoIP status notification failed: %v", notifyErr)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Server) geoIPDatabasesDegraded() bool {
+	if s == nil || s.DataDir == "" {
+		return true
+	}
+	directory := filepath.Join(s.DataDir, "security", "geoip")
+	now := time.Now().UTC()
+	for _, id := range securitydata.GeoIPDatabaseIDs() {
+		if securitydata.GeoIPDatabaseHealth(directory, id, now) != "ok" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) cleanupSessions(ctx context.Context) error {
@@ -64,6 +635,11 @@ func (s *Server) cleanupSessions(ctx context.Context) error {
 }
 
 func (s *Server) cleanupTokens(ctx context.Context) error {
+	if cleaner, ok := s.Store.(store.ExpiredInviteCleanupStore); ok {
+		if err := cleaner.ExpireInvites(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("mark expired user and administrator invites: %w", err)
+		}
+	}
 	if err := s.Store.DeleteExpiredAPITokens(ctx, time.Now().UTC()); err != nil {
 		return fmt.Errorf("remove expired API tokens: %w", err)
 	}
@@ -73,15 +649,76 @@ func (s *Server) cleanupTokens(ctx context.Context) error {
 	if err := s.Store.DeleteExpiredCaptchaChallenges(ctx, time.Now().UTC()); err != nil {
 		return fmt.Errorf("remove expired CAPTCHA challenges: %w", err)
 	}
+	if cleaner, ok := s.Store.(store.ExpiredMFACleanupStore); ok {
+		if err := cleaner.CleanupExpiredMFA(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("remove expired MFA setup and proof records: %w", err)
+		}
+	}
 	return nil
 }
 
 func (s *Server) cleanupSecurityData(ctx context.Context) error {
+	if err := s.cleanupEncryptionKeyRotation(ctx, time.Now().UTC()); err != nil {
+		return fmt.Errorf("remove expired previous encryption key: %w", err)
+	}
 	if _, err := s.SecurityReports.Cleanup(ctx, time.Now().UTC()); err != nil {
 		return fmt.Errorf("remove expired security reports: %w", err)
+	}
+	if err := s.cleanupIPBlockHistory(time.Now().UTC()); err != nil {
+		return fmt.Errorf("remove expired IP block history: %w", err)
 	}
 	if err := s.SecurityKeypair.CleanupOldPrivateKey(time.Now().UTC()); err != nil {
 		return fmt.Errorf("remove retired security key: %w", err)
 	}
+	if cleanup, ok := s.Store.(interface {
+		CleanupPremigrationSnapshots(context.Context, time.Time) error
+	}); ok {
+		if err := cleanup.CleanupPremigrationSnapshots(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("remove expired database pre-migration snapshots: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *Server) cleanupIPBlockHistory(now time.Time) error {
+	if s.Config == nil {
+		return fmt.Errorf("IP block history retention configuration is unavailable")
+	}
+	s.configMu.RLock()
+	retentionDays := s.Config.Server.Security.IPBlock.HistoryRetentionDays
+	s.configMu.RUnlock()
+	if retentionDays < 1 || retentionDays > 3650 {
+		return fmt.Errorf("IP block history retention must be between 1 and 3650 days")
+	}
+	adminNetworkStateMu.Lock()
+	defer adminNetworkStateMu.Unlock()
+	state, err := s.loadAdminNetworkSecurityState()
+	if err != nil {
+		return err
+	}
+	cutoff := now.UTC().AddDate(0, 0, -retentionDays)
+	kept := state.Blocks[:0]
+	removed := false
+	for _, block := range state.Blocks {
+		if block.Type == "permanent" {
+			kept = append(kept, block)
+			continue
+		}
+		var historyAt time.Time
+		if block.ReleasedAt != nil {
+			historyAt = *block.ReleasedAt
+		} else if block.ExpiresAt != nil && !block.ExpiresAt.After(now) {
+			historyAt = *block.ExpiresAt
+		}
+		if !historyAt.IsZero() && historyAt.Before(cutoff) {
+			removed = true
+			continue
+		}
+		kept = append(kept, block)
+	}
+	if !removed {
+		return nil
+	}
+	state.Blocks = kept
+	return s.saveAdminNetworkSecurityState(state)
 }

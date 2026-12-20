@@ -30,4 +30,5 @@ releases/
 # Docs (not needed in image)
 docs/
 *.md
+!IDEA.md
 !docker/rootfs/**

@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 
+	"github.com/casapps/casspeed/src/server/model"
 	"github.com/google/uuid"
 )
 
@@ -50,20 +51,7 @@ func (s *SpeedTestService) TestSettings() (durationSeconds, threads, chunkSize i
 	return s.duration, s.maxThreads, s.chunkSize
 }
 
-type ProgressUpdate struct {
-	Stage    string  `json:"stage"`
-	Progress float64 `json:"progress"`
-	Speed    float64 `json:"speed"`
-	Message  string  `json:"message"`
-	// Final result fields — only set when Stage == "complete"
-	TestID       string  `json:"test_id,omitempty"`
-	ShareCode    string  `json:"share_code,omitempty"`
-	DownloadMbps float64 `json:"download_mbps,omitempty"`
-	UploadMbps   float64 `json:"upload_mbps,omitempty"`
-	PingMs       float64 `json:"ping_ms,omitempty"`
-	JitterMs     float64 `json:"jitter_ms,omitempty"`
-	PacketLoss   float64 `json:"packet_loss,omitempty"`
-}
+type ProgressUpdate = model.SpeedTestProgress
 
 func (s *SpeedTestService) GenerateRandomData(w http.ResponseWriter, size int) {
 	w.Header().Set("Content-Type", "application/octet-stream")

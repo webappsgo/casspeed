@@ -118,7 +118,7 @@ func fetchResearcherPublicKey(ctx context.Context, rawURL string) ([]byte, error
 	if err != nil {
 		return nil, errors.New("unable to retrieve researcher key")
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("researcher key server returned HTTP %d", response.StatusCode)
 	}

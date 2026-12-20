@@ -1,0 +1,4 @@
+{{define "banner_dock"}}
+  {{.SiteAnnouncements}}
+  <div id="site-banner-slot" class="banner-dock site-banner-slot" aria-live="polite">{{if .ConsentBannerTop}}{{.ConsentBannerTop}}{{else}}{{.ConsentBanner}}{{end}}</div>
+{{end}}

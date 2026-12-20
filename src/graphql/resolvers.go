@@ -27,7 +27,7 @@ type tokenRepository interface {
 }
 
 type userSettingsRepository interface {
-	GetOrCreateUserSettings(context.Context, string) (*model.UserSettings, error)
+	GetUserSettings(context.Context, string) (*model.UserSettings, error)
 }
 
 type userDevicesRepository interface {
@@ -48,8 +48,29 @@ type userPasskeysRepository interface {
 
 // Dependencies supplies the live application data used by GraphQL read resolvers.
 type Dependencies struct {
-	Store  Repository
-	Health func(context.Context) (HealthSnapshot, error)
+	Store      Repository
+	Health     func(context.Context) (HealthSnapshot, error)
+	APIRoot    func(context.Context) (APIRootSnapshot, error)
+	APIVersion string
+}
+
+type APIRootSnapshot struct {
+	Name            string
+	Version         string
+	CurrentVersion  string
+	URLs            []string
+	CLIVersions     []BinaryVersionSnapshot
+	CLIMinVersion   string
+	AgentVersions   []BinaryVersionSnapshot
+	AgentMinVersion string
+	I2P             *string
+	Onion           *string
+}
+
+type BinaryVersionSnapshot struct {
+	Platform string
+	Version  string
+	SHA256   string
 }
 
 // HealthSnapshot is the public health representation returned by the shared health provider.
@@ -64,8 +85,8 @@ type HealthSnapshot struct {
 	Timestamp string
 	Cluster   HealthClusterSnapshot
 	Features  HealthFeaturesSnapshot
-	Checks    HealthChecksSnapshot
-	Stats     HealthStatsSnapshot
+	Checks    []HealthCheckSnapshot
+	Stats     []HealthStatSnapshot
 }
 
 type HealthProjectSnapshot struct {
@@ -106,18 +127,15 @@ type HealthI2PSnapshot struct {
 	Provider string
 }
 
-type HealthChecksSnapshot struct {
-	Database  string
-	Cache     string
-	Disk      string
-	Scheduler string
-	I2P       string
+type HealthCheckSnapshot struct {
+	Name    string
+	Status  string
+	Message string
 }
 
-type HealthStatsSnapshot struct {
-	RequestsTotal     int32
-	Requests24h       int32
-	ActiveConnections int32
+type HealthStatSnapshot struct {
+	Name  string
+	Value float64
 }
 
 type HealthResolver struct{ snapshot HealthSnapshot }
@@ -140,11 +158,19 @@ func (r *HealthResolver) Cluster() *HealthClusterResolver {
 func (r *HealthResolver) Features() *HealthFeaturesResolver {
 	return &HealthFeaturesResolver{snapshot: r.snapshot.Features}
 }
-func (r *HealthResolver) Checks() *HealthChecksResolver {
-	return &HealthChecksResolver{snapshot: r.snapshot.Checks}
+func (r *HealthResolver) Checks() []*HealthCheckResolver {
+	result := make([]*HealthCheckResolver, 0, len(r.snapshot.Checks))
+	for _, check := range r.snapshot.Checks {
+		result = append(result, &HealthCheckResolver{snapshot: check})
+	}
+	return result
 }
-func (r *HealthResolver) Stats() *HealthStatsResolver {
-	return &HealthStatsResolver{snapshot: r.snapshot.Stats}
+func (r *HealthResolver) Stats() []*HealthStatResolver {
+	result := make([]*HealthStatResolver, 0, len(r.snapshot.Stats))
+	for _, stat := range r.snapshot.Stats {
+		result = append(result, &HealthStatResolver{snapshot: stat})
+	}
+	return result
 }
 
 type HealthProjectResolver struct{ snapshot HealthProjectSnapshot }
@@ -189,23 +215,65 @@ func (r *HealthI2PResolver) Status() string   { return r.snapshot.Status }
 func (r *HealthI2PResolver) Hostname() string { return r.snapshot.Hostname }
 func (r *HealthI2PResolver) Provider() string { return r.snapshot.Provider }
 
-type HealthChecksResolver struct{ snapshot HealthChecksSnapshot }
+type HealthCheckResolver struct{ snapshot HealthCheckSnapshot }
 
-func (r *HealthChecksResolver) Database() string  { return r.snapshot.Database }
-func (r *HealthChecksResolver) Cache() string     { return r.snapshot.Cache }
-func (r *HealthChecksResolver) Disk() string      { return r.snapshot.Disk }
-func (r *HealthChecksResolver) Scheduler() string { return r.snapshot.Scheduler }
-func (r *HealthChecksResolver) I2p() string       { return r.snapshot.I2P }
+func (r *HealthCheckResolver) Name() string    { return r.snapshot.Name }
+func (r *HealthCheckResolver) Status() string  { return r.snapshot.Status }
+func (r *HealthCheckResolver) Message() string { return r.snapshot.Message }
 
-type HealthStatsResolver struct{ snapshot HealthStatsSnapshot }
+type HealthStatResolver struct{ snapshot HealthStatSnapshot }
 
-func (r *HealthStatsResolver) RequestsTotal() int32     { return r.snapshot.RequestsTotal }
-func (r *HealthStatsResolver) Requests24h() int32       { return r.snapshot.Requests24h }
-func (r *HealthStatsResolver) ActiveConnections() int32 { return r.snapshot.ActiveConnections }
+func (r *HealthStatResolver) Name() string   { return r.snapshot.Name }
+func (r *HealthStatResolver) Value() float64 { return r.snapshot.Value }
 
 type Resolvers struct {
-	store  Repository
-	health func(context.Context) (HealthSnapshot, error)
+	store      Repository
+	health     func(context.Context) (HealthSnapshot, error)
+	apiRoot    func(context.Context) (APIRootSnapshot, error)
+	apiVersion string
+}
+
+type APIRootResolver struct{ snapshot APIRootSnapshot }
+
+func (r *APIRootResolver) Name() string    { return r.snapshot.Name }
+func (r *APIRootResolver) Version() string { return r.snapshot.Version }
+func (r *APIRootResolver) Api() *APIVersionResolver {
+	return &APIVersionResolver{currentVersion: r.snapshot.CurrentVersion}
+}
+func (r *APIRootResolver) Urls() []string { return r.snapshot.URLs }
+func (r *APIRootResolver) CliVersions() []*BinaryVersionEntryResolver {
+	return binaryVersionResolvers(r.snapshot.CLIVersions)
+}
+func (r *APIRootResolver) CliMinVersion() string { return r.snapshot.CLIMinVersion }
+func (r *APIRootResolver) AgentVersions() []*BinaryVersionEntryResolver {
+	return binaryVersionResolvers(r.snapshot.AgentVersions)
+}
+func (r *APIRootResolver) AgentMinVersion() string { return r.snapshot.AgentMinVersion }
+func (r *APIRootResolver) I2p() *string            { return r.snapshot.I2P }
+func (r *APIRootResolver) Onion() *string          { return r.snapshot.Onion }
+
+type APIVersionResolver struct{ currentVersion string }
+
+func (r *APIVersionResolver) CurrentVersion() string { return r.currentVersion }
+
+type BinaryVersionEntryResolver struct{ snapshot BinaryVersionSnapshot }
+
+func (r *BinaryVersionEntryResolver) Key() string { return r.snapshot.Platform }
+func (r *BinaryVersionEntryResolver) Value() *BinaryVersionResolver {
+	return &BinaryVersionResolver{snapshot: r.snapshot}
+}
+
+type BinaryVersionResolver struct{ snapshot BinaryVersionSnapshot }
+
+func (r *BinaryVersionResolver) Version() string { return r.snapshot.Version }
+func (r *BinaryVersionResolver) Sha256() string  { return r.snapshot.SHA256 }
+
+func binaryVersionResolvers(values []BinaryVersionSnapshot) []*BinaryVersionEntryResolver {
+	results := make([]*BinaryVersionEntryResolver, 0, len(values))
+	for _, value := range values {
+		results = append(results, &BinaryVersionEntryResolver{snapshot: value})
+	}
+	return results
 }
 
 type SpeedTestResult struct {
@@ -242,7 +310,6 @@ func (r *UserProfileResolver) AvatarUrl() string       { return r.user.AvatarURL
 func (r *UserProfileResolver) Timezone() string        { return r.user.Timezone }
 func (r *UserProfileResolver) Language() string        { return r.user.Language }
 func (r *UserProfileResolver) Visibility() string      { return r.user.Visibility }
-func (r *UserProfileResolver) OrgVisibility() bool     { return r.user.OrgVisibility }
 func (r *UserProfileResolver) ShareShowUsername() bool { return r.user.ShareShowUsername }
 func (r *UserProfileResolver) CreatedAt() string {
 	return r.user.CreatedAt.UTC().Format(time.RFC3339Nano)
@@ -251,9 +318,6 @@ func (r *UserProfileResolver) CreatedAt() string {
 type UserSettingsResolver struct{ settings *model.UserSettings }
 
 func (r *UserSettingsResolver) ShowEmail() bool       { return r.settings.ShowEmail }
-func (r *UserSettingsResolver) ShowActivity() bool    { return r.settings.ShowActivity }
-func (r *UserSettingsResolver) ShowOrgs() bool        { return r.settings.ShowOrgs }
-func (r *UserSettingsResolver) Searchable() bool      { return r.settings.Searchable }
 func (r *UserSettingsResolver) EmailSecurity() bool   { return r.settings.EmailSecurity }
 func (r *UserSettingsResolver) EmailSession() bool    { return r.settings.EmailSession }
 func (r *UserSettingsResolver) EmailMentions() bool   { return r.settings.EmailMentions }
@@ -338,11 +402,37 @@ type resolverError struct {
 func (e *resolverError) Error() string { return e.message }
 
 func (e *resolverError) Extensions() map[string]any {
-	return map[string]any{"code": e.code}
+	return map[string]any{"code": e.code, "status": resolverHTTPStatus(e.code)}
+}
+
+func resolverHTTPStatus(code string) int {
+	switch code {
+	case "UNAUTHORIZED":
+		return http.StatusUnauthorized
+	case "FORBIDDEN":
+		return http.StatusForbidden
+	case "NOT_FOUND":
+		return http.StatusNotFound
+	case "INVALID_ARGUMENT", "VALIDATION_FAILED":
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func newResolvers(dependencies Dependencies) *Resolvers {
-	return &Resolvers{store: dependencies.Store, health: dependencies.Health}
+	return &Resolvers{store: dependencies.Store, health: dependencies.Health, apiRoot: dependencies.APIRoot, apiVersion: dependencies.APIVersion}
+}
+
+func (r *Resolvers) ApiRoot(ctx context.Context) (*APIRootResolver, error) {
+	if r.apiRoot == nil {
+		return nil, &resolverError{code: "SERVER_ERROR", message: "API discovery data is unavailable"}
+	}
+	snapshot, err := r.apiRoot(ctx)
+	if err != nil {
+		return nil, &resolverError{code: "SERVER_ERROR", message: "API discovery data is unavailable"}
+	}
+	return &APIRootResolver{snapshot: snapshot}, nil
 }
 
 func (r *Resolvers) Health(ctx context.Context) (*HealthResolver, error) {
@@ -408,11 +498,11 @@ func (r *Resolvers) SpeedTest(ctx context.Context, args struct{ ID graphqlgo.ID 
 	return safeSpeedTest(result), nil
 }
 
-func (r *Resolvers) SharedSpeedTest(ctx context.Context, args struct{ Code graphqlgo.ID }) (*SpeedTestResolver, error) {
+func (r *Resolvers) SharedSpeedTest(ctx context.Context, args struct{ Code string }) (*SpeedTestResolver, error) {
 	if r.store == nil {
 		return nil, &resolverError{code: "SERVER_ERROR", message: "Shared results are unavailable"}
 	}
-	result, err := r.store.GetSpeedTestByShareCode(ctx, string(args.Code))
+	result, err := r.store.GetSpeedTestByShareCode(ctx, args.Code)
 	if err != nil {
 		return nil, &resolverError{code: "SERVER_ERROR", message: "Unable to load shared result"}
 	}
@@ -439,7 +529,7 @@ func (r *Resolvers) UserSettings(ctx context.Context) (*UserSettingsResolver, er
 	if !ok {
 		return nil, &resolverError{code: "SERVER_ERROR", message: "Account settings are unavailable"}
 	}
-	settings, err := repository.GetOrCreateUserSettings(ctx, identity.userID)
+	settings, err := repository.GetUserSettings(ctx, identity.userID)
 	if err != nil || settings == nil {
 		return nil, &resolverError{code: "SERVER_ERROR", message: "Unable to load account settings"}
 	}
@@ -615,7 +705,7 @@ func validUserTokenFormat(token string) bool {
 		return false
 	}
 	for _, char := range token[len("usr_"):] {
-		if !(char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z') {
+		if (char < '0' || char > '9') && (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') {
 			return false
 		}
 	}

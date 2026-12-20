@@ -5,6 +5,7 @@ variables:
   PROJECT_NAME: "casspeed"
   PROJECT_ORG: "webappsgo"
   PROJECT_METADATA_ORG: "casapps"
+  INTERNAL_NAME: "casspeed"
   CGO_ENABLED: "0"
   GOOS: linux
   GOARCH: amd64
@@ -12,10 +13,10 @@ variables:
   BUILD_IMAGE: "casjaysdev/go:latest"
 
 stages:
+  - lint
+  - security
   - build
   - test
-  - security
-  - package
   - release
   - docker
 
@@ -26,6 +27,11 @@ stages:
 .go-build-template: &go-build
   image: $BUILD_IMAGE
   before_script:
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+    - export GOMODCACHE="${PROJECT_TMP_DIR}/go/mod"
+    - export GOCACHE="${PROJECT_TMP_DIR}/go/build"
+    - export RUN_DIR="${PROJECT_TMP_DIR}/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p "$GOMODCACHE" "$GOCACHE" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$RUN_DIR"
     # NOTE: all tooling (git, bash, govulncheck, cyclonedx-gomod, etc.) is pre-installed
     # in casjaysdev/go:latest — never `apk add` or `go install` inside a CI job.
     - export VERSION="${CI_COMMIT_TAG#v}"
@@ -41,6 +47,23 @@ stages:
         export OFFICIAL_SITE="${OFFICIAL_SITE:-}"
       fi
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
+    - go run ./src/apigen -check
+  after_script:
+    - |
+      if [ -z "${CI_PIPELINE_ID:-}" ] || [ -z "${CI_JOB_ID:-}" ]; then
+        echo "ERROR: CI pipeline/job IDs are unavailable; cannot determine run cleanup path"
+        exit 1
+      fi
+      run_dir="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG:-casapps}/${INTERNAL_NAME:-casspeed}/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      if [ -d "$run_dir" ]; then
+        rm -r -- "$run_dir" || {
+          echo "ERROR: failed to remove CI run artifacts at $run_dir"
+          exit 1
+        }
+      elif [ -e "$run_dir" ]; then
+        echo "ERROR: CI run artifact path is not a directory: $run_dir"
+        exit 1
+      fi
 
 # =============================================================================
 # RELEASE BUILDS (Tag Push: v* or semver)
@@ -64,18 +87,19 @@ build:linux-amd64:
     GOOS: linux
     GOARCH: amd64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-amd64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-amd64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-amd64" ./src/agent; fi
     # SBOM is release-level - generate once on this leg (cyclonedx-gomod is
     # pre-installed in casjaysdev/go:latest)
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$RUN_DIR/${PROJECT_NAME}-sbom.cdx.json"
     # release's declarative `release:` block can't shell-expand and can't see
     # a dotenv report the release job exports on itself - only upstream
     # dotenv (via `needs:`) reaches it - so RELEASE_VERSION is exported here,
     # in a build job the release job needs, scoped to tag pipelines by this
     # job's own rules below
     - echo "RELEASE_VERSION=${CI_COMMIT_TAG#v}" > release.env
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-linux-amd64*
@@ -84,7 +108,7 @@ build:linux-amd64:
       dotenv: release.env
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:linux-arm64:
   <<: *go-build
@@ -93,15 +117,16 @@ build:linux-arm64:
     GOOS: linux
     GOARCH: arm64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-arm64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-arm64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-arm64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-arm64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-arm64" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-linux-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:darwin-amd64:
   <<: *go-build
@@ -110,15 +135,16 @@ build:darwin-amd64:
     GOOS: darwin
     GOARCH: amd64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-amd64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-amd64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-amd64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-amd64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-amd64" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-darwin-amd64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:darwin-arm64:
   <<: *go-build
@@ -127,15 +153,16 @@ build:darwin-arm64:
     GOOS: darwin
     GOARCH: arm64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-arm64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-arm64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-arm64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-arm64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-arm64" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-darwin-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:windows-amd64:
   <<: *go-build
@@ -144,15 +171,16 @@ build:windows-amd64:
     GOOS: windows
     GOARCH: amd64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-amd64.exe ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-amd64.exe ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-amd64.exe" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-amd64.exe" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-amd64.exe" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-windows-amd64*.exe
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:windows-arm64:
   <<: *go-build
@@ -161,15 +189,16 @@ build:windows-arm64:
     GOOS: windows
     GOARCH: arm64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-arm64.exe ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-arm64.exe ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-arm64.exe" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-arm64.exe" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-arm64.exe" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-windows-arm64*.exe
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:freebsd-amd64:
   <<: *go-build
@@ -178,15 +207,16 @@ build:freebsd-amd64:
     GOOS: freebsd
     GOARCH: amd64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-amd64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-amd64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-amd64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-amd64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-amd64" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-freebsd-amd64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 build:freebsd-arm64:
   <<: *go-build
@@ -195,15 +225,16 @@ build:freebsd-arm64:
     GOOS: freebsd
     GOARCH: arm64
   script:
-    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-arm64 ./src
-    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-arm64 ./src/client; fi
-    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
+    - go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-arm64" ./src
+    - if [ -d "src/client" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-arm64" ./src/client; fi
+    - if [ -d "src/agent" ]; then go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-arm64" ./src/agent; fi
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-freebsd-arm64*
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 # =============================================================================
 # TEST
@@ -215,11 +246,10 @@ test:
   script:
     - |
       set -euo pipefail
-      mkdir -p "${TMPDIR:-/tmp}/${CI_PROJECT_ROOT_NAMESPACE:-$CI_PROJECT_NAMESPACE}"
-      COVDIR=$(mktemp -d "${TMPDIR:-/tmp}/${CI_PROJECT_ROOT_NAMESPACE:-$CI_PROJECT_NAMESPACE}/casspeed-XXXXXX")
-      trap 'rm -rf -- "$COVDIR"' EXIT
+      COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+      trap 'rm -r -- "$COVDIR"' EXIT
       mkdir -p "$COVDIR/data"
-      go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
+      TMPDIR="$COVDIR" go test -timeout=30m -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
       go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       COVERAGE=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print $3}')
       echo "Aggregate coverage: $COVERAGE%"
@@ -229,7 +259,7 @@ test:
       }
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
     - if: $CI_COMMIT_BRANCH
 # =============================================================================
 # RELEASE (GitLab Release)
@@ -313,10 +343,10 @@ release:
         - name: "version.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/version.txt?job=release"
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
 
 # =============================================================================
-# BETA BUILDS (Push to beta branch)
+# BETA BUILDS (Push of a *-beta tag)
 # =============================================================================
 
 build:beta:
@@ -324,7 +354,10 @@ build:beta:
   stage: build
   before_script:
     # all tooling is pre-installed in casjaysdev/go:latest — never `apk add` inside a CI job
-    - export VERSION="$(date +%Y%m%d%H%M%S)-beta"
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+    - export RUN_DIR="${PROJECT_TMP_DIR}/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$RUN_DIR"
+    - export VERSION="${CI_COMMIT_TAG}"
     - export COMMIT_ID="${CI_COMMIT_SHA:0:7}"
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")"
@@ -338,39 +371,40 @@ build:beta:
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
   script:
     # Build all 8 platforms
-    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-arm64 ./src
-    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-amd64 ./src
-    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-arm64 ./src
-    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-amd64.exe ./src
-    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-arm64.exe ./src
-    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-amd64 ./src
-    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-arm64 ./src
+    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-amd64" ./src
+    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-arm64" ./src
+    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-amd64" ./src
+    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-arm64" ./src
+    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-amd64.exe" ./src
+    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-arm64.exe" ./src
+    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-amd64" ./src
+    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-arm64" ./src
     # Build CLI if exists
-    - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-arm64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-arm64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-amd64.exe ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-arm64.exe ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-arm64 ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-arm64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-arm64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-amd64.exe" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-arm64.exe" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-arm64" ./src/client; fi
     # Build Agent if exists
-    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-arm64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-arm64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-amd64.exe" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-arm64.exe" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-arm64" ./src/agent; fi
     # SBOM is release-level - generate once per build (cyclonedx-gomod is
     # pre-installed in casjaysdev/go:latest)
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$RUN_DIR/${PROJECT_NAME}-sbom.cdx.json"
     # Export VERSION via dotenv so release:beta can consume the exact version
     # embedded in these binaries - the release identity must match the embedded
     # identity, never recompute the timestamp downstream
     - echo "RELEASE_VERSION=${VERSION}" > release.env
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-*
@@ -378,7 +412,7 @@ build:beta:
       dotenv: release.env
     expire_in: 1 week
   rules:
-    - if: $CI_COMMIT_BRANCH == "beta"
+    - if: $CI_COMMIT_TAG =~ /-beta$/
 
 release:beta:
   stage: release
@@ -419,36 +453,36 @@ release:beta:
     assets:
       links:
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-linux-amd64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-linux-amd64?job=build:beta"
         - name: "${PROJECT_NAME}-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-linux-arm64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-linux-arm64?job=build:beta"
         - name: "${PROJECT_NAME}-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-darwin-amd64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-darwin-amd64?job=build:beta"
         - name: "${PROJECT_NAME}-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-darwin-arm64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-darwin-arm64?job=build:beta"
         - name: "${PROJECT_NAME}-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-windows-amd64.exe?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-windows-amd64.exe?job=build:beta"
         - name: "${PROJECT_NAME}-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-windows-arm64.exe?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-windows-arm64.exe?job=build:beta"
         - name: "${PROJECT_NAME}-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-freebsd-amd64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-freebsd-amd64?job=build:beta"
         - name: "${PROJECT_NAME}-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-freebsd-arm64?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-freebsd-arm64?job=build:beta"
         - name: "${PROJECT_NAME}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-sbom.cdx.json?job=build:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-sbom.cdx.json?job=build:beta"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release:beta"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/sha256.txt?job=release:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/sha256.txt?job=release:beta"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/sha512.txt?job=release:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/sha512.txt?job=release:beta"
         - name: "version.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/version.txt?job=release:beta"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/version.txt?job=release:beta"
   rules:
-    - if: $CI_COMMIT_BRANCH == "beta"
+    - if: $CI_COMMIT_TAG =~ /-beta$/
 
 # =============================================================================
-# DEVEL BUILDS (Scheduled + main/master push) - All 8 platforms
+# DEVEL BUILDS (Scheduled + main push) - All 8 platforms
 # =============================================================================
 
 build:devel:
@@ -456,6 +490,9 @@ build:devel:
   stage: build
   before_script:
     # all tooling is pre-installed in casjaysdev/go:latest — never `apk add` inside a CI job
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+    - export RUN_DIR="${PROJECT_TMP_DIR}/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$RUN_DIR"
     # Devel identity is the commit, not a timestamp - the devel
     # release is a single rolling release, not a versioned tag
     - export VERSION="${CI_COMMIT_SHA:0:7}"
@@ -473,35 +510,36 @@ build:devel:
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
   script:
     # Build all 8 platforms
-    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-arm64 ./src
-    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-amd64 ./src
-    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-arm64 ./src
-    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-amd64.exe ./src
-    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-arm64.exe ./src
-    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-amd64 ./src
-    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-arm64 ./src
+    - GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-amd64" ./src
+    - GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-linux-arm64" ./src
+    - GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-amd64" ./src
+    - GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-darwin-arm64" ./src
+    - GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-amd64.exe" ./src
+    - GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-windows-arm64.exe" ./src
+    - GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-amd64" ./src
+    - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-freebsd-arm64" ./src
     # Build CLI if exists
-    - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-arm64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-arm64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-amd64.exe ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-arm64.exe ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-amd64 ./src/client; fi
-    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-arm64 ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-linux-arm64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-darwin-arm64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-amd64.exe" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-windows-arm64.exe" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-amd64" ./src/client; fi
+    - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-cli-freebsd-arm64" ./src/client; fi
     # Build Agent if exists
-    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-linux-arm64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-darwin-arm64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-amd64.exe ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-windows-arm64.exe ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-amd64 ./src/agent; fi
-    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-agent-freebsd-arm64 ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-linux-arm64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-darwin-arm64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-amd64.exe" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-windows-arm64.exe" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-amd64" ./src/agent; fi
+    - if [ -d "src/agent" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${PROJECT_NAME}-agent-freebsd-arm64" ./src/agent; fi
     # SBOM is release-level - generate once per build (cyclonedx-gomod is
     # pre-installed in casjaysdev/go:latest)
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$RUN_DIR/${PROJECT_NAME}-sbom.cdx.json"
+    - cp -- "$RUN_DIR"/${PROJECT_NAME}-* .
   artifacts:
     paths:
       - ${PROJECT_NAME}-*
@@ -510,9 +548,7 @@ build:devel:
     expire_in: 1 day
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
-      when: manual
-      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == "main"
 
 release:devel:
   stage: release
@@ -591,9 +627,7 @@ release:devel:
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/version.txt?job=release:devel"
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
-      when: manual
-      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == "main"
 
 # =============================================================================
 # DOCKER BUILDS
@@ -609,17 +643,18 @@ docker:build:
     DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_BUILDKIT: "1"
   before_script:
+    - apk add --no-cache curl jq
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
     - docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
   script:
     - |
       # Determine version and tags based on trigger
-      if [ -n "$CI_COMMIT_TAG" ]; then
+      if [ -n "$CI_COMMIT_TAG" ] && [[ "$CI_COMMIT_TAG" != *-beta ]]; then
         VERSION="${CI_COMMIT_TAG#v}"
         YYMM=$(date +%y%m)
         TAGS="-t $CI_REGISTRY_IMAGE:$VERSION -t $CI_REGISTRY_IMAGE:latest -t $CI_REGISTRY_IMAGE:$YYMM -t $CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
-      elif [ "$CI_COMMIT_BRANCH" = "beta" ]; then
-        VERSION="$(date -u +%Y%m%d%H%M%S)-beta"
+      elif [ -n "$CI_COMMIT_TAG" ] && [[ "$CI_COMMIT_TAG" == *-beta ]]; then
+        VERSION="$CI_COMMIT_TAG"
         TAGS="-t $CI_REGISTRY_IMAGE:beta -t $CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
       else
         VERSION="${CI_COMMIT_SHA:0:7}"
@@ -665,12 +700,11 @@ docker:build:
         $TAGS \
         --push \
         .
+    - REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" tests/docker-image-contract.sh "$CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
-    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
-    - if: $CI_COMMIT_BRANCH == "beta"
-    # Any other branch also builds/pushes {commit_id} (no :devel tag — see docker:build-devel)
-    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /-beta$/
+    - if: $CI_COMMIT_BRANCH == "main"
 
 docker:build-devel:
   stage: docker
@@ -682,6 +716,7 @@ docker:build-devel:
     DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_BUILDKIT: "1"
   before_script:
+    - apk add --no-cache curl jq
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
     - docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
   script:
@@ -726,14 +761,20 @@ docker:build-devel:
         -t $CI_REGISTRY_IMAGE:devel \
         --push \
         .
+    - REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" tests/docker-image-contract.sh "$CI_REGISTRY_IMAGE:devel"
   rules:
     - if: $CI_COMMIT_TAG
       when: never
-    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_BRANCH == "main"
 
 lint:
   stage: test
   image: casjaysdev/go:latest
+  before_script:
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+    - export GOMODCACHE="${PROJECT_TMP_DIR}/go/mod"
+    - export GOCACHE="${PROJECT_TMP_DIR}/go/build"
+    - mkdir -p "$GOMODCACHE" "$GOCACHE" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
   script:
     - go vet ./...
     - staticcheck ./...
@@ -746,15 +787,26 @@ lint:
 
 secret-scan:
   stage: security
-  image: trufflesecurity/trufflehog:latest
+  image: trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
   variables:
     GIT_DEPTH: 0
   script:
-    - trufflehog git file://. --since-commit HEAD~1 --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+    - |
+      ZERO_SHA=0000000000000000000000000000000000000000
+      if [ "$CI_PIPELINE_SOURCE" = "schedule" ] || [ "${CI_COMMIT_BEFORE_SHA:-$ZERO_SHA}" = "$ZERO_SHA" ]; then
+        trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+      else
+        trufflehog git file://. --since-commit "$CI_COMMIT_BEFORE_SHA" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+      fi
 
 vulnerability-scan:
   stage: security
   image: casjaysdev/go:latest
+  before_script:
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+    - export GOMODCACHE="${PROJECT_TMP_DIR}/go/mod"
+    - export GOCACHE="${PROJECT_TMP_DIR}/go/build"
+    - mkdir -p "$GOMODCACHE" "$GOCACHE" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
   script:
     - govulncheck ./...
   rules:
@@ -775,8 +827,41 @@ workflow-policy:
         echo "$bad_actions" >&2
         exit 1
       fi
-      if rg -n '^[[:space:]]*image:[[:space:]]*[^@]+$' .gitlab-ci.yml | grep -vE 'image:[[:space:]]*(\$BUILD_IMAGE|casjaysdev/go:latest|trufflesecurity/trufflehog:latest)[[:space:]]*$'; then
-        echo "ERROR: unpinned GitLab image found" >&2
+      bad_images=$(awk '
+        /^[[:space:]]*image:[[:space:]]*/ {
+          image = $0
+          sub(/^[[:space:]]*image:[[:space:]]*/, "", image)
+          sub(/[[:space:]#].*$/, "", image)
+          if (image == "$BUILD_IMAGE" || image == "casjaysdev/go:latest") next
+          if (image !~ /@sha256:[[:xdigit:]]{64}$/) print NR ":" $0
+        }
+      ' .gitlab-ci.yml)
+      bad_services=$(awk '
+        /^[[:space:]]*services:[[:space:]]*$/ {
+          in_services = 1
+          service_indent = match($0, /[^[:space:]]/) - 1
+          next
+        }
+        in_services {
+          if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+          indent = match($0, /[^[:space:]]/) - 1
+          if (indent <= service_indent) {
+            in_services = 0
+            next
+          }
+          if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
+            image = $0
+            sub(/^[[:space:]]*-[[:space:]]+/, "", image)
+            sub(/^name:[[:space:]]*/, "", image)
+            sub(/[[:space:]].*$/, "", image)
+            if (image !~ /@sha256:[[:xdigit:]]{64}$/) print NR ":" $0
+          }
+        }
+      ' .gitlab-ci.yml)
+      bad_scanner_runs=$(grep -nE 'timeout -k 30.*docker run --rm.*aquasec/trivy' .gitlab-ci.yml | grep -v 'bad_scanner_runs=' | grep -vE '@sha256:[0-9a-f]{64}' || true)
+      if [ -n "$bad_images$bad_services$bad_scanner_runs" ]; then
+        echo "ERROR: unpinned GitLab image or service found" >&2
+        printf '%s\n%s\n%s\n' "$bad_images" "$bad_services" "$bad_scanner_runs" >&2
         exit 1
       fi
 
@@ -791,6 +876,65 @@ docker-scan:
     DOCKER_TLS_VERIFY: "1"
     DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
   script:
-    - docker build --build-arg VERSION=ci --tag casspeed:ci -f docker/Dockerfile .
-    - docker save casspeed:ci -o /tmp/casspeed-ci-image.tar
-    - docker run --rm -v /tmp/casspeed-ci-image.tar:/tmp/casspeed-ci-image.tar aquasec/trivy:0.70.0 image --input /tmp/casspeed-ci-image.tar --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH
+    - |
+      set -eu
+      PROJECT_TMP_DIR="${TMPDIR:-/tmp}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+      SCAN_DIR="${PROJECT_TMP_DIR}/runs/image-scan-${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      SCAN_VOLUME="${PROJECT_NAME}-scan-${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      CARRIER_NAME="${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
+      SCAN_NAME="${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
+      CARRIER_STARTED=0
+      VOLUME_CREATED=0
+      mkdir -p "${PROJECT_TMP_DIR}/runs"
+      chmod 700 "$PROJECT_TMP_DIR" "${PROJECT_TMP_DIR}/runs"
+      mkdir -p "$SCAN_DIR"
+      chmod 700 "$SCAN_DIR"
+      cleanup() {
+        result=$?
+        trap - EXIT INT TERM
+        set +e
+        stop_result=0
+        volume_result=0
+        temp_result=0
+        if [ "$CARRIER_STARTED" -eq 1 ]; then
+          timeout -k 30 30 docker stop --time 10 "$CARRIER_NAME" >/dev/null
+          stop_result=$?
+        fi
+        if [ "$VOLUME_CREATED" -eq 1 ]; then
+          timeout -k 30 30 docker volume rm "$SCAN_VOLUME" >/dev/null
+          volume_result=$?
+        fi
+        if [ -d "$SCAN_DIR" ]; then
+          rm -r -- "$SCAN_DIR"
+          temp_result=$?
+        fi
+        if [ "$result" -eq 0 ] && [ "$stop_result" -ne 0 ]; then
+          echo "ERROR: failed to stop scan carrier $CARRIER_NAME" >&2
+          result=1
+        fi
+        if [ "$result" -eq 0 ] && [ "$volume_result" -ne 0 ]; then
+          echo "ERROR: failed to remove scan volume $SCAN_VOLUME" >&2
+          result=1
+        fi
+        if [ "$result" -eq 0 ] && [ "$temp_result" -ne 0 ]; then
+          echo "ERROR: failed to remove scan temp directory $SCAN_DIR" >&2
+          result=1
+        fi
+        exit "$result"
+      }
+      trap cleanup EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      docker build --build-arg VERSION=ci --tag "${PROJECT_NAME}:ci" -f docker/Dockerfile .
+      docker save "${PROJECT_NAME}:ci" -o "$SCAN_DIR/image.tar"
+      docker volume create "$SCAN_VOLUME" >/dev/null
+      VOLUME_CREATED=1
+      timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run -d --rm --no-healthcheck \
+        --name "$CARRIER_NAME" --memory=4g --cpus=2 --cpu-shares=256 \
+        -v "$SCAN_VOLUME:/scan" casjaysdev/go:latest sh -c 'sleep 3600' >/dev/null
+      CARRIER_STARTED=1
+      timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker cp "$SCAN_DIR/image.tar" "$CARRIER_NAME:/scan/image.tar"
+      timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm --no-healthcheck \
+        --name "$SCAN_NAME" --memory=4g --cpus=2 --cpu-shares=256 \
+        -v "$SCAN_VOLUME:/scan:ro" aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image --input /scan/image.tar \
+        --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH

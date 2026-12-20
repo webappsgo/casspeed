@@ -1,19 +1,14 @@
 package admin
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"html/template"
-	"math/big"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
-	"time"
 
-	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/theme"
-	"golang.org/x/crypto/argon2"
 )
 
 // SetupTokenHandler handles the setup token submission
@@ -35,7 +30,11 @@ func (a *AdminHandler) SetupTokenHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	token := r.FormValue("token")
+	if action := r.FormValue("setup_action"); action != "" {
+		a.SetupStepHandler(w, r)
+		return
+	}
+	token := strings.TrimSpace(r.FormValue("setup_token"))
 	if token == "" {
 		a.renderSetupTokenPage(w, r, adminText(r, "setup.error.token_required"))
 		return
@@ -46,13 +45,7 @@ func (a *AdminHandler) SetupTokenHandler(w http.ResponseWriter, r *http.Request)
 		a.renderSetupTokenPage(w, r, adminText(r, "setup.error.token_invalid"))
 		return
 	}
-	if err := IssueSetupSession(w, r); err != nil {
-		http.Error(w, adminText(r, "setup.error.authorize"), http.StatusInternalServerError)
-		return
-	}
-
-	// Token valid - redirect to setup wizard
-	http.Redirect(w, r, a.adminRootPath()+"/setup", http.StatusSeeOther)
+	a.renderSetupWizard(w, a.setupWizardData(r, token, 1, nil))
 }
 
 // SetupWizardHandler handles the setup wizard page
@@ -62,123 +55,186 @@ func (a *AdminHandler) SetupWizardHandler(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, a.adminRootPath(), http.StatusSeeOther)
 		return
 	}
-	if !validSetupSession(r) {
-		a.renderSetupTokenPage(w, r, "")
-		return
-	}
-
-	themeVal := theme.DetectTheme(r)
-
-	catalog, language := adminLocale(r)
-	data := map[string]interface{}{
-		"Theme":     themeVal,
-		"ThemeCSS":  theme.GetThemeCSS(themeVal),
-		"Step":      1,
-		"Lang":      language,
-		"Direction": catalog.Meta.Direction,
-		"AdminRoot": a.adminRootPath(),
-		"T":         func(key string) string { return catalog.T("admin.legacy."+key, nil) },
-	}
-
-	a.renderSetupWizard(w, data)
+	a.renderSetupTokenPage(w, r, "")
 }
 
-// SetupCompleteHandler handles the final step of setup wizard
-func (a *AdminHandler) SetupCompleteHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, adminText(r, "error.method_not_allowed"), http.StatusMethodNotAllowed)
-		return
+func (a *AdminHandler) setupWizardData(r *http.Request, token string, step int, extra map[string]interface{}) map[string]interface{} {
+	themeVal := theme.DetectTheme(r)
+	catalog, language := adminLocale(r)
+	data := map[string]interface{}{
+		"Theme": themeVal, "Step": step,
+		"Email": "",
+		"Lang":  language, "Direction": catalog.Meta.Direction, "AdminRoot": a.adminRootPath(),
+		"APIBase": a.apiBasePath(), "SetupToken": token, "SetupCSRF": SetupCSRFToken(token),
+		"SetupStepURL": setupStepPath(a.adminRootPath(), step),
+		"T":            func(key string) string { return catalog.T("admin.legacy."+key, nil) },
 	}
+	for key, value := range extra {
+		data[key] = value
+	}
+	return data
+}
 
-	// Check if setup is already complete
-	if IsSetupComplete() {
-		http.Error(w, adminText(r, "setup.error.completed"), http.StatusBadRequest)
-		return
+func (a *AdminHandler) apiBasePath() string {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	if a.config != nil {
+		return a.config.APIBasePath()
 	}
-	if !validSetupSession(r) {
-		http.Error(w, adminText(r, "setup.error.authorization_required"), http.StatusUnauthorized)
-		return
-	}
+	return "/api/v1"
+}
 
-	// Parse JSON body
-	var setupData SetupWizardData
-	if err := json.NewDecoder(r.Body).Decode(&setupData); err != nil {
-		http.Error(w, adminText(r, "setup.error.invalid_request"), http.StatusBadRequest)
+func (a *AdminHandler) SetupStepHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !setupFormOriginValid(r) || r.ParseForm() != nil {
+		http.Error(w, "Setup request failed security validation", http.StatusForbidden)
 		return
 	}
-
-	// Validate data
-	if err := ValidateSetupData(&setupData); err != nil {
-		http.Error(w, setupValidationMessage(r, err), http.StatusBadRequest)
+	setupToken := strings.TrimSpace(r.FormValue("setup_token"))
+	provided := r.FormValue("csrf_token")
+	if !ValidateSetupToken(setupToken) || !ValidateSetupCSRF(setupToken, provided) {
+		http.Error(w, "Setup request failed security validation", http.StatusForbidden)
 		return
 	}
-
-	// Generate API token if not provided
-	if setupData.AdminAPIToken == "" {
-		token, err := generateAPIToken()
-		if err != nil {
-			http.Error(w, adminText(r, "setup.error.token_generation"), http.StatusInternalServerError)
+	a.settingsMu.Lock()
+	stepHandler := a.setupStep
+	a.settingsMu.Unlock()
+	if stepHandler == nil {
+		http.Error(w, "Setup services are unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	r.Header.Set("Authorization", "Bearer "+setupToken)
+	action := r.FormValue("setup_action")
+	switch strings.TrimSuffix(r.URL.Path, "/") {
+	case a.adminRootPath() + "/setup/account":
+		action = "account"
+	case a.adminRootPath() + "/setup/token":
+		action = "token"
+	case a.adminRootPath() + "/setup/config":
+		action = "config"
+	case a.adminRootPath() + "/setup/security":
+		action = "security"
+	case a.adminRootPath() + "/setup/services":
+		action = "services"
+	case a.adminRootPath() + "/setup/complete":
+		action = "complete"
+	case a.adminRootPath() + "/setup/totp/setup":
+		action = "totp_setup"
+	case a.adminRootPath() + "/setup/totp/verify":
+		action = "totp_enable"
+	case a.adminRootPath() + "/setup/totp/recovery-keys/ack":
+		action = "recovery_ack"
+	}
+	inputs := map[string]any{}
+	switch action {
+	case "account":
+		if r.FormValue("admin_password") != r.FormValue("admin_password_confirm") {
+			extra := map[string]interface{}{"Error": adminText(r, "setup.js.password_mismatch"), "Username": r.FormValue("admin_username"), "Email": r.FormValue("admin_email")}
+			a.renderSetupWizard(w, a.setupWizardData(r, setupToken, 1, extra))
 			return
 		}
-		setupData.AdminAPIToken = token
-	}
-
-	// Hash admin password
-	passwordHash, err := hashPassword(setupData.AdminPassword)
-	if err != nil {
-		http.Error(w, adminText(r, "setup.error.password_hash"), http.StatusInternalServerError)
+		inputs = map[string]any{"admin_username": r.FormValue("admin_username"), "admin_email": r.FormValue("admin_email"), "admin_password": r.FormValue("admin_password")}
+	case "token", "complete":
+	case "totp_setup":
+		inputs = map[string]any{"username": r.FormValue("admin_username")}
+	case "totp_enable":
+		inputs = map[string]any{"username": r.FormValue("admin_username"), "code": r.FormValue("totp_code")}
+	case "recovery_ack":
+		inputs = map[string]any{"username": r.FormValue("admin_username"), "acknowledgement_id": r.FormValue("acknowledgement_id"), "acknowledged": r.FormValue("recovery_keys_saved") == "on"}
+	case "config":
+		if r.FormValue("token_ack") != "1" {
+			tokenResponse := httptest.NewRecorder()
+			stepHandler(tokenResponse, r, "token", nil)
+			var replacement struct {
+				OK       bool   `json:"ok"`
+				Success  bool   `json:"success"`
+				APIToken string `json:"api_token"`
+			}
+			if err := json.Unmarshal(tokenResponse.Body.Bytes(), &replacement); err != nil || tokenResponse.Code < 200 || tokenResponse.Code >= 300 || (!replacement.OK && !replacement.Success) || replacement.APIToken == "" {
+				http.Error(w, adminText(r, "setup.js.request_failed"), http.StatusServiceUnavailable)
+				return
+			}
+			extra := map[string]interface{}{"Error": adminText(r, "setup.js.token_save_required"), "APIToken": replacement.APIToken, "TokenSaved": false, "Username": r.FormValue("admin_username")}
+			a.renderSetupWizard(w, a.setupWizardData(r, setupToken, 2, extra))
+			return
+		}
+		inputs = map[string]any{"app_name": r.FormValue("app_name"), "domain": r.FormValue("domain"), "mode": r.FormValue("mode"), "timezone": r.FormValue("timezone"), "token_acknowledged": r.FormValue("token_ack") == "1"}
+	case "security":
+		inputs = map[string]any{"backup_encryption_password": r.FormValue("backup_encryption_password"), "enable_2fa": r.FormValue("enable_2fa") == "on"}
+	case "services":
+		inputs = map[string]any{"enable_ssl": r.FormValue("enable_ssl") == "on", "enable_users": r.FormValue("enable_users") == "on"}
+	default:
+		http.Error(w, "Unknown setup step", http.StatusBadRequest)
 		return
 	}
-
-	if !validAdminTokenFormat(setupData.AdminAPIToken) {
-		http.Error(w, adminText(r, "setup.error.token_format"), http.StatusBadRequest)
+	body, _ := json.Marshal(inputs)
+	recorder := httptest.NewRecorder()
+	stepHandler(recorder, r, action, body)
+	var response struct {
+		OK       bool           `json:"ok"`
+		Success  bool           `json:"success"`
+		Error    string         `json:"error"`
+		Step     int            `json:"current_step"`
+		APIToken string         `json:"api_token"`
+		Data     map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || recorder.Code < 200 || recorder.Code >= 300 || (!response.OK && !response.Success) {
+		step := 1
+		switch action {
+		case "token":
+			step = 2
+		case "config":
+			step = 3
+		case "security", "totp_setup", "totp_enable", "recovery_ack":
+			step = 4
+		case "services":
+			step = 5
+		}
+		extra := map[string]interface{}{"Error": adminText(r, "setup.js.request_failed"), "Username": r.FormValue("admin_username"), "Email": r.FormValue("admin_email"), "APIToken": r.FormValue("api_token"), "TokenSaved": r.FormValue("token_ack") == "1"}
+		a.renderSetupWizard(w, a.setupWizardData(r, setupToken, step, extra))
 		return
 	}
-	tokenHash := sha256.Sum256([]byte(setupData.AdminAPIToken))
-
-	// Create admin account in database
-	ctx := r.Context()
-	adminAccount := &model.Admin{
-		Username:     setupData.AdminUsername,
-		Password:     passwordHash,
-		Email:        "", // Optional, can be set later
-		Role:         "primary",
-		Enabled:      true,
-		APITokenHash: hex.EncodeToString(tokenHash[:]),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+	step := response.Step + 1
+	if action == "totp_setup" || action == "totp_enable" || action == "recovery_ack" {
+		step = 4
 	}
-
-	// Save admin to database
-	if err := a.store.CreateAdmin(ctx, adminAccount); err != nil {
-		http.Error(w, adminText(r, "setup.error.create_admin"), http.StatusInternalServerError)
+	if action == "complete" {
+		for name, values := range recorder.Header() {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		MarkSetupComplete()
+		http.Redirect(w, r, a.adminRootPath(), http.StatusSeeOther)
 		return
 	}
-
-	setupData.CompletedAt = time.Now()
-	setupData.CompletedByIP = getClientIP(r)
-
-	// Save setup completion to database
-	if err := a.store.SetSetupComplete(ctx, true); err != nil {
-		http.Error(w, adminText(r, "setup.error.save_status"), http.StatusInternalServerError)
-		return
+	extra := map[string]interface{}{
+		"Username": r.FormValue("admin_username"), "Email": r.FormValue("admin_email"), "APIToken": response.APIToken,
+		"TokenSaved": r.FormValue("token_ack") == "1",
+		"TOTPSecret": response.Data["secret"], "TOTPQR": response.Data["qr_code"], "RecoveryKeys": response.Data["recovery_keys"], "TOTPAcknowledgementID": response.Data["acknowledgement_id"],
+		"Enable2FA": action == "totp_setup" || action == "totp_enable" || action == "recovery_ack" || r.FormValue("enable_2fa") == "on",
 	}
-	consumeSetupSession(r)
-	MarkSetupComplete()
-	http.SetCookie(w, &http.Cookie{Name: "casspeed_setup", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	a.renderSetupWizard(w, a.setupWizardData(r, setupToken, step, extra))
+}
 
-	// Config saved via server.yml on first run - admin modifies via /admin/server/settings
-	// This requires config package access
-
-	// Return success with API token
-	response := map[string]interface{}{
-		"success":   true,
-		"api_token": setupData.AdminAPIToken,
-		"message":   adminText(r, "setup.completed_successfully"),
+func setupStepPath(root string, step int) string {
+	actions := map[int]string{1: "account", 2: "token", 3: "config", 4: "security", 5: "services", 6: "complete"}
+	if action, ok := actions[step]; ok {
+		return root + "/setup/" + action
 	}
+	return root + "/setup/account"
+}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+func setupFormOriginValid(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if referer := r.Header.Get("Referer"); referer != "" {
+			parsed, err := url.Parse(referer)
+			return err == nil && parsed.Host == r.Host && (parsed.Scheme == "https" || parsed.Scheme == "http")
+		}
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && parsed.Host == r.Host && (parsed.Scheme == "https" || parsed.Scheme == "http")
 }
 
 // renderSetupTokenPage renders the setup token entry page
@@ -186,92 +242,31 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 	themeVal := theme.DetectTheme(r)
 
 	tmpl := `<!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Direction}}">
+<html lang="{{.Lang}}" dir="{{.Direction}}" class="theme-{{.Theme}}" {{if ne .Theme "auto"}}data-theme="{{.Theme}}"{{end}}>
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>{{t "setup.title"}} - casspeed</title>
-	<style>
-		{{.ThemeCSS}}
-		body {
-			font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-			display: flex;
-			justify-content: center;
-			align-items: center;
-			min-height: 100vh;
-			margin: 0;
-			padding: 20px;
-		}
-		.setup-card {
-			background: var(--hover-color);
-			border: 1px solid var(--border-color);
-			border-radius: 8px;
-			padding: 40px;
-			max-width: 400px;
-			width: 100%;
-			box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-		}
-		h1 {
-			margin: 0 0 10px 0;
-			font-size: 24px;
-		}
-		.subtitle {
-			color: var(--text-color);
-			opacity: 0.7;
-			margin: 0 0 30px 0;
-		}
-		.error {
-			background: #fee;
-			color: #c33;
-			padding: 10px;
-			border-radius: 4px;
-			margin-bottom: 20px;
-		}
-		input[type="text"] {
-			width: 100%;
-			padding: 12px;
-			border: 1px solid var(--border-color);
-			border-radius: 4px;
-			font-size: 14px;
-			background: var(--bg-color);
-			color: var(--text-color);
-			box-sizing: border-box;
-		}
-		button {
-			width: 100%;
-			padding: 12px;
-			background: #0066cc;
-			color: white;
-			border: none;
-			border-radius: 4px;
-			font-size: 16px;
-			cursor: pointer;
-			margin-top: 20px;
-		}
-		button:hover {
-			background: #0052a3;
-		}
-		.version {
-			text-align: center;
-			margin-top: 30px;
-			font-size: 12px;
-			opacity: 0.5;
-		}
-	</style>
+	<link rel="stylesheet" href="/static/css/common.css">
+	<link rel="stylesheet" href="/static/css/runtime.css">
+	<link rel="stylesheet" href="/static/css/components.css">
+	<link rel="stylesheet" href="/static/css/admin.css">
 </head>
-<body>
-	<div class="setup-card">
-		<h1>casspeed {{t "setup.title"}}</h1>
+<body class="setup-page">
+	<main id="main-content" class="container container-sm setup-card">
+	<section class="section-card" aria-labelledby="setup-title">
+		<header class="page-header"><h1 class="page-title" id="setup-title">casspeed {{t "setup.title"}}</h1></header>
 		<p class="subtitle">{{t "setup.token_lead"}}</p>
 		{{if .Error}}
 		<div class="error">{{.Error}}</div>
 		{{end}}
-		<form method="POST" action="{{.AdminRoot}}/setup/token">
-			<input type="text" name="token" placeholder="{{t "setup.token_label"}}" required autofocus>
+		<form method="POST" action="{{.AdminRoot}}/setup" id="setup-token-form">
+			<label for="setup-token">{{t "setup.token_label"}}</label>
+			<input id="setup-token" type="password" name="setup_token" autocomplete="off" required autofocus>
 			<button type="submit">{{t "setup.continue"}}</button>
 		</form>
-		<div class="version">v1.0.0</div>
-	</div>
+	</section>
+	</main>
 </body>
 </html>`
 
@@ -283,7 +278,7 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 	}
 
 	data := map[string]interface{}{
-		"ThemeCSS":  theme.GetThemeCSS(themeVal),
+		"Theme":     themeVal,
 		"Error":     errorMsg,
 		"Lang":      language,
 		"Direction": catalog.Meta.Direction,
@@ -291,6 +286,8 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	if err := t.Execute(w, data); err != nil {
 		return
 	}
@@ -298,197 +295,70 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 
 // renderSetupWizard renders the setup wizard page
 func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]interface{}) {
-	themeCSS := ""
-	if css, ok := data["ThemeCSS"].(string); ok {
-		themeCSS = css
-	}
-
 	tmpl := `<!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Direction}}">
+<html lang="{{.Lang}}" dir="{{.Direction}}" class="theme-{{.Theme}}" {{if ne .Theme "auto"}}data-theme="{{.Theme}}"{{end}}>
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>{{t "setup.wizard_title"}} - casspeed</title>
-	<style>
-		` + themeCSS + `
-		* { box-sizing: border-box; }
-		body {
-			font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-			margin: 0;
-			padding: 20px;
-			min-height: 100vh;
-			display: flex;
-			justify-content: center;
-			align-items: flex-start;
-		}
-		.wizard-container {
-			max-width: 600px;
-			width: 100%;
-			margin-top: 40px;
-		}
-		.wizard-header {
-			text-align: center;
-			margin-bottom: 30px;
-		}
-		.wizard-header h1 { margin: 0 0 10px; font-size: 28px; }
-		.wizard-header p { margin: 0; opacity: 0.7; }
-		.wizard-steps {
-			display: flex;
-			justify-content: space-between;
-			margin-bottom: 30px;
-			padding: 0 20px;
-		}
-		.step {
-			display: flex;
-			flex-direction: column;
-			align-items: center;
-			flex: 1;
-		}
-		.step-number {
-			width: 36px;
-			height: 36px;
-			border-radius: 50%;
-			background: var(--border-color, #444);
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			font-weight: bold;
-			margin-bottom: 8px;
-		}
-		.step.active .step-number {
-			background: #0066cc;
-			color: white;
-		}
-		.step.completed .step-number {
-			background: #28a745;
-			color: white;
-		}
-		.step-label { font-size: 12px; opacity: 0.7; }
-		.wizard-card {
-			background: var(--hover-color, #1e1e1e);
-			border: 1px solid var(--border-color, #333);
-			border-radius: 8px;
-			padding: 30px;
-		}
-		.form-group { margin-bottom: 20px; }
-		.form-group label {
-			display: block;
-			margin-bottom: 8px;
-			font-weight: 500;
-		}
-		.form-group input, .form-group select {
-			width: 100%;
-			padding: 12px;
-			border: 1px solid var(--border-color, #333);
-			border-radius: 4px;
-			background: var(--bg-color, #121212);
-			color: var(--text-color, #fff);
-			font-size: 14px;
-		}
-		.form-group input:focus, .form-group select:focus {
-			outline: none;
-			border-color: #0066cc;
-		}
-		.form-hint {
-			font-size: 12px;
-			opacity: 0.7;
-			margin-top: 4px;
-		}
-		.checkbox-group {
-			display: flex;
-			align-items: center;
-			gap: 10px;
-		}
-		.checkbox-group input[type="checkbox"] {
-			width: auto;
-		}
-		.btn-group {
-			display: flex;
-			gap: 10px;
-			margin-top: 30px;
-		}
-		.btn {
-			flex: 1;
-			padding: 12px 24px;
-			border: none;
-			border-radius: 4px;
-			font-size: 16px;
-			cursor: pointer;
-		}
-		.btn-primary {
-			background: #0066cc;
-			color: white;
-		}
-		.btn-primary:hover { background: #0052a3; }
-		.btn-secondary {
-			background: var(--border-color, #333);
-			color: var(--text-color, #fff);
-		}
-		.api-token-display {
-			background: var(--bg-color, #121212);
-			border: 1px solid var(--border-color, #333);
-			border-radius: 4px;
-			padding: 16px;
-			font-family: monospace;
-			word-break: break-all;
-			margin: 16px 0;
-		}
-		.warning {
-			background: #ffc10733;
-			border: 1px solid #ffc107;
-			border-radius: 4px;
-			padding: 12px;
-			margin: 16px 0;
-		}
-		.success {
-			background: #28a74533;
-			border: 1px solid #28a745;
-			border-radius: 4px;
-			padding: 16px;
-			text-align: center;
-		}
-		.hidden { display: none; }
-	</style>
+	<link rel="stylesheet" href="/static/css/common.css">
+	<link rel="stylesheet" href="/static/css/runtime.css">
+	<link rel="stylesheet" href="/static/css/components.css">
+	<link rel="stylesheet" href="/static/css/admin.css">
 </head>
-<body>
+<body class="setup-page">
+	<main id="main-content" class="container container-md">
 	<div class="wizard-container">
-		<div class="wizard-header">
-			<h1>casspeed {{t "setup.title"}}</h1>
+		<p id="setup-feedback" class="alert setup-feedback" role="alert" aria-live="polite" hidden></p>{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
+		<header class="page-header">
+			<h1 class="page-title">casspeed {{t "setup.title"}}</h1>
 			<p>{{t "setup.wizard_lead"}}</p>
-		</div>
+		</header>
 
 		<div class="wizard-steps">
-			<div class="step active" id="step-indicator-1">
+			<div class="step {{stepIndicatorClass .Step 1}}" id="step-indicator-1" {{if eq .Step 1}}aria-current="step" {{end}}>
 				<div class="step-number">1</div>
 				<div class="step-label">{{t "setup.step_admin"}}</div>
 			</div>
-			<div class="step" id="step-indicator-2">
+			<div class="step {{stepIndicatorClass .Step 2}}" id="step-indicator-2" {{if eq .Step 2}}aria-current="step" {{end}}>
 				<div class="step-number">2</div>
 				<div class="step-label">{{t "setup.step_api_token"}}</div>
 			</div>
-			<div class="step" id="step-indicator-3">
+			<div class="step {{stepIndicatorClass .Step 3}}" id="step-indicator-3" {{if eq .Step 3}}aria-current="step" {{end}}>
 				<div class="step-number">3</div>
 				<div class="step-label">{{t "setup.step_server"}}</div>
 			</div>
-			<div class="step" id="step-indicator-4">
+			<div class="step {{stepIndicatorClass .Step 4}}" id="step-indicator-4" {{if eq .Step 4}}aria-current="step" {{end}}>
 				<div class="step-number">4</div>
 				<div class="step-label">{{t "setup.step_security"}}</div>
 			</div>
-			<div class="step" id="step-indicator-5">
+			<div class="step {{stepIndicatorClass .Step 5}}" id="step-indicator-5" {{if eq .Step 5}}aria-current="step" {{end}}>
 				<div class="step-number">5</div>
+				<div class="step-label">{{t "setup.step_services"}}</div>
+			</div>
+			<div class="step {{stepIndicatorClass .Step 6}}" id="step-indicator-6" {{if eq .Step 6}}aria-current="step" {{end}}>
+				<div class="step-number">6</div>
 				<div class="step-label">{{t "setup.step_complete"}}</div>
 			</div>
 		</div>
 
+		<form method="POST" action="{{.SetupStepURL}}" id="setup-step-form">
+		<input type="hidden" name="setup_token" value="{{.SetupToken}}">
+		<input type="hidden" name="csrf_token" value="{{.SetupCSRF}}">{{if gt .Step 2}}{{if .TokenSaved}}<input type="hidden" name="token_ack" value="1">{{end}}{{end}}{{if .APIToken}}<input type="hidden" name="api_token" value="{{.APIToken}}">{{end}}
+		{{if .Username}}<input type="hidden" name="admin_username" value="{{.Username}}">{{end}}
 		<div class="wizard-card">
 			<!-- Step 1: Admin Account -->
-			<div id="step-1" class="wizard-step">
+			<div id="step-1" class="wizard-step {{stepClass .Step 1}}">
 				<h2>{{t "setup.create_admin"}}</h2>
 				<p>{{t "setup.admin_lead"}}</p>
 				<div class="form-group">
 					<label for="admin_username">{{t "setup.username"}}</label>
-					<input type="text" id="admin_username" name="admin_username" value="administrator" required>
+					<input type="text" id="admin_username" name="admin_username" value="steward" required>
 					<div class="form-hint">{{t "setup.username_hint"}}</div>
+				</div>
+				<div class="form-group">
+					<label for="admin_email">{{t "setup.email"}}</label>
+					<input type="email" id="admin_email" name="admin_email" autocomplete="email" value="{{.Email}}" required>
 				</div>
 				<div class="form-group">
 					<label for="admin_password">{{t "setup.password"}}</label>
@@ -500,30 +370,32 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 					<input type="password" id="admin_password_confirm" name="admin_password_confirm" required>
 				</div>
 				<div class="btn-group">
-					<button type="button" class="btn btn-primary" onclick="nextStep(1)">{{t "setup.next"}}</button>
+					<button type="submit" name="setup_action" value="account" class="btn btn-primary">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
 			<!-- Step 2: API Token -->
-			<div id="step-2" class="wizard-step hidden">
+			<div id="step-2" class="wizard-step {{stepClass .Step 2}}">
 				<h2>{{t "setup.api_token"}}</h2>
 				<p>{{t "setup.token_once"}}</p>
-				<div class="api-token-display" id="api-token-display">
-					<span id="api-token">{{t "setup.generating"}}</span>
+				<div class="api-token" id="api-token-display">
+					<span id="api-token">{{if .APIToken}}{{.APIToken}}{{else}}{{t "setup.generating"}}{{end}}</span>
 				</div>
-				<button type="button" class="btn btn-secondary" onclick="copyToken()">{{t "setup.copy_token"}}</button>
+				<button type="button" class="btn btn-secondary copy-btn" data-setup-copy>{{t "setup.copy_token"}}</button>
 				<div class="warning">
 					<strong>{{t "setup.important"}}</strong> {{t "setup.token_warning"}}
 				</div>
+				<label><input type="checkbox" id="token-saved" name="token_ack" value="1"> {{t "setup.token_saved_label"}}</label>
 				<div class="btn-group">
-					<button type="button" class="btn btn-secondary" onclick="prevStep(2)">{{t "setup.back"}}</button>
-					<button type="button" class="btn btn-primary" onclick="nextStep(2)">{{t "setup.next"}}</button>
+					<button type="button" class="btn btn-secondary" data-setup-prev="2">{{t "setup.back"}}</button>
+					<button type="submit" name="setup_action" value="token" class="btn btn-primary">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
 			<!-- Step 3: Server Configuration -->
-			<div id="step-3" class="wizard-step hidden">
+			<div id="step-3" class="wizard-step {{stepClass .Step 3}}">
 				<h2>{{t "setup.server_configuration"}}</h2>
+				{{if .APIToken}}<p>{{t "setup.token_display_warning"}}</p><div class="api-token">{{.APIToken}}</div><button type="button" class="copy-btn" data-setup-copy>{{t "setup.copy_token"}}</button><label><input type="checkbox" name="token_ack" value="1"> {{t "setup.token_saved_label"}}</label>{{end}}
 				<div class="form-group">
 					<label for="app_name">{{t "setup.application_name"}}</label>
 					<input type="text" id="app_name" name="app_name" value="casspeed">
@@ -554,151 +426,67 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 					</select>
 				</div>
 				<div class="btn-group">
-					<button type="button" class="btn btn-secondary" onclick="prevStep(3)">{{t "setup.back"}}</button>
-					<button type="button" class="btn btn-primary" onclick="nextStep(3)">{{t "setup.next"}}</button>
+					<button type="button" class="btn btn-secondary" data-setup-prev="3">{{t "setup.back"}}</button>
+					<button type="submit" name="setup_action" value="config" class="btn btn-primary">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
 			<!-- Step 4: Security Settings -->
-			<div id="step-4" class="wizard-step hidden">
+			<div id="step-4" class="wizard-step {{stepClass .Step 4}}">
 				<h2>{{t "setup.security_settings"}}</h2>
 				<div class="form-group">
 					<label for="backup_password">{{t "setup.backup_password"}}</label>
-					<input type="password" id="backup_password" name="backup_password">
+					<input type="password" id="backup_password" name="backup_encryption_password">
 					<div class="form-hint">{{t "setup.backup_password_hint"}}</div>
 				</div>
 				<div class="form-group checkbox-group">
-					<input type="checkbox" id="enable_2fa" name="enable_2fa">
+					<input type="checkbox" id="enable_2fa" name="enable_2fa" {{if .Enable2FA}}checked{{end}}>
 					<label for="enable_2fa">{{t "setup.enable_2fa"}}</label>
 				</div>
+				<div id="totp-panel" class="hidden">
+					<p>{{t "setup.totp_scan_instructions"}}</p>
+					<img id="totp-qr" alt="{{t "setup.totp_qr_alt"}}">
+					<div class="api-token"><span id="totp-secret"></span></div>
+					<label for="totp-code">{{t "setup.totp_code_label"}}</label>
+					<input id="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+					<div id="recovery-panel" class="hidden">
+						<p>{{t "setup.recovery_keys_instructions"}}</p>
+						<div class="api-token" id="recovery-keys"></div>
+						<label><input type="checkbox" id="recovery-saved"> {{t "setup.recovery_keys_saved_label"}}</label>
+					</div>
+				</div>
+				{{if .TOTPSecret}}<div><p>Authenticator secret: <span class="api-token">{{.TOTPSecret}}</span></p><img alt="{{t "setup.totp_qr_alt"}}" src="data:image/png;base64,{{.TOTPQR}}"></div>{{end}}
+				{{if .RecoveryKeys}}<input type="hidden" name="acknowledgement_id" value="{{.TOTPAcknowledgementID}}"><div class="api-token">{{range .RecoveryKeys}}{{.}}<br>{{end}}</div><label><input type="checkbox" name="recovery_keys_saved"> {{t "setup.recovery_keys_saved_label"}}</label>{{end}}
 				<div class="btn-group">
-					<button type="button" class="btn btn-secondary" onclick="prevStep(4)">{{t "setup.back"}}</button>
-					<button type="button" class="btn btn-primary" onclick="nextStep(4)">{{t "setup.next"}}</button>
+					<button type="button" class="btn btn-secondary" data-setup-prev="4">{{t "setup.back"}}</button>
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/setup" name="setup_action" value="totp_setup" class="btn btn-secondary">{{t "setup.totp_start"}}</button>
+					<input type="text" name="totp_code" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/verify" name="setup_action" value="totp_enable" class="btn btn-secondary">{{t "setup.totp_verify"}}</button>
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/recovery-keys/ack" name="setup_action" value="recovery_ack" class="btn btn-secondary">{{t "setup.recovery_acknowledge"}}</button>
+					<button type="submit" name="setup_action" value="security" class="btn btn-primary">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
 			<!-- Step 5: Complete -->
-			<div id="step-5" class="wizard-step hidden">
+			<div id="step-5" class="wizard-step {{stepClass .Step 5}}">
+				<div class="form-group checkbox-group"><input type="checkbox" id="enable-ssl" name="enable_ssl"><label for="enable-ssl">{{t "setup.configure_https"}}</label></div>
+				<div class="form-group checkbox-group"><input type="checkbox" id="enable-users" name="enable_users"><label for="enable-users">{{t "setup.enable_users"}}</label></div>
+				<div class="btn-group"><button type="button" class="btn btn-secondary" data-setup-prev="5">{{t "setup.back"}}</button><button type="submit" name="setup_action" value="services" class="btn btn-primary">{{t "setup.next"}}</button></div>
+			</div>
+			<div id="step-6" class="wizard-step {{stepClass .Step 6}}">
 				<div class="success">
 					<h2>{{t "setup.complete_title"}}</h2>
 					<p>{{t "setup.complete_lead"}}</p>
 				</div>
 				<div class="btn-group">
-					<button type="button" class="btn btn-primary" onclick="completeSetup()">{{t "setup.go_dashboard"}}</button>
+					<button type="submit" name="setup_action" value="complete" class="btn btn-primary">{{t "setup.go_dashboard"}}</button>
 				</div>
 			</div>
 		</div>
+		</form>
 	</div>
-
-	<script>
-		let currentStep = 1;
-		let apiToken = '';
-		let setupData = {};
-
-		function updateStepIndicators() {
-			for (let i = 1; i <= 5; i++) {
-				const indicator = document.getElementById('step-indicator-' + i);
-				indicator.classList.remove('active', 'completed');
-				if (i < currentStep) {
-					indicator.classList.add('completed');
-				} else if (i === currentStep) {
-					indicator.classList.add('active');
-				}
-			}
-		}
-
-		function showStep(step) {
-			for (let i = 1; i <= 5; i++) {
-				document.getElementById('step-' + i).classList.add('hidden');
-			}
-			document.getElementById('step-' + step).classList.remove('hidden');
-			currentStep = step;
-			updateStepIndicators();
-		}
-
-		function nextStep(current) {
-			if (current === 1) {
-				// Validate admin credentials
-				const username = document.getElementById('admin_username').value;
-				const password = document.getElementById('admin_password').value;
-				const confirm = document.getElementById('admin_password_confirm').value;
-
-				if (!username || username.length < 3) {
-					alert('{{t "setup.js.username_min"}}');
-					return;
-				}
-				if (!password || password.length < 8) {
-					alert('{{t "setup.js.password_min"}}');
-					return;
-				}
-				if (password !== confirm) {
-					alert('{{t "setup.js.password_mismatch"}}');
-					return;
-				}
-
-				setupData.admin_username = username;
-				setupData.admin_password = password;
-
-				// Generate API token
-				const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
-				const randomValues = crypto.getRandomValues(new Uint8Array(32));
-				apiToken = 'adm_' + Array.from(randomValues, value => alphabet[value % alphabet.length]).join('');
-				document.getElementById('api-token').textContent = apiToken;
-				setupData.admin_api_token = apiToken;
-			}
-
-			if (current === 3) {
-				setupData.app_name = document.getElementById('app_name').value;
-				setupData.domain = document.getElementById('domain').value;
-				setupData.mode = document.getElementById('mode').value;
-				setupData.timezone = document.getElementById('timezone').value;
-			}
-
-			if (current === 4) {
-				setupData.backup_encryption_password = document.getElementById('backup_password').value;
-				setupData.enable_2fa = document.getElementById('enable_2fa').checked;
-
-				// Submit setup data
-				submitSetup();
-				return;
-			}
-
-			showStep(current + 1);
-		}
-
-		function prevStep(current) {
-			showStep(current - 1);
-		}
-
-		function copyToken() {
-			navigator.clipboard.writeText(apiToken).then(() => {
-				alert('{{t "setup.js.token_copied"}}');
-			});
-		}
-
-		function submitSetup() {
-			fetch('{{.AdminRoot}}/setup/complete', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(setupData)
-			})
-			.then(response => response.json())
-			.then(data => {
-				if (data.success) {
-					showStep(5);
-				} else {
-					alert('{{t "setup.js.setup_failed"}} ' + (data.error || '{{t "setup.js.unknown_error"}}'));
-				}
-			})
-			.catch(err => {
-				alert('{{t "setup.js.setup_failed"}} ' + err.message);
-			});
-		}
-
-		function completeSetup() {
-			window.location.href = '{{.AdminRoot}}';
-		}
-	</script>
+	</main>
+	<script src="/static/js/setup.js" data-api="{{.APIBase}}{{.AdminRoot}}/setup" data-token="{{.SetupToken}}" data-step="{{.Step}}" data-finish="{{.AdminRoot}}" data-password-mismatch="{{t "setup.js.password_mismatch"}}" data-token-save-required="{{t "setup.js.token_save_required"}}" data-totp-code-required="{{t "setup.js.totp_code_required"}}" data-recovery-save-required="{{t "setup.js.recovery_save_required"}}" data-copy-manually="{{t "setup.js.copy_manually"}}" data-request-failed="{{t "setup.js.request_failed"}}" data-totp-code-prompt="{{t "setup.js.totp_code_prompt"}}" data-recovery-save-prompt="{{t "setup.js.recovery_save_prompt"}}" data-saving="{{t "setup.js.saving"}}" defer></script>
 </body>
 </html>`
 
@@ -707,80 +495,32 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 	tFunc, _ := data["T"].(func(string) string)
 	data["Lang"] = lang
 	data["Direction"] = direction
-	parsed, err := template.New("setup-wizard").Funcs(template.FuncMap{"t": tFunc}).Parse(tmpl)
+	parsed, err := template.New("setup-wizard").Funcs(template.FuncMap{
+		"t": tFunc,
+		"stepClass": func(current, item int) string {
+			if current == item {
+				return ""
+			}
+			return "hidden"
+		},
+		"stepIndicatorClass": func(current, item int) string {
+			if current == item {
+				return "active"
+			}
+			if current > item {
+				return "completed"
+			}
+			return ""
+		},
+	}).Parse(tmpl)
 	if err != nil {
 		http.Error(w, tFunc("setup.error.template"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	if err := parsed.Execute(w, data); err != nil {
 		return
 	}
-}
-
-// Helper functions
-
-func setupValidationMessage(r *http.Request, err error) string {
-	if err == nil {
-		return adminText(r, "setup.error.invalid_request")
-	}
-	keys := map[string]string{
-		"admin username is required":                   "setup.validation.username_required",
-		"admin username must be 3-30 characters":       "setup.validation.username_length",
-		"admin password is required":                   "setup.validation.password_required",
-		"admin password must be at least 8 characters": "setup.validation.password_min",
-		"mode must be 'production' or 'development'":   "setup.validation.mode_invalid",
-	}
-	if key, ok := keys[err.Error()]; ok {
-		return adminText(r, key)
-	}
-	return adminText(r, "setup.error.invalid_request")
-}
-
-func generateAPIToken() (string, error) {
-	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	token := make([]byte, 32)
-	limit := big.NewInt(int64(len(alphabet)))
-	for index := range token {
-		randomIndex, err := rand.Int(rand.Reader, limit)
-		if err != nil {
-			return "", err
-		}
-		token[index] = alphabet[randomIndex.Int64()]
-	}
-	return "adm_" + string(token), nil
-}
-
-func validAdminTokenFormat(token string) bool {
-	if len(token) != 36 || !strings.HasPrefix(token, "adm_") {
-		return false
-	}
-	for _, character := range token[4:] {
-		if !strings.ContainsRune("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", character) {
-			return false
-		}
-	}
-	return true
-}
-
-func hashPassword(password string) (string, error) {
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return "", err
-	}
-	hash := argon2.IDKey([]byte(password), salt, 1, 64*1024, 4, 32)
-	return hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash), nil
-}
-
-func getClientIP(r *http.Request) string {
-	// Check X-Forwarded-For header
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return xff
-	}
-	// Check X-Real-IP header
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
-	}
-	// Fall back to RemoteAddr
-	return r.RemoteAddr
 }

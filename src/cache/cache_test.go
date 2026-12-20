@@ -3,10 +3,12 @@ package cache
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	redis "github.com/redis/go-redis/v9"
 )
 
 func TestNewMemoryModeProvidesTTLCache(t *testing.T) {
@@ -33,7 +35,7 @@ func TestNewMemoryModeProvidesTTLCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer subscription.Close()
+	defer func() { _ = subscription.Close() }()
 	if err := client.Publish(t.Context(), "events", "updated"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +82,29 @@ func TestRedisOptionsParsesValkeyURLAndTLS(t *testing.T) {
 	}
 	if options.TLSConfig == nil || options.TLSConfig.InsecureSkipVerify {
 		t.Fatal("valkeys URL did not enable verified TLS")
+	}
+}
+
+func TestRedisOptionsParsesUnixSocketURL(t *testing.T) {
+	options, cluster, err := redisOptions(config.CacheConfig{Type: "valkey", URL: "unix://:socket-secret@/run/valkey/valkey.sock?db=2", PoolSize: 4}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cluster != nil || options == nil {
+		t.Fatalf("options = %#v, cluster = %#v; want standalone options", options, cluster)
+	}
+	if options.Network != "unix" || options.Addr != "/run/valkey/valkey.sock" || options.Password != "socket-secret" || options.DB != 2 {
+		t.Fatalf("unix options = %#v", options)
+	}
+}
+
+func TestRedisOptionsRejectsInvalidUnixSocketURL(t *testing.T) {
+	for _, raw := range []string{"unix://relative.sock", "unix:///run/valkey.sock?db=-1", "unix:///run/valkey.sock?db=bad"} {
+		t.Run(raw, func(t *testing.T) {
+			if _, _, err := redisOptions(config.CacheConfig{Type: "valkey", URL: raw}, t.TempDir()); err == nil {
+				t.Fatal("invalid Unix socket URL was accepted")
+			}
+		})
 	}
 }
 
@@ -215,5 +240,67 @@ func TestCacheRejectsUnsupportedModeAndInvalidRedisSettings(t *testing.T) {
 	}
 	if _, _, err := redisOptions(config.CacheConfig{Type: "redis", URL: "redis://cache.example:6379/2", Cluster: true}, t.TempDir()); err == nil {
 		t.Fatal("cluster mode with a nonzero database was accepted")
+	}
+}
+
+func TestRedisClientPropagatesConnectionFailures(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	client := &redisClient{
+		client: redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, DialTimeout: 20 * time.Millisecond}),
+		prefix: "casspeed:", name: "redis",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := client.Ping(ctx); err == nil {
+		t.Fatal("Ping succeeded without a Redis server")
+	}
+	if _, err := client.Get(ctx, "key"); err == nil {
+		t.Fatal("Get succeeded without a Redis server")
+	}
+	if err := client.Set(ctx, "key", "value", time.Minute); err == nil {
+		t.Fatal("Set succeeded without a Redis server")
+	}
+	if err := client.Delete(ctx, "key"); err == nil {
+		t.Fatal("Delete succeeded without a Redis server")
+	}
+	if _, err := client.Increment(ctx, "key", time.Minute); err == nil {
+		t.Fatal("Increment succeeded without a Redis server")
+	}
+	if _, _, err := client.Allow(ctx, "key", 1, time.Minute); err == nil {
+		t.Fatal("Allow succeeded without a Redis server")
+	}
+	if _, err := client.Count(ctx, "key", time.Minute); err == nil {
+		t.Fatal("Count succeeded without a Redis server")
+	}
+	if _, err := client.RetryAfter(ctx, "key", time.Minute); err == nil {
+		t.Fatal("RetryAfter succeeded without a Redis server")
+	}
+	if _, err := client.Decrement(ctx, "key"); err == nil {
+		t.Fatal("Decrement succeeded without a Redis server")
+	}
+	if err := client.Publish(ctx, "events", "message"); err == nil {
+		t.Fatal("Publish succeeded without a Redis server")
+	}
+	if _, err := client.Subscribe(ctx, "events"); err == nil {
+		t.Fatal("Subscribe succeeded without a Redis server")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close returned an error: %v", err)
+	}
+}
+
+func TestTLSFilePreservesAbsolutePathsAndJoinsRelativePaths(t *testing.T) {
+	if got := tlsFile("/etc/casspeed/ssl", "/tmp/client.crt"); got != "/tmp/client.crt" {
+		t.Fatalf("absolute TLS path = %q", got)
+	}
+	if got := tlsFile("/etc/casspeed/ssl", "client.crt"); got != "/etc/casspeed/ssl/client.crt" {
+		t.Fatalf("relative TLS path = %q", got)
 	}
 }

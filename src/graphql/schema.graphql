@@ -1,0 +1,114 @@
+
+"""Public server health, shaped from the same health snapshot as REST."""
+type Health {
+  project: HealthProject!
+  status: String!
+  version: String!
+  goVersion: String!
+  build: HealthBuild!
+  uptime: String!
+  mode: String!
+  timestamp: String!
+  cluster: HealthCluster!
+  features: HealthFeatures!
+  checks: [HealthCheck!]!
+  stats: [HealthStat!]!
+}
+
+type HealthProject {
+  name: String!
+  tagline: String!
+  description: String!
+}
+
+type HealthBuild {
+  commit: String!
+  date: String!
+}
+
+type HealthCluster {
+  enabled: Boolean!
+  status: String!
+}
+
+type HealthFeatures {
+  geoip: Boolean!
+  tor: HealthTor!
+  i2p: HealthI2P!
+}
+
+type HealthTor {
+  enabled: Boolean!
+  running: Boolean!
+  status: String!
+  hostname: String!
+}
+
+type HealthI2P {
+  enabled: Boolean!
+  running: Boolean!
+  state: String!
+  status: String!
+  hostname: String!
+  provider: String!
+}
+
+type HealthCheck {
+  name: String!
+  status: String!
+  message: String!
+}
+
+type HealthStat {
+  name: String!
+  value: Float!
+}
+
+"""A speed test with only the measurement fields exposed by the REST result API."""
+type SpeedTest {
+  id: ID!
+  timestamp: String!
+  downloadMbps: Float!
+  uploadMbps: Float!
+  pingMs: Float!
+  jitterMs: Float!
+  packetLoss: Float!
+}
+
+
+type ApiRootResult {
+  agentMinVersion: String!
+  agentVersions: [ApiRootResultAgentVersionsEntry!]!
+  api: ApiRootResultApi!
+  cliMinVersion: String!
+  cliVersions: [ApiRootResultCliVersionsEntry!]!
+  i2p: String
+  name: String!
+  onion: String
+  urls: [String!]!
+  version: String!
+}
+type ApiRootResultAgentVersionsEntry {
+  key: String!
+  value: ApiRootResultAgentVersionsValue!
+}
+type ApiRootResultAgentVersionsValue {
+  sha256: String!
+  version: String!
+}
+type ApiRootResultApi {
+  currentVersion: String!
+}
+type ApiRootResultCliVersionsEntry {
+  key: String!
+  value: ApiRootResultCliVersionsValue!
+}
+type ApiRootResultCliVersionsValue {
+  sha256: String!
+  version: String!
+}
+type Query {
+  apiRoot: ApiRootResult!
+  health: Health!
+  sharedSpeedTest(code: String!): SpeedTest
+}

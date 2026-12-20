@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/feature/plural"
 	"golang.org/x/text/language"
@@ -183,6 +184,108 @@ func (c *Catalog) Plural(key string, count int, values map[string]string) string
 		return key
 	}
 	return interpolate(text, addCount(values, count))
+}
+
+// FormatTimeInZone formats a timestamp with the locale's datetime layout and
+// an explicit timezone. A nil timezone is treated as UTC, never the host zone.
+func FormatTimeInZone(value time.Time, language string, zone *time.Location) string {
+	if zone == nil {
+		zone = time.UTC
+	}
+	catalog, _ := Resolve(language)
+	layout := catalogFormat(catalog, "format.datetime", "January 02, 2006 at 15:04:05 MST")
+	return localizeFormattedValue(value.In(zone).Format(layout), catalog)
+}
+
+// FormatDateInZone formats a calendar date with the locale's date layout or
+// the user's explicitly selected date format.
+func FormatDateInZone(value time.Time, language string, zone *time.Location, preference string) string {
+	if zone == nil {
+		zone = time.UTC
+	}
+	catalog, _ := Resolve(language)
+	layout := dateLayout(catalog, preference)
+	return localizeFormattedValue(value.In(zone).Format(layout), catalog)
+}
+
+// FormatClockInZone formats a clock time with the locale's time layout or the
+// user's explicitly selected 12-hour or 24-hour preference.
+func FormatClockInZone(value time.Time, language string, zone *time.Location, preference string) string {
+	if zone == nil {
+		zone = time.UTC
+	}
+	catalog, _ := Resolve(language)
+	layout := clockLayout(catalog, preference)
+	return localizeFormattedValue(value.In(zone).Format(layout), catalog)
+}
+
+// FormatTimeWithPreferencesInZone combines date and time preferences for an
+// account while retaining the locale's datetime layout when both are automatic.
+func FormatTimeWithPreferencesInZone(value time.Time, language string, zone *time.Location, datePreference, timePreference string) string {
+	if datePreference == "" || datePreference == "auto" {
+		if timePreference == "" || timePreference == "auto" {
+			return FormatTimeInZone(value, language, zone)
+		}
+	}
+	if zone == nil {
+		zone = time.UTC
+	}
+	catalog, _ := Resolve(language)
+	local := value.In(zone)
+	date := local.Format(dateLayout(catalog, datePreference))
+	clock := local.Format(clockLayout(catalog, timePreference))
+	abbreviation, _ := local.Zone()
+	return localizeFormattedValue(date+" "+clock+" "+abbreviation, catalog)
+}
+
+func dateLayout(catalog *Catalog, preference string) string {
+	switch preference {
+	case "YYYY-MM-DD":
+		return "2006-01-02"
+	case "MM/DD/YYYY":
+		return "01/02/2006"
+	case "DD/MM/YYYY":
+		return "02/01/2006"
+	default:
+		return catalogFormat(catalog, "format.date", "01/02/2006")
+	}
+}
+
+func clockLayout(catalog *Catalog, preference string) string {
+	switch preference {
+	case "12h":
+		return "3:04 PM"
+	case "24h":
+		return "15:04"
+	default:
+		return catalogFormat(catalog, "format.time", "3:04 PM")
+	}
+}
+
+func catalogFormat(catalog *Catalog, key, fallback string) string {
+	if catalog != nil {
+		if value, ok := lookup(catalog.Messages, key); ok && value != "" {
+			return value
+		}
+	}
+	return fallback
+}
+
+func localizeFormattedValue(value string, catalog *Catalog) string {
+	am := catalogFormat(catalog, "format.am", "AM")
+	pm := catalogFormat(catalog, "format.pm", "PM")
+	value = strings.ReplaceAll(value, "AM", am)
+	value = strings.ReplaceAll(value, "PM", pm)
+	digits := []rune(catalogFormat(catalog, "format.digits", "0123456789"))
+	if len(digits) != 10 {
+		return value
+	}
+	return strings.Map(func(char rune) rune {
+		if char >= '0' && char <= '9' {
+			return digits[char-'0']
+		}
+		return char
+	}, value)
 }
 
 func addCount(values map[string]string, count int) map[string]string {

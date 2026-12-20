@@ -11,7 +11,14 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
+RUN set -eu; \
+	PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"; \
+	INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"; \
+	if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then echo 'ERROR: IDEA.md must define project_org and internal_name' >&2; exit 1; fi; \
+	PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"; \
+	mkdir -p "$PROJECT_TMP_DIR/runs"; \
+	PROJECT_TMP_DIR="$PROJECT_TMP_DIR" go run ./src/apigen -check
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false -trimpath \
     -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o /app/binary/casspeed ./src
 

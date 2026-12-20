@@ -18,10 +18,18 @@ _casspeed() {
         '--service[Service management]:command:(start stop restart reload --install --uninstall --disable --help)'
         '--daemon[Daemonize (detach from terminal)]'
         '--debug[Enable debug mode]'
-        '--maintenance[Maintenance operations]:operation:(backup restore update mode setup)'
+        '--maintenance[Maintenance operations]:operation:(backup restore update mode setup setup-token)'
         '--update[Update operations]:operation:(check yes branch)'
     )
 
+    if [[ "${words[CURRENT-1]}" == backup && "${words[CURRENT-2]}" == --maintenance ]]; then
+        _arguments '1:backup operation:(test)'
+        return
+    fi
+    if [[ "${words[CURRENT-2]}" == backup && "${words[CURRENT-3]}" == --maintenance && "${words[CURRENT-1]}" == test ]]; then
+        _files
+        return
+    fi
     _arguments $opts
 }
 

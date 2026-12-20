@@ -20,7 +20,6 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: casspeed-app
       CACHE_URL: valkey://casspeed-cache:6379
     volumes:
       - ./volumes/config:/config:z

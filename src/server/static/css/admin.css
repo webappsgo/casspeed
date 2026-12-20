@@ -1,0 +1,43 @@
+@layer pages {
+  .page-admin {
+    --stack-gap: var(--space-6);
+    --cluster-gap: var(--space-3);
+    --grid-min: var(--container-sm);
+  }
+}
+
+@layer components {
+  .setup-page { min-block-size: 100dvh; display: grid; place-items: center; padding: var(--space-4); }
+  .setup-card { inline-size: min(100%, var(--container-sm)); }
+  .wizard-container { inline-size: min(100%, var(--container-md)); margin-block: var(--space-6); }
+  .wizard-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin-block-end: var(--space-6); }
+  .step { min-inline-size: 0; display: grid; justify-items: center; gap: var(--space-2); text-align: center; }
+  .step-number { inline-size: var(--size-md); block-size: var(--size-md); display: grid; place-items: center; border-radius: var(--radius-full); background: var(--color-bg-active); color: var(--color-text); }
+  .step.active .step-number { background: var(--color-primary); color: var(--color-on-primary); }
+  .step.completed .step-number { background: var(--color-success); color: var(--color-on-primary); }
+  .step-label { color: var(--color-muted); }
+  .wizard-card { display: grid; gap: var(--space-4); padding: var(--space-4); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-bg-card); }
+  .wizard-step { display: grid; gap: var(--space-4); }
+  .wizard-step.hidden { display: none; }
+  .form-hint { color: var(--color-muted); }
+  .checkbox-group { display: flex; align-items: center; gap: var(--space-3); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-block-start: var(--space-4); }
+  .api-token { max-inline-size: 100%; overflow-wrap: anywhere; word-break: break-all; font-family: var(--font-mono); padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-secondary); }
+  .setup-feedback { margin-block: var(--space-3); }
+  .setup-page input:not([type="checkbox"]), .wizard-step input:not([type="checkbox"]), .wizard-step select { inline-size: 100%; min-block-size: var(--tap-target); }
+  .setup-page input[type="checkbox"], .wizard-step input[type="checkbox"] { inline-size: var(--icon-md); block-size: var(--icon-md); accent-color: var(--color-primary); }
+
+  @media (min-width: 768px) {
+    .wizard-steps { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .wizard-card { padding: var(--space-6); }
+  }
+}
+
+@layer components {
+  .step.active .step-label { color: var(--color-text); font-weight: var(--font-weight-bold); }
+  .step[aria-current="step"] .step-label { text-decoration: underline; text-underline-offset: var(--space-1); }
+}
+
+@layer components {
+  .checkbox-group label { min-block-size: var(--tap-target); display: inline-flex; align-items: center; }
+}

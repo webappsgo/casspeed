@@ -1,0 +1,22 @@
+{{define "admin/sidebar"}}
+  <nav id="navigation" class="admin-nav" aria-label="{{.Labels.navigation}}">
+    <a class="admin-nav__brand" href="{{.Root}}">CasSpeed <span class="admin-nav__badge">{{.Labels.brand}}</span></a>
+    <div class="admin-nav__section">
+      <ul class="admin-nav__standalone">
+        <li><a href="{{.Root}}" {{if .DashboardActive}}aria-current="page" class="active"{{end}}>
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg></span>{{.Labels.dashboard}}
+        </a></li>
+      </ul>
+      {{range .NavSections}}
+        <details id="{{.ID}}" class="admin-nav__group" data-nav-group {{if .Open}}open{{end}}>
+          <summary><span class="nav-icon" aria-hidden="true">{{.Icon}}</span><span>{{.Label}}</span></summary>
+          <ul>{{range .Items}}<li><a href="{{.URL}}" {{if .Active}}aria-current="page" class="active"{{end}}>{{.Label}}</a></li>{{end}}</ul>
+        </details>
+      {{end}}
+    </div>
+    <div class="admin-nav__footer">
+      <a href="https://casapps-casspeed.readthedocs.io" target="_blank" rel="noopener noreferrer">{{.DocumentationLabel}}</a>
+      <button class="admin-nav__collapse-all" type="button" data-collapse-all>{{.CollapseAllLabel}}</button>
+    </div>
+  </nav>
+{{end}}

@@ -79,22 +79,47 @@ func redisOptions(cfg config.CacheConfig, tlsDir string) (*redis.Options, *redis
 	var options *redis.Options
 	var parsed *url.URL
 	if cfg.URL != "" {
-		normalized := cfg.URL
-		normalized = strings.TrimPrefix(normalized, "valkeys://")
-		if normalized != cfg.URL {
-			normalized = "rediss://" + normalized
-		} else {
-			normalized = strings.TrimPrefix(normalized, "valkey://")
-			if normalized != cfg.URL {
-				normalized = "redis://" + normalized
+		parsedURL, parseErr := url.Parse(cfg.URL)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("parse cache URL: %w", parseErr)
+		}
+		if strings.EqualFold(parsedURL.Scheme, "unix") {
+			if parsedURL.Host != "" || parsedURL.Path == "" || !filepath.IsAbs(parsedURL.Path) {
+				return nil, nil, errors.New("cache Unix socket URL must contain an absolute path")
 			}
+			username, password := "", ""
+			if parsedURL.User != nil {
+				username = parsedURL.User.Username()
+				password, _ = parsedURL.User.Password()
+			}
+			database := cfg.DB
+			if rawDatabase := parsedURL.Query().Get("db"); rawDatabase != "" {
+				parsedDatabase, parseErr := strconv.Atoi(rawDatabase)
+				if parseErr != nil || parsedDatabase < 0 {
+					return nil, nil, errors.New("cache Unix socket URL has an invalid database number")
+				}
+				database = parsedDatabase
+			}
+			options = &redis.Options{Network: "unix", Addr: parsedURL.Path, Username: username, Password: password, DB: database}
+			parsed = parsedURL
+		} else {
+			normalized := cfg.URL
+			normalized = strings.TrimPrefix(normalized, "valkeys://")
+			if normalized != cfg.URL {
+				normalized = "rediss://" + normalized
+			} else {
+				normalized = strings.TrimPrefix(normalized, "valkey://")
+				if normalized != cfg.URL {
+					normalized = "redis://" + normalized
+				}
+			}
+			var err error
+			options, err = redis.ParseURL(normalized)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse cache URL: %w", err)
+			}
+			parsed, _ = url.Parse(normalized)
 		}
-		var err error
-		options, err = redis.ParseURL(normalized)
-		if err != nil {
-			return nil, nil, fmt.Errorf("parse cache URL: %w", err)
-		}
-		parsed, _ = url.Parse(normalized)
 	} else {
 		addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 		options = &redis.Options{Addr: addr, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
@@ -239,7 +264,7 @@ func (c *redisClient) Subscribe(ctx context.Context, channel string) (Subscripti
 	result := &redisSubscription{pubsub: pubsub, cancel: cancel, messages: make(chan string)}
 	go func() {
 		defer close(result.messages)
-		defer pubsub.Close()
+		defer func() { _ = pubsub.Close() }()
 		for message := range pubsub.Channel() {
 			select {
 			case result.messages <- message.Payload:

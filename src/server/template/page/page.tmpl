@@ -1,0 +1,13 @@
+{{define "content"}}
+  {{if .MainContent}}{{.MainContent}}{{else}}
+    <div class="container {{if .ContainerClass}}{{.ContainerClass}}{{else}}container-md{{end}}">
+      <header class="page-header">
+        {{if .Breadcrumb}}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.BreadcrumbPath}}">← {{.Breadcrumb}}</a></nav>{{end}}
+        <h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p>
+      </header>
+      {{if .FormAction}}<form class="stack" method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
+      {{range .Sections}}<section class="section-card" aria-labelledby="{{.ID}}"><h2 class="section-card-heading" id="{{.ID}}">{{.Title}}</h2><div class="page-content">{{.Content}}</div></section>{{end}}
+      {{if .FormActions}}{{.FormActions}}{{end}}{{if .FormAction}}</form>{{end}}{{.Bottom}}
+    </div>
+  {{end}}
+{{end}}

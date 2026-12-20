@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,7 +124,9 @@ func TestValidateSetupToken_Valid(t *testing.T) {
 
 func TestValidateSetupToken_Wrong(t *testing.T) {
 	SetSetupComplete(false)
-	GenerateSetupToken()
+	if _, err := GenerateSetupToken(); err != nil {
+		t.Fatal(err)
+	}
 	if ValidateSetupToken("wrongtoken") {
 		t.Error("wrong token should fail validation")
 	}
@@ -190,26 +193,46 @@ func TestLoadOrCreateSetupTokenPersistsOnlyHash(t *testing.T) {
 	SetSetupComplete(false)
 }
 
-func TestSetupTokenExchangeIsOneTime(t *testing.T) {
+func TestSetupTokenRemainsValidUntilCompletion(t *testing.T) {
 	SetSetupComplete(false)
+	t.Cleanup(func() { SetSetupComplete(false) })
 	token, err := GenerateSetupToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/admin/setup/token", nil)
-	response := httptest.NewRecorder()
-	if err := IssueSetupSession(response, request); err != nil {
-		t.Fatalf("first session issue: %v", err)
-	}
-	if err := IssueSetupSession(httptest.NewRecorder(), request); err == nil {
-		t.Fatal("second session issue should fail")
-	}
-	if !ValidateSetupToken(token) {
-		t.Fatal("one-time exchange should not invalidate token hash before setup completion")
+	firstValidation := ValidateSetupToken(token)
+	secondValidation := ValidateSetupToken(token)
+	if !firstValidation || !secondValidation {
+		t.Fatal("setup token must remain valid through the wizard")
 	}
 	MarkSetupComplete()
 	if ValidateSetupToken(token) {
 		t.Fatal("completed setup must invalidate token")
+	}
+	SetSetupComplete(false)
+}
+
+func TestRotatePendingSetupTokenReplacesHashAndInvalidatesPreviousToken(t *testing.T) {
+	SetSetupComplete(false)
+	path := filepath.Join(t.TempDir(), "setup_token.txt")
+	oldToken, created, err := LoadOrCreateSetupToken(path)
+	if err != nil || !created {
+		t.Fatalf("LoadOrCreateSetupToken() = (%v, %v)", created, err)
+	}
+	newToken, err := RotatePendingSetupToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldToken == newToken || ValidateSetupToken(oldToken) || !ValidateSetupToken(newToken) {
+		t.Fatal("rotation did not immediately invalidate the previous token")
+	}
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.Sum256([]byte(newToken))
+	if string(stored) != hex.EncodeToString(want[:])+"\n" {
+		t.Fatal("rotated setup token file does not contain only the new hash")
 	}
 	SetSetupComplete(false)
 }
@@ -321,6 +344,40 @@ func TestAdminPagesRenderDescriptionsAndDashboard(t *testing.T) {
 	if dashboard.Code != http.StatusOK || !strings.Contains(dashboard.Body.String(), "1.2.3") || !strings.Contains(dashboard.Body.String(), "Online") {
 		t.Fatalf("dashboard response = %d %s", dashboard.Code, dashboard.Body.String())
 	}
+	for _, expected := range []string{`method="post" action="/server/administration/restart"`, `name="csrf_token"`, `name="confirm"`, `Type RESTART to confirm`} {
+		if !strings.Contains(dashboard.Body.String(), expected) {
+			t.Errorf("no-JavaScript restart form missing %q", expected)
+		}
+	}
+
+	requested := httptest.NewRecorder()
+	h.Dashboard(requested, httptest.NewRequest(http.MethodGet, "/server/admin/?restart=requested", nil))
+	if !strings.Contains(requested.Body.String(), "Restart requested") {
+		t.Error("dashboard does not show the post-restart request status")
+	}
+}
+
+func TestDashboardShowsUrgentCertificateExpiryNotice(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := NewHandler(st)
+	h.ConfigureSettings(config.Default(), filepath.Join(t.TempDir(), "server.yml"), "1.2.3", t.TempDir())
+	h.ConfigureSSLExpiryProvider(func(context.Context) (string, int, bool) {
+		return "example.test", 3, true
+	})
+	response := httptest.NewRecorder()
+	h.Dashboard(response, httptest.NewRequest(http.MethodGet, "/server/admin/", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("dashboard status = %d", response.Code)
+	}
+	for _, expected := range []string{"role=\"alert\"", "example.test", "3 days", `href="/server/administration/ssl"`, "Manage certificate"} {
+		if !strings.Contains(response.Body.String(), expected) {
+			t.Errorf("dashboard certificate notice missing %q", expected)
+		}
+	}
 }
 
 // ---- ValidateSetupData tests --------------------------------------------
@@ -328,6 +385,7 @@ func TestAdminPagesRenderDescriptionsAndDashboard(t *testing.T) {
 func validSetupData() *SetupWizardData {
 	return &SetupWizardData{
 		AdminUsername: "admin",
+		AdminEmail:    "admin@example.test",
 		AdminPassword: "password123",
 		Mode:          "production",
 	}
@@ -382,6 +440,7 @@ func TestValidateSetupData_ShortPassword(t *testing.T) {
 func TestValidateSetupData_DefaultsApplied(t *testing.T) {
 	d := &SetupWizardData{
 		AdminUsername: "admin",
+		AdminEmail:    "admin@example.test",
 		AdminPassword: "password123",
 	}
 	if err := ValidateSetupData(d); err != nil {
@@ -642,5 +701,107 @@ func TestHandler_RequireAuthPassesAuthenticatedAdminContext(t *testing.T) {
 	protected(rec, req)
 	if !called || rec.Code != http.StatusNoContent {
 		t.Errorf("authenticated handler called=%t status=%d", called, rec.Code)
+	}
+}
+
+func TestAdminLoginAndLogoutLifecycle(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := NewHandler(st)
+	h.ConfigureSettings(config.Default(), filepath.Join(t.TempDir(), "server.yml"))
+	h.ConfigureSetupStep(func(http.ResponseWriter, *http.Request, string, []byte) {})
+	h.ConfigureChrome(func(context.Context) (string, error) { return "healthy", nil }, func(_ *http.Request, path string) string { return path })
+
+	SetSetupComplete(false)
+	setupResponse := httptest.NewRecorder()
+	h.Login(setupResponse, httptest.NewRequest(http.MethodGet, "/server/admin/login", nil))
+	if setupResponse.Code != http.StatusOK || !strings.Contains(setupResponse.Body.String(), "setup") {
+		t.Fatalf("login before setup = %d %s", setupResponse.Code, setupResponse.Body.String())
+	}
+	SetSetupComplete(true)
+	t.Cleanup(func() { SetSetupComplete(false) })
+
+	admin := &model.Admin{Username: "login-admin", Password: HashPassword("correct-password"), Role: "admin", Enabled: true}
+	if err := st.CreateAdmin(context.Background(), admin); err != nil {
+		t.Fatal(err)
+	}
+	post := func(username, password string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/server/auth/login", strings.NewReader("username="+username+"&password="+password))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		h.Login(response, request)
+		return response
+	}
+	if response := post("missing", "correct-password"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown administrator login status = %d", response.Code)
+	}
+	if response := post("login-admin", "wrong-password"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid password status = %d", response.Code)
+	}
+	login := post("login-admin", "correct-password")
+	if login.Code != http.StatusSeeOther || login.Header().Get("Location") != "/server/administration/" {
+		t.Fatalf("successful login = %d Location=%q", login.Code, login.Header().Get("Location"))
+	}
+	cookies := login.Result().Cookies()
+	var session string
+	for _, cookie := range cookies {
+		if cookie.Name == "admin_session" {
+			session = cookie.Value
+		}
+	}
+	if session == "" {
+		t.Fatal("successful login did not issue an admin session cookie")
+	}
+
+	get := httptest.NewRecorder()
+	h.Logout(get, httptest.NewRequest(http.MethodGet, "/server/auth/logout", nil))
+	if get.Code != http.StatusMethodNotAllowed || get.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET logout = %d Allow=%q", get.Code, get.Header().Get("Allow"))
+	}
+	invalid := httptest.NewRequest(http.MethodPost, "/server/auth/logout", strings.NewReader("csrf_token=wrong"))
+	invalid.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalid.AddCookie(&http.Cookie{Name: "admin_session", Value: session})
+	invalidResponse := httptest.NewRecorder()
+	h.Logout(invalidResponse, invalid)
+	if invalidResponse.Code != http.StatusForbidden {
+		t.Fatalf("logout with invalid CSRF = %d", invalidResponse.Code)
+	}
+	logout := httptest.NewRequest(http.MethodPost, "/server/auth/logout", strings.NewReader("csrf_token="+session))
+	logout.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	logout.AddCookie(&http.Cookie{Name: "admin_session", Value: session})
+	logoutResponse := httptest.NewRecorder()
+	h.Logout(logoutResponse, logout)
+	if logoutResponse.Code != http.StatusSeeOther {
+		t.Fatalf("valid logout = %d %s", logoutResponse.Code, logoutResponse.Body.String())
+	}
+	if cookie := logoutResponse.Result().Cookies()[0]; cookie.Name != "admin_session" || cookie.MaxAge >= 0 {
+		t.Fatalf("logout cookie = %#v", cookie)
+	}
+}
+
+func TestReadRecentLogLinesReturnsTailAndRejectsOversizedLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.log")
+	var contents strings.Builder
+	for i := range 120 {
+		fmt.Fprintf(&contents, "line-%03d\n", i)
+	}
+	if err := os.WriteFile(path, []byte(contents.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := readRecentLogLines(path, 5)
+	if err != nil || len(lines) != 5 || lines[0] != "line-115" || lines[4] != "line-119" {
+		t.Fatalf("recent log lines = %#v, %v", lines, err)
+	}
+	if _, err := readRecentLogLines(filepath.Join(t.TempDir(), "missing.log"), 5); err == nil {
+		t.Fatal("missing log file did not return an error")
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 20*1024)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRecentLogLines(path, 5); err == nil {
+		t.Fatal("oversized log line did not return a scanner error")
 	}
 }

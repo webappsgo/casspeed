@@ -2,10 +2,10 @@ package admin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,24 +13,22 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	requestutil "github.com/casapps/casspeed/src/common/httputil"
 	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/metrics"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
+	templateengine "github.com/casapps/casspeed/src/server/template"
 	"golang.org/x/crypto/argon2"
 )
-
-//go:embed template/*
-var adminTemplateFS embed.FS
-
-var adminContentShell = template.Must(template.New("admin-content-shell").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Direction}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} — {{index .Labels "admin.legacy.brand"}}</title><link rel="stylesheet" href="/static/css/theme-dark.css"><link rel="stylesheet" href="/static/css/theme-light.css"><link rel="stylesheet" href="/static/css/style.css"><link rel="stylesheet" href="/static/css/admin/style.css"></head><body><a class="skip-link" href="#main-content">{{index .Labels "admin.legacy.skip_content"}}</a><div class="admin-layout"><nav class="admin-nav" aria-label="{{index .Labels "admin.legacy.navigation"}}"><a class="admin-nav__brand" href="{{.Root}}">CasSpeed <span class="admin-nav__badge">{{index .Labels "admin.legacy.brand"}}</span></a><div class="admin-nav__section"><ul><li><a href="{{.Root}}">{{index .Labels "admin.legacy.dashboard"}}</a></li><li><a href="{{.Root}}settings">{{index .Labels "admin.legacy.settings"}}</a></li><li><a href="{{.Root}}pages">{{index .Labels "admin.legacy.public_pages"}}</a></li><li><a href="{{.Root}}privacy">{{index .Labels "admin.legacy.privacy"}}</a></li><li><a href="{{.Root}}tracking">{{index .Labels "admin.legacy.analytics"}}</a></li><li><a href="{{.Root}}users">{{index .Labels "admin.legacy.users"}}</a></li><li><a href="{{.Root}}roles">{{index .Labels "admin.legacy.roles"}}</a></li><li><a href="{{.Root}}logs">{{index .Labels "admin.legacy.logs"}}</a></li><li><a href="{{.Root}}backup">{{index .Labels "admin.legacy.backup"}}</a></li><li><a href="{{.Root}}security/auth">{{index .Labels "admin.legacy.security"}}</a></li></ul></div><div class="admin-nav__footer"><form action="/server/auth/logout" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{index .Labels "admin.legacy.sign_out"}}</button></form></div></nav><div class="admin-main"><main id="main-content" class="admin-content"><h1 class="admin-page-title">{{.Title}}</h1>{{if .Description}}<p>{{.Description}}</p>{{end}}{{.Content}}</main></div></div></body></html>`))
 
 type contextKey string
 
@@ -43,13 +41,18 @@ func AdminIDFromContext(ctx context.Context) (int, bool) {
 }
 
 type Handler struct {
-	store      store.Store
-	settingsMu sync.Mutex
-	config     *config.Config
-	configPath string
-	version    string
-	logDir     string
-	startedAt  time.Time
+	store             store.Store
+	settingsMu        sync.Mutex
+	config            *config.Config
+	configPath        string
+	version           string
+	logDir            string
+	startedAt         time.Time
+	setupStep         func(http.ResponseWriter, *http.Request, string, []byte)
+	statusProvider    func(context.Context) (string, error)
+	restartProvider   func(context.Context) ([]string, error)
+	sslExpiryProvider func(context.Context) (string, int, bool)
+	pathBuilder       func(*http.Request, string) string
 }
 
 var errInvalidSettings = errors.New("settings values are outside the allowed range")
@@ -83,11 +86,20 @@ type settingsPageData struct {
 	Direction     string
 }
 
+type adminAppearanceOption struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
+var adminAppearanceTemplate = template.Must(template.New("admin-appearance").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.Appearance}}</legend><label for="admin-theme">{{.ThemeLabel}}</label><select class="input" id="admin-theme" name="theme">{{range .Themes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-font-size">{{.FontSizeLabel}}</label><select class="input" id="admin-font-size" name="font_size">{{range .FontSizes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label><input type="checkbox" name="reduce_motion" value="true" {{if .ReduceMotion}}checked{{end}}> {{.ReduceMotionLabel}}</label><label for="admin-date-format">{{.DateFormatLabel}}</label><select class="input" id="admin-date-format" name="date_format">{{range .DateFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-time-format">{{.TimeFormatLabel}}</label><select class="input" id="admin-time-format" name="time_format">{{range .TimeFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select></fieldset><button class="btn btn-primary" type="submit">{{.Save}}</button></form>`))
+
 type adminTemplateData struct {
-	AdminRoot string
-	CSRFToken string
-	Lang      string
-	Direction string
+	AdminRoot     string
+	AdminUsername string
+	CSRFToken     string
+	Lang          string
+	Direction     string
 }
 
 func adminLocale(r *http.Request) (*i18n.Catalog, string) {
@@ -109,12 +121,80 @@ func adminLocale(r *http.Request) (*i18n.Catalog, string) {
 }
 
 func adminLabels(catalog *i18n.Catalog) map[string]string {
-	keys := []string{"brand", "skip_content", "navigation", "dashboard", "settings", "public_pages", "privacy", "analytics", "users", "roles", "logs", "backup", "security", "sign_out"}
+	keys := []string{"brand", "skip_content", "skip_navigation", "navigation", "dashboard", "settings", "public_pages", "privacy", "analytics", "users", "roles", "logs", "backup", "blocklists", "security", "server_information", "version", "sign_out"}
 	labels := make(map[string]string, len(keys))
 	for _, key := range keys {
 		labels["admin.legacy."+key] = catalog.T("admin.legacy."+key, nil)
 	}
+	labels["nav.toggle_navigation"] = catalog.T("nav.toggle_navigation", nil)
+	labels["theme.color_theme"] = catalog.T("theme.color_theme", nil)
+	labels["theme.dark"] = catalog.T("theme.dark", nil)
+	labels["theme.light"] = catalog.T("theme.light", nil)
+	labels["theme.auto"] = catalog.T("theme.auto", nil)
+	labels["admin.search"] = catalog.T("user_admin.search_label", nil)
+	labels["admin.search_button"] = catalog.T("user_admin.search", nil)
+	labels["admin.notifications"] = catalog.T("notifications.title", nil)
+	labels["common.close"] = catalog.T("common.close", nil)
+	labels["notifications.reconnecting"] = catalog.T("notifications.reconnecting", nil)
+	labels["admin.profile"] = catalog.T("admin.legacy.page.profile", nil)
+	labels["admin.preferences"] = catalog.T("admin.legacy.page.preferences", nil)
+	labels["admin.security_tokens.title"] = catalog.T("admin.security_tokens.title", nil)
+	labels["admin.operator_token.title"] = catalog.T("admin.operator_token.title", nil)
+	labels["admin.status_healthy"] = catalog.T("admin.legacy.online", nil)
+	labels["admin.status_degraded"] = catalog.T("admin.legacy.degraded", nil)
+	labels["admin.status_unavailable"] = catalog.T("admin.legacy.unavailable", nil)
+	labels["admin.admins_online"] = catalog.T("admin.legacy.admins_online", nil)
 	return labels
+}
+
+type adminNavItem struct {
+	URL    string
+	Label  string
+	Active bool
+}
+
+type adminNavSection struct {
+	ID    string
+	Label string
+	Icon  template.HTML
+	Open  bool
+	Items []adminNavItem
+}
+
+func (h *Handler) adminNavigation(catalog *i18n.Catalog, root, currentPath string) []adminNavSection {
+	icon := func(svg string) template.HTML { return template.HTML(svg) }
+	section := func(id, label, svg string, items ...adminNavItem) adminNavSection {
+		open := false
+		for _, item := range items {
+			open = open || item.Active
+		}
+		return adminNavSection{ID: "admin-nav-" + id, Label: catalog.T("admin.legacy."+label, nil), Icon: icon(svg), Open: open, Items: items}
+	}
+	item := func(path, key string) adminNavItem {
+		url := root + path
+		cleanURL := strings.TrimSuffix(url, "/")
+		active := currentPath == cleanURL || strings.HasPrefix(currentPath, cleanURL+"/")
+		if path == "users" && strings.HasPrefix(currentPath, cleanURL+"/invites") {
+			active = false
+		}
+		return adminNavItem{URL: url, Label: catalog.T("admin.legacy."+key, nil), Active: active}
+	}
+	page := func(path, key string) adminNavItem {
+		url := root + path
+		return adminNavItem{URL: url, Label: catalog.T("admin.legacy.page."+key, nil), Active: currentPath == strings.TrimSuffix(url, "/") || strings.HasPrefix(currentPath, strings.TrimSuffix(url, "/")+"/")}
+	}
+	return []adminNavSection{
+		section("server", "server_section", `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></svg>`,
+			item("settings", "settings"), item("branding", "branding"), page("ssl", "ssl"), page("scheduler", "scheduler"), page("email", "email"), adminNavItem{URL: root + "notifications", Label: catalog.T("admin.notification_policy.title", nil), Active: currentPath == strings.TrimSuffix(root, "/")+"/notifications"}, item("logs", "logs"), item("backup", "backup"), adminNavItem{URL: root + "maintenance", Label: catalog.T("admin.network_security.maintenance_title", nil), Active: currentPath == strings.TrimSuffix(root, "/")+"/maintenance"}, page("updates", "updates"), item("info", "server_information"), item("web", "web"), item("pages", "public_pages"), item("announcements", "announcements"), item("footer", "footer"), item("privacy", "privacy"), item("tracking", "analytics"), page("metrics", "metrics"), item("reports", "reports.title"), item("compliance", "compliance")),
+		section("security", "security", `<svg viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
+			page("security/settings", "security-settings"), page("security/auth", "security-auth"), page("security/tokens", "security-tokens"), item("security/ratelimit", "rate_limiting"), adminNavItem{URL: root + "security/firewall", Label: catalog.T("admin.network_security.firewall_title", nil), Active: currentPath == strings.TrimSuffix(root, "/")+"/security/firewall"}, adminNavItem{URL: root + "security/blocked-ips", Label: catalog.T("admin.network_security.blocked_title", nil), Active: strings.HasPrefix(currentPath, strings.TrimSuffix(root, "/")+"/security/blocked-ips")}, adminNavItem{URL: root + "security/allowlist", Label: catalog.T("admin.network_security.allowlist_title", nil), Active: strings.HasPrefix(currentPath, strings.TrimSuffix(root, "/")+"/security/allowlist")}, adminNavItem{URL: root + "security/locked-accounts", Label: catalog.T("admin.network_security.locked_title", nil), Active: strings.HasPrefix(currentPath, strings.TrimSuffix(root, "/")+"/security/locked-accounts")}, adminNavItem{URL: root + "security", Label: catalog.T("admin.operator_token.title", nil), Active: currentPath == strings.TrimSuffix(root, "/")+"/security"}),
+		section("network", "network_section", `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>`,
+			page("network/tor", "network-tor"), item("network/i2p", "i2p"), page("network/geoip", "network-geoip"), item("network/blocklists", "blocklists")),
+		section("users", "users", `<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zM16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1"/></svg>`,
+			item("users", "users"), item("users/invites", "invites"), item("users/roles", "roles")),
+		section("help", "help_section", `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.7 1.2c-.9 1.4-2.3 1.5-2.3 3.3M12 17h.01"/></svg>`,
+			adminNavItem{URL: "https://casapps-casspeed.readthedocs.io", Label: catalog.T("admin.legacy.documentation", nil)}),
+	}
 }
 
 func adminText(r *http.Request, key string) string {
@@ -133,20 +213,57 @@ func localizedAdminMode(catalog *i18n.Catalog, mode string) string {
 
 func (h *Handler) templateData(r *http.Request) adminTemplateData {
 	catalog, language := adminLocale(r)
-	return adminTemplateData{AdminRoot: h.adminRootPath(), CSRFToken: csrfToken(r), Lang: language, Direction: catalog.Meta.Direction}
+	root := h.adminRootPath()
+	h.settingsMu.Lock()
+	pathBuilder := h.pathBuilder
+	h.settingsMu.Unlock()
+	if pathBuilder != nil {
+		root = pathBuilder(r, root)
+	}
+	return adminTemplateData{AdminRoot: root, AdminUsername: h.currentAdminUsername(r), CSRFToken: csrfToken(r), Lang: language, Direction: catalog.Meta.Direction}
+}
+
+func (h *Handler) currentAdminUsername(r *http.Request) string {
+	if h.store == nil {
+		return ""
+	}
+	adminID, ok := AdminIDFromContext(r.Context())
+	if !ok {
+		cookie, err := r.Cookie("admin_session")
+		if err != nil {
+			return ""
+		}
+		session, err := h.store.GetAdminSession(r.Context(), cookie.Value)
+		if err != nil || session == nil || !session.ExpiresAt.After(time.Now()) {
+			return ""
+		}
+		adminID = session.AdminID
+	}
+	usernameStore, ok := h.store.(store.AdminUsernameStore)
+	if !ok {
+		return ""
+	}
+	username, err := usernameStore.GetAdminUsername(r.Context(), adminID)
+	if err != nil {
+		return ""
+	}
+	return username
 }
 
 type dashboardPageData struct {
 	adminTemplateData
-	TotalTests    string
-	ActiveUsers   string
-	Status        string
-	Version       string
-	Mode          string
-	ModeLabel     string
-	Port          int
-	MaxThreads    int
-	MaxConcurrent int
+	TotalTests       string
+	ActiveUsers      string
+	Status           string
+	RestartRequested bool
+	Version          string
+	Mode             string
+	ModeLabel        string
+	Port             int
+	MaxThreads       int
+	MaxConcurrent    int
+	SSLExpiry        string
+	SSLExpiryURL     string
 }
 
 type serverInfoPageData struct {
@@ -183,6 +300,34 @@ func (h *Handler) ConfigureSettings(cfg *config.Config, path string, values ...s
 		h.logDir = values[1]
 	}
 	h.startedAt = time.Now()
+}
+
+// ConfigureSetupStep wires the server's canonical setup services into the web wizard.
+func (h *Handler) ConfigureSetupStep(handler func(http.ResponseWriter, *http.Request, string, []byte)) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	h.setupStep = handler
+}
+
+// ConfigureChrome wires request-aware health and path rendering into the admin shell.
+func (h *Handler) ConfigureChrome(statusProvider func(context.Context) (string, error), pathBuilder func(*http.Request, string) string) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	h.statusProvider = statusProvider
+	h.pathBuilder = pathBuilder
+}
+
+// ConfigureSSLExpiryProvider supplies an administrator-specific urgent certificate notice.
+func (h *Handler) ConfigureSSLExpiryProvider(provider func(context.Context) (string, int, bool)) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	h.sslExpiryProvider = provider
+}
+
+func (h *Handler) ConfigureRestartNotice(provider func(context.Context) ([]string, error)) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	h.restartProvider = provider
 }
 
 func (h *Handler) adminRootPath() string {
@@ -303,10 +448,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 	if !VerifyPassword(password, admin.Password) {
 		attempts := admin.FailedAttempts + 1
-		h.store.UpdateAdminFailedAttempts(ctx, admin.ID, attempts)
+		if err := h.store.UpdateAdminFailedAttempts(ctx, admin.ID, attempts); err != nil {
+			http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+			return
+		}
 
 		if attempts >= 5 {
-			h.store.LockAdmin(ctx, admin.ID, time.Now().Add(15*time.Minute))
+			if err := h.store.LockAdmin(ctx, admin.ID, time.Now().Add(15*time.Minute)); err != nil {
+				http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+				return
+			}
 			http.Error(w, adminText(r, "errors.rate_limited"), http.StatusForbidden)
 			return
 		}
@@ -315,7 +466,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.store.UpdateAdminLastLogin(ctx, admin.ID)
+	if err := h.store.UpdateAdminLastLogin(ctx, admin.ID); err != nil {
+		http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+		return
+	}
 
 	sessionID := make([]byte, 32)
 	rand.Read(sessionID)
@@ -362,7 +516,10 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 	cookie, err := r.Cookie("admin_session")
 	if err == nil {
-		h.store.DeleteAdminSession(ctx, cookie.Value)
+		if err := h.store.DeleteAdminSession(ctx, cookie.Value); err != nil {
+			http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -388,6 +545,26 @@ func validAdminCSRF(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(cookie.Value)) == 1
 }
 
+func preferenceCSRFToken(w http.ResponseWriter, r *http.Request, basePath string) string {
+	if cookie, err := r.Cookie("casspeed_preferences_csrf"); err == nil && len(cookie.Value) > 0 {
+		return cookie.Value
+	}
+	value := make([]byte, 32)
+	if _, err := rand.Read(value); err != nil {
+		return ""
+	}
+	token := hex.EncodeToString(value)
+	cookiePath := basePath + "/"
+	if cookiePath == "/" {
+		cookiePath = "/"
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: "casspeed_preferences_csrf", Value: token, Path: cookiePath, MaxAge: 600,
+		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
+	})
+	return token
+}
+
 func csrfToken(r *http.Request) string {
 	cookie, err := r.Cookie("admin_session")
 	if err != nil {
@@ -401,6 +578,7 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	userCount, userErr := h.store.CountUsers(r.Context())
 	catalog, _ := adminLocale(r)
 	data := dashboardPageData{adminTemplateData: h.templateData(r), Version: catalog.T("admin.legacy.unknown", nil), ModeLabel: catalog.T("admin.legacy.unknown", nil)}
+	data.RestartRequested = r.URL.Query().Get("restart") == "requested"
 	data.TotalTests = catalog.T("admin.legacy.unavailable", nil)
 	data.ActiveUsers = catalog.T("admin.legacy.unavailable", nil)
 	data.Status = catalog.T("admin.legacy.degraded", nil)
@@ -414,6 +592,7 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		data.Status = catalog.T("admin.legacy.online", nil)
 	}
 	h.settingsMu.Lock()
+	sslExpiryProvider := h.sslExpiryProvider
 	if h.config != nil {
 		data.Mode = h.config.Server.Mode
 		data.ModeLabel = localizedAdminMode(catalog, data.Mode)
@@ -425,6 +604,12 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		data.Version = h.version
 	}
 	h.settingsMu.Unlock()
+	if sslExpiryProvider != nil {
+		if domain, days, urgent := sslExpiryProvider(r.Context()); urgent {
+			data.SSLExpiry = catalog.T("admin.ssl_expiring_banner", map[string]string{"domain": domain, "count": strconv.Itoa(days)})
+			data.SSLExpiryURL = strings.TrimSuffix(data.AdminRoot, "/") + "/ssl"
+		}
+	}
 	h.renderAdminTemplate(w, r, "dashboard.html", data)
 }
 
@@ -437,7 +622,7 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	settings := settingsResponse(h.config)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(settings)
+	_ = json.NewEncoder(w).Encode(settings)
 }
 
 func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +646,7 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	h.settingsMu.Unlock()
 	response := map[string]any{"ok": true, "data": currentSettings}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -475,12 +660,17 @@ func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		session, err := h.store.GetAdminSession(ctx, cookie.Value)
-		if err != nil || session == nil {
+		if err != nil || session == nil || !session.ExpiresAt.After(time.Now()) {
 			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 			return
 		}
 
-		h.store.UpdateAdminSessionActivity(ctx, session.ID)
+		if !requestutil.IsHeadRequest(ctx) {
+			if err := h.store.UpdateAdminSessionActivity(ctx, session.ID); err != nil {
+				http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+				return
+			}
+		}
 
 		ctx = context.WithValue(ctx, adminIDContextKey, session.AdminID)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -528,11 +718,16 @@ func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		h.settingsMu.Lock()
 		adminPath := h.config.Server.AdminPath
+		pathBuilder := h.pathBuilder
 		h.settingsMu.Unlock()
 		if adminPath == "" {
 			adminPath = "administration"
 		}
-		http.Redirect(w, r, "/server/"+adminPath+"/settings?saved=1", http.StatusSeeOther)
+		redirectPath := "/server/" + adminPath + "/settings?saved=1"
+		if pathBuilder != nil {
+			redirectPath = pathBuilder(r, redirectPath)
+		}
+		http.Redirect(w, r, redirectPath, http.StatusSeeOther)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -546,31 +741,23 @@ func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, adminText(r, "errors.settings_unavailable"), http.StatusServiceUnavailable)
 		return
 	}
-	data, err := adminTemplateFS.ReadFile("template/settings.html")
 	adminPath := h.config.Server.AdminPath
 	if adminPath == "" {
 		adminPath = "administration"
 	}
+	adminRoot := "/server/" + adminPath
+	pathBuilder := h.pathBuilder
 	csrfToken := ""
 	if cookie, err := r.Cookie("admin_session"); err == nil {
 		csrfToken = cookie.Value
 	}
 	catalog, language := adminLocale(r)
-	settings := settingsPageData{Mode: h.config.Server.Mode, Port: configPort(h.config), MaxThreads: h.config.Test.MaxThreads, Duration: h.config.Test.DefaultDuration, MaxConcurrent: h.config.Test.MaxConcurrent, Saved: r.URL.Query().Get("saved") == "1", AdminRoot: "/server/" + adminPath, CSRFToken: csrfToken, Lang: language, Direction: catalog.Meta.Direction}
+	settings := settingsPageData{Mode: h.config.Server.Mode, Port: configPort(h.config), MaxThreads: h.config.Test.MaxThreads, Duration: h.config.Test.DefaultDuration, MaxConcurrent: h.config.Test.MaxConcurrent, Saved: r.URL.Query().Get("saved") == "1", AdminRoot: adminRoot, CSRFToken: csrfToken, Lang: language, Direction: catalog.Meta.Direction}
 	h.settingsMu.Unlock()
-	if err != nil {
-		http.Error(w, adminText(r, "errors.settings_template_unavailable"), http.StatusInternalServerError)
-		return
+	if pathBuilder != nil {
+		settings.AdminRoot = pathBuilder(r, settings.AdminRoot)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	parsed, err := template.New("settings").Funcs(template.FuncMap{"t": func(key string) string { return catalog.T(key, nil) }}).Parse(string(data))
-	if err != nil {
-		http.Error(w, adminText(r, "errors.settings_template_invalid"), http.StatusInternalServerError)
-		return
-	}
-	if err := parsed.Execute(w, settings); err != nil {
-		return
-	}
+	h.renderAdminTemplate(w, r, "settings.html", settings)
 }
 
 // ServerInfo shows server info page
@@ -610,7 +797,7 @@ func readRecentLogLines(path string, limit int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -638,25 +825,36 @@ func readRecentLogLines(path string, limit int) ([]string, error) {
 }
 
 func (h *Handler) renderAdminTemplate(w http.ResponseWriter, r *http.Request, name string, data ...any) {
-	templateBytes, err := adminTemplateFS.ReadFile("template/" + name)
-	if err != nil {
+	titles := map[string]string{
+		"dashboard.html": "dashboard", "settings.html": "server_settings",
+		"logs.html": "recent_logs", "info.html": "server_information",
+	}
+	descriptions := map[string]string{
+		"dashboard.html": "Review current server health and speed test activity.",
+		"settings.html":  "Manage server and speed test settings.",
+		"logs.html":      "Review recent server log entries.",
+		"info.html":      "Review server runtime and platform details.",
+	}
+	key := titles[name]
+	if key == "" {
 		http.Error(w, adminText(r, "errors.page_template_unavailable"), http.StatusInternalServerError)
 		return
 	}
 	catalog, _ := adminLocale(r)
-	page, err := template.New(name).Funcs(template.FuncMap{"t": func(key string) string { return catalog.T(key, nil) }}).Parse(string(templateBytes))
-	if err != nil {
-		http.Error(w, adminText(r, "errors.page_template_invalid"), http.StatusInternalServerError)
-		return
+	title := catalog.T("admin.legacy."+key, nil)
+	if title == "admin.legacy."+key {
+		title = key
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	values := any(h.templateData(r))
+	descriptionKey := "admin.legacy.description." + strings.TrimSuffix(name, ".html")
+	description := catalog.T(descriptionKey, nil)
+	if description == descriptionKey {
+		description = descriptions[name]
+	}
+	var pageData any
 	if len(data) > 0 {
-		values = data[0]
+		pageData = data[0]
 	}
-	if err := page.Execute(w, values); err != nil {
-		return
-	}
+	h.renderAdminPageTemplate(w, r, "admin/"+strings.TrimSuffix(name, ".html")+".tmpl", title, description, "", pageData)
 }
 
 // Profile shows admin's own profile page
@@ -666,7 +864,91 @@ func (h *Handler) Profile(w http.ResponseWriter, r *http.Request) {
 
 // Preferences shows admin's own preferences page
 func (h *Handler) Preferences(w http.ResponseWriter, r *http.Request) {
-	h.renderAdminPage(w, r, "preferences")
+	catalog, _ := adminLocale(r)
+	adminID, authenticated := AdminIDFromContext(r.Context())
+	preferences, hasPreferences := h.store.(store.AdminPreferenceStore)
+	values := map[string]string{"theme": "dark", "font_size": "medium", "reduce_motion": "false", "date_format": "auto", "time_format": "auto"}
+	if authenticated && hasPreferences {
+		for key, fallback := range values {
+			if value, err := preferences.GetAdminPreference(r.Context(), adminID, key); err == nil && value != "" {
+				values[key] = value
+			} else if err != nil {
+				http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+				return
+			} else {
+				values[key] = fallback
+			}
+		}
+	}
+	if r.Method == http.MethodPost {
+		if !authenticated || !hasPreferences {
+			http.Error(w, adminText(r, "errors.http_500_message"), http.StatusServiceUnavailable)
+			return
+		}
+		if err := r.ParseForm(); err != nil || !validAdminCSRF(r) {
+			http.Error(w, adminText(r, "errors.csrf_invalid"), http.StatusForbidden)
+			return
+		}
+		values["theme"], values["font_size"] = r.FormValue("theme"), r.FormValue("font_size")
+		values["reduce_motion"] = strconv.FormatBool(r.FormValue("reduce_motion") == "true")
+		values["date_format"], values["time_format"] = r.FormValue("date_format"), r.FormValue("time_format")
+		if !validAdminAppearance(values) {
+			http.Error(w, adminText(r, "errors.settings_invalid"), http.StatusBadRequest)
+			return
+		}
+		for key, value := range values {
+			if err := preferences.SetAdminPreference(r.Context(), adminID, key, value); err != nil {
+				http.Error(w, adminText(r, "errors.settings_save_failed"), http.StatusInternalServerError)
+				return
+			}
+		}
+		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+		return
+	}
+	optionList := func(key string, choices []string) []adminAppearanceOption {
+		options := make([]adminAppearanceOption, 0, len(choices))
+		for _, value := range choices {
+			label := catalog.T("user_settings.option_"+value, nil)
+			if label == "user_settings.option_"+value {
+				label = value
+			}
+			options = append(options, adminAppearanceOption{Value: value, Label: label, Selected: values[key] == value})
+		}
+		return options
+	}
+	data := map[string]any{
+		"Path": r.URL.Path, "CSRF": csrfToken(r), "Appearance": catalog.T("pages.appearance", nil),
+		"ThemeLabel": catalog.T("user_settings.theme", nil), "FontSizeLabel": catalog.T("user_settings.font_size", nil),
+		"ReduceMotionLabel": catalog.T("user_settings.reduce_motion", nil), "DateFormatLabel": catalog.T("user_settings.date_format", nil),
+		"TimeFormatLabel": catalog.T("user_settings.time_format", nil), "Save": catalog.T("common.save", nil),
+		"Themes":       optionList("theme", []string{"dark", "light", "auto"}),
+		"FontSizes":    optionList("font_size", []string{"small", "medium", "large"}),
+		"DateFormats":  optionList("date_format", []string{"auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"}),
+		"TimeFormats":  optionList("time_format", []string{"auto", "12h", "24h"}),
+		"ReduceMotion": values["reduce_motion"] == "true",
+	}
+	var content bytes.Buffer
+	if err := adminAppearanceTemplate.Execute(&content, data); err != nil {
+		http.Error(w, adminText(r, "errors.http_500_message"), http.StatusInternalServerError)
+		return
+	}
+	h.RenderContentPage(w, r, catalog.T("admin.legacy.page.preferences", nil), catalog.T("admin.legacy.description.preferences", nil), content.String())
+}
+
+func validAdminAppearance(values map[string]string) bool {
+	valid := func(value string, choices ...string) bool {
+		for _, choice := range choices {
+			if value == choice {
+				return true
+			}
+		}
+		return false
+	}
+	return valid(values["theme"], "dark", "light", "auto") &&
+		valid(values["font_size"], "small", "medium", "large") &&
+		valid(values["reduce_motion"], "true", "false") &&
+		valid(values["date_format"], "auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY") &&
+		valid(values["time_format"], "auto", "12h", "24h")
 }
 
 // Notifications shows admin's own notifications page
@@ -742,12 +1024,197 @@ func (h *Handler) renderAdminPage(w http.ResponseWriter, r *http.Request, pageID
 
 // RenderContentPage places generated admin controls inside the isolated admin shell.
 func (h *Handler) RenderContentPage(w http.ResponseWriter, r *http.Request, title, description, content string) {
+	content = strings.ReplaceAll(strings.ReplaceAll(content, "</h1>", "</h2>"), "<h1", "<h2")
+	h.renderAdminPageTemplate(w, r, "", title, description, content, nil)
+}
+
+func (h *Handler) renderAdminPageTemplate(w http.ResponseWriter, r *http.Request, page, title, description, content string, pageData any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	catalog, language := adminLocale(r)
-	values := map[string]any{"Root": h.adminRootPath() + "/", "CSRF": csrfToken(r), "Title": title, "Description": description, "Content": template.HTML(content), "Lang": language, "Direction": catalog.Meta.Direction, "Labels": adminLabels(catalog)}
-	if err := adminContentShell.Execute(w, values); err != nil {
+	h.settingsMu.Lock()
+	version := h.version
+	statusProvider := h.statusProvider
+	restartProvider := h.restartProvider
+	pathBuilder := h.pathBuilder
+	h.settingsMu.Unlock()
+	root := h.adminRootPath()
+	if pathBuilder != nil {
+		root = pathBuilder(r, root)
+	}
+	status := "unavailable"
+	if statusProvider != nil {
+		if value, err := statusProvider(r.Context()); err == nil {
+			status = value
+		}
+	}
+	var restartReasons []string
+	if restartProvider != nil {
+		if values, err := restartProvider(r.Context()); err == nil {
+			restartReasons = values
+		}
+	}
+	theme := "dark"
+	if cookie, err := r.Cookie("theme"); err == nil && (cookie.Value == "dark" || cookie.Value == "light" || cookie.Value == "auto") {
+		theme = cookie.Value
+	} else {
+		h.settingsMu.Lock()
+		if h.config != nil && (h.config.Web.UI.Theme == "dark" || h.config.Web.UI.Theme == "light" || h.config.Web.UI.Theme == "auto") {
+			theme = h.config.Web.UI.Theme
+		}
+		h.settingsMu.Unlock()
+	}
+	themeClass, nextTheme, themeIcon := "theme-dark", "dark", "◐"
+	switch theme {
+	case "light":
+		themeClass, nextTheme, themeIcon = "theme-light", "auto", "◑"
+	case "auto":
+		themeClass, nextTheme, themeIcon = "theme-auto", "dark", "◎"
+	case "dark":
+		nextTheme = "light"
+	}
+	basePath := ""
+	if pathBuilder != nil {
+		basePath = strings.TrimSuffix(pathBuilder(r, "/"), "/")
+	}
+	adminUsername := h.currentAdminUsername(r)
+	adminRoot := strings.TrimSuffix(root, "/") + "/"
+	labels := adminLabels(catalog)
+	labels["dashboard"] = catalog.T("admin.legacy.dashboard", nil)
+	labels["brand"] = catalog.T("admin.legacy.brand", nil)
+	labels["admins_online"] = catalog.T("admin.admins_online", nil)
+	labels["search"] = catalog.T("user_admin.search_label", nil)
+	labels["search_button"] = catalog.T("user_admin.search", nil)
+	labels["notifications"] = catalog.T("notifications.title", nil)
+	labels["profile"] = catalog.T("admin.legacy.page.profile", nil)
+	labels["preferences"] = catalog.T("admin.legacy.page.preferences", nil)
+	labels["theme_group"] = catalog.T("theme.color_theme", nil)
+	labels["dark"] = catalog.T("theme.dark", nil)
+	labels["light"] = catalog.T("theme.light", nil)
+	labels["auto"] = catalog.T("theme.auto", nil)
+	labels["sign_out"] = catalog.T("admin.legacy.sign_out", nil)
+	labels["toggle_navigation"] = catalog.T("nav.toggle_navigation", nil)
+	labels["close_navigation"] = catalog.T("nav.toggle_navigation", nil)
+	labels["navigation"] = catalog.T("admin.legacy.navigation", nil)
+	labels["version"] = catalog.T("admin.legacy.version", nil)
+	labels["status_healthy"] = catalog.T("admin.status_healthy", nil)
+	labels["status_degraded"] = catalog.T("admin.status_degraded", nil)
+	labels["status_unavailable"] = catalog.T("admin.status_unavailable", nil)
+	labels["restart_required"] = catalog.T("admin.restart.title", nil)
+	labels["restart_explanation"] = catalog.T("admin.restart.warning", nil)
+	labels["review_settings"] = catalog.T("admin.legacy.settings", nil)
+	values := map[string]any{
+		"Root": adminRoot, "AdminRoot": strings.TrimSuffix(root, "/"), "AdminUsername": adminUsername,
+		"OnlineAdmins": h.activeAdminUsernames(r), "UnreadAdminNotifications": h.unreadAdminNotificationCount(r),
+		"RestartReasons": restartReasons, "DashboardActive": strings.TrimSuffix(r.URL.Path, "/") == strings.TrimSuffix(adminRoot, "/"),
+		"NavSections":        h.adminNavigation(catalog, adminRoot, r.URL.Path),
+		"DocumentationLabel": catalog.T("admin.legacy.documentation", nil), "CollapseAllLabel": catalog.T("admin.legacy.collapse_all", nil),
+		"LogoutPath": func() string {
+			if pathBuilder != nil {
+				return pathBuilder(r, "/server/auth/logout")
+			}
+			return "/server/auth/logout"
+		}(),
+		"BasePath": basePath, "APIBase": basePath + "/api/v1", "Theme": theme, "NextTheme": nextTheme,
+		"ThemeIcon": themeIcon, "ThemeButtonLabel": catalog.T("theme.color_theme", nil) + ": " + catalog.T("theme."+theme, nil),
+		"ThemeClass": themeClass, "CSRF": csrfToken(r),
+		"PreferenceCSRF": preferenceCSRFToken(w, r, basePath), "Title": title, "Description": description,
+		"Content": template.HTML(content), "Lang": language, "Dir": catalog.Meta.Direction, "Direction": catalog.Meta.Direction,
+		"Labels": labels, "Version": version, "HealthStatus": status,
+		"SkipMain": catalog.T("admin.legacy.skip_content", nil), "SkipNavigation": catalog.T("admin.legacy.skip_navigation", nil),
+		"NoIndex": true, "NoJS": false, "SEO": map[string]any{"NoIndex": true, "MetaTags": map[string]string{}, "OpenGraph": map[string]any{"Enabled": false}, "Twitter": map[string]any{"Enabled": false}},
+		"SEODescription": description, "SEOTitle": title, "SEOKeywords": "", "CanonicalURL": "",
+		"PageAssets":     template.HTML(`<link rel="stylesheet" href="` + template.HTMLEscapeString(basePath) + `/static/css/admin.css">`),
+		"PageScript":     basePath + "/static/js/app.js",
+		"StructuredData": template.JS(""), "BrandFavicon": "", "ToastDismiss": labels["common.close"],
+		"NotificationTitle": labels["admin.notifications"], "NotificationEmpty": "", "NotificationUnread": "", "ReconnectingLabel": labels["notifications.reconnecting"],
+		"ConfirmDialogLabel": "", "ConfirmDialogClose": labels["common.close"],
+		"HomeTranslationsData": "", "OfflineStringsData": "", "PageScriptsData": "", "TrackingMarkupData": "",
+		"ConsentBannerTop": template.HTML(""), "ConsentBanner": template.HTML(""), "SiteAnnouncements": template.HTML(""),
+		"TrackingMarkup": template.HTML(""), "TrackingNoscript": template.HTML(""), "OfflineStrings": template.JS(""),
+	}
+	mergeTemplateFields(values, pageData)
+	funcs := template.FuncMap{"t": func(key string) string { return catalog.T(key, nil) }}
+	files := []string{"layout/base.tmpl", "layout/admin.tmpl", "partial/*.tmpl", "partial/admin/*.tmpl"}
+	if page != "" {
+		files = append(files, page)
+	}
+	parsed, err := templateengine.Parse(templateengine.FS, files, funcs)
+	if err != nil {
+		http.Error(w, adminText(r, "errors.page_template_invalid"), http.StatusInternalServerError)
 		return
 	}
+	var rendered bytes.Buffer
+	if err := parsed.ExecuteTemplate(&rendered, "base", values); err != nil {
+		http.Error(w, adminText(r, "errors.page_template_invalid"), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(rendered.Bytes())
+}
+
+func mergeTemplateFields(target map[string]any, value any) {
+	if value == nil {
+		return
+	}
+	switch typed := value.(type) {
+	case dashboardPageData:
+		mergeTemplateFields(target, typed.adminTemplateData)
+	case serverInfoPageData:
+		mergeTemplateFields(target, typed.adminTemplateData)
+	case logsPageData:
+		mergeTemplateFields(target, typed.adminTemplateData)
+	}
+	reflected := reflect.ValueOf(value)
+	for reflected.Kind() == reflect.Pointer || reflected.Kind() == reflect.Interface {
+		if reflected.IsNil() {
+			return
+		}
+		reflected = reflected.Elem()
+	}
+	if reflected.Kind() != reflect.Struct {
+		return
+	}
+	typeOf := reflected.Type()
+	for index := 0; index < reflected.NumField(); index++ {
+		field := reflected.Field(index)
+		metadata := typeOf.Field(index)
+		if metadata.Anonymous {
+			continue
+		}
+		if metadata.PkgPath == "" && field.CanInterface() {
+			target[metadata.Name] = field.Interface()
+		}
+	}
+}
+
+func (h *Handler) unreadAdminNotificationCount(r *http.Request) int {
+	adminID, ok := AdminIDFromContext(r.Context())
+	if !ok || h.store == nil {
+		return 0
+	}
+	notificationStore, ok := h.store.(store.AdminNotificationStore)
+	if !ok {
+		return 0
+	}
+	count, err := notificationStore.CountUnreadAdminNotifications(r.Context(), adminID)
+	if err != nil || count < 0 {
+		return 0
+	}
+	return count
+}
+
+func (h *Handler) activeAdminUsernames(r *http.Request) []string {
+	if h.store == nil {
+		return nil
+	}
+	visibilityStore, ok := h.store.(store.AdminSessionVisibilityStore)
+	if !ok {
+		return nil
+	}
+	usernames, err := visibilityStore.ListActiveAdminUsernames(r.Context(), time.Now())
+	if err != nil {
+		return nil
+	}
+	return usernames
 }

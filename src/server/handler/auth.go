@@ -1,29 +1,40 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/casapps/casspeed/src/auth"
 	"github.com/casapps/casspeed/src/common/i18n"
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/metrics"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
+	"github.com/go-chi/chi/v5"
 )
 
 type AuthHandler struct {
-	store             store.Store
-	passwordResetSend func(recipient, resetURL string) error
-	buildURL          func(*http.Request, string) string
-	passwordValidator func(string) error
+	store                  store.Store
+	passwordResetSend      func(recipient, resetURL string) error
+	usernameReminderSend   func(recipient, username string) error
+	buildURL               func(*http.Request, string) string
+	passwordValidator      func(string) error
+	passwordChangeRequired func(*model.User) bool
+	passwordHistoryCount   func() int
+	allowlistCheck         func(*http.Request) bool
+	lockoutPolicy          *config.AccountLockoutConfig
 }
 
 func handlerCatalog(r *http.Request) *i18n.Catalog {
@@ -83,19 +94,26 @@ func localizedHTTPError(w http.ResponseWriter, r *http.Request, status int, key 
 }
 
 type standaloneAuthPage struct {
-	Lang, Dir, BasePath                                         string
-	Title, Lead, Message, Skip                                  string
-	FormAction, Token, FieldLabel, FieldName, FieldType, Submit string
-	Link, LinkText                                              string
+	Lang, Dir, BasePath                                                    string
+	Title, Lead, Message, Skip                                             string
+	FormAction, Token, CSRFToken, FieldLabel, FieldName, FieldType, Submit string
+	Link, LinkText                                                         string
 }
 
-var standaloneAuthPageTemplate = template.Must(template.New("standalone-auth-page").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-dark.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-light.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"><script src="{{.BasePath}}/static/js/theme.js" defer></script></head><body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1>{{if .Lead}}<p class="page-lead">{{.Lead}}</p>{{end}}</header><section class="section-card">{{if .Message}}<p>{{.Message}}</p>{{end}}{{if .FormAction}}<form method="post" action="{{.FormAction}}">{{if .Token}}<input type="hidden" name="token" value="{{.Token}}">{{end}}{{if .FieldName}}<label for="field">{{.FieldLabel}}</label><input id="field" name="{{.FieldName}}" type="{{.FieldType}}" {{if eq .FieldType "password"}}minlength="8" autocomplete="new-password"{{else}}autocomplete="email"{{end}} required>{{end}}<button type="submit">{{.Submit}}</button></form>{{end}}{{if .Link}}<p><a href="{{.Link}}">{{.LinkText}}</a></p>{{end}}</section></main></body></html>`))
+var standaloneAuthPageTemplate = template.Must(template.New("standalone-auth-page").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"><script src="{{.BasePath}}/static/js/app.js" defer></script></head><body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1>{{if .Lead}}<p class="page-lead">{{.Lead}}</p>{{end}}</header><section class="section-card" aria-labelledby="auth-content-heading"><h2 id="auth-content-heading" class="visually-hidden">{{.Title}}</h2>{{if .Message}}<p>{{.Message}}</p>{{end}}{{if .FormAction}}<form class="stack" method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .Token}}<input type="hidden" name="token" value="{{.Token}}">{{end}}{{if .FieldName}}<label for="field">{{.FieldLabel}}</label><input id="field" name="{{.FieldName}}" type="{{.FieldType}}" {{if eq .FieldType "password"}}minlength="8" autocomplete="new-password"{{else}}autocomplete="email"{{end}} required>{{end}}<button class="btn" type="submit">{{.Submit}}</button></form>{{end}}{{if .Link}}<p><a href="{{.Link}}">{{.LinkText}}</a></p>{{end}}</section></main></body></html>`))
 
 func (h *AuthHandler) renderStandaloneAuthPage(w http.ResponseWriter, r *http.Request, status int, data standaloneAuthPage) {
 	catalog := handlerCatalog(r)
 	data.Lang, data.Dir = catalog.Meta.Language, catalog.Meta.Direction
 	data.BasePath = handlerPathPrefix(r, h.buildURL)
 	data.Skip = catalog.T("nav.skip_to_content", nil)
+	if data.FormAction != "" {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err == nil {
+			data.CSRFToken = base64.RawURLEncoding.EncodeToString(raw)
+			http.SetCookie(w, &http.Cookie{Name: "casspeed_preferences_csrf", Value: data.CSRFToken, Path: handlerPrefixPath(data.BasePath, "/"), MaxAge: 600, HttpOnly: true, Secure: handlerRequestHTTPS(r, h.buildURL), SameSite: http.SameSiteStrictMode})
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
@@ -111,6 +129,10 @@ func (h *AuthHandler) SetPasswordResetSender(send func(recipient, resetURL strin
 	h.passwordResetSend = send
 }
 
+func (h *AuthHandler) SetUsernameReminderSender(send func(recipient, username string) error) {
+	h.usernameReminderSend = send
+}
+
 func (h *AuthHandler) SetURLBuilder(build func(*http.Request, string) string) {
 	h.buildURL = build
 }
@@ -120,14 +142,35 @@ func (h *AuthHandler) SetPasswordValidator(validate func(string) error) {
 	h.passwordValidator = validate
 }
 
+// SetAllowlistCheck excludes trusted network sources from user account lockout.
+func (h *AuthHandler) SetAllowlistCheck(check func(*http.Request) bool) {
+	h.allowlistCheck = check
+}
+
+func (h *AuthHandler) SetAccountLockoutPolicy(policy config.AccountLockoutConfig) {
+	h.lockoutPolicy = &policy
+}
+
+// SetPasswordChangeRequired installs the server's account-expiry decision.
+func (h *AuthHandler) SetPasswordChangeRequired(check func(*model.User) bool) {
+	h.passwordChangeRequired = check
+}
+
+// SetPasswordHistoryCount installs the active account history limit.
+func (h *AuthHandler) SetPasswordHistoryCount(count func() int) {
+	h.passwordHistoryCount = count
+}
+
 // Login handles user login
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	status := "failure"
 	defer func() { metrics.RecordAuthentication("password", status) }()
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Remember bool   `json:"remember"`
+		Identifier string `json:"identifier"`
+		UserID     string `json:"user_id"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		Remember   bool   `json:"remember"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -135,21 +178,89 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user by username
-	user, err := h.store.GetUserByUsername(r.Context(), req.Username)
+	identifier := strings.TrimSpace(req.Identifier)
+	if identifier == "" {
+		identifier = strings.TrimSpace(req.UserID)
+	}
+	if identifier == "" {
+		identifier = strings.TrimSpace(req.Username)
+	}
+	var user *model.User
+	var err error
+	if identifier != "" && strings.Contains(identifier, "@") {
+		user, err = h.store.GetUserByEmail(r.Context(), identifier)
+	} else if identifier != "" && allASCIIDigits(identifier) {
+		user, err = h.store.GetUser(r.Context(), identifier)
+	} else if identifier != "" {
+		user, err = h.store.GetUserByUsername(r.Context(), identifier)
+	}
 	if err != nil || user == nil {
 		localizedHTTPError(w, r, http.StatusUnauthorized, "auth.pages.invalid_credentials")
 		return
 	}
 	if user.Disabled || !user.Approved || !user.EmailVerified {
+		if activity, ok := h.store.(store.UserActivityStore); ok {
+			_ = activity.RecordUserLoginActivity(r.Context(), model.UserIDString(user.ID), "failure", time.Now().UTC())
+		}
 		localizedHTTPError(w, r, http.StatusUnauthorized, "auth.pages.invalid_credentials")
 		return
+	}
+	userID := model.UserIDString(user.ID)
+	lockouts, lockoutSupported := h.store.(store.UserAccountLockoutStore)
+	allowlisted := h.allowlistCheck != nil && h.allowlistCheck(r)
+	if lockoutSupported && !allowlisted {
+		lockout, err := lockouts.GetUserAccountLockout(r.Context(), userID, time.Now().UTC())
+		if err != nil {
+			localizedHTTPError(w, r, http.StatusServiceUnavailable, "errors.http_503_message")
+			return
+		}
+		if lockout != nil {
+			h.writeUserLockoutError(w, r, lockout)
+			return
+		}
 	}
 
 	// Verify password
 	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
+		if activity, ok := h.store.(store.UserActivityStore); ok {
+			_ = activity.RecordUserLoginActivity(r.Context(), userID, "failure", time.Now().UTC())
+		}
+		if lockoutSupported && !allowlisted {
+			var lockout *model.UserAccountLockout
+			var err error
+			if h.lockoutPolicy != nil {
+				policyStore, supportsPolicy := h.store.(store.UserAccountLockoutPolicyStore)
+				if supportsPolicy {
+					policy := h.lockoutPolicy
+					softWindow, _ := time.ParseDuration(policy.SoftLockWindow)
+					softDuration, _ := time.ParseDuration(policy.SoftLockDuration)
+					hardWindow, _ := time.ParseDuration(policy.HardLockWindow)
+					hardDuration, _ := time.ParseDuration(policy.HardLockDuration)
+					permanentWindow, _ := time.ParseDuration(policy.PermanentLockWindow)
+					lockout, err = policyStore.RecordUserLoginFailureWithPolicy(r.Context(), userID, time.Now().UTC(), policy.SoftLockAttempts, softWindow, softDuration, policy.HardLockAttempts, hardWindow, hardDuration, policy.PermanentLockAttempts, permanentWindow)
+				} else {
+					lockout, err = lockouts.RecordUserLoginFailure(r.Context(), userID, time.Now().UTC())
+				}
+			} else {
+				lockout, err = lockouts.RecordUserLoginFailure(r.Context(), userID, time.Now().UTC())
+			}
+			if err != nil {
+				localizedHTTPError(w, r, http.StatusServiceUnavailable, "errors.http_503_message")
+				return
+			}
+			if lockout != nil {
+				h.writeUserLockoutError(w, r, lockout)
+				return
+			}
+		}
 		localizedHTTPError(w, r, http.StatusUnauthorized, "auth.pages.invalid_credentials")
 		return
+	}
+	if lockoutSupported {
+		if err := lockouts.ClearUserLoginFailures(r.Context(), userID); err != nil {
+			localizedHTTPError(w, r, http.StatusServiceUnavailable, "errors.http_503_message")
+			return
+		}
 	}
 	if totpStore, ok := h.store.(store.UserTOTPStore); ok {
 		userID := model.UserIDString(user.ID)
@@ -212,17 +323,38 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	changeRequired := h.passwordChangeRequired != nil && h.passwordChangeRequired(user)
+	if strings.HasPrefix(r.URL.Path, "/api/") && changeRequired {
+		session := auth.NewSession(userID, r.RemoteAddr, r.UserAgent())
+		session.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
+		dbSession := &model.Session{ID: session.ID, UserID: userID, MustChangePassword: true, ExpiresAt: session.ExpiresAt, CreatedAt: session.CreatedAt}
+		if err := h.store.CreateSession(r.Context(), dbSession); err != nil {
+			localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "user_session", Value: session.ID, Path: handlerPrefixPath(handlerPathPrefix(r, h.buildURL), "/"), Expires: session.ExpiresAt, HttpOnly: true, Secure: handlerRequestHTTPS(r, h.buildURL), SameSite: http.SameSiteStrictMode})
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"must_change_password": true}})
+		status = "success"
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if h.issueUserAPILoginToken(w, r, user) {
+			status = "success"
+		}
+		return
+	}
 
 	// Create session
-	userID := model.UserIDString(user.ID)
 	session := auth.NewSession(userID, r.RemoteAddr, r.UserAgent())
 
 	// Store session in database
 	dbSession := &model.Session{
-		ID:        session.ID,
-		UserID:    session.UserID,
-		ExpiresAt: session.ExpiresAt,
-		CreatedAt: session.CreatedAt,
+		ID:                 session.ID,
+		UserID:             session.UserID,
+		MustChangePassword: changeRequired,
+		ExpiresAt:          session.ExpiresAt,
+		CreatedAt:          session.CreatedAt,
 	}
 
 	if err := h.store.CreateSession(r.Context(), dbSession); err != nil {
@@ -230,8 +362,16 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.UpdateUserLastLogin(r.Context(), userID, time.Now().UTC()); err != nil {
+		_ = h.store.DeleteSession(r.Context(), dbSession.ID)
 		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.login_complete_failed")
 		return
+	}
+	if activity, ok := h.store.(store.UserActivityStore); ok {
+		if err := activity.RecordUserLoginActivity(r.Context(), userID, "success", time.Now().UTC()); err != nil {
+			_ = h.store.DeleteSession(r.Context(), dbSession.ID)
+			localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.login_complete_failed")
+			return
+		}
 	}
 
 	// Set session cookie — SameSite=Strict per PART 11 CSRF requirement
@@ -247,7 +387,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	// Return canonical {"ok": true, "data": {...}} format (PART 9)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	if changeRequired {
+		http.Redirect(w, r, handlerPrefixPath(handlerPathPrefix(r, h.buildURL), "/server/auth/password/change-required"), http.StatusSeeOther)
+		status = "success"
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"ok": true,
 		"data": map[string]any{
 			"id":       user.ID,
@@ -258,13 +403,80 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	status = "success"
 }
 
+func allASCIIDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *AuthHandler) issueUserAPILoginToken(w http.ResponseWriter, r *http.Request, user *model.User) bool {
+	suffix, err := GenerateTokenSuffix(32)
+	if err != nil {
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")
+		return false
+	}
+	secret := "usr_" + suffix
+	digest := sha256.Sum256([]byte(secret))
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")
+		return false
+	}
+	expiresAt := time.Now().UTC().Add(24 * time.Hour)
+	token := &model.APIToken{
+		ID: hex.EncodeToString(id), UserID: model.UserIDString(user.ID),
+		Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:],
+		Name: "login", Scope: "read-write", ExpiresAt: &expiresAt, CreatedAt: time.Now().UTC(),
+	}
+	if err := h.store.CreateAPIToken(r.Context(), token); err != nil {
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")
+		return false
+	}
+	if err := h.store.UpdateUserLastLogin(r.Context(), token.UserID, time.Now().UTC()); err != nil {
+		_ = h.store.DeleteAPIToken(r.Context(), token.ID)
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.login_complete_failed")
+		return false
+	}
+	if activity, ok := h.store.(store.UserActivityStore); ok {
+		if err := activity.RecordUserLoginActivity(r.Context(), token.UserID, "success", time.Now().UTC()); err != nil {
+			_ = h.store.DeleteAPIToken(r.Context(), token.ID)
+			localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.login_complete_failed")
+			return false
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"token": secret}})
+	return true
+}
+
+func (h *AuthHandler) writeUserLockoutError(w http.ResponseWriter, r *http.Request, lockout *model.UserAccountLockout) {
+	if lockout.LockedUntil != nil {
+		retry := int(time.Until(*lockout.LockedUntil).Seconds())
+		if retry < 1 {
+			retry = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+	}
+	localizedHTTPError(w, r, http.StatusTooManyRequests, "errors.http_429_message")
+}
+
 // Logout handles user logout
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// Get session cookie
 	cookie, err := r.Cookie("user_session")
 	if err == nil && cookie.Value != "" {
 		// Delete session from database
-		h.store.DeleteSession(r.Context(), cookie.Value)
+		if err := h.store.DeleteSession(r.Context(), cookie.Value); err != nil {
+			localizedHTTPError(w, r, http.StatusInternalServerError, "errors.http_500_message")
+			return
+		}
 	}
 
 	// Clear session cookie
@@ -279,7 +491,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	})
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": nil})
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": nil})
 }
 
 // PasswordResetRequest handles password reset request
@@ -298,6 +510,10 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
 			return
 		}
+		if !validAuthFormCSRF(r) {
+			localizedHTTPError(w, r, http.StatusForbidden, "auth.pages.invalid_request")
+			return
+		}
 		req.Email = r.FormValue("email")
 	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
@@ -305,19 +521,26 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 	}
 
 	if h.passwordResetSend != nil && h.buildURL != nil {
-		user, err := h.store.GetUserByEmail(r.Context(), strings.TrimSpace(req.Email))
-		if err == nil && user != nil {
-			secret := make([]byte, 32)
-			if _, err := rand.Read(secret); err == nil {
-				token := hex.EncodeToString(secret)
-				hash := sha256.Sum256([]byte(token))
-				expires := time.Now().UTC().Add(time.Hour)
-				if err := h.store.CreatePasswordResetToken(r.Context(), model.UserIDString(user.ID), hex.EncodeToString(hash[:]), expires); err == nil {
-					resetURL := h.buildURL(r, "/server/auth/password/reset") + "?token=" + url.QueryEscape(token)
-					_ = h.passwordResetSend(user.Email, resetURL)
-				}
+		backgroundRequest := r.Clone(context.Background())
+		email := strings.TrimSpace(req.Email)
+		go func() {
+			user, err := h.store.GetUserByEmail(backgroundRequest.Context(), email)
+			if err != nil || user == nil {
+				return
 			}
-		}
+			secret := make([]byte, 32)
+			if _, err := rand.Read(secret); err != nil {
+				return
+			}
+			token := hex.EncodeToString(secret)
+			hash := sha256.Sum256([]byte(token))
+			expires := time.Now().UTC().Add(time.Hour)
+			if err := h.store.CreatePasswordResetToken(backgroundRequest.Context(), model.UserIDString(user.ID), hex.EncodeToString(hash[:]), expires); err != nil {
+				return
+			}
+			resetURL := h.buildURL(backgroundRequest, "/server/auth/password/reset/"+url.PathEscape(token))
+			_ = h.passwordResetSend(user.Email, resetURL)
+		}()
 	}
 
 	// The response is identical for unknown accounts and delivery failures.
@@ -330,7 +553,7 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"ok": true,
 		"data": map[string]string{
 			"message": catalog.T("auth.pages.password_recovery_message", nil),
@@ -357,6 +580,15 @@ func sameOriginFormRequest(r *http.Request) bool {
 	return false
 }
 
+func validAuthFormCSRF(r *http.Request) bool {
+	cookie, err := r.Cookie("casspeed_preferences_csrf")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	provided := r.FormValue("csrf_token")
+	return len(cookie.Value) == len(provided) && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(provided)) == 1
+}
+
 // PasswordForgotPage renders the password recovery request form.
 func (h *AuthHandler) PasswordForgotPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -375,7 +607,7 @@ func (h *AuthHandler) PasswordForgotPage(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (h *AuthHandler) PasswordResetPage(w http.ResponseWriter, r *http.Request) {
+func (h *AuthHandler) UsernameForgotPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		localizedHTTPError(w, r, http.StatusMethodNotAllowed, "auth.pages.method_not_allowed")
@@ -384,8 +616,100 @@ func (h *AuthHandler) PasswordResetPage(w http.ResponseWriter, r *http.Request) 
 	catalog := handlerCatalog(r)
 	prefix := handlerPathPrefix(r, h.buildURL)
 	h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
+		Title:      catalog.T("auth.pages.username_forgot_title", nil),
+		Lead:       catalog.T("auth.pages.username_forgot_lead", nil),
+		FormAction: handlerPrefixPath(prefix, "/server/auth/username/forgot"), FieldName: "email", FieldType: "email",
+		FieldLabel: catalog.T("auth.pages.email_label", nil), Submit: catalog.T("auth.pages.send_username_reminder", nil),
+		Link: handlerPrefixPath(prefix, "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
+	})
+}
+
+func (h *AuthHandler) UsernameReminderRequest(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	var request struct {
+		Email string `json:"email"`
+	}
+	isForm := !strings.Contains(r.Header.Get("Content-Type"), "application/json")
+	if isForm {
+		if r.Method != http.MethodPost || !sameOriginFormRequest(r) || r.ParseForm() != nil || !validAuthFormCSRF(r) {
+			localizedHTTPError(w, r, http.StatusForbidden, "auth.pages.invalid_request")
+			return
+		}
+		request.Email = r.FormValue("email")
+	} else {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if r.Method != http.MethodPost || decoder.Decode(&request) != nil {
+			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
+			return
+		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
+			return
+		}
+	}
+	if h.usernameReminderSend != nil {
+		backgroundContext := context.Background()
+		email := strings.TrimSpace(request.Email)
+		go func() {
+			var usernames []string
+			if user, err := h.store.GetUserByEmail(backgroundContext, email); err == nil && user != nil {
+				usernames = append(usernames, user.Username)
+			}
+			if admins, ok := h.store.(interface {
+				GetAdminByEmail(context.Context, string) (*model.Admin, error)
+			}); ok {
+				if administrator, err := admins.GetAdminByEmail(backgroundContext, email); err == nil && administrator != nil && administrator.Enabled {
+					usernames = append(usernames, administrator.Username)
+				}
+			}
+			if len(usernames) > 0 {
+				_ = h.usernameReminderSend(email, strings.Join(usernames, ", "))
+			}
+		}()
+	}
+	catalog := handlerCatalog(r)
+	message := catalog.T("auth.pages.username_reminder_message", nil)
+	if isForm {
+		h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
+			Title: catalog.T("auth.pages.username_forgot_title", nil), Message: message,
+			Link: handlerPrefixPath(handlerPathPrefix(r, h.buildURL), "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
+		})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]string{"message": message}})
+}
+
+func (h *AuthHandler) PasswordResetPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		localizedHTTPError(w, r, http.StatusMethodNotAllowed, "auth.pages.method_not_allowed")
+		return
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	catalog := handlerCatalog(r)
+	token := chi.URLParam(r, "token")
+	decoded, err := hex.DecodeString(token)
+	if err != nil || len(decoded) != 32 {
+		localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.reset_invalid")
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+	valid, err := h.store.PasswordResetTokenValid(r.Context(), hex.EncodeToString(hash[:]), time.Now().UTC())
+	if err != nil {
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.password_update_failed")
+		return
+	}
+	if !valid {
+		localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.reset_expired")
+		return
+	}
+	prefix := handlerPathPrefix(r, h.buildURL)
+	h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
 		Title: catalog.T("auth.pages.password_reset_title", nil), Lead: catalog.T("auth.pages.password_reset_lead", nil),
-		FormAction: handlerPrefixPath(prefix, "/server/auth/password/reset"), Token: r.URL.Query().Get("token"),
+		FormAction: handlerPrefixPath(prefix, "/server/auth/password/reset/"+url.PathEscape(token)), Token: token,
 		FieldName: "password", FieldType: "password", FieldLabel: catalog.T("auth.pages.new_password", nil),
 		Submit: catalog.T("auth.pages.update_password", nil),
 	})
@@ -403,11 +727,11 @@ func (h *AuthHandler) PasswordResetComplete(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	} else {
-		if err := r.ParseForm(); err != nil {
+		if err := r.ParseForm(); err != nil || !sameOriginFormRequest(r) || !validAuthFormCSRF(r) {
 			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
 			return
 		}
-		req.Token = r.FormValue("token")
+		req.Token = chi.URLParam(r, "token")
 		req.Password = r.FormValue("password")
 	}
 	decoded, err := hex.DecodeString(req.Token)
@@ -425,7 +749,19 @@ func (h *AuthHandler) PasswordResetComplete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	hash := sha256.Sum256([]byte(req.Token))
-	updated, err := h.store.CompletePasswordReset(r.Context(), hex.EncodeToString(hash[:]), time.Now().UTC(), passwordHash)
+	historyCount := 0
+	if h.passwordHistoryCount != nil {
+		historyCount = h.passwordHistoryCount()
+	}
+	var updated bool
+	if lifecycle, ok := h.store.(store.PasswordResetLifecycleStore); ok {
+		updated, err = lifecycle.CompletePasswordResetWithHistory(r.Context(), hex.EncodeToString(hash[:]), time.Now().UTC(), passwordHash, historyCount)
+	} else if historyCount == 0 {
+		updated, err = h.store.CompletePasswordReset(r.Context(), hex.EncodeToString(hash[:]), time.Now().UTC(), passwordHash)
+	} else {
+		localizedHTTPError(w, r, http.StatusServiceUnavailable, "errors.http_503_message")
+		return
+	}
 	if err != nil {
 		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.password_update_failed")
 		return

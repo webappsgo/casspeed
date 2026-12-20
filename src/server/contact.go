@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -105,6 +104,7 @@ type ContactHandler struct {
 	config            *config.Config
 	secret            []byte
 	deliver           func(role, to, replyTo, subject, body string) error
+	webhookDeliver    func(role, event, subject, body, severity, trackingID string) error
 	mu                sync.Mutex
 	forms             map[string]time.Time
 	captchaStore      store.CaptchaChallengeStore
@@ -246,6 +246,11 @@ func (h *ContactHandler) SetDelivery(deliver func(role, to, replyTo, subject, bo
 	h.deliver = deliver
 }
 
+// SetWebhookDelivery installs the asynchronous privacy-safe notification hook.
+func (h *ContactHandler) SetWebhookDelivery(deliver func(role, event, subject, body, severity, trackingID string) error) {
+	h.webhookDeliver = deliver
+}
+
 func (h *ContactHandler) SetSecurityReportService(service ContactSecuritySubmitter) {
 	h.securityReports = service
 }
@@ -367,16 +372,16 @@ func (h *ContactHandler) servePageWithStatus(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := pageTemplate.Execute(w, page); err != nil {
+	if err := renderPublicPage(w, r, page); err != nil {
 		http.Error(w, contactText(r, "render_failed"), http.StatusInternalServerError)
 	}
 }
 
 var contactFormBodyTemplate = template.Must(template.New("contact-form-body").Funcs(template.FuncMap{"hasMax": func(value interface{}) bool { return value != nil }}).Parse(`<p>{{.Purpose}}</p>{{if .Message}}<p class="alert alert-warning" role="status">{{.Message}}</p>{{end}}
-<form method="post" action="{{.ContactPath}}?{{if .SecurityMode}}security_id={{urlquery .SecurityID}}{{else}}type={{urlquery .Type}}{{end}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .SecurityMode}}<input type="hidden" name="security_id" value="{{.SecurityID}}">{{else}}<input type="hidden" name="type" value="{{.Type}}">{{end}}<input type="hidden" name="form_token" value="{{.FormToken}}"><input type="hidden" name="step" value="submit">
-{{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}{{if .Required}} <span>({{$.Labels.required}})</span>{{else}} <span>({{$.Labels.optional}})</span>{{end}}</label>{{if eq .Type "select"}}<select class="form-input" id="{{.Name}}" name="{{.Name}}" {{if .Required}}required{{end}}><option value="">{{$.Labels.choose}}</option>{{$field := .}}{{range $i,$option := .Options}}<option value="{{$option}}">{{index $field.OptionLabels $i}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="form-input" id="{{.Name}}" name="{{.Name}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} {{if .Required}}required{{end}}>{{index $.Values .Name}}</textarea>{{else if eq .Type "checkbox"}}<input class="form-input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Required}}required{{end}}>{{else}}<input class="form-input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} value="{{index $.Values .Name}}" {{if .Required}}required{{end}}>{{end}}{{if eq .Name "reported_url"}}<small>{{$.Labels.reported_url_help}} https://{{$.FQDN}}/...</small>{{end}}</div>{{end}}
-{{if eq .Captcha.Provider "simple"}}<div class="form-group"><label for="captcha_answer">{{$.Labels.captcha}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="form-input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div>{{else if eq .Captcha.Provider "recaptcha"}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="g-recaptcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="form-input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://www.google.com/recaptcha/api.js" async defer></script>{{else}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="h-captcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="form-input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://js.hcaptcha.com/1/api.js" async defer></script>{{end}}
-{{if .Honeypot}}<div class="visually-hidden" aria-hidden="true"><label for="website">{{.Labels.honeypot}}</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>{{end}}<button class="btn btn-primary" type="submit">{{if .SecurityMode}}{{.Labels.send_security_report}}{{else}}{{.Labels.send_report}}{{end}}</button></form><p>{{.Labels.security_page_pointer}} <a href="{{.SecurityPath}}">{{.Labels.security_page_label}}</a>.</p>`))
+<form class="stack" method="post" action="{{.ContactPath}}?{{if .SecurityMode}}security_id={{urlquery .SecurityID}}{{else}}type={{urlquery .Type}}{{end}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .SecurityMode}}<input type="hidden" name="security_id" value="{{.SecurityID}}">{{else}}<input type="hidden" name="type" value="{{.Type}}">{{end}}<input type="hidden" name="form_token" value="{{.FormToken}}"><input type="hidden" name="step" value="submit">
+{{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}{{if .Required}} <span>({{$.Labels.required}})</span>{{else}} <span>({{$.Labels.optional}})</span>{{end}}</label>{{if eq .Type "select"}}<select class="input" id="{{.Name}}" name="{{.Name}}" {{if .Required}}required{{end}}><option value="">{{$.Labels.choose}}</option>{{$field := .}}{{range $i,$option := .Options}}<option value="{{$option}}">{{index $field.OptionLabels $i}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="input" id="{{.Name}}" name="{{.Name}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} {{if .Required}}required{{end}}>{{index $.Values .Name}}</textarea>{{else if eq .Type "checkbox"}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Required}}required{{end}}>{{else}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} value="{{index $.Values .Name}}" {{if .Required}}required{{end}}>{{end}}{{if eq .Name "reported_url"}}<small>{{$.Labels.reported_url_help}} https://{{$.FQDN}}/...</small>{{end}}</div>{{end}}
+{{if eq .Captcha.Provider "simple"}}<div class="form-group"><label for="captcha_answer">{{$.Labels.captcha}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div>{{else if eq .Captcha.Provider "recaptcha"}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="g-recaptcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://www.google.com/recaptcha/api.js" async defer></script>{{else}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="h-captcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://js.hcaptcha.com/1/api.js" async defer></script>{{end}}
+{{if .Honeypot}}<div class="contact-honeypot" aria-hidden="true"><label for="website">{{.Labels.honeypot}}</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>{{end}}<button class="btn btn-primary" type="submit">{{if .SecurityMode}}{{.Labels.send_security_report}}{{else}}{{.Labels.send_report}}{{end}}</button></form><p>{{.Labels.security_page_pointer}} <a href="{{.SecurityPath}}">{{.Labels.security_page_label}}</a>.</p>`))
 
 func (h *ContactHandler) writeDescriptor(w http.ResponseWriter, r *http.Request) {
 	fields := []contactField{
@@ -762,6 +767,26 @@ func (h *ContactHandler) handleSubmission(w http.ResponseWriter, r *http.Request
 			h.contactFailure(w, r, values, api, "SERVER_ERROR", "Unable to submit security report")
 			return
 		}
+		webhookQueued := false
+		if h.webhookDeliver != nil && contactIsOnionOrI2P(r) {
+			log.Printf("WARN: contact notification webhook skipped for an onion or I2P request")
+		} else if h.webhookDeliver != nil {
+			severity := strings.ToLower(strings.TrimSpace(reportFields["severity"]))
+			switch severity {
+			case "critical", "high":
+				severity = "critical"
+			case "medium":
+				severity = "warning"
+			default:
+				severity = "info"
+			}
+			summary := "A security report was received. Review Security > Reports or run casspeed --maintenance security <action> " + trackingID + "."
+			webhookErr := h.webhookDeliver("security", "security.report_received", "Security report received", summary, severity, trackingID)
+			webhookQueued = webhookErr == nil
+			if !webhookQueued && !errors.Is(webhookErr, errWebhookNotConfigured) {
+				log.Printf("WARN: notify.webhook_enqueue_failed role=security event=security.report_received")
+			}
+		}
 		acknowledgmentSent := false
 		if h.deliver != nil && statusURL != "" {
 			body := []byte("We received your security report.\n\nTracking ID: " + trackingID + "\nStatus page: " + statusURL + "\n")
@@ -781,7 +806,7 @@ func (h *ContactHandler) handleSubmission(w http.ResponseWriter, r *http.Request
 		if logger, ok := h.securityReports.(interface {
 			LogReportReceived(context.Context, string, bool)
 		}); ok {
-			logger.LogReportReceived(r.Context(), trackingID, acknowledgmentSent)
+			logger.LogReportReceived(r.Context(), trackingID, acknowledgmentSent || webhookQueued)
 		}
 		h.countAccepted(r, values["email"], now)
 		if api {
@@ -824,10 +849,31 @@ func (h *ContactHandler) handleSubmission(w http.ResponseWriter, r *http.Request
 			h.contactFailure(w, r, values, api, "SERVER_ERROR", "Report delivery failed")
 			return
 		}
+		if h.webhookDeliver != nil && contactIsOnionOrI2P(r) {
+			log.Printf("WARN: contact notification webhook skipped for an onion or I2P request")
+		} else if h.webhookDeliver != nil {
+			kind := strings.ToLower(typeName)
+			if !validWebhookSummaryType(kind) {
+				kind = "abuse"
+			}
+			body := "A " + kind + " report was submitted. Review the configured report mailbox."
+			if err := h.webhookDeliver(role, "contact."+kind, "New "+kind+" report", body, "warning", ""); err != nil && !errors.Is(err, errWebhookNotConfigured) {
+				log.Printf("WARN: notify.webhook_enqueue_failed role=%s event=contact.%s", role, kind)
+			}
+		}
 	}
 	h.countAccepted(r, values["email"], now)
 	h.rememberDuplicate(values, now)
 	h.writeAccepted(w, r, api)
+}
+
+func validWebhookSummaryType(value string) bool {
+	switch value {
+	case "abuse", "dmca", "privacy":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *ContactHandler) verifyCaptchaSubmission(r *http.Request, values map[string]string, now time.Time) (valid, unavailable, limited bool, retry time.Duration) {
@@ -837,11 +883,12 @@ func (h *ContactHandler) verifyCaptchaSubmission(r *http.Request, values map[str
 	provider := h.SelectedCaptchaProvider(r)
 	response := values["captcha_response"]
 	externalProofPresent := response != "" || values["g-recaptcha-response"] != "" || values["h-captcha-response"] != ""
-	if provider == "recaptcha" {
+	switch provider {
+	case "recaptcha":
 		if values["g-recaptcha-response"] != "" {
 			response = values["g-recaptcha-response"]
 		}
-	} else if provider == "hcaptcha" {
+	case "hcaptcha":
 		if values["h-captcha-response"] != "" {
 			response = values["h-captcha-response"]
 		}
@@ -883,7 +930,7 @@ func (h *ContactHandler) verifyExternalCaptcha(r *http.Request, provider, respon
 	if err != nil {
 		return false, false
 	}
-	defer result.Body.Close()
+	defer func() { _ = result.Body.Close() }()
 	if result.StatusCode < http.StatusOK || result.StatusCode >= http.StatusMultipleChoices {
 		return false, false
 	}
@@ -919,17 +966,18 @@ func (h *ContactHandler) renderMessage(w http.ResponseWriter, r *http.Request, s
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (h *ContactHandler) contactFailure(w http.ResponseWriter, r *http.Request, values map[string]string, api bool, field, message string) {
 	message = localizedContactMessage(r, message)
 	status := http.StatusBadRequest
 	errorCode := "VALIDATION_FAILED"
-	if field == "SERVER_ERROR" {
+	switch field {
+	case "SERVER_ERROR":
 		status = http.StatusServiceUnavailable
 		errorCode = "SERVER_ERROR"
-	} else if field == "CAPTCHA_UNAVAILABLE" {
+	case "CAPTCHA_UNAVAILABLE":
 		status = http.StatusServiceUnavailable
 		errorCode = "CAPTCHA_UNAVAILABLE"
 	}
@@ -1169,7 +1217,7 @@ func (h *ContactHandler) renderContactReview(w http.ResponseWriter, r *http.Requ
 	body := executeTemplate(contactReviewBodyTemplate, data)
 	page.Sections = []renderedPageSection{{ID: "contact-review", Title: contactText(r, "review_title"), Content: template.HTML(body)}}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = pageTemplate.Execute(w, page)
+	_ = renderPublicPage(w, r, page)
 }
 
 func (h *ContactHandler) contactReviewFailure(w http.ResponseWriter, r *http.Request, values map[string]string, api bool, field, message string, now time.Time) {
@@ -1224,7 +1272,7 @@ func contactReviewType(values map[string]string) string {
 	return ""
 }
 
-var contactReviewBodyTemplate = template.Must(template.New("contact-review-body").Parse(`<p>{{.EmailLabel}}: <strong>{{.Email}}</strong></p><p>{{.TypeLabel}}: {{.Type}}</p><p>{{.SubjectLabel}}: {{.Subject}}</p><form method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{.ReviewToken}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<label><input type="checkbox" name="confirmed" value="true" required>{{.ConfirmStatement}}</label><button type="submit">{{.Confirm}}</button></form><form method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="edit">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button type="submit">{{.Edit}}</button></form>`))
+var contactReviewBodyTemplate = template.Must(template.New("contact-review-body").Parse(`<p>{{.EmailLabel}}: <strong>{{.Email}}</strong></p><p>{{.TypeLabel}}: {{.Type}}</p><p>{{.SubjectLabel}}: {{.Subject}}</p><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{.ReviewToken}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<label><input type="checkbox" name="confirmed" value="true" required>{{.ConfirmStatement}}</label><button class="btn" type="submit">{{.Confirm}}</button></form><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="edit">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button class="btn" type="submit">{{.Edit}}</button></form>`))
 
 func validateContactShape(values map[string]string, fields []contactField) error {
 	allowed := map[string]bool{"type": true, "security_id": true, "form_token": true, "csrf_token": true, "captcha_id": true, "captcha_answer": true, "captcha_response": true, "g-recaptcha-response": true, "h-captcha-response": true, "website": true, "step": true, "review_token": true, "confirmed": true}
@@ -1375,10 +1423,8 @@ func contactHostAllowed(r *http.Request, host, fqdn string) bool {
 	if sameContactHost(host, r.Host) || fqdn != "" && sameContactHost(host, fqdn) {
 		return true
 	}
-	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		if sameContactHost(host, strings.TrimSpace(domain)) {
-			return true
-		}
+	if normalizedHost, _, ok := parseRequestHost(host); ok && domainAllowed(normalizedHost, requestDomains()) {
+		return true
 	}
 	return false
 }

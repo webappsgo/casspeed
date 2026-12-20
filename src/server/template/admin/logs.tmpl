@@ -1,0 +1,4 @@
+{{define "content"}}<section class="section-card" aria-labelledby="log-entries-heading">
+<h2 id="log-entries-heading">{{t "admin.legacy.recent_log_entries"}}</h2>
+<ol class="admin-log-list">{{range .Logs}}<li><code>{{.}}</code></li>{{else}}<li>{{t "admin.legacy.no_logs"}}</li>{{end}}</ol>
+</section>{{end}}

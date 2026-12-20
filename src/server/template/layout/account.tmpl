@@ -1,0 +1,10 @@
+{{define "body"}}
+  {{template "public/nav_checkbox" .}}
+  {{template "public/header" .}}
+  <main id="main-content" class="site-main {{if .ContainerClass}}{{.ContainerClass}}{{end}}">
+    {{template "account/subnav" .}}
+    {{template "content" .}}
+  </main>
+  {{template "public/footer" .}}
+  {{template "public/nav_drawer" .}}
+{{end}}

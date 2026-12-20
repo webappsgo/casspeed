@@ -1,8 +1,18 @@
 package ssl
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ---- FormatURL tests -----------------------------------------------------
@@ -168,16 +178,71 @@ func TestGetAllDomains_Multiple(t *testing.T) {
 // ---- NewManager / FindCertificate tests ---------------------------------
 
 func TestNewManager_NotNil(t *testing.T) {
-	m := NewManager("/tmp/casspeed-ssl-test", "example.com")
+	m := NewManager(t.TempDir(), "example.com")
 	if m == nil {
 		t.Fatal("NewManager returned nil")
 	}
 }
 
 func TestFindCertificate_NoFiles(t *testing.T) {
-	m := NewManager("/tmp/casspeed-no-ssl-dir", "example.com")
-	_, err := m.FindCertificate()
-	_ = err
+	m := NewManager(t.TempDir(), "example.com")
+	if _, err := m.FindCertificate(); err == nil {
+		t.Fatal("FindCertificate() succeeded without certificate files")
+	}
+}
+
+func TestValidateCertPathsAcceptsValidCertificateAndRejectsInvalidFiles(t *testing.T) {
+	directory := t.TempDir()
+	certPath := filepath.Join(directory, "cert.pem")
+	keyPath := filepath.Join(directory, "key.pem")
+	manager := NewManager(directory, "example.com")
+	if cert := manager.validateCertPaths(certPath, keyPath, "app-managed"); cert != nil {
+		t.Fatal("validateCertPaths() accepted missing files")
+	}
+	if err := os.WriteFile(certPath, []byte("invalid certificate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("invalid key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cert := manager.validateCertPaths(certPath, keyPath, "app-managed"); cert != nil {
+		t.Fatal("validateCertPaths() accepted malformed PEM")
+	}
+	writeTestCertificate(t, certPath, keyPath, time.Now().Add(48*time.Hour))
+	cert := manager.validateCertPaths(certPath, keyPath, "app-managed")
+	if cert == nil || cert.Source != "app-managed" || cert.IsExpired || cert.DaysLeft < 1 || cert.ExpiresAt.IsZero() {
+		t.Fatalf("validated certificate = %#v", cert)
+	}
+	if !cert.NeedsRenewal() {
+		t.Fatal("app-managed certificate within seven days did not need renewal")
+	}
+}
+
+func writeTestCertificate(t *testing.T, certPath, keyPath string, expires time.Time) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "example.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: expires,
+		KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: []string{"example.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // ---- NeedsRenewal tests --------------------------------------------------

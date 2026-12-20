@@ -2,8 +2,9 @@ name: Beta Release
 
 on:
   push:
-    branches:
-      - beta
+    tags:
+      - '*-beta'
+  workflow_dispatch:
 
 concurrency:
   group: beta-${{ forgejo.ref }}
@@ -26,11 +27,13 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          STAMP="$(date -u +%Y%m%d%H%M%S)"
-          VERSION="${STAMP}-beta"
+          if [[ "${FORGEJO_REF_TYPE}" != "tag" || "${FORGEJO_REF_NAME}" != *-beta ]]; then
+            echo "::error::beta.yml runs for an existing *-beta tag only (select that tag as the ref)" >&2
+            exit 1
+          fi
+          VERSION="${FORGEJO_REF_NAME}"
           echo "version=$VERSION" >> "$FORGEJO_OUTPUT"
-          # Release tag is always the timestamped beta form - the update channel matches the -beta suffix
-          echo "tag=${STAMP}-beta" >> "$FORGEJO_OUTPUT"
+          echo "tag=$VERSION" >> "$FORGEJO_OUTPUT"
 
   build:
     needs: [version]
@@ -60,8 +63,30 @@ jobs:
           - goos: freebsd
             goarch: arm64
 
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ forgejo.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ forgejo.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ forgejo.repository }}/go/build
+          RUN_DIR: ${{ runner.temp }}/${{ forgejo.repository }}/runs/${{ forgejo.run_id }}-${{ forgejo.run_attempt }}-${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE" \
+              RUN_DIR "$RUN_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs" "$RUN_DIR"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Verify generated API snapshots
+        run: go run ./src/apigen -check
 
       - name: Set build info
         run: |
@@ -85,7 +110,7 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
       - name: Build CLI
@@ -96,20 +121,20 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Upload CLI artifact
         if: hashFiles('src/client/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # Agent build - only if src/agent/ directory exists
       - name: Build Agent
@@ -120,26 +145,33 @@ jobs:
           CGO_ENABLED: 0
         run: |
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$RUN_DIR/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/agent
 
       - name: Upload Agent artifact
         if: hashFiles('src/agent/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # SBOM is release-level - generate once on the linux/amd64 leg (cyclonedx-gomod is pre-installed in the image)
       - name: Generate SBOM
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: cyclonedx-gomod mod -json -output ${{ env.PROJECT_NAME }}-sbom.cdx.json
+        run: cyclonedx-gomod mod -json -output "$RUN_DIR/${{ env.PROJECT_NAME }}-sbom.cdx.json"
 
       - name: Upload SBOM artifact
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.PROJECT_NAME }}-sbom
-          path: ${{ env.PROJECT_NAME }}-sbom.cdx.json
+          path: ${{ env.RUN_DIR }}/${{ env.PROJECT_NAME }}-sbom.cdx.json
+
+      - name: Clean temporary build output
+        if: always()
+        run: |
+          if [[ -d "$RUN_DIR" ]]; then
+            rm -r -- "$RUN_DIR"
+          fi
 
   release:
     needs: [version, build]
@@ -149,29 +181,57 @@ jobs:
       contents: write
 
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ forgejo.repository }}
+          RUN_DIR: ${{ runner.temp }}/${{ forgejo.repository }}/runs/${{ forgejo.run_id }}-${{ forgejo.run_attempt }}-beta-publish
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              RUN_DIR "$RUN_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/runs" "$RUN_DIR"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Ensure beta tag
+        run: |
+          ref="${{ forgejo.ref }}"
+          if [[ "$ref" != refs/tags/*-beta ]]; then
+            echo "::error::beta.yml requires an existing *-beta tag ref"
+            exit 1
+          fi
+          tag="${ref#refs/tags/}"
+          if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
 
       - name: Download all artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          path: binaries
+          path: ${{ env.RUN_DIR }}
           merge-multiple: true
 
       - name: Set version
         run: echo "VERSION=${{ needs.version.outputs.version }}" >> $FORGEJO_ENV
 
       - name: Create version.txt
-        run: echo "${{ env.VERSION }}" > binaries/version.txt
+        run: mkdir -p "$RUN_DIR" && echo "${{ env.VERSION }}" > "$RUN_DIR/version.txt"
 
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
             --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-            -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
+            -czf "$RUN_DIR/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
 
       - name: Generate checksums
         run: |
-          cd binaries
+          cd "$RUN_DIR"
           FILES="$(ls)"
           sha256sum $FILES > sha256.txt
           sha512sum $FILES > sha512.txt
@@ -181,6 +241,13 @@ jobs:
         with:
           token: ${{ secrets.FORGEJO_TOKEN }}
           tag_name: ${{ needs.version.outputs.tag }}
-          files: binaries/*
+          working_directory: ${{ env.RUN_DIR }}
+          files: '*'
           prerelease: true
           generate_release_notes: true
+      - name: Clean temporary release output
+        if: always()
+        run: |
+          if [[ -d "$RUN_DIR" ]]; then
+            rm -r -- "$RUN_DIR"
+          fi

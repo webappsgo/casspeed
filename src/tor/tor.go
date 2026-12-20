@@ -50,6 +50,8 @@ type Config struct {
 	VanityPrefix              string
 }
 
+var errTorBinaryUnavailable = errors.New("tor binary unavailable")
+
 type State struct {
 	Enabled        bool      `json:"enabled"`
 	Running        bool      `json:"running"`
@@ -151,12 +153,16 @@ func (m *Manager) start(cfg Config) {
 	if err != nil {
 		m.service = nil
 		state := State{Enabled: true, Status: "unavailable", Error: safeTorError(err)}
-		if strings.Contains(strings.ToLower(err.Error()), "tor binary not found") {
+		if errors.Is(err, errTorBinaryUnavailable) {
 			state = State{Enabled: false, Status: "disabled"}
 		}
 		m.state = state
 		m.mu.Unlock()
-		log.Printf("WARN: Tor hidden service unavailable: %s", safeTorError(err))
+		if state.Status == "disabled" {
+			log.Printf("INFO: Tor not available")
+		} else {
+			log.Printf("WARN: Tor hidden service unavailable: %s", safeTorError(err))
+		}
 		m.publish(state)
 		return
 	}
@@ -563,34 +569,34 @@ func startTor(parent context.Context, cfg Config) (*Service, error) {
 	confPath := filepath.Join(cfg.ConfigDir, "tor", "torrc")
 	content := renderTorConfig(cfg, filepath.Join(cfg.DataDir, "tor"), hsDir, backendPort, os.Getpid())
 	if err := writePrivateFile(confPath, []byte(content)); err != nil {
-		backend.Close()
+		_ = backend.Close()
 		return nil, err
 	}
 	controlPortPath := filepath.Join(cfg.DataDir, "tor", "control_port")
 	for _, stale := range []string{controlPortPath, filepath.Join(cfg.DataDir, "tor", "control_auth_cookie"), filepath.Join(cfg.DataDir, "tor", "socks_port")} {
 		if err := os.Remove(stale); err != nil && !os.IsNotExist(err) {
-			backend.Close()
+			_ = backend.Close()
 			return nil, fmt.Errorf("remove stale Tor runtime file: %w", err)
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
 	logFile, err := os.OpenFile(filepath.Join(cfg.LogDir, "tor.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		backend.Close()
+		_ = backend.Close()
 		cancel()
 		return nil, fmt.Errorf("open Tor log: %w", err)
 	}
 	if err := logFile.Chmod(0600); err != nil {
-		logFile.Close()
-		backend.Close()
+		_ = logFile.Close()
+		_ = backend.Close()
 		cancel()
 		return nil, fmt.Errorf("secure Tor log: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, binary, "-f", confPath)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
-		logFile.Close()
-		backend.Close()
+		_ = logFile.Close()
+		_ = backend.Close()
 		cancel()
 		return nil, fmt.Errorf("start dedicated Tor process: %w", err)
 	}
@@ -603,33 +609,33 @@ func startTor(parent context.Context, cfg Config) (*Service, error) {
 	controlAddr, cookiePath, err := waitControlPort(ctx, done, controlPortPath, timeout)
 	if err != nil {
 		stopProcess(cmd, done, cancel)
-		backend.Close()
+		_ = backend.Close()
 		return nil, fmt.Errorf("tor control port (torrc %s): %w", confPath, err)
 	}
 	for _, path := range []string{filepath.Join(cfg.DataDir, "tor", "control_port"), cookiePath, filepath.Join(cfg.DataDir, "tor", "tor.pid")} {
 		if err := secureTorFile(path); err != nil {
 			stopProcess(cmd, done, cancel)
-			backend.Close()
+			_ = backend.Close()
 			return nil, fmt.Errorf("secure Tor runtime file: %w", err)
 		}
 	}
 	controlConn, torControl, events, err := dialTorControl(ctx, controlAddr, timeout)
 	if err != nil {
 		stopProcess(cmd, done, cancel)
-		backend.Close()
+		_ = backend.Close()
 		return nil, fmt.Errorf("authenticate Tor control port: %w", err)
 	}
 	if err := torControl.AddEventListener(events, control.EventCodeStatusClient, control.EventCodeHSDesc); err != nil {
-		torControl.Close()
+		_ = torControl.Close()
 		stopProcess(cmd, done, cancel)
-		backend.Close()
+		_ = backend.Close()
 		return nil, fmt.Errorf("subscribe to Tor startup events: %w", err)
 	}
 	version, circuits, bootstrapped := torRuntimeDetails(torControl)
 	if err := torControl.SetConf(&control.KeyVal{Key: "DisableNetwork", Val: "0"}); err != nil {
-		torControl.Close()
+		_ = torControl.Close()
 		stopProcess(cmd, done, cancel)
-		backend.Close()
+		_ = backend.Close()
 		return nil, fmt.Errorf("enable Tor network: %w", err)
 	}
 	_ = controlConn.SetDeadline(time.Time{})
@@ -637,9 +643,9 @@ func startTor(parent context.Context, cfg Config) (*Service, error) {
 	if hostname != "" {
 		for _, name := range []string{"hostname", "hs_ed25519_secret_key", "hs_ed25519_public_key"} {
 			if err := secureTorFile(filepath.Join(hsDir, name)); err != nil {
-				torControl.Close()
+				_ = torControl.Close()
 				stopProcess(cmd, done, cancel)
-				backend.Close()
+				_ = backend.Close()
 				return nil, fmt.Errorf("secure Tor hidden-service file: %w", err)
 			}
 		}
@@ -688,54 +694,61 @@ func parseTorSocksListeners(value string) (string, error) {
 }
 
 func validateConfig(c Config) error {
+	var validationErrors []error
+	addError := func(condition bool, message string) {
+		if condition {
+			validationErrors = append(validationErrors, errors.New(message))
+		}
+	}
 	if c.ConfigDir == "" || c.DataDir == "" || c.LogDir == "" {
-		return errors.New("tor application directories are required")
+		addError(true, "tor application directories are required")
 	}
 	if c.TorBinary != "" {
 		if _, err := resolveTorBinary(c.TorBinary); err != nil {
-			return errors.New("configured Tor binary was not found or is not executable")
+			addError(true, "configured Tor binary was not found or is not executable")
 		}
 	}
 	if c.ContactEmail != "" {
 		if _, err := mail.ParseAddress(c.ContactEmail); err != nil {
-			return errors.New("invalid Tor contact email")
+			addError(true, "invalid Tor contact email")
 		}
 	}
 	if c.StartupTimeout < 10*time.Second || c.StartupTimeout > 300*time.Second {
-		return errors.New("tor startup timeout must be between 10 and 300 seconds")
+		addError(true, "tor startup timeout must be between 10 and 300 seconds")
 	}
 	if c.BootstrapTimeout < 30*time.Second || c.BootstrapTimeout > 600*time.Second {
-		return errors.New("tor bootstrap timeout must be between 30 and 600 seconds")
+		addError(true, "tor bootstrap timeout must be between 30 and 600 seconds")
 	}
 	if c.VirtualPort < 1 || c.VirtualPort > 65535 {
-		return errors.New("tor virtual port must be between 1 and 65535")
+		addError(true, "tor virtual port must be between 1 and 65535")
 	}
 	if c.MaxCircuits < 1 || c.MaxCircuits > 128 {
-		return errors.New("tor max circuits must be between 1 and 128")
+		addError(true, "tor max circuits must be between 1 and 128")
 	}
 	if c.CircuitTimeout < 10 || c.CircuitTimeout > 300 {
-		return errors.New("tor circuit timeout must be between 10 and 300 seconds")
+		addError(true, "tor circuit timeout must be between 10 and 300 seconds")
 	}
 	if c.MaxStreamsPerCircuit < 10 || c.MaxStreamsPerCircuit > 500 {
-		return errors.New("tor max streams must be between 10 and 500")
+		addError(true, "tor max streams must be between 10 and 500")
 	}
 	if c.NumIntroPoints < 3 || c.NumIntroPoints > 10 {
-		return errors.New("tor introduction points must be between 3 and 10")
+		addError(true, "tor introduction points must be between 3 and 10")
 	}
 	bandwidth := regexp.MustCompile(`^\d+\s*(KB|MB)$`)
-	if !bandwidth.MatchString(strings.TrimSpace(c.BandwidthRate)) || !bandwidth.MatchString(strings.TrimSpace(c.BandwidthBurst)) {
-		return errors.New("invalid Tor bandwidth value")
-	}
+	validRate := bandwidth.MatchString(strings.TrimSpace(c.BandwidthRate))
+	validBurst := bandwidth.MatchString(strings.TrimSpace(c.BandwidthBurst))
+	addError(!validRate, "invalid Tor bandwidth rate")
+	addError(!validBurst, "invalid Tor bandwidth burst")
 	monthly := regexp.MustCompile(`^(\d+\s*(?:GB|TB)|unlimited)$`)
 	if !monthly.MatchString(strings.TrimSpace(c.MaxMonthlyBandwidth)) {
-		return errors.New("monthly Tor bandwidth must be a number with GB or TB, or unlimited")
+		addError(true, "monthly Tor bandwidth must be a number with GB or TB, or unlimited")
 	}
-	rate, _ := parseTorBandwidth(c.BandwidthRate)
-	burst, _ := parseTorBandwidth(c.BandwidthBurst)
-	if burst < rate {
-		return errors.New("tor bandwidth burst must be greater than or equal to the rate")
+	if validRate && validBurst {
+		rate, _ := parseTorBandwidth(c.BandwidthRate)
+		burst, _ := parseTorBandwidth(c.BandwidthBurst)
+		addError(burst < rate, "tor bandwidth burst must be greater than or equal to the rate")
 	}
-	return nil
+	return errors.Join(validationErrors...)
 }
 
 func parseTorBandwidth(value string) (uint64, error) {
@@ -1181,19 +1194,14 @@ func resolveTorBinary(configured string) (string, error) {
 	if configured != "" {
 		info, err := os.Stat(configured)
 		if err != nil || info.IsDir() || !isExecutable(info) {
-			return "", fmt.Errorf("configured tor binary is not executable: %s", configured)
+			return "", fmt.Errorf("%w: configured executable is unavailable", errTorBinaryUnavailable)
 		}
 		return configured, nil
-	}
-	for _, path := range []string{"/usr/bin/tor", "/usr/sbin/tor", "/usr/local/bin/tor", "/opt/homebrew/bin/tor"} {
-		if info, err := os.Stat(path); err == nil && !info.IsDir() && isExecutable(info) {
-			return path, nil
-		}
 	}
 	if path, err := exec.LookPath("tor"); err == nil {
 		return path, nil
 	}
-	return "", errors.New("tor binary not found")
+	return "", errTorBinaryUnavailable
 }
 func CheckTorAvailable() bool { _, err := resolveTorBinary(""); return err == nil }
 func findInPath(name string) (string, error) {

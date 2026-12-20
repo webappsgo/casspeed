@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/casapps/casspeed/src/i2p"
+	"github.com/casapps/casspeed/src/tor"
 )
 
 func TestAutodiscoverPublishesOnlyThePublicClientContract(t *testing.T) {
@@ -21,6 +22,8 @@ func TestAutodiscoverPublishesOnlyThePublicClientContract(t *testing.T) {
 	s.Config.Server.APIVersion = "v2"
 	s.Config.Server.Update.CLIMinVersion = "1.0.0"
 	s.Config.Server.Update.AgentMinVersion = "2.0.0"
+	s.Config.Server.Tor.Expose = true
+	s.torState = tor.State{Running: true, Hostname: "exampleonionaddress.onion"}
 	s.version = "1.2.3"
 	s.DataDir = t.TempDir()
 	cliDir := filepath.Join(s.DataDir, "cli")
@@ -52,7 +55,7 @@ func TestAutodiscoverPublishesOnlyThePublicClientContract(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || !envelope.OK {
 		t.Fatalf("invalid autodiscover envelope: %s (%v)", response.Body.String(), err)
 	}
-	if envelope.Data["version"] != "1.2.3" || envelope.Data["name"] != "CasSpeed" {
+	if envelope.Data["version"] != "1.2.3" || envelope.Data["name"] != "casspeed" {
 		t.Fatalf("autodiscover identity fields = %#v", envelope.Data)
 	}
 	api, ok := envelope.Data["api"].(map[string]any)
@@ -65,6 +68,9 @@ func TestAutodiscoverPublishesOnlyThePublicClientContract(t *testing.T) {
 	}
 	if envelope.Data["agent_min_version"] != "2.0.0" {
 		t.Fatalf("agent minimum version missing: %#v", envelope.Data["agent_min_version"])
+	}
+	if envelope.Data["onion"] != "exampleonionaddress.onion" || envelope.Data["tor"] != nil {
+		t.Fatalf("autodiscover overlay field = onion:%v tor:%v", envelope.Data["onion"], envelope.Data["tor"])
 	}
 	urls, ok := envelope.Data["urls"].([]any)
 	if !ok || len(urls) != 2 || urls[0] != "https://speed.example.test" || urls[1] != "https://second.example.test" {

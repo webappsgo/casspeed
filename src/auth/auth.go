@@ -29,7 +29,9 @@ func HashPassword(password string) (string, error) {
 func VerifyPassword(password, hashedPassword string) bool {
 	// Parse salt$hash
 	var saltHex, hashHex string
-	fmt.Sscanf(hashedPassword, "%32s$%64s", &saltHex, &hashHex)
+	if count, err := fmt.Sscanf(hashedPassword, "%32s$%64s", &saltHex, &hashHex); err != nil || count != 2 {
+		return false
+	}
 
 	salt, err := hex.DecodeString(saltHex)
 	if err != nil {
@@ -144,6 +146,22 @@ func ValidatePasswordPolicy(password string, minLength int, requireUppercase, re
 	}
 	if requireSpecial && !special {
 		return fmt.Errorf("password must include a special character")
+	}
+	return nil
+}
+
+// ValidatePasswordPolicyFull applies all password policy dimensions.
+func ValidatePasswordPolicyFull(password string, minLength int, requireUppercase, requireLowercase, requireNumber, requireSpecial bool) error {
+	if err := ValidatePasswordPolicy(password, minLength, requireUppercase, requireNumber, requireSpecial); err != nil {
+		return err
+	}
+	if requireLowercase {
+		for _, char := range password {
+			if unicode.IsLower(char) {
+				return nil
+			}
+		}
+		return fmt.Errorf("password must include a lowercase letter")
 	}
 	return nil
 }

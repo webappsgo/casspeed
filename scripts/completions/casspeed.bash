@@ -1,7 +1,7 @@
 # Bash completion for casspeed
 
-_casspeed() {
-    local cur prev opts
+__casspeed() {
+    local cur prev opts completion
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
@@ -9,25 +9,51 @@ _casspeed() {
 
     case "${prev}" in
         --config|--data|--log|--backup)
-            COMPREPLY=( $(compgen -d -- ${cur}) )
+            while IFS= read -r completion; do
+                COMPREPLY+=("${completion}")
+            done < <(compgen -d -- "${cur}")
             return 0
             ;;
         --service)
-            COMPREPLY=( $(compgen -W "install start stop restart uninstall status" -- ${cur}) )
+            while IFS= read -r completion; do
+                COMPREPLY+=("${completion}")
+            done < <(compgen -W "install start stop restart uninstall status" -- "${cur}")
             return 0
             ;;
         --maintenance)
-            COMPREPLY=( $(compgen -W "backup restore setup" -- ${cur}) )
+            while IFS= read -r completion; do
+                COMPREPLY+=("${completion}")
+            done < <(compgen -W "backup restore update mode setup setup-token" -- "${cur}")
             return 0
             ;;
+        backup)
+            if [[ "${COMP_WORDS[COMP_CWORD-2]}" == "--maintenance" ]]; then
+                while IFS= read -r completion; do
+                    COMPREPLY+=("${completion}")
+                done < <(compgen -W "test" -- "${cur}")
+                return 0
+            fi
+            ;;
+        test)
+            if [[ "${COMP_WORDS[COMP_CWORD-3]}" == "--maintenance" && "${COMP_WORDS[COMP_CWORD-2]}" == "backup" ]]; then
+                while IFS= read -r completion; do
+                    COMPREPLY+=("${completion}")
+                done < <(compgen -f -- "${cur}")
+                return 0
+            fi
+            ;;
         --update)
-            COMPREPLY=( $(compgen -W "check yes branch" -- ${cur}) )
+            while IFS= read -r completion; do
+                COMPREPLY+=("${completion}")
+            done < <(compgen -W "check yes branch" -- "${cur}")
             return 0
             ;;
     esac
 
-    COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
+    while IFS= read -r completion; do
+        COMPREPLY+=("${completion}")
+    done < <(compgen -W "${opts}" -- "${cur}")
     return 0
 }
 
-complete -F _casspeed casspeed
+complete -F __casspeed casspeed

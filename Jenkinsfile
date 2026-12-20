@@ -7,6 +7,10 @@ def publishGitHubRelease(String releaseTag, String releaseName, boolean prerelea
             AUTH="Authorization: Bearer ${GIT_TOKEN}"
             EXISTING_ID=$(curl -sS -H "$AUTH" -H 'Accept: application/vnd.github+json' "$API/releases/tags/$RELEASE_TAG" | jq -r '.id // empty')
             if [ -n "$EXISTING_ID" ]; then
+                if [ "$RELEASE_ROLLING" != true ]; then
+                    echo "ERROR: release $RELEASE_TAG already exists and is immutable" >&2
+                    exit 1
+                fi
                 curl -fsS -X DELETE -H "$AUTH" -H 'Accept: application/vnd.github+json' "$API/releases/$EXISTING_ID" >/dev/null
             fi
             if [ "$RELEASE_ROLLING" = true ]; then
@@ -21,7 +25,7 @@ def publishGitHubRelease(String releaseTag, String releaseName, boolean prerelea
             RESPONSE=$(curl -fsS -X POST -H "$AUTH" -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' --data "$PAYLOAD" "$API/releases")
             UPLOAD_URL=$(printf '%s' "$RESPONSE" | jq -r '.upload_url' | sed 's/{.*$//')
             test -n "$UPLOAD_URL"
-            for asset in releases/*; do
+            for asset in .ci-tmp/${BUILD_TAG}/release/*; do
                 [ -f "$asset" ] || continue
                 curl -fsS -X POST -H "$AUTH" -H 'Content-Type: application/octet-stream' --data-binary "@$asset" "$UPLOAD_URL?name=$(basename "$asset")" >/dev/null
             done
@@ -42,12 +46,16 @@ pipeline {
         PROJECT_NAME = 'casspeed'
         PROJECT_ORG = 'webappsgo'
         PROJECT_METADATA_ORG = 'casapps'
-        BINDIR = 'binaries'
-        RELDIR = 'releases'
+        PROJECT_TMP_DIR = "${env.TMPDIR ?: env.HOME + '/.local/tmp'}/${PROJECT_METADATA_ORG}/${INTERNAL_NAME}"
+        BINDIR = "${PROJECT_TMP_DIR}/go/bin"
+        RELDIR = "${PROJECT_TMP_DIR}/go/release/${env.BUILD_TAG}"
         INTERNAL_NAME = 'casspeed'
-        // Jenkins-native Go caches: persistent directories on the agent under JENKINS_HOME, never user home paths
-        GO_CACHE = "${JENKINS_HOME}/cache/${PROJECT_ORG}/${PROJECT_NAME}/go-mod"
-        GO_BUILD = "${JENKINS_HOME}/cache/${PROJECT_ORG}/${PROJECT_NAME}/go-build"
+        GO_CACHE = "${PROJECT_TMP_DIR}/go/mod"
+        GO_BUILD = "${PROJECT_TMP_DIR}/go/build"
+        DOCKER_MEM = '8g'
+        DOCKER_CPUS = '2'
+        DOCKER_CPU_SHARES = '256'
+        DOCKER_TIMEOUT = '3600'
 
         // =========================================================================
         // GIT PROVIDER CONFIGURATION
@@ -84,24 +92,24 @@ pipeline {
             steps {
                 script {
                     // Determine build type and version
-                    if (env.TAG_NAME) {
-                        // Release build (tag push) - matches release.yml
+                    if (env.TAG_NAME?.endsWith('-beta')) {
+                        // Beta release tag - matches beta.yml and immutable tag policy
+                        env.BUILD_TYPE = 'beta'
+                        env.VERSION = env.TAG_NAME
+                    } else if (env.TAG_NAME?.startsWith('v')) {
+                        // Stable release tag - matches release.yml and immutable tag policy
                         env.BUILD_TYPE = 'release'
                         env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
-                    } else if (env.BRANCH_NAME == 'beta') {
-                        // Beta build - matches beta.yml
-                        env.BUILD_TYPE = 'beta'
-                        env.VERSION = sh(script: 'date -u +"%Y%m%d%H%M%S"', returnStdout: true).trim() + '-beta'
-                    } else if (env.BRANCH_NAME == 'main' || env.BRANCH_NAME == 'master') {
+                    } else if (env.BRANCH_NAME == 'main') {
                         // Devel build - matches devel.yml
                         // Devel identity is the commit, not a timestamp - the devel
                         // release is a single rolling release, not a versioned tag
                         env.BUILD_TYPE = 'devel'
                         env.VERSION = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     } else {
-                        // Other branches - dev build
-                        env.BUILD_TYPE = 'dev'
-                        env.VERSION = sh(script: 'date -u +"%Y%m%d%H%M%S"', returnStdout: true).trim() + '-dev'
+                        // Non-release branches receive CI builds only; no release or Docker publication
+                        env.BUILD_TYPE = 'ci'
+                        env.VERSION = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     }
                     env.COMMIT_ID = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     env.BUILD_EPOCH = sh(script: 'date -u +%s', returnStdout: true).trim()
@@ -118,6 +126,26 @@ pipeline {
             }
         }
 
+        stage('Verify API snapshots') {
+            agent { label 'amd64' }
+            steps {
+                sh '''
+                    timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
+                        --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                        -v ${WORKSPACE}:/app \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                        -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                        -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
+                        -w /app \
+                        -e CGO_ENABLED=0 \
+                        casjaysdev/go:latest \
+                        go run ./src/apigen -check
+                '''
+            }
+        }
+
         stage('Build Server') {
             parallel {
                 // Linux
@@ -125,11 +153,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -143,11 +173,13 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -162,11 +194,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -180,11 +214,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -199,11 +235,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -217,11 +255,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -236,11 +276,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -254,11 +296,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -281,11 +325,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -299,11 +345,13 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -317,11 +365,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -335,11 +385,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -353,11 +405,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -371,11 +425,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -389,11 +445,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -407,11 +465,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -434,11 +494,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -452,11 +514,13 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -470,11 +534,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -488,11 +554,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -506,11 +574,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -524,11 +594,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -542,11 +614,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -560,11 +634,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -582,20 +658,24 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-                    COVDIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}-XXXXXX")
-                    trap 'rm -rf -- "$COVDIR"' EXIT
+                    mkdir -p "${PROJECT_TMP_DIR}/runs"
+                    COVDIR=$(mktemp -d "${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX")
+                    trap 'rm -r -- "$COVDIR"' EXIT
                     mkdir -p "$COVDIR/data"
-                    docker run --rm \
+                    timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                         -v ${WORKSPACE}:/app \
-                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                        -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                         -v "$COVDIR:/coverage" \
                         -w /app \
+                        -e CGO_ENABLED=0 \
                         -e GOCOVERDIR=/coverage/data \
+                        -e TMPDIR=/coverage \
                         casjaysdev/go:latest \
-                        sh -c 'go mod download && go test -v -cover ./... -args -test.gocoverdir="$GOCOVERDIR" && go tool covdata textfmt -i="$GOCOVERDIR" -o=/coverage/coverage.out && COVERAGE=$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {gsub(\"%\", \"\", \$3); print \$3}") && echo "Aggregate coverage: $COVERAGE%" && awk -v coverage="$COVERAGE" '\''BEGIN { exit !(coverage >= 60) }'\'''
+                        sh -c 'go run ./src/apigen -check && go mod download && go test -timeout=30m -v -cover ./... -args -test.gocoverdir="$GOCOVERDIR" && go tool covdata textfmt -i="$GOCOVERDIR" -o=/coverage/coverage.out && COVERAGE=$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {gsub(\"%\", \"\", \$3); print \$3}") && echo "Aggregate coverage: $COVERAGE%" && awk -v coverage="$COVERAGE" '\''BEGIN { exit !(coverage >= 60) }'\'''
                 '''
             }
         }
@@ -607,8 +687,17 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -v ${WORKSPACE}:/repo -w /repo trufflesecurity/trufflehog:latest \
-                                git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            if [ -n "${CHANGE_ID:-}" ]; then
+                                BASE="${CHANGE_TARGET:-main}"
+                                timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+                                    git file://. --since-commit "origin/$BASE" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            elif [ -n "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}" ]; then
+                                timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+                                    git file://. --since-commit "$GIT_PREVIOUS_SUCCESSFUL_COMMIT" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            else
+                                timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" -v "${WORKSPACE}:/repo" -w /repo trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+                                    git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            fi
                         '''
                     }
                 }
@@ -622,8 +711,9 @@ pipeline {
                             fi
                             bad=$(grep -RhnE '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows .gitea/workflows .forgejo/workflows | grep -vE 'uses:[[:space:]]*\./[^[:space:]#]+|uses:[[:space:]]*[^[:space:]#]+@[0-9a-f]{40}([[:space:]]|$)' || true)
                             if [ -n "$bad" ]; then echo "unpinned actions found:"; echo "$bad"; exit 1; fi
-                            bad_images=$(grep -nE '(^|[[:space:]])[[:alnum:].-]+(/[[:alnum:]._-]+)+:[^@[:space:]]+([[:space:]\\]|$)' Jenkinsfile | grep -vE 'casjaysdev/go:latest|trufflesecurity/trufflehog:latest|aquasecurity/trivy:0.70.0' || true)
-                            if [ -n "$bad_images" ]; then echo "unpinned Docker images found:"; echo "$bad_images"; exit 1; fi
+                            bad_images=$(grep -nE '(^|[[:space:]])[[:alnum:].-]+(/[[:alnum:]._-]+)+:[^@[:space:]]+([[:space:]\\]|$)' Jenkinsfile | grep -vE 'casjaysdev/go:latest|local/scan-target:ci' || true)
+                            bad_scanner_images=$(grep -nE 'timeout -k 30 .*docker run --rm.*(trufflesecurity/trufflehog|aquasec/trivy)' Jenkinsfile | grep -v 'bad_scanner_images=' | grep -vE '@sha256:[0-9a-f]{64}' || true)
+                            if [ -n "$bad_images$bad_scanner_images" ]; then echo "unpinned Docker images found:"; echo "$bad_images$bad_scanner_images"; exit 1; fi
                         '''
                     }
                 }
@@ -632,10 +722,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
+                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                                -e GOMODCACHE=${PROJECT_TMP_DIR}/go/mod \
+                                -e GOCACHE=${PROJECT_TMP_DIR}/go/build \
                                 -w /app \
                                 casjaysdev/go:latest \
                                 govulncheck ./...
@@ -648,7 +741,8 @@ pipeline {
                     steps {
                         sh '''
                             docker build -t local/scan-target:ci -f docker/Dockerfile .
-                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.70.0 \
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" --entrypoint sh local/scan-target:ci -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'
+                            timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e \
                                 image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
                         '''
                     }
@@ -682,12 +776,16 @@ pipeline {
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                        -v "${WORKSPACE}:/app" \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -e GOMODCACHE="${GO_CACHE}" \
+                        -e GOCACHE="${GO_BUILD}" \
                         -w /app \
                         casjaysdev/go:latest \
-                        cyclonedx-gomod mod -json -output ${RELDIR}/${PROJECT_NAME}-sbom.cdx.json
+                        cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-sbom.cdx.json"
                 '''
                 sh '''
                     cd ${RELDIR}
@@ -695,12 +793,16 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh '''
+                    mkdir -p ".ci-tmp/${BUILD_TAG}/release"
+                    cp -- "${RELDIR}"/* ".ci-tmp/${BUILD_TAG}/release/"
+                '''
+                archiveArtifacts artifacts: ".ci-tmp/${env.BUILD_TAG}/release/*", fingerprint: true
                 publishGitHubRelease(env.TAG_NAME, "Release ${env.VERSION}", false, false)
             }
         }
 
-        // Beta Release - matches beta.yml (beta branch only)
+        // Beta Release - matches beta.yml (*-beta tag only)
         stage('Release: Beta') {
             agent { label 'amd64' }
             when {
@@ -721,12 +823,16 @@ pipeline {
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                        -v "${WORKSPACE}:/app" \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -e GOMODCACHE="${GO_CACHE}" \
+                        -e GOCACHE="${GO_BUILD}" \
                         -w /app \
                         casjaysdev/go:latest \
-                        cyclonedx-gomod mod -json -output ${RELDIR}/${PROJECT_NAME}-sbom.cdx.json
+                        cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-sbom.cdx.json"
                 '''
                 sh '''
                     cd ${RELDIR}
@@ -734,12 +840,16 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh '''
+                    mkdir -p ".ci-tmp/${BUILD_TAG}/release"
+                    cp -- "${RELDIR}"/* ".ci-tmp/${BUILD_TAG}/release/"
+                '''
+                archiveArtifacts artifacts: ".ci-tmp/${env.BUILD_TAG}/release/*", fingerprint: true
                 publishGitHubRelease(env.VERSION, "Beta ${env.VERSION}", true, false)
             }
         }
 
-        // Devel Release - matches devel.yml (main/master + scheduled)
+        // Devel Release - matches devel.yml (main + scheduled)
         stage('Release: Devel') {
             agent { label 'amd64' }
             when {
@@ -760,12 +870,16 @@ pipeline {
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
                 sh '''
-                    docker run --rm \
+                    timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+                        -v "${WORKSPACE}:/app" \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -e GOMODCACHE="${GO_CACHE}" \
+                        -e GOCACHE="${GO_BUILD}" \
                         -w /app \
                         casjaysdev/go:latest \
-                        cyclonedx-gomod mod -json -output ${RELDIR}/${PROJECT_NAME}-sbom.cdx.json
+                        cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-sbom.cdx.json"
                 '''
                 sh '''
                     cd ${RELDIR}
@@ -773,14 +887,21 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh '''
+                    mkdir -p ".ci-tmp/${BUILD_TAG}/release"
+                    cp -- "${RELDIR}"/* ".ci-tmp/${BUILD_TAG}/release/"
+                '''
+                archiveArtifacts artifacts: ".ci-tmp/${env.BUILD_TAG}/release/*", fingerprint: true
                 publishGitHubRelease("devel", "Devel Build ${env.VERSION}", true, true)
             }
         }
 
-        // Docker - matches docker.yml (ALL branches and tags)
+        // Docker - matches docker.yml (main and release tags)
         stage('Docker') {
             agent { label 'amd64' }
+            when {
+                expression { env.BUILD_TYPE in ['release', 'beta', 'devel'] }
+            }
             steps {
                 script {
                     def tags = "-t ${REGISTRY}:${COMMIT_ID}"
@@ -792,7 +913,7 @@ pipeline {
                         tags += " -t ${REGISTRY}:latest"
                         tags += " -t ${REGISTRY}:${yymm}"
                     } else if (env.BUILD_TYPE == 'beta') {
-                        // Beta branch - beta
+                        // Beta tag - beta
                         tags += " -t ${REGISTRY}:beta"
                     }
                     // All other branches - {commit_id} only (no :devel tag — see Docker Devel stage)
@@ -842,16 +963,17 @@ pipeline {
                             --push \
                             .
                     """
+                    sh "REQUIRE_OVERLAY=${env.REQUIRE_OVERLAY ?: '0'} tests/docker-image-contract.sh ${REGISTRY}:${COMMIT_ID}"
                 }
             }
         }
 
-        // Docker Devel - matches docker.yml build-devel job (ALL branches, excl. tags, + daily 4am cron)
+        // Docker Devel - matches docker.yml build-devel job (main + daily 4am cron)
         // Dedicated stage, never folded into Docker/Docker AIO — no :devel-aio (Dockerfile.dev.aio does not exist)
         stage('Docker Devel') {
             agent { label 'amd64' }
             when {
-                anyOf { branch 'main'; branch 'master' }
+                branch 'main'
             }
             steps {
                 script {
@@ -899,6 +1021,7 @@ pipeline {
                             --push \
                             .
                     """
+                    sh "REQUIRE_OVERLAY=${env.REQUIRE_OVERLAY ?: '0'} tests/docker-image-contract.sh ${REGISTRY}:devel"
                 }
             }
         }

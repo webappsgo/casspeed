@@ -1,0 +1,24 @@
+{{define "content"}}<section class="section-card" aria-labelledby="status-heading">
+<h2 id="status-heading">{{t "admin.legacy.system_status"}}</h2>
+{{if .SSLExpiry}}<p class="alert alert-warning" role="alert">{{.SSLExpiry}} <a href="{{.SSLExpiryURL}}">{{t "admin.ssl.manage_certificate"}}</a></p>{{end}}
+<dl>
+<div><dt>{{t "admin.legacy.service"}}</dt><dd>{{.Status}}</dd></div>
+<div><dt>{{t "admin.legacy.version"}}</dt><dd>{{.Version}}</dd></div>
+<div><dt>{{t "admin.legacy.mode"}}</dt><dd>{{.ModeLabel}}</dd></div>
+<div><dt>{{t "admin.legacy.port"}}</dt><dd>{{.Port}}</dd></div>
+<div><dt>{{t "admin.legacy.max_threads"}}</dt><dd>{{.MaxThreads}}</dd></div>
+<div><dt>{{t "admin.legacy.max_concurrent"}}</dt><dd>{{.MaxConcurrent}}</dd></div>
+<div><dt>{{t "admin.legacy.total_tests"}}</dt><dd>{{.TotalTests}}</dd></div>
+<div><dt>{{t "admin.legacy.registered_users"}}</dt><dd>{{.ActiveUsers}}</dd></div>
+</dl>
+{{if .RestartRequested}}<p class="alert alert-info" role="status">{{t "admin.restart.requested"}}</p>{{end}}
+<section aria-labelledby="restart-server-title">
+<h3 id="restart-server-title">{{t "admin.restart.title"}}</h3>
+<p>{{t "admin.restart.warning"}}</p>
+<form class="stack" method="post" action="{{.AdminRoot}}/restart">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<div class="form-group"><label for="restart-confirm">{{t "admin.restart.confirm_label"}}</label><input class="input" id="restart-confirm" name="confirm" autocomplete="off" required></div>
+<button class="btn btn-danger" type="submit">{{t "admin.restart.submit"}}</button>
+</form>
+</section>
+</section>{{end}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -29,12 +30,41 @@ func TestHandler_ReturnsLocalGraphiQLShell(t *testing.T) {
 	}
 }
 
+func TestOpenAPIGraphQLDerivationSupportsObjectsArraysAndMaps(t *testing.T) {
+	schema := map[string]any{
+		"type":     "object",
+		"required": []string{"items"},
+		"properties": map[string]any{
+			"items": map[string]any{"type": "array", "items": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"counts": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}}},
+			}},
+		},
+	}
+	definitions := make(map[string]string)
+	typeName, err := deriveGraphQLType(schema, "ExampleResult", definitions, true)
+	if err != nil {
+		t.Fatalf("derive GraphQL result type: %v", err)
+	}
+	if typeName != "ExampleResult!" || !strings.Contains(definitions["ExampleResultItemsItem"], "counts: [ExampleResultItemsItemCountsEntry!]") {
+		t.Fatalf("derived result type %q with definitions %#v", typeName, definitions)
+	}
+	converted := convertOpenAPIValue(map[string]any{"items": []any{map[string]any{"counts": map[string]any{"z": 2, "a": 1}}}}, schema)
+	want := map[string]any{"items": []any{map[string]any{"counts": []any{
+		map[string]any{"key": "a", "value": 1},
+		map[string]any{"key": "z", "value": 2},
+	}}}}
+	if !reflect.DeepEqual(converted, want) {
+		t.Fatalf("OpenAPI value conversion = %#v, want %#v", converted, want)
+	}
+}
+
 func TestHandler_LocalizesShellAndPrefixesRoutes(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/edge/server/docs/graphql?lang=ar", nil)
 	rr := httptest.NewRecorder()
 	Handler(rr, req)
 	body := rr.Body.String()
-	for _, want := range []string{`<html lang="ar" dir="rtl">`, "/edge/static/css/style.css", `data-endpoint="/edge/api/v1/server/graphql"`, "مستكشف GraphQL"} {
+	for _, want := range []string{`<html lang="ar" dir="rtl">`, "/edge/static/css/common.css", "/edge/static/css/components.css", "/edge/static/css/public.css", `data-endpoint="/edge/api/v1/server/graphql"`, "مستكشف GraphQL"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("localized GraphiQL shell missing %q", want)
 		}
@@ -85,6 +115,9 @@ func TestQueryHandlerRejectsMutation(t *testing.T) {
 func TestSchema_NotEmptyAndReadOnly(t *testing.T) {
 	if Schema == "" || !strings.Contains(Schema, "SpeedTest") {
 		t.Fatal("GraphQL schema should define speed test reads")
+	}
+	if Schema != GeneratedSchema() {
+		t.Fatal("embedded GraphQL schema snapshot differs from runtime derivation")
 	}
 	if strings.Contains(Schema, "type Mutation") {
 		t.Fatal("GraphQL schema must remain query-only")

@@ -32,28 +32,29 @@ func TestTorHealthHostnameRequiresExposureOptIn(t *testing.T) {
 
 func TestI2PHealthUsesFixedClientStatusContract(t *testing.T) {
 	tests := []struct {
-		name     string
-		state    i2p.State
-		enabled  bool
-		expose   bool
-		running  bool
-		status   string
-		hostname string
-		provider string
+		name       string
+		state      i2p.State
+		configured bool
+		enabled    bool
+		expose     bool
+		running    bool
+		status     string
+		hostname   string
+		provider   string
 	}{
 		{name: "disabled", state: i2p.State{Status: "disabled"}, status: "disabled", provider: "none"},
-		{name: "no provider", state: i2p.State{Enabled: true, Status: "no_provider"}, status: "disabled", provider: "none"},
-		{name: "starting", state: i2p.State{Enabled: true, Status: "starting", Provider: i2p.ProviderSAM}, enabled: true, status: "starting", provider: "sam"},
-		{name: "building", state: i2p.State{Enabled: true, Status: "building", Provider: i2p.ProviderI2PD}, enabled: true, status: "starting", provider: "i2pd"},
-		{name: "running hidden", state: i2p.State{Enabled: true, Running: true, Status: "running", Provider: i2p.ProviderSAM, EepsiteAddress: "abc.b32.i2p"}, enabled: true, running: true, status: "healthy", provider: "sam"},
-		{name: "running exposed", state: i2p.State{Enabled: true, Running: true, Status: "running", Provider: i2p.ProviderSAM, EepsiteAddress: "abc.b32.i2p"}, enabled: true, expose: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "sam"},
-		{name: "error", state: i2p.State{Enabled: true, Status: "error", Provider: i2p.ProviderI2PD, Error: "private failure"}, enabled: true, status: "unavailable", provider: "i2pd"},
+		{name: "no provider", state: i2p.State{Enabled: true, Status: "no_provider"}, configured: true, status: "disabled", provider: "none"},
+		{name: "starting", state: i2p.State{Enabled: true, Status: "starting", Provider: i2p.ProviderSAM}, configured: true, enabled: true, status: "starting", provider: "sam"},
+		{name: "building", state: i2p.State{Enabled: true, Status: "building", Provider: i2p.ProviderI2PD}, configured: true, enabled: true, status: "starting", provider: "i2pd"},
+		{name: "running hidden", state: i2p.State{Enabled: true, Running: true, Status: "running", Provider: i2p.ProviderSAM, EepsiteAddress: "abc.b32.i2p"}, configured: true, enabled: true, running: true, status: "healthy", provider: "sam"},
+		{name: "running exposed", state: i2p.State{Enabled: true, Running: true, Status: "running", Provider: i2p.ProviderSAM, EepsiteAddress: "abc.b32.i2p"}, configured: true, enabled: true, expose: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "sam"},
+		{name: "error", state: i2p.State{Enabled: true, Status: "error", Provider: i2p.ProviderI2PD, Error: "private failure"}, configured: true, enabled: true, status: "unavailable", provider: "i2pd"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			s := minimalServer()
 			s.i2pState = test.state
-			s.Config.Server.I2P.Enabled = test.enabled
+			s.Config.Server.I2P.Enabled = test.configured
 			s.Config.Server.I2P.Expose = test.expose
 			got := s.i2PHealth()
 			if got.Enabled != test.enabled || got.Running != test.running || got.Status != test.status || got.Hostname != test.hostname || got.Provider != test.provider {

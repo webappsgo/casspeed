@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"math/big"
 	"net/http"
@@ -25,16 +26,17 @@ import (
 )
 
 type UserHandler struct {
-	store                store.Store
-	buildURL             func(*http.Request, string) string
-	registerPageRenderer func(http.ResponseWriter, *http.Request, string, string, int)
-	languageAllowed      func(string) bool
-	verificationRequired bool
-	verificationSender   func(*http.Request, string, string) error
-	allowedEmailDomains  []string
-	blockedEmailDomains  []string
-	defaultRole          string
-	passwordValidator    func(string) error
+	store                 store.Store
+	buildURL              func(*http.Request, string) string
+	registerPageRenderer  func(http.ResponseWriter, *http.Request, string, string, int)
+	languageAllowed       func(string) bool
+	verificationRequired  bool
+	verificationSender    func(*http.Request, string, string) error
+	allowedEmailDomains   []string
+	blockedEmailDomains   []string
+	defaultRole           string
+	passwordValidator     func(string) error
+	notificationPublisher func(*model.Notification)
 }
 
 const registerCSRFCookie = "casspeed_register_csrf"
@@ -47,8 +49,8 @@ type registerPageData struct {
 }
 
 var registerPageTemplate = template.Must(template.New("register").Parse(`<!doctype html>
-<html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-dark.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/theme-light.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"><script src="{{.BasePath}}/static/js/theme.js" defer></script></head>
-<body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><section class="section-card">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form method="post" action="{{.BasePath}}/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><div class="form-group"><label for="username">{{.Username}}</label><input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="email">{{.Email}}</label><input id="email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="password">{{.Password}}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button type="submit">{{.Submit}}</button></form><p><a href="{{.BasePath}}/server/auth/login">{{.Login}}</a></p></section></main></body></html>`))
+<html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"><script src="{{.BasePath}}/static/js/app.js" defer></script></head>
+<body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><section class="section-card">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.BasePath}}/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><div class="form-group"><label for="username">{{.Username}}</label><input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="email">{{.Email}}</label><input id="email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="password">{{.Password}}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button class="btn" type="submit">{{.Submit}}</button></form><p><a href="{{.BasePath}}/server/auth/login">{{.Login}}</a></p></section></main></body></html>`))
 
 func NewUserHandler(st store.Store) *UserHandler {
 	return &UserHandler{store: st, defaultRole: "user"}
@@ -80,6 +82,11 @@ func (h *UserHandler) SetRegisterPageRenderer(render func(http.ResponseWriter, *
 
 // SetURLBuilder applies the configured reverse-proxy path prefix to local URLs.
 func (h *UserHandler) SetURLBuilder(build func(*http.Request, string) string) { h.buildURL = build }
+
+// SetNotificationPublisher publishes a notification after it has been persisted.
+func (h *UserHandler) SetNotificationPublisher(publish func(*model.Notification)) {
+	h.notificationPublisher = publish
+}
 
 // SetLanguageValidator applies the server's configured locale allowlist to profile updates.
 func (h *UserHandler) SetLanguageValidator(allowed func(string) bool) { h.languageAllowed = allowed }
@@ -459,7 +466,7 @@ func (h *UserHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusNotFound, "NOT_FOUND", handlerCatalog(r).T("home.api_errors.profile_not_found", nil))
 		return
 	}
-	writeUserJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": user})
+	writeUserJSON(w, http.StatusOK, model.UserProfileEnvelope{OK: true, Data: *user})
 }
 
 // UpdateProfile applies an authenticated user's own public and private profile fields.
@@ -468,17 +475,7 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var request struct {
-		DisplayName       string `json:"display_name"`
-		Bio               string `json:"bio"`
-		Location          string `json:"location"`
-		Website           string `json:"website"`
-		Timezone          string `json:"timezone"`
-		Language          string `json:"language"`
-		Visibility        string `json:"visibility"`
-		OrgVisibility     *bool  `json:"org_visibility"`
-		ShareShowUsername *bool  `json:"share_show_username"`
-	}
+	var request model.UserProfilePatchRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
@@ -490,9 +487,27 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.profile_load_failed", nil))
 		return
 	}
-	user.DisplayName, user.Bio, user.Location = strings.TrimSpace(request.DisplayName), strings.TrimSpace(request.Bio), strings.TrimSpace(request.Location)
-	user.Website, user.Timezone, user.Language = strings.TrimSpace(request.Website), strings.TrimSpace(request.Timezone), strings.TrimSpace(request.Language)
-	if user.DisplayName == "" {
+	updatedUser := *user
+	user = &updatedUser
+	if request.DisplayName != nil {
+		user.DisplayName = strings.TrimSpace(*request.DisplayName)
+	}
+	if request.Bio != nil {
+		user.Bio = strings.TrimSpace(*request.Bio)
+	}
+	if request.Location != nil {
+		user.Location = strings.TrimSpace(*request.Location)
+	}
+	if request.Website != nil {
+		user.Website = strings.TrimSpace(*request.Website)
+	}
+	if request.Timezone != nil {
+		user.Timezone = strings.TrimSpace(*request.Timezone)
+	}
+	if request.Language != nil {
+		user.Language = strings.TrimSpace(*request.Language)
+	}
+	if request.DisplayName != nil && user.DisplayName == "" {
 		user.DisplayName = user.Username
 	}
 	if utf8.RuneCountInString(user.DisplayName) > 100 || utf8.RuneCountInString(user.Bio) > 500 || utf8.RuneCountInString(user.Location) > 100 || len(user.Website) > 2048 {
@@ -512,19 +527,16 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if user.Language != "" && !(h.languageAllowed != nil && h.languageAllowed(user.Language) || h.languageAllowed == nil && i18n.IsSupportedTag(user.Language)) {
+	if user.Language != "" && (h.languageAllowed != nil && !h.languageAllowed(user.Language) || h.languageAllowed == nil && !i18n.IsSupportedTag(user.Language)) {
 		writeUserError(w, http.StatusBadRequest, "VALIDATION_FAILED", handlerCatalog(r).T("home.api_errors.language_unsupported", nil))
 		return
 	}
-	if request.Visibility != "" {
-		if request.Visibility != "public" && request.Visibility != "private" {
+	if request.Visibility != nil {
+		if *request.Visibility != "public" && *request.Visibility != "private" {
 			writeUserError(w, http.StatusBadRequest, "VALIDATION_FAILED", handlerCatalog(r).T("home.api_errors.visibility_invalid", nil))
 			return
 		}
-		user.Visibility = request.Visibility
-	}
-	if request.OrgVisibility != nil {
-		user.OrgVisibility = *request.OrgVisibility
+		user.Visibility = *request.Visibility
 	}
 	if request.ShareShowUsername != nil {
 		user.ShareShowUsername = *request.ShareShowUsername
@@ -536,7 +548,7 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	if err := h.createUserNotification(r.Context(), userID, "success", "notifications.profile_updated", "notifications.settings_saved", "/users"); err != nil {
 		log.Printf("profile update notification failed: %v", err)
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": user})
+	writeUserJSON(w, http.StatusOK, model.UserProfileEnvelope{OK: true, Data: *user})
 }
 
 // GetSettings returns the authenticated user's privacy, notification, and appearance preferences.
@@ -545,12 +557,12 @@ func (h *UserHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settingsStore, ok := h.store.(store.UserSettingsStore)
+	reader, ok := h.store.(store.UserSettingsReader)
 	if !ok {
 		writeUserError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", handlerCatalog(r).T("home.api_errors.settings_unavailable", nil))
 		return
 	}
-	settings, err := settingsStore.GetOrCreateUserSettings(r.Context(), userID)
+	settings, err := reader.GetUserSettings(r.Context(), userID)
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.settings_load_failed", nil))
 		return
@@ -582,7 +594,7 @@ func (h *UserHandler) GetSecurity(w http.ResponseWriter, r *http.Request) {
 		}
 		sessionCount = len(items)
 	}
-	passkeySummary := make([]map[string]any, 0)
+	passkeySummary := make([]model.UserPasskeyInfo, 0)
 	if passkeys, ok := h.store.(store.PasskeyStore); ok {
 		items, err := passkeys.GetPasskeys(r.Context(), "user", userID)
 		if err != nil {
@@ -590,10 +602,13 @@ func (h *UserHandler) GetSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, item := range items {
-			passkeySummary = append(passkeySummary, map[string]any{"id": item.ID, "name": item.Name, "active": item.Active, "created_at": item.CreatedAt, "last_used": item.LastUsed})
+			passkeySummary = append(passkeySummary, model.UserPasskeyInfo{ID: item.ID, Name: item.Name, Active: item.Active, CreatedAt: item.CreatedAt, LastUsed: item.LastUsed})
 		}
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"password_configured": user.PasswordHash != "", "active_sessions": sessionCount, "password_change_url": "/users/security/password", "passkeys": passkeySummary}})
+	writeUserJSON(w, http.StatusOK, model.UserSecurityEnvelope{OK: true, Data: model.UserSecurityData{
+		PasswordConfigured: user.PasswordHash != "", ActiveSessions: sessionCount,
+		PasswordChangeURL: "/users/security/password", Passkeys: passkeySummary,
+	}})
 }
 
 func (h *UserHandler) ListDevices(w http.ResponseWriter, r *http.Request) {
@@ -609,7 +624,13 @@ func (h *UserHandler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	if devices == nil {
 		devices = []*model.Device{}
 	}
-	writeUserJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": devices})
+	items := make([]model.Device, 0, len(devices))
+	for _, device := range devices {
+		if device != nil {
+			items = append(items, *device)
+		}
+	}
+	writeUserJSON(w, http.StatusOK, model.UserDevicesEnvelope{OK: true, Data: items})
 }
 
 func (h *UserHandler) CreateDevice(w http.ResponseWriter, r *http.Request) {
@@ -617,20 +638,15 @@ func (h *UserHandler) CreateDevice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Name      string `json:"name"`
-		Scope     string `json:"scope"`
-		ExpiresAt string `json:"expires_at"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(req.Name) > 64 {
+	var req model.CreateUserDeviceRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(req.Name)) > 64 {
 		writeUserError(w, http.StatusBadRequest, "INVALID_DEVICE_NAME", handlerCatalog(r).T("home.api_errors.device_name_invalid", nil))
 		return
 	}
-	if req.Scope == "" {
-		req.Scope = "read"
-	}
-	if req.Scope != "read" && req.Scope != "read-write" && req.Scope != "global" {
-		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_SCOPE", handlerCatalog(r).T("home.api_errors.token_scope_invalid", nil))
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		writeUserError(w, http.StatusBadRequest, "INVALID_DEVICE_NAME", handlerCatalog(r).T("home.api_errors.device_name_invalid", nil))
 		return
 	}
 	id, err := randomHex(16)
@@ -639,12 +655,12 @@ func (h *UserHandler) CreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	device := &model.Device{ID: id, UserID: userID, Name: req.Name, LastSeen: now, CreatedAt: now}
+	device := &model.Device{ID: id, UserID: userID, Name: strings.TrimSpace(req.Name), LastSeen: now, CreatedAt: now}
 	if err := h.store.CreateDevice(r.Context(), device); err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.device_create_failed", nil))
 		return
 	}
-	writeUserJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": device})
+	writeUserJSON(w, http.StatusCreated, model.CreateUserDeviceEnvelope{OK: true, Data: *device})
 }
 
 func (h *UserHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -652,7 +668,7 @@ func (h *UserHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	device, err := h.store.GetDevice(r.Context(), chi.URLParam(r, "deviceId"))
+	device, err := h.store.GetDevice(r.Context(), chi.URLParam(r, "device_id"))
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.device_load_failed", nil))
 		return
@@ -665,7 +681,7 @@ func (h *UserHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.device_delete_failed", nil))
 		return
 	}
-	writeUserJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"status": "deleted"}})
+	writeUserJSON(w, http.StatusOK, model.DeleteUserDeviceEnvelope{OK: true, Data: model.DeleteUserDeviceData{Status: "deleted"}})
 }
 
 func (h *UserHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
@@ -681,7 +697,13 @@ func (h *UserHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 	if tokens == nil {
 		tokens = []*model.APIToken{}
 	}
-	writeUserJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": tokens})
+	items := make([]model.UserTokenInfo, 0, len(tokens))
+	for _, token := range tokens {
+		if token != nil {
+			items = append(items, model.UserTokenInfoFromToken(token))
+		}
+	}
+	writeUserJSON(w, http.StatusOK, model.UserTokenListEnvelope{OK: true, Data: items})
 }
 
 func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
@@ -689,25 +711,28 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Name      string `json:"name"`
-		Scope     string `json:"scope"`
-		ExpiresAt string `json:"expires_at"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(req.Name) > 64 {
+	var req model.CreateUserTokenRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(req.Name)) > 64 {
 		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
 		return
 	}
-	if req.Scope == "" {
-		req.Scope = "read"
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
+		return
 	}
-	if req.Scope != "read" && req.Scope != "read-write" && req.Scope != "global" {
+	scope := "read"
+	if req.Scope != nil {
+		scope = *req.Scope
+	}
+	if scope != "read" && scope != "read-write" && scope != "global" {
 		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_SCOPE", handlerCatalog(r).T("home.api_errors.token_scope_invalid", nil))
 		return
 	}
 	var expiresAt *time.Time
-	if req.ExpiresAt != "" {
-		parsedExpiry, err := time.Parse(time.RFC3339, req.ExpiresAt)
+	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
+		parsedExpiry, err := time.Parse(time.RFC3339, *req.ExpiresAt)
 		if err != nil || !parsedExpiry.After(time.Now()) {
 			writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_EXPIRY", handlerCatalog(r).T("home.api_errors.token_expiry_invalid", nil))
 			return
@@ -727,7 +752,7 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	secret := "usr_" + suffix
 	hash := sha256.Sum256([]byte(secret))
-	token := &model.APIToken{ID: id, UserID: userID, Token: hex.EncodeToString(hash[:]), TokenPrefix: secret[:8], Name: strings.TrimSpace(req.Name), Scope: req.Scope, ExpiresAt: expiresAt, CreatedAt: time.Now().UTC()}
+	token := &model.APIToken{ID: id, UserID: userID, Token: hex.EncodeToString(hash[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: strings.TrimSpace(req.Name), Scope: scope, ExpiresAt: expiresAt, CreatedAt: time.Now().UTC()}
 	if err := h.store.CreateAPIToken(r.Context(), token); err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.token_create_failed", nil))
 		return
@@ -735,7 +760,11 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	if err := h.createUserNotification(r.Context(), userID, "success", "notifications.api_token_created", "notifications.api_token_created_message", "/users/tokens"); err != nil {
 		log.Printf("persist user notification: %v", err)
 	}
-	writeUserJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": map[string]interface{}{"id": token.ID, "name": token.Name, "token_prefix": token.TokenPrefix, "scope": token.Scope, "expires_at": token.ExpiresAt, "token": secret, "created_at": token.CreatedAt}})
+	w.Header().Set("Cache-Control", "no-store")
+	writeUserJSON(w, http.StatusCreated, model.OneTimeUserTokenEnvelope{OK: true, Data: model.OneTimeUserTokenData{
+		ID: token.ID, Name: token.Name, TokenPrefix: token.TokenPrefix, Scope: token.Scope,
+		ExpiresAt: token.ExpiresAt, Token: secret, CreatedAt: token.CreatedAt,
+	}})
 }
 
 func (h *UserHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
@@ -743,7 +772,7 @@ func (h *UserHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, err := h.store.GetAPIToken(r.Context(), chi.URLParam(r, "tokenId"))
+	token, err := h.store.GetAPIToken(r.Context(), chi.URLParam(r, "token_id"))
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.token_load_failed", nil))
 		return
@@ -759,10 +788,30 @@ func (h *UserHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	if err := h.createUserNotification(r.Context(), userID, "success", "notifications.api_token_revoked", "notifications.api_token_revoked_message", "/users/tokens"); err != nil {
 		log.Printf("persist user notification: %v", err)
 	}
-	writeUserJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"status": "revoked"}})
+	writeUserJSON(w, http.StatusOK, model.RevokeUserTokenEnvelope{OK: true, Data: model.RevokeUserTokenData{Status: "revoked"}})
 }
 
 func (h *UserHandler) createUserNotification(ctx context.Context, userID, kind, title, message, link string) error {
+	event := ""
+	switch title {
+	case "notifications.api_token_created":
+		event = "api_token_created"
+	case "notifications.api_token_revoked":
+		event = "api_token_revoked"
+	case "notifications.profile_updated":
+		event = "profile_updated"
+	}
+	if event != "" {
+		if settingsStore, ok := h.store.(store.UserSettingsStore); ok {
+			settings, err := settingsStore.GetOrCreateUserSettings(ctx, userID)
+			if err != nil {
+				return err
+			}
+			if !settings.NotificationWebUI[event] {
+				return nil
+			}
+		}
+	}
 	notificationStore, ok := h.store.(store.UserNotificationStore)
 	if !ok {
 		return nil
@@ -772,7 +821,13 @@ func (h *UserHandler) createUserNotification(ctx context.Context, userID, kind, 
 		return err
 	}
 	notification := &model.Notification{ID: id, UserID: userID, Type: kind, Title: title, Message: message, Link: link, CreatedAt: time.Now().UTC()}
-	return notificationStore.CreateUserNotification(ctx, notification)
+	if err := notificationStore.CreateUserNotification(ctx, notification); err != nil {
+		return err
+	}
+	if h.notificationPublisher != nil {
+		h.notificationPublisher(notification)
+	}
+	return nil
 }
 
 func (h *UserHandler) requireUser(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -785,14 +840,29 @@ func (h *UserHandler) requireUser(w http.ResponseWriter, r *http.Request) (strin
 }
 
 func (h *UserHandler) currentUserID(r *http.Request) string {
-	if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
-		token, err := h.store.GetAPITokenByToken(r.Context(), strings.TrimPrefix(authHeader, "Bearer "))
-		if err == nil && token != nil && (token.ExpiresAt == nil || token.ExpiresAt.After(time.Now())) {
-			user, userErr := h.store.GetUser(r.Context(), token.UserID)
-			if userErr == nil && user != nil && user.Approved && !user.Disabled && user.EmailVerified {
-				return token.UserID
-			}
+	apiRequest := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp"
+	authHeader := r.Header.Get("Authorization")
+	if authHeader != "" {
+		const bearerPrefix = "Bearer "
+		if !strings.HasPrefix(authHeader, bearerPrefix) {
+			return ""
 		}
+		credential := strings.TrimPrefix(authHeader, bearerPrefix)
+		if !validUserTokenFormat(credential) {
+			return ""
+		}
+		token, err := h.store.GetAPITokenByToken(r.Context(), credential)
+		if err != nil || token == nil || !validUserTokenScope(token.Scope) || token.ExpiresAt != nil && !token.ExpiresAt.After(time.Now()) {
+			return ""
+		}
+		user, err := h.store.GetUser(r.Context(), token.UserID)
+		if err != nil || user == nil || !user.Approved || user.Disabled || !user.EmailVerified {
+			return ""
+		}
+		return token.UserID
+	}
+	if apiRequest {
+		return ""
 	}
 	cookie, err := r.Cookie("user_session")
 	if err != nil || cookie.Value == "" {

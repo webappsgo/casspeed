@@ -14,7 +14,7 @@ import (
 )
 
 func cliBinaryRequest(filename string) *http.Request {
-	request := httptest.NewRequest(http.MethodGet, "/cli/binaries/"+filename, nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/cli/binaries/"+filename, nil)
 	route := chi.NewRouteContext()
 	route.URLParams.Add("filename", filename)
 	return request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, route))

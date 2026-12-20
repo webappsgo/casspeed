@@ -68,3 +68,4 @@ setup_token.txt
 # Generated files
 coverage.txt
 *.prof
+/site/

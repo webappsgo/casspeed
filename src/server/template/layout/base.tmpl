@@ -1,0 +1,18 @@
+{{define "base"}}<!doctype html>
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}" {{if ne .Theme "auto"}}data-theme="{{.Theme}}"{{end}}>
+<head>{{template "head" .}}</head>
+<body>
+  {{template "skip_links" .}}
+  {{template "banner_dock" .}}
+  {{template "body" .}}
+  {{template "toast" .}}
+  {{.TrackingNoscript}}
+  {{template "confirm_dialog" .}}
+  <dialog id="session-expired-dialog" class="modal session-expired-dialog" {{if .SessionExpired}}open{{end}} {{if .SessionProtected}}data-session-protected="true"{{end}}{{if .SessionExpired}}data-session-expired="true"{{end}} aria-labelledby="session-expired-title" aria-describedby="session-expired-message" data-session-expired-title="{{.SessionExpiryTitle}}" data-session-expired-message="{{.SessionExpiryMessage}}" data-session-expired-login="{{.SessionExpiryLogin}}" data-session-expired-url="{{.SessionExpiryURL}}">
+    <h2 id="session-expired-title">{{.SessionExpiryTitle}}</h2>
+    <p id="session-expired-message" role="alert">{{.SessionExpiryMessage}}</p>
+    <div class="modal-actions"><a class="btn btn-primary" href="{{.SessionExpiryURL}}" data-session-expired-action>{{.SessionExpiryLogin}}</a></div>
+  </dialog>
+  {{template "scripts" .}}
+</body>
+</html>{{end}}

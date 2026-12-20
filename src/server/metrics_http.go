@@ -80,7 +80,9 @@ func (s *Server) validMetricsBearer(serviceName, authorization string) bool {
 	if value == "" || strings.ContainsAny(value, " \t\r\n") {
 		return false
 	}
+	s.metricsTokenMu.RLock()
 	expected, ok := s.metricsTokenHashes[serviceName]
+	s.metricsTokenMu.RUnlock()
 	if !ok {
 		return false
 	}
@@ -246,7 +248,7 @@ func readRecentMetricLogs(path, source string, cutoff time.Time, remaining int) 
 	if err != nil {
 		return nil
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return nil

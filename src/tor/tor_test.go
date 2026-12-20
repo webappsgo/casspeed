@@ -3,6 +3,8 @@ package tor
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -30,6 +32,156 @@ func TestNewService_NotRunning(t *testing.T) {
 	svc := NewService(&Config{})
 	if svc.IsRunning() {
 		t.Error("new service should not be running")
+	}
+}
+
+func TestCircuitIDAndServiceAddressHelpers(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer func() {
+		if err := serverConn.Close(); err != nil {
+			t.Errorf("close server pipe: %v", err)
+		}
+	}()
+	defer func() {
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close client pipe: %v", err)
+		}
+	}()
+	if got := CircuitIDFromConn(serverConn); got != "" {
+		t.Fatalf("ordinary connection circuit ID = %q", got)
+	}
+	if got := CircuitIDFromConn(&proxyConn{Conn: serverConn, CircuitID: "314"}); got != "314" {
+		t.Fatalf("proxy connection circuit ID = %q", got)
+	}
+	service := NewService(&Config{})
+	service.setOnionAddress("example.onion")
+	if service.OnionAddress() != "example.onion" {
+		t.Fatalf("service onion address = %q", service.OnionAddress())
+	}
+	if err := service.Restart(); err == nil {
+		t.Fatal("legacy service restart unexpectedly succeeded")
+	}
+}
+
+func TestServiceCloseCleansRunningResources(t *testing.T) {
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := false
+	service := &Service{
+		running: true, backend: backend, torTransport: &http.Transport{},
+		cancel: func() { cancelled = true }, done: make(chan struct{}),
+	}
+	close(service.done)
+	if err := service.Close(); err != nil {
+		t.Fatalf("close Tor service: %v", err)
+	}
+	if service.IsRunning() || !cancelled {
+		t.Fatalf("service remained running or context was not cancelled: %#v", service)
+	}
+	if _, err := backend.Accept(); err == nil {
+		t.Fatal("Tor backend listener remained open")
+	}
+}
+
+func TestResolveTorBinaryValidatesConfiguredExecutable(t *testing.T) {
+	directory := t.TempDir()
+	binary := filepath.Join(directory, "tor")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveTorBinary(binary); err != nil || got != binary {
+		t.Fatalf("resolve executable Tor binary = %q, err=%v", got, err)
+	}
+	if err := os.Chmod(binary, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveTorBinary(binary); !errors.Is(err, errTorBinaryUnavailable) {
+		t.Fatalf("non-executable Tor binary error = %v", err)
+	}
+	if _, err := resolveTorBinary(directory); !errors.Is(err, errTorBinaryUnavailable) {
+		t.Fatalf("Tor binary directory error = %v", err)
+	}
+}
+
+func TestResolveTorBinaryUsesPATHWhenUnconfigured(t *testing.T) {
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	if _, err := resolveTorBinary(""); !errors.Is(err, errTorBinaryUnavailable) {
+		t.Fatalf("unconfigured Tor resolution without PATH binary = %v", err)
+	}
+}
+
+func TestManagerUpdatesServiceStateAndBootstrapsFiles(t *testing.T) {
+	states := make(chan State, 4)
+	manager := NewManager(context.Background(), Config{Enabled: true}, func(state State) { states <- state })
+	started := time.Now().UTC().Add(-time.Minute)
+	service := &Service{ctx: context.Background(), binary: "/usr/bin/tor", version: "0.4.8", circuitsActive: 2}
+	manager.service = service
+	manager.state = State{Enabled: true, Running: true, Status: "starting", StartedAt: started}
+	manager.updateServiceState(service, true, "node.onion", nil, nil)
+	if state := manager.State(); state.Status != "healthy" || state.Hostname != "node.onion" || state.CircuitsActive != 2 || !state.StartedAt.Equal(started) {
+		t.Fatalf("healthy service state = %#v", state)
+	}
+	manager.updateServiceState(service, false, "node.onion", errors.New("private key diagnostic"), nil)
+	if state := manager.State(); state.Status != "unavailable" || strings.Contains(state.Error, "private key") {
+		t.Fatalf("failed service state exposed sensitive error: %#v", state)
+	}
+	manager.updateServiceState(&Service{}, true, "stale.onion", nil, nil)
+	if state := manager.State(); state.Hostname != "node.onion" || state.Status != "unavailable" {
+		t.Fatalf("stale service changed active state: %#v", state)
+	}
+	manager.closed = true
+	manager.updateServiceState(service, true, "late.onion", nil, nil)
+	if state := manager.State(); state.Hostname != "node.onion" {
+		t.Fatalf("closed manager accepted late state: %#v", state)
+	}
+
+	dataDir := t.TempDir()
+	siteDir := filepath.Join(dataDir, "tor", "site")
+	if err := os.MkdirAll(siteDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siteDir, "hostname"), []byte(strings.Repeat("a", 56)+".onion\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"hs_ed25519_secret_key", "hs_ed25519_public_key"} {
+		if err := os.WriteFile(filepath.Join(siteDir, name), []byte("key"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bootstrapManager := NewManager(context.Background(), Config{Enabled: true}, nil)
+	bootstrapCtx, cancelBootstrap := context.WithCancel(context.Background())
+	defer cancelBootstrap()
+	bootstrapService := &Service{ctx: bootstrapCtx, done: make(chan struct{}), bootstrapped: true}
+	bootstrapManager.service = bootstrapService
+	bootstrapManager.state = State{Enabled: true, Running: true, Status: "starting"}
+	bootstrapManager.monitorBootstrap(bootstrapService, Config{DataDir: dataDir})
+	if state := bootstrapManager.State(); state.Status != "healthy" || state.Hostname != strings.Repeat("a", 56)+".onion" {
+		t.Fatalf("bootstrapped state = %#v", state)
+	}
+	for _, name := range []string{"hostname", "hs_ed25519_secret_key", "hs_ed25519_public_key"} {
+		info, err := os.Stat(filepath.Join(siteDir, name))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Errorf("Tor identity file %s permissions = %v, err=%v", name, info, err)
+		}
+	}
+}
+
+func TestManagerMonitoringStopsAfterServiceContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager := NewManager(context.Background(), Config{Enabled: true}, nil)
+	manager.monitorService(&Service{ctx: ctx, done: make(chan struct{}), controlErr: make(chan error)}, Config{Enabled: true})
+	if err := manager.ApplyVanityCandidate(nil, "candidate.onion"); err == nil {
+		t.Fatal("manager accepted a missing vanity manager")
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ApplyVanityCandidate(NewVanityManager(t.TempDir()), "candidate.onion"); err == nil {
+		t.Fatal("closed manager accepted a vanity candidate")
 	}
 }
 
@@ -64,7 +216,7 @@ func TestManagerLifecycleWithoutTor(t *testing.T) {
 	}
 }
 
-func TestManagerPublishesStartupFailure(t *testing.T) {
+func TestManagerDisablesWhenTorBinaryIsMissing(t *testing.T) {
 	states := make(chan State, 4)
 	manager := NewManager(context.Background(), Config{Enabled: true, TorBinary: filepath.Join(t.TempDir(), "missing-tor")}, func(state State) {
 		states <- state
@@ -75,9 +227,9 @@ func TestManagerPublishesStartupFailure(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		state := manager.State()
-		if state.Status == "unavailable" {
-			if state.Error == "" || state.Running {
-				t.Fatalf("startup failure state = %#v", state)
+		if state.Status == "disabled" {
+			if state.Enabled || state.Running || state.Error != "" {
+				t.Fatalf("missing Tor binary state = %#v", state)
 			}
 			break
 		}
@@ -134,6 +286,117 @@ func TestTorConfigValidationAndBandwidth(t *testing.T) {
 	}
 	if _, err := parseTorBandwidth("3 GB"); err == nil {
 		t.Fatal("unsupported bandwidth unit was accepted")
+	}
+}
+
+func TestTorConfigValidationBoundaries(t *testing.T) {
+	base := Config{
+		ConfigDir: t.TempDir(), DataDir: t.TempDir(), LogDir: t.TempDir(),
+		StartupTimeout: 10 * time.Second, BootstrapTimeout: 30 * time.Second,
+		VirtualPort: 1, MaxCircuits: 1, CircuitTimeout: 10, MaxStreamsPerCircuit: 10,
+		NumIntroPoints: 3, BandwidthRate: "0 KB", BandwidthBurst: "0 KB", MaxMonthlyBandwidth: "unlimited",
+	}
+	if err := ValidateConfig(base); err != nil {
+		t.Fatalf("minimum valid config rejected: %v", err)
+	}
+	base.StartupTimeout = 300 * time.Second
+	base.BootstrapTimeout = 600 * time.Second
+	base.VirtualPort = 65535
+	base.MaxCircuits = 128
+	base.CircuitTimeout = 300
+	base.MaxStreamsPerCircuit = 500
+	base.NumIntroPoints = 10
+	if err := ValidateConfig(base); err != nil {
+		t.Fatalf("maximum valid config rejected: %v", err)
+	}
+
+	for _, test := range []struct {
+		name string
+		edit func(*Config)
+	}{
+		{"startup timeout below minimum", func(c *Config) { c.StartupTimeout = 10*time.Second - 1 }},
+		{"startup timeout above maximum", func(c *Config) { c.StartupTimeout = 300*time.Second + 1 }},
+		{"virtual port above maximum", func(c *Config) { c.VirtualPort = 65536 }},
+		{"monthly bandwidth unit", func(c *Config) { c.MaxMonthlyBandwidth = "10 MB" }},
+		{"malformed email", func(c *Config) { c.ContactEmail = "not an address" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := base
+			test.edit(&candidate)
+			if err := ValidateConfig(candidate); err == nil {
+				t.Fatal("invalid boundary config was accepted")
+			}
+		})
+	}
+}
+
+func TestRenderTorConfigOptionsAndPathQuoting(t *testing.T) {
+	cfg := Config{
+		SafeLogging: true, MaxCircuits: 12, CircuitTimeout: 45,
+		BandwidthRate: "3 MB", BandwidthBurst: "4 MB", MaxMonthlyBandwidth: "2 TB",
+		NumIntroPoints: 4, MaxStreamsPerCircuit: 80, VirtualPort: 443,
+		CloseCircuitOnStreamLimit: true, UseNetwork: true,
+	}
+	got := renderTorConfig(cfg, "/data dir/#1", "/hidden service", 8080, 42)
+	for _, want := range []string{
+		`DataDirectory "/data dir/#1"`,
+		`HiddenServiceDir "/hidden service"`,
+		"SocksPort 127.0.0.1:auto\n", "SafeLogging 1\n",
+		"AccountingMax 2 TB\n", "HiddenServiceMaxStreamsCloseCircuit 1\n",
+		"HiddenServicePort 443 127.0.0.1:8080\n", "__OwningControllerProcess 42\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("renderTorConfig missing %q", want)
+		}
+	}
+	cfg.SafeLogging = false
+	cfg.CloseCircuitOnStreamLimit = false
+	cfg.UseNetwork = false
+	cfg.AllowUserPreference = false
+	cfg.MaxMonthlyBandwidth = "unlimited"
+	got = renderTorConfig(cfg, "/data", "/hidden", 80, 7)
+	for _, unwanted := range []string{"SocksPort 127.0.0.1:auto", "AccountingMax", "HiddenServiceMaxStreamsCloseCircuit 1"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("renderTorConfig unexpectedly contains %q", unwanted)
+		}
+	}
+	if !strings.Contains(got, "SocksPort 0\n") || !strings.Contains(got, "SafeLogging 0\n") {
+		t.Fatal("renderTorConfig did not honor disabled network and safe logging options")
+	}
+}
+
+func TestTorrcPathAndBandwidthFallback(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"/var/lib/tor", "/var/lib/tor"},
+		{"/var/lib/tor data", `"/var/lib/tor data"`},
+		{`/var/lib/a"b`, `"/var/lib/a\"b"`},
+	} {
+		if got := torrcPath(test.input); got != test.want {
+			t.Errorf("torrcPath(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+	for _, test := range []struct{ value, fallback, want string }{
+		{" 2 MB ", "1 MB", "2 MB"}, {"", "1 MB", "1 MB"}, {"   ", "2 MB", "2 MB"},
+	} {
+		if got := torBandwidth(test.value, test.fallback); got != test.want {
+			t.Errorf("torBandwidth(%q) = %q, want %q", test.value, got, test.want)
+		}
+	}
+}
+
+func TestSafeTorErrorRedactsSensitiveDetails(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"cookie rejected", "Tor startup failed"},
+		{"failed to read hs_ed25519_secret_key", "Tor startup failed"},
+		{"private key is invalid", "Tor startup failed"},
+		{"connection refused", "connection refused"},
+	} {
+		if got := safeTorError(errors.New(test.input)); got != test.want {
+			t.Errorf("safeTorError(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+	if got := safeTorError(nil); got != "" {
+		t.Errorf("safeTorError(nil) = %q, want empty", got)
 	}
 }
 

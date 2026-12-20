@@ -18,7 +18,7 @@ import (
 
 func TestPasskeyRevocationRequiresNativeConfirmationPopover(t *testing.T) {
 	content := executeTemplate(passkeyPageTemplate, map[string]any{
-		"Heading": "Passkeys", "RevokeBase": "/users/security/passkeys", "CSRF": "csrf-token",
+		"Heading": "Passkeys", "RegisterNoJS": "JavaScript is required to register.", "TwoFactorLabel": "Two-factor authentication", "LoginNoJS": "Use standard sign-in.", "StandardLogin": "Standard sign-in", "SetupURL": "/users/security/passkeys/registration/start", "RegisterURL": "/users/security/passkeys/registration/complete", "AckURL": "/users/security/recovery-keys/ack", "RevokeBase": "/users/security/passkeys", "CSRF": "csrf-token",
 		"RevokeLabel": "Revoke", "ConfirmLabel": "Confirm", "CancelLabel": "Cancel",
 		"Passkeys": []map[string]any{{"ID": "credential-123", "Name": "Laptop", "Active": true}},
 	})
@@ -28,6 +28,12 @@ func TestPasskeyRevocationRequiresNativeConfirmationPopover(t *testing.T) {
 		`id="revoke-passkey-credential-123" popover`,
 		`popovertargetaction="hide">Cancel</button>`,
 		`class="btn btn-danger" type="submit">Confirm</button>`,
+		`method="post" id="passkey-register"`, `JavaScript is required to register.`,
+		`<form hidden class="stack" method="post" id="passkey-register"`,
+		`href="/users/security/2fa">Two-factor authentication</a>`,
+		`data-setup="/users/security/passkeys/registration/start"`,
+		`data-register="/users/security/passkeys/registration/complete"`,
+		`data-ack="/users/security/recovery-keys/ack"`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Fatalf("passkey confirmation page is missing %q: %s", required, content)
@@ -101,11 +107,13 @@ func TestPasskeyRegistrationSetupCreatesOpaqueChallenge(t *testing.T) {
 	if err := st.CreateSession(t.Context(), &model.Session{ID: "passkey-session", UserID: model.UserIDString(user.ID), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
+	apiToken := addTestUserBearer(t, st, model.UserIDString(user.ID))
 	call := func(password, origin string) *httptest.ResponseRecorder {
 		t.Helper()
 		body, _ := json.Marshal(passkeyRequest{Action: "setup", CurrentPassword: password})
-		req := httptest.NewRequest(http.MethodPost, "https://casspeed.test/api/v1/users/security/passkeys", strings.NewReader(string(body)))
+		req := httptest.NewRequest(http.MethodPost, "https://casspeed.test/api/v1/users/security/passkeys/registration/start", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+apiToken)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-CSRF-Token", "passkey-csrf-value")
 		req.AddCookie(&http.Cookie{Name: "user_session", Value: "passkey-session"})
@@ -159,6 +167,7 @@ func TestPasskeyManagementAPIAuthorizesMutationsAndRevokesCredential(t *testing.
 		t.Fatal(err)
 	}
 	userID := model.UserIDString(user.ID)
+	apiToken := addTestUserBearer(t, st, userID)
 	if err := st.CreateSession(t.Context(), &model.Session{ID: "passkey-owner-session", UserID: userID, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +182,7 @@ func TestPasskeyManagementAPIAuthorizesMutationsAndRevokesCredential(t *testing.
 		request := httptest.NewRequest(method, "https://casspeed.test/api/v1/users/security/passkeys", strings.NewReader(body))
 		request.Header.Set("Origin", "https://casspeed.test")
 		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+apiToken)
 		request.Header.Set("X-CSRF-Token", csrf)
 		request.AddCookie(&http.Cookie{Name: "user_session", Value: "passkey-owner-session"})
 		request.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "matching-csrf"})
@@ -180,8 +190,8 @@ func TestPasskeyManagementAPIAuthorizesMutationsAndRevokesCredential(t *testing.
 		s.handleUserPasskeyAPI(response, request)
 		return response
 	}
-	if response := call(http.MethodGet, "", ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "credential-to-revoke") {
-		t.Fatalf("passkey list returned %d: %s", response.Code, response.Body.String())
+	if response := call(http.MethodGet, "", ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "credential-to-revoke") || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("passkey list returned %d with cache policy %q: %s", response.Code, response.Header().Get("Cache-Control"), response.Body.String())
 	}
 	if response := call(http.MethodPost, `{"name":""}`, "matching-csrf"); response.Code != http.StatusBadRequest {
 		t.Fatalf("invalid registration returned %d", response.Code)
@@ -194,17 +204,30 @@ func TestPasskeyManagementAPIAuthorizesMutationsAndRevokesCredential(t *testing.
 	}
 	deleteRequest := httptest.NewRequest(http.MethodDelete, "https://casspeed.test/api/v1/users/security/passkeys/credential-to-revoke", nil)
 	deleteRequest.Header.Set("Origin", "https://casspeed.test")
+	deleteRequest.Header.Set("Authorization", "Bearer "+apiToken)
 	deleteRequest.Header.Set("X-CSRF-Token", "matching-csrf")
 	deleteRequest.AddCookie(&http.Cookie{Name: "user_session", Value: "passkey-owner-session"})
 	deleteRequest.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "matching-csrf"})
 	deleteRequest.SetPathValue("passkey_id", "credential-to-revoke")
 	deleted := httptest.NewRecorder()
 	s.handleUserPasskeyAPI(deleted, deleteRequest)
-	if deleted.Code != http.StatusOK {
+	if deleted.Code != http.StatusNoContent || deleted.Body.Len() != 0 {
 		t.Fatalf("passkey revocation returned %d: %s", deleted.Code, deleted.Body.String())
 	}
 	if row, err := st.GetPasskey(t.Context(), "credential-to-revoke"); err != nil || row != nil {
 		t.Fatalf("revoked passkey still exists: %#v, %v", row, err)
+	}
+	missing := httptest.NewRecorder()
+	missingRequest := httptest.NewRequest(http.MethodDelete, "https://casspeed.test/api/v1/users/security/passkeys/not-owned", nil)
+	missingRequest.Header.Set("Origin", "https://casspeed.test")
+	missingRequest.Header.Set("Authorization", "Bearer "+apiToken)
+	missingRequest.Header.Set("X-CSRF-Token", "matching-csrf")
+	missingRequest.AddCookie(&http.Cookie{Name: "user_session", Value: "passkey-owner-session"})
+	missingRequest.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "matching-csrf"})
+	missingRequest.SetPathValue("passkey_id", "not-owned")
+	s.handleUserPasskeyAPI(missing, missingRequest)
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing or foreign passkey returned %d: %s", missing.Code, missing.Body.String())
 	}
 	unknown := httptest.NewRecorder()
 	s.handleUserPasskeyAPI(unknown, httptest.NewRequest(http.MethodGet, "/api/v1/users/security/passkeys", nil))
@@ -240,6 +263,8 @@ func TestPasskeyLoginAndManagementPagesRejectInvalidRequests(t *testing.T) {
 		t.Helper()
 		request := httptest.NewRequest(method, "https://casspeed.test/server/auth/passkey/challenge", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "https://casspeed.test")
+		request.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "passkey-csrf"})
 		response := httptest.NewRecorder()
 		s.handlePasskeyLoginChallenge(response, request)
 		return response
@@ -250,7 +275,7 @@ func TestPasskeyLoginAndManagementPagesRejectInvalidRequests(t *testing.T) {
 	if got := call(http.MethodPost, "{"); got.Code != http.StatusBadRequest {
 		t.Fatalf("malformed challenge response = %d", got.Code)
 	}
-	if got := call(http.MethodPost, `{"username":"missing-user"}`); got.Code != http.StatusUnauthorized {
+	if got := call(http.MethodPost, `{"username":"missing-user","csrf_token":"passkey-csrf"}`); got.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown passkey account response = %d", got.Code)
 	}
 	verify := httptest.NewRecorder()
@@ -259,7 +284,10 @@ func TestPasskeyLoginAndManagementPagesRejectInvalidRequests(t *testing.T) {
 		t.Fatalf("malformed verification response = %d", verify.Code)
 	}
 	verify = httptest.NewRecorder()
-	s.handlePasskeyLoginVerify(verify, httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/auth/passkey/verify", strings.NewReader(`{"challenge_id":"short","credential":{}}`)))
+	verifyRequest := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/auth/passkey/verify", strings.NewReader(`{"challenge_id":"short","credential":{},"csrf_token":"passkey-csrf"}`))
+	verifyRequest.Header.Set("Origin", "https://casspeed.test")
+	verifyRequest.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "passkey-csrf"})
+	s.handlePasskeyLoginVerify(verify, verifyRequest)
 	if verify.Code != http.StatusUnauthorized {
 		t.Fatalf("invalid ceremony response = %d", verify.Code)
 	}

@@ -1,0 +1,11 @@
+@layer pages {
+  .page-home,
+  .page-shared-result,
+  .page-preferences,
+  .page-auth,
+  .page-user {
+    --stack-gap: var(--space-6);
+    --cluster-gap: var(--space-3);
+    --grid-min: var(--container-sm);
+  }
+}

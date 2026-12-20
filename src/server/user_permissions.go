@@ -28,9 +28,17 @@ func (s *Server) userPermissionMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if s.Store == nil {
+			writeUserPermissionFailure(w, r, http.StatusServiceUnavailable, "Service unavailable")
+			return
+		}
 		user, err := s.Store.GetUser(r.Context(), userID)
-		if err != nil || user == nil {
-			next.ServeHTTP(w, r)
+		if err != nil {
+			writeUserPermissionFailure(w, r, http.StatusInternalServerError, "Unable to verify user permissions")
+			return
+		}
+		if user == nil {
+			writeUserPermissionFailure(w, r, http.StatusUnauthorized, "Authentication required")
 			return
 		}
 		if !s.userRoleAllows(user.Role, permission) {
@@ -43,6 +51,14 @@ func (s *Server) userPermissionMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writeUserPermissionFailure(w http.ResponseWriter, r *http.Request, status int, message string) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeUserJSON(w, status, map[string]any{"ok": false, "error": message})
+		return
+	}
+	http.Error(w, message, status)
 }
 
 func requiredUserPermission(path, method string) string {
@@ -75,8 +91,17 @@ func requiredUserPermission(path, method string) string {
 }
 
 func (s *Server) userRoleAllows(role, required string) bool {
+	if required == "own_profile" || required == "own_api_tokens" {
+		return true
+	}
 	if role == "admin" {
 		return true
+	}
+	if role == "moderator" {
+		return required == "read" || required == "write" || required == "moderate"
+	}
+	if role == "user" {
+		return required == "read"
 	}
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()

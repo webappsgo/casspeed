@@ -10,7 +10,7 @@ import (
 // ---- CheckPIDFile tests --------------------------------------------------
 
 func TestCheckPIDFile_NonExistent(t *testing.T) {
-	running, pid, err := CheckPIDFile("/tmp/casspeed_test_nonexistent_pid_XXXXX.pid")
+	running, pid, err := CheckPIDFile(filepath.Join(t.TempDir(), "missing.pid"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -19,6 +19,27 @@ func TestCheckPIDFile_NonExistent(t *testing.T) {
 	}
 	if pid != 0 {
 		t.Errorf("pid = %d, want 0", pid)
+	}
+}
+
+func TestCheckPIDFile_ReadErrorAndReusedProcess(t *testing.T) {
+	directory := t.TempDir()
+	if _, _, err := CheckPIDFile(directory); err == nil {
+		t.Fatal("CheckPIDFile(directory) unexpectedly succeeded")
+	}
+	pidPath := filepath.Join(directory, "reused.pid")
+	if err := os.WriteFile(pidPath, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	running, pid, err := CheckPIDFile(pidPath)
+	if err != nil {
+		t.Fatalf("CheckPIDFile() error = %v", err)
+	}
+	if running || pid != 0 {
+		t.Fatalf("reused process reported running=%t pid=%d", running, pid)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("reused PID file was not removed: %v", err)
 	}
 }
 
@@ -114,7 +135,9 @@ func TestWritePIDFile_IdempotentAfterRemove(t *testing.T) {
 func TestRemovePIDFile_RemovesExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	pidPath := filepath.Join(dir, "test.pid")
-	os.WriteFile(pidPath, []byte("1"), 0644)
+	if err := os.WriteFile(pidPath, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := RemovePIDFile(pidPath); err != nil {
 		t.Fatalf("RemovePIDFile error: %v", err)
@@ -125,7 +148,7 @@ func TestRemovePIDFile_RemovesExistingFile(t *testing.T) {
 }
 
 func TestRemovePIDFile_NonExistentReturnsError(t *testing.T) {
-	err := RemovePIDFile("/tmp/casspeed_test_totally_missing_XXXXX.pid")
+	err := RemovePIDFile(filepath.Join(t.TempDir(), "missing.pid"))
 	if err == nil {
 		t.Error("expected error when removing non-existent file")
 	}

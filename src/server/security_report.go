@@ -20,9 +20,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	requestutil "github.com/casapps/casspeed/src/common/httputil"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
@@ -38,13 +40,50 @@ var securityReportURLPattern = regexp.MustCompile(`(?i)(?:https?://|www\.)\S+`)
 // SecurityReportService persists encrypted coordinated-disclosure reports.
 // Secrets must be generated and persisted by server initialization, then passed here.
 type SecurityReportService struct {
-	store              securityReportStore
-	installationSecret []byte
-	encryptionKey      []byte
-	retentionDays      int
-	securityLog        func(string, map[string]any)
-	csrfSecret         []byte
-	projectKeypair     *SecurityKeypairManager
+	store                      securityReportStore
+	installationSecret         []byte
+	encryptionKey              []byte
+	previousEncryptionKey      []byte
+	previousEncryptionKeyUntil time.Time
+	encryptionKeyMu            sync.RWMutex
+	retentionDays              int
+	securityLog                func(string, map[string]any)
+	webhookNotify              func(context.Context, string, string, string, string, string, string) error
+	csrfSecret                 []byte
+	projectKeypair             *SecurityKeypairManager
+	adminPageRenderer          func(http.ResponseWriter, *http.Request, string, string, string)
+	publicPageRenderer         func(http.ResponseWriter, *http.Request, publicPageTemplateData)
+}
+
+func (s *SecurityReportService) ClearClusterSecrets() {
+	if s == nil {
+		return
+	}
+	for _, secret := range [][]byte{s.installationSecret, s.encryptionKey, s.csrfSecret} {
+		for index := range secret {
+			secret[index] = 0
+		}
+	}
+	s.installationSecret = nil
+	s.encryptionKey = nil
+	s.csrfSecret = nil
+}
+
+func (s *SecurityReportService) SetAdminPageRenderer(renderer func(http.ResponseWriter, *http.Request, string, string, string)) {
+	s.adminPageRenderer = renderer
+}
+
+func (s *SecurityReportService) SetPublicPageRenderer(renderer func(http.ResponseWriter, *http.Request, publicPageTemplateData)) {
+	s.publicPageRenderer = renderer
+}
+
+func (s *SecurityReportService) renderAdminPage(w http.ResponseWriter, r *http.Request, title, description, content string) bool {
+	if s.adminPageRenderer == nil {
+		serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+		return false
+	}
+	s.adminPageRenderer(w, r, title, description, content)
+	return true
 }
 
 type securityReportStore interface {
@@ -91,10 +130,10 @@ type SecurityReportStatus struct {
 	DisclosureDate    *time.Time `json:"disclosure_date,omitempty"`
 }
 
-// NewSecurityReportService requires cluster-wide installation and AES keys.
+// NewSecurityReportService requires the installation secret; the AES key may be unavailable during recovery.
 func NewSecurityReportService(st securityReportStore, installationSecret, encryptionKey []byte, retentionDays int) (*SecurityReportService, error) {
-	if st == nil || len(installationSecret) < 32 || len(encryptionKey) != 32 {
-		return nil, errors.New("security report store and 32-byte secrets are required")
+	if st == nil || len(installationSecret) < 32 || (len(encryptionKey) != 0 && len(encryptionKey) != 32) {
+		return nil, errors.New("security report store, installation secret and optional 32-byte encryption key are required")
 	}
 	if retentionDays <= 0 {
 		retentionDays = 365
@@ -110,6 +149,17 @@ func (s *SecurityReportService) SecurityID(now time.Time) string {
 // SetProjectKeypairManager enables PGP encryption for incoming report bodies.
 func (s *SecurityReportService) SetProjectKeypairManager(manager *SecurityKeypairManager) {
 	s.projectKeypair = manager
+}
+
+// SetEncryptionKey switches the key used for subsequent AES report operations.
+func (s *SecurityReportService) SetEncryptionKeys(key, previous []byte, previousUntil time.Time) {
+	if len(key) == 32 {
+		s.encryptionKeyMu.Lock()
+		s.encryptionKey = append([]byte(nil), key...)
+		s.previousEncryptionKey = append([]byte(nil), previous...)
+		s.previousEncryptionKeyUntil = previousUntil
+		s.encryptionKeyMu.Unlock()
+	}
 }
 
 // PGPKeyHandler serves the project's public key when publication is configured.
@@ -310,7 +360,10 @@ func securityCreditName(input SecurityReportInput) *string {
 }
 
 func (s *SecurityReportService) encrypt(plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(s.encryptionKey)
+	s.encryptionKeyMu.RLock()
+	key := append([]byte(nil), s.encryptionKey...)
+	s.encryptionKeyMu.RUnlock()
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +379,12 @@ func (s *SecurityReportService) encrypt(plaintext []byte) ([]byte, error) {
 }
 
 func (s *SecurityReportService) decrypt(ciphertext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(s.encryptionKey)
+	s.encryptionKeyMu.RLock()
+	key := append([]byte(nil), s.encryptionKey...)
+	previous := append([]byte(nil), s.previousEncryptionKey...)
+	previousUntil := s.previousEncryptionKeyUntil
+	s.encryptionKeyMu.RUnlock()
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +396,23 @@ func (s *SecurityReportService) decrypt(ciphertext []byte) ([]byte, error) {
 		return nil, errors.New("encrypted report is truncated")
 	}
 	nonce, body := ciphertext[:gcm.NonceSize()], ciphertext[gcm.NonceSize():]
-	return gcm.Open(nil, nonce, body, []byte("casspeed-security-report-v1"))
+	plaintext, err := gcm.Open(nil, nonce, body, []byte("casspeed-security-report-v1"))
+	if err == nil || len(previous) != 32 || !previousUntil.After(time.Now()) {
+		return plaintext, err
+	}
+	plaintext, err = decryptAEADEnvelope(previous, ciphertext, []byte("casspeed-security-report-v1"))
+	if err != nil {
+		return nil, err
+	}
+	if reencrypted, encryptErr := s.encrypt(plaintext); encryptErr == nil {
+		if rotationStore, ok := s.store.(store.EncryptionKeyRotationStore); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = rotationStore.ReencryptEncryptionKeyValue(ctx, "security_reports", "body_enc", ciphertext, reencrypted)
+			_, _ = rotationStore.ReencryptEncryptionKeyValue(ctx, "security_reports", "contact_enc", ciphertext, reencrypted)
+			cancel()
+		}
+	}
+	return plaintext, nil
 }
 
 // ConsumeStatusToken verifies a link token and permits one status read per UTC day.
@@ -376,14 +450,15 @@ func (s *SecurityReportService) DecryptedAdminReport(ctx context.Context, tracki
 		return nil, errSecurityReportNotFound
 	}
 	var body []byte
-	if record.BodyAlg == "pgp" {
+	switch record.BodyAlg {
+	case "pgp":
 		if s.projectKeypair == nil {
 			return nil, errors.New("project OpenPGP key manager is unavailable")
 		}
 		body, err = s.projectKeypair.Decrypt(record.BodyEnc)
-	} else if record.BodyAlg == "aes-256-gcm" {
+	case "aes-256-gcm":
 		body, err = s.decrypt(record.BodyEnc)
-	} else {
+	default:
 		return nil, errors.New("security report uses an unsupported encryption algorithm")
 	}
 	if err != nil {
@@ -434,7 +509,16 @@ func (s *SecurityReportService) UpdateStatus(ctx context.Context, trackingID, st
 		closedAt := now.UTC()
 		record.ClosedAt = &closedAt
 	}
-	return s.store.UpdateSecurityReport(ctx, *record, oldStatus)
+	if err := s.store.UpdateSecurityReport(ctx, *record, oldStatus); err != nil {
+		return err
+	}
+	if s.webhookNotify != nil && status != oldStatus {
+		body := fmt.Sprintf("Security report %s moved to status %s. Review Security > Reports or run casspeed --maintenance security <action> %s.", trackingID, status, trackingID)
+		if err := s.webhookNotify(ctx, "security", "security.report_status", "Security report status updated", body, severity, trackingID); err != nil && !errors.Is(err, errWebhookNotConfigured) && s.securityLog != nil {
+			s.securityLog("notify.webhook_enqueue_failed", map[string]any{"role": "security", "event": "security.report_status"})
+		}
+	}
+	return nil
 }
 
 func statusRank(status string) int {
@@ -491,6 +575,11 @@ func (s *SecurityReportService) Submit(ctx context.Context, securityID string, f
 // SetSecurityLogger installs metadata-only security event logging from server initialization.
 func (s *SecurityReportService) SetSecurityLogger(logEvent func(string, map[string]any)) {
 	s.securityLog = logEvent
+}
+
+// SetWebhookNotifier installs the privacy-safe operator summary dispatcher.
+func (s *SecurityReportService) SetWebhookNotifier(notify func(context.Context, string, string, string, string, string, string) error) {
+	s.webhookNotify = notify
 }
 
 // LogReportReceived emits the required metadata-only event after the contact
@@ -600,27 +689,28 @@ func (s *SecurityReportService) StatusPageHandler(w http.ResponseWriter, r *http
 		return
 	}
 	catalogStatus := securityStatusLabel(r, status.Status)
-	language, direction := requestLanguage(r)
+	title := serverAuthText(r, "auth.pages.security_status_title")
 	data := struct {
-		Lang, Dir, BasePath, Title, Skip, TrackingLabel, StatusLabel, MessageLabel, DisclosureLabel string
-		TrackingID, Status, Comment, DisclosureDate                                                 string
-	}{
-		Lang: language, Dir: direction, BasePath: requestPathPrefix(r),
-		Title: serverAuthText(r, "auth.pages.security_status_title"), Skip: serverAuthText(r, "nav.skip_to_content"),
-		TrackingLabel: serverAuthText(r, "auth.pages.security_tracking_id"), StatusLabel: serverAuthText(r, "auth.pages.security_status"),
-		MessageLabel: serverAuthText(r, "auth.pages.security_service_message"), DisclosureLabel: serverAuthText(r, "auth.pages.security_disclosure_date"),
-		TrackingID: status.TrackingID, Status: catalogStatus, Comment: status.ResearcherComment,
-	}
+		TrackingLabel, StatusLabel, MessageLabel, DisclosureLabel string
+		TrackingID, Status, Comment, DisclosureDate               string
+	}{TrackingLabel: serverAuthText(r, "auth.pages.security_tracking_id"), StatusLabel: serverAuthText(r, "auth.pages.security_status"), MessageLabel: serverAuthText(r, "auth.pages.security_service_message"), DisclosureLabel: serverAuthText(r, "auth.pages.security_disclosure_date"), TrackingID: status.TrackingID, Status: catalogStatus, Comment: status.ResearcherComment}
 	if status.DisclosureDate != nil {
-		data.DisclosureDate = status.DisclosureDate.UTC().Format("2006-01-02")
+		data.DisclosureDate = formatRequestDate(r, *status.DisclosureDate)
+	}
+	content := executeTemplate(securityStatusTemplate, data)
+	page := publicPageTemplateData{Title: title, Lead: serverAuthText(r, "auth.pages.security_service_message"), NoIndex: true, Sections: []renderedPageSection{{ID: "security-report-status", Title: title, Content: template.HTML(content)}}}
+	if s.publicPageRenderer == nil {
+		serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := securityStatusTemplate.Execute(w, data); err != nil {
-		serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
-	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	s.publicPageRenderer(w, r, page)
 }
 
-var securityStatusTemplate = template.Must(template.New("security-status").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}}</title><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"></head><body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-md"><h1>{{.Title}}</h1><p>{{.TrackingLabel}}: <code>{{.TrackingID}}</code></p><p>{{.StatusLabel}}: <strong>{{.Status}}</strong></p>{{if .Comment}}<section><h2>{{.MessageLabel}}</h2><p>{{.Comment}}</p></section>{{end}}{{if .DisclosureDate}}<p>{{.DisclosureLabel}}: <time>{{.DisclosureDate}}</time></p>{{end}}</main></body></html>`))
+var securityStatusTemplate = template.Must(template.New("security-status").Parse(`<p>{{.TrackingLabel}}: <code>{{.TrackingID}}</code></p><p>{{.StatusLabel}}: <strong>{{.Status}}</strong></p>{{if .Comment}}<section aria-labelledby="security-report-message"><h2 id="security-report-message">{{.MessageLabel}}</h2><p>{{.Comment}}</p></section>{{end}}{{if .DisclosureDate}}<p>{{.DisclosureLabel}}: <time>{{.DisclosureDate}}</time></p>{{end}}`))
 
 func securityStatusLabel(r *http.Request, status string) string {
 	key := map[string]string{
@@ -661,7 +751,7 @@ func (s *SecurityReportService) AdminReportsHandler(w http.ResponseWriter, r *ht
 	}
 	rows := make([]securityReportListItem, 0, len(reports))
 	for _, report := range reports {
-		item := securityReportListItem{TrackingID: report.TrackingID, Severity: securitySeverityLabel(r, report.Severity), Status: securityStatusLabel(r, report.Status), Component: report.Component, CreatedAt: report.CreatedAt.UTC().Format(time.RFC3339)}
+		item := securityReportListItem{TrackingID: report.TrackingID, Severity: securitySeverityLabel(r, report.Severity), Status: securityStatusLabel(r, report.Status), Component: report.Component, CreatedAt: formatRequestTime(r, report.CreatedAt)}
 		if body, err := s.decryptReportBody(r.Context(), report); err == nil {
 			var input SecurityReportInput
 			if json.Unmarshal(body, &input) == nil {
@@ -673,8 +763,6 @@ func (s *SecurityReportService) AdminReportsHandler(w http.ResponseWriter, r *ht
 	if s.securityLog != nil {
 		s.securityLog("security.reports_listed", map[string]any{"admin": adminName, "count": len(rows)})
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	base := strings.TrimSuffix(r.URL.Path, "/")
 	language, direction := requestLanguage(r)
 	labels := map[string]string{
@@ -696,9 +784,12 @@ func (s *SecurityReportService) AdminReportsHandler(w http.ResponseWriter, r *ht
 		Statuses                          []securityReportOption
 		Labels                            map[string]string
 	}{rows, r.URL.Query().Get("status"), base, requestPathPrefix(r), language, direction, statusOptions, labels}
-	if err := securityReportListTemplate.Execute(w, data); err != nil {
+	var content strings.Builder
+	if err := securityReportListTemplate.Execute(&content, data); err != nil {
 		serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+		return
 	}
+	s.renderAdminPage(w, r, labels["title"], "Review and triage vulnerability reports submitted to this server.", content.String())
 }
 
 func (s *SecurityReportService) decryptReportBody(ctx context.Context, record store.SecurityReportRecord) ([]byte, error) {
@@ -725,7 +816,7 @@ type securityReportListItem struct {
 
 type securityReportOption struct{ Value, Label string }
 
-var securityReportListTemplate = template.Must(template.New("security-report-list").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{index .Labels "title"}}</title><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"></head><body><a class="skip-link" href="#main-content">{{index .Labels "skip"}}</a><main id="main-content" class="container container-md"><h1>{{index .Labels "title"}}</h1><form method="get"><label>{{index .Labels "status"}} <select name="status"><option value="">{{index .Labels "all"}}</option>{{range .Statuses}}<option value="{{.Value}}" {{if eq .Value $.Status}}selected{{end}}>{{.Label}}</option>{{end}}</select></label><button type="submit">{{index .Labels "filter"}}</button></form><table><thead><tr><th>{{index .Labels "tracking"}}</th><th>{{index .Labels "summary"}}</th><th>{{index .Labels "severity"}}</th><th>{{index .Labels "state"}}</th><th>{{index .Labels "component"}}</th><th>{{index .Labels "received"}}</th></tr></thead><tbody>{{range .Rows}}<tr><td><a href="{{$.Base}}/{{.TrackingID}}">{{.TrackingID}}</a></td><td>{{.Summary}}</td><td>{{.Severity}}</td><td>{{.Status}}</td><td>{{.Component}}</td><td><time>{{.CreatedAt}}</time></td></tr>{{else}}<tr><td colspan="6">{{index $.Labels "empty"}}</td></tr>{{end}}</tbody></table></main></body></html>`))
+var securityReportListTemplate = template.Must(template.New("security-report-list").Parse(`<section class="section-card" aria-labelledby="report-filter-heading"><h2 id="report-filter-heading">{{index .Labels "filter"}}</h2><form class="stack" method="get"><label for="report-status">{{index .Labels "status"}}</label><select class="input" id="report-status" name="status"><option value="">{{index .Labels "all"}}</option>{{range .Statuses}}<option value="{{.Value}}" {{if eq .Value $.Status}}selected{{end}}>{{.Label}}</option>{{end}}</select><button class="btn btn-primary" type="submit">{{index .Labels "filter"}}</button></form><div class="table-wrapper" role="region" aria-label="{{index .Labels "tracking"}}" tabindex="0"><table class="data-table"><caption>{{index .Labels "tracking"}}</caption><thead><tr><th scope="col">{{index .Labels "tracking"}}</th><th scope="col">{{index .Labels "summary"}}</th><th scope="col">{{index .Labels "severity"}}</th><th scope="col">{{index .Labels "state"}}</th><th scope="col">{{index .Labels "component"}}</th><th scope="col">{{index .Labels "received"}}</th></tr></thead><tbody>{{range .Rows}}<tr><td><a href="{{$.Base}}/{{.TrackingID}}">{{.TrackingID}}</a></td><td>{{.Summary}}</td><td>{{.Severity}}</td><td>{{.Status}}</td><td>{{.Component}}</td><td><time>{{.CreatedAt}}</time></td></tr>{{else}}<tr><td colspan="6">{{index $.Labels "empty"}}</td></tr>{{end}}</tbody></table></div></section>`))
 
 // AdminReportHandler serves report details and the authenticated triage update form.
 func (s *SecurityReportService) AdminReportHandler(w http.ResponseWriter, r *http.Request) {
@@ -748,8 +839,6 @@ func (s *SecurityReportService) AdminReportHandler(w http.ResponseWriter, r *htt
 		if s.securityLog != nil {
 			s.securityLog("security.report_viewed", map[string]any{"tracking_id": trackingID, "admin": adminName})
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		csrfToken := s.adminCSRFToken(adminSessionID)
 		requestOrigin, _ := url.Parse(BuildURL(r, "/"))
 		http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: csrfToken, Path: prefixPagePath(requestPathPrefix(r), "/"), Secure: requestOrigin != nil && requestOrigin.Scheme == "https", SameSite: http.SameSiteStrictMode, HttpOnly: false})
@@ -781,9 +870,12 @@ func (s *SecurityReportService) AdminReportHandler(w http.ResponseWriter, r *htt
 		if record.DisclosureDate != nil {
 			view["currentDisclosureDate"] = record.DisclosureDate.UTC().Format("2006-01-02")
 		}
-		if err := securityReportDetailTemplate.Execute(w, view); err != nil {
+		var content strings.Builder
+		if err := securityReportDetailTemplate.Execute(&content, view); err != nil {
 			serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+			return
 		}
+		s.renderAdminPage(w, r, serverAuthText(r, "auth.pages.security_reports_title")+" "+record.TrackingID, "Review report details and update its status.", content.String())
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 		if err := r.ParseForm(); err != nil {
@@ -830,7 +922,7 @@ func (s *SecurityReportService) AdminReportHandler(w http.ResponseWriter, r *htt
 	}
 }
 
-var securityReportDetailTemplate = template.Must(template.New("security-report-detail").Parse(`<!doctype html><html lang="{{.lang}}" dir="{{.dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{index .labels "title"}}</title><link rel="stylesheet" href="{{.basePath}}/static/css/style.css"></head><body><a class="skip-link" href="#main-content">{{index .labels "skip"}}</a><main id="main-content" class="container container-md"><h1>{{index .labels "title"}} {{.record.TrackingID}}</h1><h2>{{index .labels "researcher"}}</h2><pre>{{.researcher}}</pre><h2>{{index .labels "details"}}</h2><pre>{{.report}}</pre><form method="post"><input type="hidden" name="csrf_token" value="{{.csrfToken}}"><label>{{index .labels "status"}} <select name="status">{{range .statuses}}<option value="{{.Value}}" {{if eq .Value $.currentStatus}}selected{{end}}>{{.Label}}</option>{{end}}</select></label><label>{{index .labels "severity"}} <select name="severity">{{range .severities}}<option value="{{.Value}}" {{if eq .Value $.currentSeverity}}selected{{end}}>{{.Label}}</option>{{end}}</select></label><label>{{index .labels "comment"}} <textarea name="researcher_comment" maxlength="2000">{{.currentComment}}</textarea></label><label>{{index .labels "date"}} <input type="date" name="disclosure_date" value="{{.currentDisclosureDate}}"></label><button type="submit">{{index .labels "save"}}</button></form></main></body></html>`))
+var securityReportDetailTemplate = template.Must(template.New("security-report-detail").Parse(`<section class="section-card" aria-labelledby="report-researcher-heading"><h2 id="report-researcher-heading">{{index .labels "researcher"}}</h2><pre class="long-string">{{.researcher}}</pre><h3>{{index .labels "details"}}</h3><pre class="long-string">{{.report}}</pre></section><section class="section-card" aria-labelledby="report-status-heading"><h2 id="report-status-heading">{{index .labels "status"}}</h2><form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.csrfToken}}"><label for="report-status">{{index .labels "status"}}</label><select class="input" id="report-status" name="status">{{range .statuses}}<option value="{{.Value}}" {{if eq .Value $.currentStatus}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="report-severity">{{index .labels "severity"}}</label><select class="input" id="report-severity" name="severity">{{range .severities}}<option value="{{.Value}}" {{if eq .Value $.currentSeverity}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="researcher-comment">{{index .labels "comment"}}</label><textarea class="input" id="researcher-comment" name="researcher_comment" maxlength="2000">{{.currentComment}}</textarea><label for="disclosure-date">{{index .labels "date"}}</label><input class="input" id="disclosure-date" type="date" name="disclosure_date" value="{{.currentDisclosureDate}}"><button class="btn btn-primary" type="submit">{{index .labels "save"}}</button></form></section>`))
 
 func (s *SecurityReportService) requireSecurityAdmin(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	cookie, err := r.Cookie("admin_session")
@@ -843,9 +935,11 @@ func (s *SecurityReportService) requireSecurityAdmin(w http.ResponseWriter, r *h
 		serverAuthError(w, r, http.StatusUnauthorized, "auth.pages.security_authentication_required")
 		return "", "", false
 	}
-	if err := s.store.UpdateAdminSessionActivity(r.Context(), session.ID); err != nil {
-		serverAuthError(w, r, http.StatusUnauthorized, "auth.pages.security_authentication_required")
-		return "", "", false
+	if !requestutil.IsHeadRequest(r.Context()) {
+		if err := s.store.UpdateAdminSessionActivity(r.Context(), session.ID); err != nil {
+			serverAuthError(w, r, http.StatusUnauthorized, "auth.pages.security_authentication_required")
+			return "", "", false
+		}
 	}
 	username, err := s.store.GetAdminUsername(r.Context(), session.AdminID)
 	if err != nil || username == "" {

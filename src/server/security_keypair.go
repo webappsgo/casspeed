@@ -41,12 +41,39 @@ type securityKeypairStore interface {
 // SecurityKeypairManager owns the project OpenPGP keypair and its config-dir files.
 type SecurityKeypairManager struct {
 	mu                 sync.Mutex
+	publishMu          sync.Mutex
 	configDir          string
+	keyservers         []string
 	installationSecret []byte
 	identityName       string
 	securityEmail      string
 	store              securityKeypairStore
-	publish            bool
+	keyserverPublisher func(context.Context, string, []byte) (int, error)
+}
+
+func (m *SecurityKeypairManager) ClearClusterSecrets() {
+	if m == nil {
+		return
+	}
+	for index := range m.installationSecret {
+		m.installationSecret[index] = 0
+	}
+	m.installationSecret = nil
+}
+
+// SetKeyservers replaces the configured public-key destination list.
+func (m *SecurityKeypairManager) SetKeyservers(hosts []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keyservers = append([]string(nil), hosts...)
+}
+
+// PublishConfiguredKey submits the active key to configured hosts whose retry is due.
+func (m *SecurityKeypairManager) PublishConfiguredKey(ctx context.Context, now time.Time) error {
+	m.mu.Lock()
+	hosts := append([]string(nil), m.keyservers...)
+	m.mu.Unlock()
+	return m.PublishKey(ctx, hosts, now)
 }
 
 // NewSecurityKeypairManager validates dependencies and recovers an interrupted staged rotation.
@@ -57,7 +84,7 @@ func NewSecurityKeypairManager(configDir string, installationSecret []byte, iden
 	if strings.ContainsAny(identityName, "()<>") || strings.ContainsAny(securityEmail, "()<>") || strings.TrimSpace(identityName) == "" || strings.TrimSpace(securityEmail) == "" {
 		return nil, errors.New("invalid security key identity")
 	}
-	manager := &SecurityKeypairManager{configDir: filepath.Join(configDir, "security"), installationSecret: append([]byte(nil), installationSecret...), identityName: identityName, securityEmail: securityEmail, store: st, publish: true}
+	manager := &SecurityKeypairManager{configDir: filepath.Join(configDir, "security"), installationSecret: append([]byte(nil), installationSecret...), identityName: identityName, securityEmail: securityEmail, store: st}
 	if err := os.MkdirAll(manager.configDir, 0700); err != nil {
 		return nil, fmt.Errorf("create security key directory: %w", err)
 	}
@@ -70,13 +97,6 @@ func NewSecurityKeypairManager(configDir string, installationSecret []byte, iden
 	return manager, nil
 }
 
-// SetPublishEnabled controls public key delivery per web.security.publish_pgp_key.
-func (m *SecurityKeypairManager) SetPublishEnabled(enabled bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.publish = enabled
-}
-
 // Metadata returns stored key state without exposing private material.
 func (m *SecurityKeypairManager) Metadata(ctx context.Context) (*store.SecurityKeypairMetadata, error) {
 	return m.store.GetSecurityKeypairMetadata(ctx)
@@ -84,6 +104,8 @@ func (m *SecurityKeypairManager) Metadata(ctx context.Context) (*store.SecurityK
 
 // Generate creates the initial Ed25519/Curve25519 keypair and installs it atomically.
 func (m *SecurityKeypairManager) Generate(ctx context.Context, now time.Time) (*store.SecurityKeypairMetadata, error) {
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	metadata, err := m.store.GetSecurityKeypairMetadata(ctx)
@@ -114,6 +136,8 @@ func (m *SecurityKeypairManager) Generate(ctx context.Context, now time.Time) (*
 
 // Rotate stages a fresh key, saves its metadata commit marker, then atomically switches active files.
 func (m *SecurityKeypairManager) Rotate(ctx context.Context, now time.Time) (*store.SecurityKeypairMetadata, error) {
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, err := m.store.GetSecurityKeypairMetadata(ctx)
@@ -183,7 +207,7 @@ func (m *SecurityKeypairManager) generate(now time.Time) (*openpgp.Entity, []byt
 		return nil, nil, nil, "", err
 	}
 	if err := entity.Serialize(writer); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return nil, nil, nil, "", fmt.Errorf("serialize public key: %w", err)
 	}
 	if err := writer.Close(); err != nil {
@@ -195,7 +219,7 @@ func (m *SecurityKeypairManager) generate(now time.Time) (*openpgp.Entity, []byt
 		return nil, nil, nil, "", err
 	}
 	if err := entity.SerializePrivate(writer, config); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return nil, nil, nil, "", fmt.Errorf("serialize private key: %w", err)
 	}
 	if err := writer.Close(); err != nil {
@@ -236,18 +260,11 @@ func (m *SecurityKeypairManager) Fingerprint(ctx context.Context) (string, error
 	return metadata.Fingerprint, nil
 }
 
-// PGPKeyHandler serves the active public key only when publication is enabled.
+// PGPKeyHandler serves the active public key while the keypair exists.
 func (m *SecurityKeypairManager) PGPKeyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		serverAuthError(w, r, http.StatusMethodNotAllowed, "auth.pages.security_method_not_allowed")
-		return
-	}
-	m.mu.Lock()
-	publish := m.publish
-	m.mu.Unlock()
-	if !publish {
-		http.NotFound(w, r)
 		return
 	}
 	key, _, err := m.PublicKey(r.Context())
@@ -292,7 +309,7 @@ func encryptOpenPGP(entity *openpgp.Entity, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	if _, err := writer.Write(plaintext); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	if err := writer.Close(); err != nil {
@@ -328,7 +345,7 @@ func EncryptToPublicKey(armoredKey, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	if _, err := writer.Write(plaintext); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	if err := writer.Close(); err != nil {
@@ -419,17 +436,17 @@ func writePrivateFile(path string, data []byte) error {
 		return err
 	}
 	name := temporary.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	if err := temporary.Chmod(0600); err != nil {
-		temporary.Close()
+		_ = temporary.Close()
 		return err
 	}
 	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
+		_ = temporary.Close()
 		return err
 	}
 	if err := temporary.Sync(); err != nil {
-		temporary.Close()
+		_ = temporary.Close()
 		return err
 	}
 	if err := temporary.Close(); err != nil {
@@ -541,6 +558,8 @@ func (m *SecurityKeypairManager) Delete(ctx context.Context, confirmation string
 	if confirmation != "DELETE SECURITY KEYPAIR" {
 		return errors.New("confirmation phrase does not match")
 	}
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	metadata, err := m.store.GetSecurityKeypairMetadata(ctx)
@@ -551,7 +570,6 @@ func (m *SecurityKeypairManager) Delete(ctx context.Context, confirmation string
 	if err := m.store.SaveSecurityKeypairMetadata(ctx, *metadata); err != nil {
 		return err
 	}
-	m.publish = false
 	for _, name := range []string{"pgp.pub.asc", "pgp.priv.asc.enc", "pgp.priv.old.asc.enc", "pgp.pub.asc.new", "pgp.priv.asc.enc.new"} {
 		if err := os.Remove(filepath.Join(m.configDir, name)); err != nil && !os.IsNotExist(err) {
 			return err
@@ -592,8 +610,6 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_load_failed")
 			return
 		}
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		requestOrigin, _ := url.Parse(BuildURL(r, "/"))
 		csrfToken := s.adminCSRFToken(sessionID)
 		http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: csrfToken, Path: prefixPagePath(requestPathPrefix(r), "/"), Secure: requestOrigin != nil && requestOrigin.Scheme == "https", SameSite: http.SameSiteStrictMode, HttpOnly: false})
@@ -605,15 +621,19 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			"download": serverAuthText(r, "auth.pages.keypair_download"), "rotate": serverAuthText(r, "auth.pages.keypair_rotate"),
 			"delete_prompt": serverAuthText(r, "auth.pages.keypair_delete_prompt"), "delete": serverAuthText(r, "auth.pages.keypair_delete"),
 			"missing": serverAuthText(r, "auth.pages.keypair_missing"), "generate": serverAuthText(r, "auth.pages.keypair_generate"),
+			"republish": serverAuthText(r, "auth.pages.keypair_republish"), "rotate_warning": serverAuthText(r, "auth.pages.keypair_rotate_warning"), "delete_warning": serverAuthText(r, "auth.pages.keypair_delete_warning"), "confirm": serverAuthText(r, "common.confirm"), "cancel": serverAuthText(r, "common.cancel"),
 		}
-		if err := securityKeypairAdminTemplate.Execute(w, struct {
+		var content strings.Builder
+		if err := securityKeypairAdminTemplate.Execute(&content, struct {
 			Metadata            *store.SecurityKeypairMetadata
 			CSRF                string
 			Lang, Dir, BasePath string
 			Labels              map[string]string
 		}{metadata, csrfToken, language, direction, requestPathPrefix(r), labels}); err != nil {
 			serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+			return
 		}
+		s.renderAdminPage(w, r, labels["title"], "Manage the server key used to encrypt researcher reports.", content.String())
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 		if err := r.ParseForm(); err != nil || !isSameOriginRequest(r) {
@@ -633,14 +653,24 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			metadata, err = manager.Generate(r.Context(), time.Now())
 		case "rotate":
 			metadata, err = manager.Rotate(r.Context(), time.Now())
+		case "republish":
+			err = manager.PublishConfiguredKey(r.Context(), time.Now().UTC())
 		case "delete":
 			err = manager.Delete(r.Context(), r.FormValue("confirmation"))
 		default:
 			err = errors.New("unknown keypair action")
 		}
 		if err != nil {
+			if r.FormValue("action") == "republish" && s.securityLog != nil {
+				s.securityLog("security.key_publish_failed", map[string]any{"admin": adminName, "action": "republish"})
+			}
 			serverAuthError(w, r, http.StatusBadRequest, "auth.pages.keypair_action_failed")
 			return
+		}
+		if r.FormValue("action") == "generate" || r.FormValue("action") == "rotate" {
+			if publishErr := manager.PublishConfiguredKey(r.Context(), time.Now().UTC()); publishErr != nil && s.securityLog != nil {
+				s.securityLog("security.key_publish_failed", map[string]any{"admin": adminName, "action": r.FormValue("action")})
+			}
 		}
 		if s.securityLog != nil {
 			s.securityLog("security.keypair_action", map[string]any{"admin": adminName, "action": r.FormValue("action"), "fingerprint": func() string {
@@ -657,7 +687,7 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 	}
 }
 
-var securityKeypairAdminTemplate = template.Must(template.New("security-keypair-admin").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{index .Labels "title"}}</title><link rel="stylesheet" href="{{.BasePath}}/static/css/style.css"></head><body><a class="skip-link" href="#main-content">{{index .Labels "skip"}}</a><main id="main-content" class="container container-md"><h1>{{index .Labels "title"}}</h1>{{if .Metadata}}<p>{{index .Labels "fingerprint"}}: <code>{{.Metadata.Fingerprint}}</code></p><p>{{index .Labels "created"}}: <time>{{.Metadata.CreatedAt}}</time></p><p>{{index .Labels "expires"}}: <time>{{.Metadata.ExpiresAt}}</time></p><a href="{{.BasePath}}/.well-known/pgp-key.asc">{{index .Labels "download"}}</a><form method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button name="action" value="rotate">{{index .Labels "rotate"}}</button></form><form method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="delete"><label>{{index .Labels "delete_prompt"}} <input name="confirmation" required></label><button type="submit">{{index .Labels "delete"}}</button></form>{{else}}<p>{{index .Labels "missing"}}</p><form method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button name="action" value="generate">{{index .Labels "generate"}}</button></form>{{end}}</main></body></html>`))
+var securityKeypairAdminTemplate = template.Must(template.New("security-keypair-admin").Parse(`<section class="section-card" aria-labelledby="keypair-fingerprint-heading"><h2 id="keypair-fingerprint-heading">{{index .Labels "fingerprint"}}</h2>{{if .Metadata}}<p><code class="long-string">{{.Metadata.Fingerprint}}</code></p><p>{{index .Labels "created"}}: <time>{{.Metadata.CreatedAt}}</time></p><p>{{index .Labels "expires"}}: <time>{{.Metadata.ExpiresAt}}</time></p><p><a href="{{.BasePath}}/.well-known/pgp-key.asc">{{index .Labels "download"}}</a></p><form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm">{{index .Labels "rotate"}}</button><div id="rotate-keypair-confirm" popover aria-labelledby="rotate-keypair-confirm-title"><h3 id="rotate-keypair-confirm-title">{{index .Labels "rotate"}}</h3><p>{{index .Labels "rotate_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit" name="action" value="rotate">{{index .Labels "confirm"}}</button></div></form><form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit" name="action" value="republish">{{index .Labels "republish"}}</button></form><form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="delete"><label for="keypair-confirmation">{{index .Labels "delete_prompt"}}</label><input class="input" id="keypair-confirmation" name="confirmation" required><button class="btn btn-danger" type="button" popovertarget="delete-keypair-confirm">{{index .Labels "delete"}}</button><div id="delete-keypair-confirm" popover aria-labelledby="delete-keypair-confirm-title"><h3 id="delete-keypair-confirm-title">{{index .Labels "delete"}}</h3><p>{{index .Labels "delete_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit">{{index .Labels "confirm"}}</button></div></form>{{else}}<p>{{index .Labels "missing"}}</p><form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="action" value="generate">{{index .Labels "generate"}}</button></form>{{end}}</section>`))
 
 // PGPFingerprint returns the full v4 fingerprint of a valid armored public key.
 func PGPFingerprint(armoredKey []byte) (string, error) {

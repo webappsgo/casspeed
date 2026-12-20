@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +162,16 @@ func TestMetrics_NotEnabledByDefault(t *testing.T) {
 	m := newMetrics()
 	if m.IsEnabled() {
 		t.Error("fresh Metrics should not be enabled")
+	}
+}
+
+func TestGetMetricsReturnsInitializedSingleton(t *testing.T) {
+	first, second := GetMetrics(), GetMetrics()
+	if first == nil || first != second {
+		t.Fatalf("GetMetrics() instances = %p and %p; want one initialized singleton", first, second)
+	}
+	if first.RequestsTotal == nil || first.ResponseTime == nil || first.MemoryUsage == nil {
+		t.Fatal("GetMetrics() returned a partially initialized metrics value")
 	}
 }
 
@@ -329,6 +341,49 @@ func TestPrometheusRegistryHonorsIncludeFlags(t *testing.T) {
 	}
 	if !strings.Contains(body, "casspeed_app_info") || !strings.Contains(body, "casspeed_http_requests_total") {
 		t.Fatalf("required metrics were omitted: %s", body)
+	}
+}
+
+func TestPrometheusAdministrativeMetricsAndHandler(t *testing.T) {
+	ConfigurePrometheus(PrometheusConfig{IncludeSystem: true, IncludeRuntime: true})
+	HTTPRequestStarted()
+	HTTPRequestFinished()
+	SetDatabaseConnections(8, 3)
+	RecordDatabaseBusy()
+	RecordDatabaseWriteWait(.02)
+	SetBusinessMetrics(100, 25, 12, 30)
+	RecordCacheEviction("sessions")
+	SchedulerTaskStarted("cleanup")
+	SchedulerTaskFinished("cleanup")
+	RecordAuthentication("password", "success")
+	InitPrometheusAppInfo("1.2.3", "abc123", "2026-11-30")
+	SetSystemMetrics(12, 40, 400, 1000, 30, 300, 1000, "/data")
+
+	response := httptest.NewRecorder()
+	PrometheusHandler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("Prometheus handler returned %d: %s", response.Code, response.Body)
+	}
+	body := response.Body.String()
+	for _, expected := range []string{
+		`casspeed_http_active_requests 0`,
+		`casspeed_db_connections_open 8`,
+		`casspeed_db_connections_in_use 3`,
+		`casspeed_db_busy_total 1`,
+		`casspeed_db_write_wait_seconds_count 1`,
+		`casspeed_users_total 100`,
+		`casspeed_users_active 25`,
+		`casspeed_api_tokens_active 12`,
+		`casspeed_auth_sessions_active 30`,
+		`casspeed_cache_evictions_total{cache="sessions"} 1`,
+		`casspeed_scheduler_tasks_running{task="cleanup"} 0`,
+		`casspeed_auth_attempts_total{method="password",status="success"} 1`,
+		`casspeed_app_info{build_date="2026-11-30",commit="abc123",go_version=`,
+		`casspeed_system_cpu_usage_percent 12`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("Prometheus output missing %q", expected)
+		}
 	}
 }
 

@@ -25,7 +25,7 @@ func TestUserInviteCreationAndAcceptance(t *testing.T) {
 	cfg := config.Default()
 	s := &Server{Config: cfg, Store: st}
 	r := httptest.NewRequest("POST", "https://casspeed.test/server/administration/users/invites", nil)
-	link, err := s.createUserInvite(r, "user", 1, time.Now().Add(time.Hour))
+	link, _, err := s.createUserInvite(r, "new-member", "user", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("create invitation: %v", err)
 	}
@@ -44,10 +44,10 @@ func TestUserInviteCreationAndAcceptance(t *testing.T) {
 	if remainingInviteUses(invite) != 1 {
 		t.Fatalf("remaining uses = %v, want 1", remainingInviteUses(invite))
 	}
-	if _, err := s.completeUserInvite(r, code, " new-member ", "new@example.test", "Strong-password1!", "different"); err == nil {
+	if _, err := s.completeUserInvite(r, code, "new-member", "new@example.test", "Strong-password1!", "different"); err == nil {
 		t.Fatal("mismatched invitation password confirmation was accepted")
 	}
-	user, err := s.completeUserInvite(r, code, " new-member ", "new@example.test", "Strong-password1!", "Strong-password1!")
+	user, err := s.completeUserInvite(r, code, "new-member", "new@example.test", "Strong-password1!", "Strong-password1!")
 	if err != nil {
 		t.Fatalf("accept invitation: %v", err)
 	}
@@ -108,6 +108,7 @@ func TestAdminUserActivationAndValidationHelpers(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	s := &Server{Config: config.Default(), Store: st}
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
 	r := httptest.NewRequest("POST", "https://casspeed.test/server/administration/users", nil)
 	link, err := s.createAdminUser(r, "pending-user", "pending@example.test", false)
 	if err != nil || link == "" {
@@ -133,6 +134,7 @@ func TestAdminUserAPIListsCreatesDisablesEnablesAndDeletes(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	s := minimalServer()
 	s.Store = st
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
 	user := &model.User{Username: "managed-user", Email: "managed@example.test", PasswordHash: "unused", Approved: true, EmailVerified: true}
 	if err := st.CreateUser(t.Context(), user); err != nil {
 		t.Fatal(err)
@@ -173,11 +175,32 @@ func TestAdminUserAPIListsCreatesDisablesEnablesAndDeletes(t *testing.T) {
 	if response := call(http.MethodPost, "/server/administration/users/disable", `{"id":1}`, nil); response.Code != http.StatusOK {
 		t.Fatalf("user disable returned %d: %s", response.Code, response.Body.String())
 	}
+	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.account_suspended" {
+		t.Fatalf("user suspension state notice = %#v, err=%v", notices, err)
+	}
+	if response := call(http.MethodPost, "/server/administration/users/disable", `{"id":1}`, nil); response.Code != http.StatusOK {
+		t.Fatalf("repeated user disable returned %d: %s", response.Code, response.Body.String())
+	}
+	notices, err = st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("repeated user disable created duplicate notices: %#v, err=%v", notices, err)
+	}
 	if session, err := st.GetSession(t.Context(), "managed-session"); err != nil || session != nil {
 		t.Fatalf("disabled user retained a session: %#v, %v", session, err)
 	}
 	if response := call(http.MethodPost, "/server/administration/users/enable", `{"id":1}`, nil); response.Code != http.StatusOK {
 		t.Fatalf("user enable returned %d: %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodPost, "/server/administration/moderation/users/1/disable", "", map[string]string{"id": model.UserIDString(user.ID)}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"disabled"`) {
+		t.Fatalf("moderation user disable returned %d: %s", response.Code, response.Body.String())
+	}
+	notices, err = st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil || len(notices) != 2 || notices[0].Title != "notifications.account_suspended" {
+		t.Fatalf("second suspension transition notices = %#v, err=%v", notices, err)
+	}
+	if response := call(http.MethodPost, "/server/administration/moderation/users/1/enable", "", map[string]string{"id": model.UserIDString(user.ID)}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"active"`) {
+		t.Fatalf("moderation user enable returned %d: %s", response.Code, response.Body.String())
 	}
 	if response := call(http.MethodDelete, "/server/administration/users/1", "", map[string]string{"id": model.UserIDString(user.ID)}); response.Code != http.StatusOK {
 		t.Fatalf("user delete returned %d: %s", response.Code, response.Body.String())
@@ -198,7 +221,8 @@ func TestUserInviteAPIReportsAndAcceptsSingleUseInvite(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	s := minimalServer()
 	s.Store = st
-	link, err := s.createUserInvite(httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/admin/users/invites", nil), "user", 1, time.Now().Add(time.Hour))
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
+	link, _, err := s.createUserInvite(httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/admin/users/invites", nil), "invitee", "user", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,18 +240,55 @@ func TestUserInviteAPIReportsAndAcceptsSingleUseInvite(t *testing.T) {
 		s.handleUserInviteAPI(response, request)
 		return response
 	}
-	if response := call(http.MethodGet, ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"role":"user"`) {
+	if response := call(http.MethodGet, ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"username":"invitee"`) {
 		t.Fatalf("invite lookup returned %d: %s", response.Code, response.Body.String())
 	}
 	if response := call(http.MethodPost, "{"); response.Code != http.StatusBadRequest {
 		t.Fatalf("malformed invite acceptance returned %d", response.Code)
 	}
-	body := `{"username":"invitee","email":"invitee@example.test","password":"Strong-password1!","confirm_password":"Strong-password1!"}`
+	body := `{"email":"invitee@example.test","password":"Strong-password1!"}`
 	if response := call(http.MethodPost, body); response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"username":"invitee"`) {
 		t.Fatalf("invite acceptance returned %d: %s", response.Code, response.Body.String())
 	}
 	if response := call(http.MethodGet, ""); response.Code != http.StatusNotFound {
 		t.Fatalf("spent invite remained visible with status %d", response.Code)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if response := call(http.MethodPost, body); response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "INVALID_INVITE") {
+		t.Fatalf("invite storage failure returned %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminPasswordResetAPIRejectsInvalidReasonAndUnverifiedEmail(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := minimalServer()
+	s.Store = st
+	user := &model.User{Username: "reset-target", Email: "reset-target@example.test", PasswordHash: "unused", Approved: true, EmailVerified: false}
+	if err := st.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	request := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/server/administration/moderation/users/1/password-reset", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		ctx := chi.NewRouteContext()
+		ctx.URLParams.Add("id", model.UserIDString(user.ID))
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, ctx))
+		w := httptest.NewRecorder()
+		s.handleAdminUsersAPI(w, r)
+		return w
+	}
+	if response := request(`{"reason":"short"}`); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "INVALID_REASON") {
+		t.Fatalf("invalid reset reason response = %d %s", response.Code, response.Body.String())
+	}
+	if response := request(`{"reason":"User requested a password reset"}`); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "EMAIL_NOT_VERIFIED") {
+		t.Fatalf("unverified email response = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -267,6 +328,10 @@ func TestAdminUserPageActionsRequireOriginCSRFAndConfirmation(t *testing.T) {
 	}
 	if response := call("disable", validForm, "https://casspeed.test"); response.Code != http.StatusSeeOther {
 		t.Fatalf("disable returned %d: %s", response.Code, response.Body.String())
+	}
+	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.account_suspended" {
+		t.Fatalf("web suspension state notice = %#v, err=%v", notices, err)
 	}
 	if current, err := st.GetUser(t.Context(), model.UserIDString(user.ID)); err != nil || current == nil || !current.Disabled {
 		t.Fatalf("disabled user = %#v, %v", current, err)
@@ -323,7 +388,7 @@ func TestUserInvitesAPIListCreateAndRevoke(t *testing.T) {
 	if response := call(http.MethodGet, "", ""); response.Code != http.StatusOK {
 		t.Fatalf("invite list returned %d", response.Code)
 	}
-	body := `{"role":"user","max_uses":2,"expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+	body := `{"username":"api-invitee","role":"user","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
 	created := call(http.MethodPost, body, "")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("invite creation returned %d: %s", created.Code, created.Body.String())
@@ -337,6 +402,10 @@ func TestUserInvitesAPIListCreateAndRevoke(t *testing.T) {
 	}
 	if response := call(http.MethodDelete, "", "1"); response.Code != http.StatusOK {
 		t.Fatalf("invite revocation returned %d", response.Code)
+	}
+	invites, err = st.ListUserInvites(t.Context())
+	if err != nil || len(invites) != 1 || invites[0].Status != "revoked" || invites[0].RevokedAt == nil {
+		t.Fatalf("revoked invite history = %#v, err=%v", invites, err)
 	}
 	if response := call(http.MethodPost, `{`, ""); response.Code != http.StatusBadRequest {
 		t.Fatalf("malformed invite request returned %d", response.Code)
@@ -358,7 +427,7 @@ func TestUserInvitePageRenderingAndWebRevocation(t *testing.T) {
 	s := minimalServer()
 	s.Store = st
 	base := httptest.NewRequest(http.MethodGet, "http://example.test/server/administration/users/invites", nil)
-	link, err := s.createUserInvite(base, "user", 2, time.Now().Add(time.Hour))
+	link, _, err := s.createUserInvite(base, "page-invitee", "user", time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +472,7 @@ func TestUserInvitePageRenderingAndWebRevocation(t *testing.T) {
 	if response := revoke(true); response.Code != http.StatusSeeOther {
 		t.Fatalf("revocation response = %d location=%q", response.Code, response.Header().Get("Location"))
 	}
-	if remaining, err := st.ListUserInvites(context.Background()); err != nil || len(remaining) != 0 {
+	if remaining, err := st.ListUserInvites(context.Background()); err != nil || len(remaining) != 1 || remaining[0].Status != "revoked" {
 		t.Fatalf("invites after revocation = %d, %v", len(remaining), err)
 	}
 }
@@ -416,15 +485,25 @@ func TestAdminActivationFormCompletesOneTimeUserActivation(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	s := minimalServer()
 	s.Store = st
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
 	creationRequest := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/users", nil)
 	link, err := s.createAdminUser(creationRequest, "activation-user", "activation@example.test", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := path.Base(mustParseURL(t, link).Path)
+	apiRequest := httptest.NewRequest(http.MethodGet, "https://casspeed.test/api/v1/server/auth/activate/"+code, nil)
+	apiRouteContext := chi.NewRouteContext()
+	apiRouteContext.URLParams.Add("token", code)
+	apiRequest = apiRequest.WithContext(context.WithValue(apiRequest.Context(), chi.RouteCtxKey, apiRouteContext))
+	apiResponse := httptest.NewRecorder()
+	s.handleUserActivationAPI(apiResponse, apiRequest)
+	if apiResponse.Code != http.StatusOK || !strings.Contains(apiResponse.Body.String(), `"valid":true`) {
+		t.Fatalf("activation API validation returned %d: %s", apiResponse.Code, apiResponse.Body.String())
+	}
 	call := func(method, form string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequest(method, "https://casspeed.test/server/auth/invite/user/"+code, strings.NewReader(form))
+		request := httptest.NewRequest(method, "https://casspeed.test/server/auth/activate/"+code, strings.NewReader(form))
 		request.Header.Set("Origin", "https://casspeed.test")
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "activation-csrf"})

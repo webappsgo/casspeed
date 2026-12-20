@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/casapps/casspeed/src/server/store"
 	"github.com/casapps/casspeed/src/swagger"
 )
 
@@ -41,20 +42,22 @@ type mcpTool struct {
 	Method          string          `json:"-"`
 	OperatorOnly    bool            `json:"-"`
 	BodyContentType string          `json:"-"`
+	ResponseBinary  string          `json:"-"`
 }
 
 type mcpOpenAPI struct {
 	Paths map[string]map[string]json.RawMessage `json:"paths"`
 }
 type mcpOperation struct {
-	OperationID  string           `json:"operationId"`
-	Summary      string           `json:"summary"`
-	Description  string           `json:"description"`
-	Parameters   []map[string]any `json:"parameters"`
-	RequestBody  map[string]any   `json:"requestBody"`
-	Responses    map[string]any   `json:"responses"`
-	MCPExcluded  bool             `json:"x-mcp-excluded"`
-	OperatorOnly bool             `json:"x-operator-only"`
+	OperationID    string           `json:"operationId"`
+	Summary        string           `json:"summary"`
+	Description    string           `json:"description"`
+	Parameters     []map[string]any `json:"parameters"`
+	RequestBody    map[string]any   `json:"requestBody"`
+	Responses      map[string]any   `json:"responses"`
+	MCPExcluded    bool             `json:"x-mcp-excluded"`
+	OperatorOnly   bool             `json:"x-operator-only"`
+	ResponseBinary string           `json:"x-response-binary"`
 }
 
 var mcpPathParam = regexp.MustCompile(`\{([^{}]+)\}`)
@@ -81,12 +84,19 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawToken := strings.TrimPrefix(auth, bearer)
-	token, _, valid := s.validateBearerToken(r.Context(), rawToken)
+	token, identity, valid := s.validateBearerToken(r.Context(), rawToken)
 	if !valid || token.Scope == "agent" {
 		s.auditMCP("mcp.auth.failure", "", "")
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		s.mcpAuthError(w, nil)
 		return
+	}
+	if !identity.Admin && identity.UserID != "" {
+		if activityStore, ok := s.Store.(store.UserActivityStore); ok {
+			if err := activityStore.RecordUserAPIRequest(r.Context(), identity.UserID, time.Now().UTC()); err != nil && s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("record authenticated MCP activity failed: %v", err)
+			}
+		}
 	}
 	rawBody, bodyErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	var req mcpRequest
@@ -170,9 +180,6 @@ func (s *Server) mcpToolsFor(r *http.Request, scope string, operator bool) ([]mc
 	}
 	tools := make([]mcpTool, 0)
 	for path, methods := range spec.Paths {
-		if mcpRouteExcluded(path) {
-			continue
-		}
 		adminPath := strings.Trim(s.Config.Server.AdminPath, "/")
 		if adminPath == "" {
 			adminPath = "administration"
@@ -264,20 +271,11 @@ func (s *Server) mcpToolsFor(r *http.Request, scope string, operator bool) ([]mc
 			default:
 				ann["readOnlyHint"] = false
 			}
-			tools = append(tools, mcpTool{Name: op.OperationID, Description: desc, InputSchema: schema, Annotations: ann, Path: resolvedPath, Method: method, OperatorOnly: op.OperatorOnly || operatorOnly, BodyContentType: bodyContentType})
+			tools = append(tools, mcpTool{Name: op.OperationID, Description: desc, InputSchema: schema, Annotations: ann, Path: resolvedPath, Method: method, OperatorOnly: op.OperatorOnly || operatorOnly, BodyContentType: bodyContentType, ResponseBinary: op.ResponseBinary})
 		}
 	}
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	return tools, nil
-}
-
-func mcpRouteExcluded(path string) bool {
-	for _, segment := range []string{"/auth", "/tokens", "/passkey", "/mcp", "/metrics", "/debug", "/preferences", "/server/swagger", "/server/graphql", "/autodiscover"} {
-		if strings.Contains(path, segment) {
-			return true
-		}
-	}
-	return strings.HasSuffix(path, "/sync/import") || strings.HasSuffix(path, "/security/recovery") || strings.Contains(path, "/security/recovery/")
 }
 
 func (s *Server) mcpHelp(r *http.Request) (string, string, []map[string]string, error) {
@@ -411,7 +409,11 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 	}
 	req := parent.Clone(parent.Context())
 	req.Method = tool.Method
-	req.URL, _ = url.Parse("/api/v1" + path)
+	targetPath := "/api/v1" + path
+	if path == "/" {
+		targetPath = "/api/v1"
+	}
+	req.URL, _ = url.Parse(targetPath)
 	req.RequestURI = req.URL.RequestURI()
 	if body == nil {
 		req.Body = http.NoBody
@@ -428,10 +430,10 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 		req.Header.Set("Content-Type", contentType)
 	}
 	rec := httptest.NewRecorder()
-	s.Router.ServeHTTP(rec, req)
+	s.serveCurrentRouter(rec, req)
 	result := strings.TrimSpace(rec.Body.String())
 	contentType := strings.ToLower(rec.Header().Get("Content-Type"))
-	if strings.HasPrefix(contentType, "application/octet-stream") || strings.HasPrefix(contentType, "image/png") {
+	if tool.ResponseBinary != "" || strings.HasPrefix(contentType, "application/octet-stream") || strings.HasPrefix(contentType, "image/") {
 		result = "base64:" + base64.StdEncoding.EncodeToString(rec.Body.Bytes())
 	}
 	if rec.Code < 200 || rec.Code >= 300 {
@@ -473,8 +475,7 @@ func (s *Server) mcpOriginAllowed(r *http.Request) bool {
 	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	requestOrigin, err := url.Parse(absoluteRequestURL(r, ""))
-	if err == nil && strings.EqualFold(u.Scheme, requestOrigin.Scheme) && strings.EqualFold(u.Host, requestOrigin.Host) {
+	if s.ownOriginAllowed(origin) {
 		return true
 	}
 	allowed, wildcard := s.corsOriginAllowed(origin)

@@ -9,17 +9,29 @@ import (
 	"github.com/casapps/casspeed/src/config"
 )
 
-// Mode represents application operational mode
-type Mode string
+// AppMode represents the configured application operating mode.
+type AppMode int
 
 const (
-	Production  Mode = "production"
-	Development Mode = "development"
+	AppModeProduction AppMode = iota
+	AppModeDevelopment
+	AppModeDebug
 )
+
+func (m AppMode) String() string {
+	switch m {
+	case AppModeDevelopment:
+		return "development"
+	case AppModeDebug:
+		return "debug"
+	default:
+		return "production"
+	}
+}
 
 // State represents the application's operational state
 type State struct {
-	Mode  Mode
+	Mode  AppMode
 	Debug bool
 }
 
@@ -27,8 +39,8 @@ type State struct {
 // Priority: CLI flag > Environment variable > Default
 func Detect(modeFlag, debugFlag string) (*State, error) {
 	state := &State{
-		Mode:  Production, // Default
-		Debug: false,      // Default
+		Mode:  AppModeProduction,
+		Debug: false, // Default
 	}
 
 	// Determine mode
@@ -44,11 +56,14 @@ func Detect(modeFlag, debugFlag string) (*State, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case "prod", "production":
-		state.Mode = Production
-	case "dev", "development":
-		state.Mode = Development
+		state.Mode = AppModeProduction
+	case "dev", "devel", "development":
+		state.Mode = AppModeDevelopment
+	case "debug":
+		state.Mode = AppModeDebug
+		state.Debug = true
 	default:
-		return nil, fmt.Errorf("invalid mode: %s (must be 'production' or 'development')", mode)
+		return nil, fmt.Errorf("invalid mode: %s (must be 'production', 'development', or 'debug')", mode)
 	}
 
 	// Determine debug
@@ -81,27 +96,32 @@ func Detect(modeFlag, debugFlag string) (*State, error) {
 	return state, nil
 }
 
-// String returns a human-readable state description
-func (s *State) String() string {
-	modeStr := string(s.Mode)
+// GetAppModeString returns the configured mode and its independent debug flag.
+func (s *State) GetAppModeString() string {
+	modeStr := s.Mode.String()
 	if s.Debug {
 		return fmt.Sprintf("%s [debugging]", modeStr)
 	}
 	return modeStr
 }
 
-// IsProduction returns true if mode is production
-func (s *State) IsProduction() bool {
-	return s.Mode == Production
+// IsAppModeProd reports whether the application is in production mode.
+func (s *State) IsAppModeProd() bool {
+	return s.Mode == AppModeProduction
 }
 
-// IsDevelopment returns true if mode is development
-func (s *State) IsDevelopment() bool {
-	return s.Mode == Development
+// IsAppModeDev reports whether development behavior applies, including debug mode.
+func (s *State) IsAppModeDev() bool {
+	return s.Mode == AppModeDevelopment || s.Mode == AppModeDebug
 }
 
-// IsDebug returns true if debug is enabled
-func (s *State) IsDebug() bool {
+// IsAppModeDebug reports whether the configured operating mode is debug.
+func (s *State) IsAppModeDebug() bool {
+	return s.Mode == AppModeDebug
+}
+
+// IsDebugEnabled reports whether debug behavior is explicitly enabled.
+func (s *State) IsDebugEnabled() bool {
 	return s.Debug
 }
 
@@ -110,7 +130,7 @@ func (s *State) LogLevel() string {
 	if s.Debug {
 		return "trace" // Most verbose
 	}
-	if s.IsDevelopment() {
+	if s.IsAppModeDev() {
 		return "debug"
 	}
 	return "info"
@@ -118,22 +138,22 @@ func (s *State) LogLevel() string {
 
 // ShouldCacheTemplates returns true if templates should be cached
 func (s *State) ShouldCacheTemplates() bool {
-	return s.IsProduction() && !s.Debug
+	return s.IsAppModeProd() && !s.Debug
 }
 
 // ShouldCacheStatic returns true if static files should be cached
 func (s *State) ShouldCacheStatic() bool {
-	return s.IsProduction() && !s.Debug
+	return s.IsAppModeProd() && !s.Debug
 }
 
 // ShouldEnforceRateLimit returns true if rate limiting should be enforced
 func (s *State) ShouldEnforceRateLimit() bool {
-	return s.IsProduction()
+	return true
 }
 
 // ShouldShowStackTraces returns true if stack traces should be shown in errors
 func (s *State) ShouldShowStackTraces() bool {
-	return s.IsDevelopment() || s.Debug
+	return s.IsAppModeDev() || s.Debug
 }
 
 // ShouldEnableDebugEndpoints returns true if /debug/* endpoints should be enabled
@@ -148,18 +168,18 @@ func (s *State) ShouldEnablePprof() bool {
 
 // ShouldVerboseLog returns true for verbose request logging
 func (s *State) ShouldVerboseLog() bool {
-	return s.IsDevelopment() || s.Debug
+	return s.IsAppModeDev() || s.Debug
 }
 
 // GetConsoleIcon returns appropriate emoji for console output
 func (s *State) GetConsoleIcon() string {
 	if s.Debug {
-		if s.IsProduction() {
+		if s.IsAppModeProd() {
 			return "🔒🔧" // Production + Debug (unusual)
 		}
 		return "🔧" // Development + Debug
 	}
-	if s.IsProduction() {
+	if s.IsAppModeProd() {
 		return "🔒" // Production
 	}
 	return "💻" // Development
@@ -168,7 +188,7 @@ func (s *State) GetConsoleIcon() string {
 // PrintStartupMessage prints mode information to console
 func (s *State) PrintStartupMessage() {
 	icon := s.GetConsoleIcon()
-	fmt.Printf("%s Running in mode: %s\n", icon, s.String())
+	fmt.Printf("%s Running in mode: %s\n", icon, s.GetAppModeString())
 
 	if s.Debug {
 		fmt.Println("⚠️  DEBUG MODE ENABLED:")
@@ -176,7 +196,7 @@ func (s *State) PrintStartupMessage() {
 		fmt.Println("   - Profiling: /debug/pprof/*")
 		fmt.Println("   - Metrics: /debug/vars")
 		fmt.Println("   - Verbose logging enabled")
-		if s.IsProduction() {
+		if s.IsAppModeProd() {
 			fmt.Println("   ⚠️  WARNING: Debug enabled in production!")
 		}
 	}

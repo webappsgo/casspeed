@@ -101,7 +101,7 @@ func (s *Server) handleTorVanityImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 	s.overlayMu.RLock()
 	vanity := s.torVanity
@@ -152,7 +152,7 @@ func readTorKeyUpload(r *http.Request) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer archive.Close()
+		defer func() { _ = archive.Close() }()
 		contents, err := io.ReadAll(io.LimitReader(archive, (1<<20)+1))
 		if err != nil || len(contents) > 1<<20 {
 			return nil, errors.New("archive too large")

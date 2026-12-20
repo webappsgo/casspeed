@@ -1,26 +1,38 @@
 package admin
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"net/http"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
+
+// SetupCSRFToken derives a request token from the bearer setup credential.
+func SetupCSRFToken(token string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte("casspeed-setup-form-v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// ValidateSetupCSRF checks the setup form token in constant time.
+func ValidateSetupCSRF(token, csrf string) bool {
+	expected := SetupCSRFToken(token)
+	return len(csrf) == len(expected) && hmac.Equal([]byte(csrf), []byte(expected))
+}
 
 var (
 	setupTokenHash []byte
 	setupTokenPath string
-	setupTokenUsed bool
 	setupCompleted bool
 	setupMutex     sync.RWMutex
-	setupSessions  = make(map[string]time.Time)
 )
 
 // GenerateSetupToken generates a one-time setup token
@@ -40,7 +52,7 @@ func GenerateSetupToken() (string, error) {
 	token := hex.EncodeToString(bytes)
 	hash := sha256.Sum256([]byte(token))
 	setupTokenHash = append(setupTokenHash[:0], hash[:]...)
-	setupTokenUsed = false
+	setupTokenPath = ""
 
 	return token, nil
 }
@@ -58,8 +70,6 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 			return "", false, fmt.Errorf("remove completed setup token: %w", err)
 		}
 		setupTokenHash = nil
-		setupTokenUsed = false
-		setupSessions = make(map[string]time.Time)
 		return "", false, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -78,7 +88,6 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 			return "", false, fmt.Errorf("secure setup token file: %w", err)
 		}
 		setupTokenHash = hash
-		setupTokenUsed = false
 		return "", false, nil
 	}
 	if !os.IsNotExist(err) {
@@ -102,18 +111,17 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 				return "", false, fmt.Errorf("setup token hash file is invalid")
 			}
 			setupTokenHash = existingHash
-			setupTokenUsed = false
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("create setup token file: %w", err)
 	}
 	if _, err := file.WriteString(hex.EncodeToString(hash[:]) + "\n"); err != nil {
-		file.Close()
+		_ = file.Close()
 		_ = os.Remove(path)
 		return "", false, fmt.Errorf("write setup token hash: %w", err)
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		_ = file.Close()
 		_ = os.Remove(path)
 		return "", false, fmt.Errorf("sync setup token hash: %w", err)
 	}
@@ -126,19 +134,79 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 		_ = dir.Close()
 	}
 	setupTokenHash = append(setupTokenHash[:0], hash[:]...)
-	setupTokenUsed = false
 	return token, true, nil
+}
+
+// RotatePendingSetupToken replaces the stored hash before returning a new token.
+func RotatePendingSetupToken(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("setup token path is required")
+	}
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+	if setupCompleted {
+		return "", fmt.Errorf("setup is already complete")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("no pending setup token: %w", err)
+	}
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		return "", fmt.Errorf("generate setup token: %w", err)
+	}
+	token := hex.EncodeToString(secret)
+	hash := sha256.Sum256([]byte(token))
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".setup-token-*")
+	if err != nil {
+		return "", fmt.Errorf("stage setup token hash: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := preserveSetupTokenOwner(tmpPath, path); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("preserve setup token owner: %w", err)
+	}
+	_, writeErr := tmp.WriteString(hex.EncodeToString(hash[:]) + "\n")
+	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
+		return "", fmt.Errorf("write setup token hash: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", fmt.Errorf("replace setup token hash: %w", err)
+	}
+	if directory, err := os.Open(dir); err == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
+	setupTokenPath = path
+	setupTokenHash = append(setupTokenHash[:0], hash[:]...)
+	return token, nil
 }
 
 // ValidateSetupToken checks if the provided token matches the setup token
 func ValidateSetupToken(token string) bool {
-	setupMutex.RLock()
-	defer setupMutex.RUnlock()
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
 
 	if setupCompleted {
 		return false
 	}
 
+	if setupTokenPath != "" {
+		stored, err := os.ReadFile(setupTokenPath)
+		if err != nil {
+			return false
+		}
+		storedHash, err := hex.DecodeString(strings.TrimSpace(string(stored)))
+		if err != nil || len(storedHash) != sha256.Size {
+			return false
+		}
+		setupTokenHash = storedHash
+	}
 	if len(token) != 32 || len(setupTokenHash) != sha256.Size {
 		return false
 	}
@@ -150,63 +218,6 @@ func ValidateSetupToken(token string) bool {
 	return subtle.ConstantTimeCompare(hash[:], setupTokenHash) == 1
 }
 
-// IssueSetupSession exchanges the one-time setup token for a short-lived browser capability.
-func IssueSetupSession(w http.ResponseWriter, r *http.Request) error {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		return fmt.Errorf("generate setup session: %w", err)
-	}
-	value := hex.EncodeToString(secret)
-	hash := sha256.Sum256(secret)
-	expires := time.Now().Add(10 * time.Minute)
-	setupMutex.Lock()
-	if setupCompleted || setupTokenUsed {
-		setupMutex.Unlock()
-		return fmt.Errorf("setup token has already been used or setup is complete")
-	}
-	setupTokenUsed = true
-	for existing, expiry := range setupSessions {
-		if !expiry.After(time.Now()) {
-			delete(setupSessions, existing)
-		}
-	}
-	setupSessions[hex.EncodeToString(hash[:])] = expires
-	setupMutex.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "casspeed_setup", Value: value, Path: "/", MaxAge: 600, Expires: expires, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
-	return nil
-}
-
-func validSetupSession(r *http.Request) bool {
-	cookie, err := r.Cookie("casspeed_setup")
-	if err != nil || len(cookie.Value) != 64 {
-		return false
-	}
-	secret, err := hex.DecodeString(cookie.Value)
-	if err != nil || len(secret) != 32 {
-		return false
-	}
-	hash := sha256.Sum256(secret)
-	key := hex.EncodeToString(hash[:])
-	setupMutex.RLock()
-	expires, exists := setupSessions[key]
-	complete := setupCompleted
-	setupMutex.RUnlock()
-	return exists && !complete && expires.After(time.Now())
-}
-
-func consumeSetupSession(r *http.Request) {
-	cookie, err := r.Cookie("casspeed_setup")
-	if err == nil {
-		secret, decodeErr := hex.DecodeString(cookie.Value)
-		if decodeErr == nil {
-			hash := sha256.Sum256(secret)
-			setupMutex.Lock()
-			delete(setupSessions, hex.EncodeToString(hash[:]))
-			setupMutex.Unlock()
-		}
-	}
-}
-
 // MarkSetupComplete marks setup as completed and invalidates the token
 func MarkSetupComplete() {
 	setupMutex.Lock()
@@ -214,8 +225,6 @@ func MarkSetupComplete() {
 
 	setupCompleted = true
 	setupTokenHash = nil
-	setupTokenUsed = false
-	setupSessions = make(map[string]time.Time)
 	if setupTokenPath != "" {
 		_ = os.Remove(setupTokenPath)
 	}
@@ -235,21 +244,14 @@ func SetSetupComplete(completed bool) {
 	defer setupMutex.Unlock()
 
 	setupCompleted = completed
-	if completed {
-		setupTokenHash = nil
-		setupTokenUsed = false
-		setupSessions = make(map[string]time.Time)
-	} else {
-		setupTokenHash = nil
-		setupTokenUsed = false
-		setupSessions = make(map[string]time.Time)
-	}
+	setupTokenHash = nil
 }
 
 // SetupWizardData holds the data collected during setup
 type SetupWizardData struct {
 	// Step 1: Admin Account
 	AdminUsername string `json:"admin_username"`
+	AdminEmail    string `json:"admin_email"`
 	AdminPassword string `json:"admin_password"`
 
 	// Step 2: API Token (auto-generated, shown to user)
@@ -268,11 +270,6 @@ type SetupWizardData struct {
 	// Step 5: Optional Services
 	EnableSSL   bool `json:"enable_ssl"`
 	EnableUsers bool `json:"enable_users"`
-
-	// Internal
-	SetupToken    string    `json:"setup_token"`
-	CompletedAt   time.Time `json:"completed_at"`
-	CompletedByIP string    `json:"completed_by_ip"`
 }
 
 // ValidateSetupData validates the setup wizard data
@@ -283,6 +280,11 @@ func ValidateSetupData(data *SetupWizardData) error {
 	}
 	if len(data.AdminUsername) < 3 || len(data.AdminUsername) > 30 {
 		return fmt.Errorf("admin username must be 3-30 characters")
+	}
+	data.AdminEmail = strings.TrimSpace(data.AdminEmail)
+	parsedEmail, emailErr := mail.ParseAddress(data.AdminEmail)
+	if emailErr != nil || parsedEmail.Address != data.AdminEmail || strings.ContainsAny(data.AdminEmail, "\r\n") {
+		return fmt.Errorf("valid admin email address is required")
 	}
 
 	// Admin password required

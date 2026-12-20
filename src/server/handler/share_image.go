@@ -2,27 +2,108 @@ package handler
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
+	"time"
 
+	requestutil "github.com/casapps/casspeed/src/common/httputil"
+	"github.com/casapps/casspeed/src/common/i18n"
+	sharedtheme "github.com/casapps/casspeed/src/common/theme"
+	"github.com/casapps/casspeed/src/server/fontassets"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-text/typesetting/di"
+	textfont "github.com/go-text/typesetting/font"
+	textopentype "github.com/go-text/typesetting/font/opentype"
+	"github.com/go-text/typesetting/language"
+	"github.com/go-text/typesetting/shaping"
+	"golang.org/x/image/math/fixed"
+	"golang.org/x/image/vector"
 )
 
 type ShareImageHandler struct {
 	store store.Store
 }
 
-var shareBackground = color.RGBA{R: 15, G: 23, B: 42, A: 255}
-var shareCard = color.RGBA{R: 30, G: 41, B: 59, A: 255}
-var shareAccent = color.RGBA{R: 45, G: 212, B: 191, A: 255}
-var shareText = color.RGBA{R: 248, G: 250, B: 252, A: 255}
-var shareMuted = color.RGBA{R: 148, G: 163, B: 184, A: 255}
+type shareImagePalette struct {
+	background color.RGBA
+	surface    color.RGBA
+	accent     color.RGBA
+	text       color.RGBA
+	muted      color.RGBA
+}
+
+var shareFontState struct {
+	once    sync.Once
+	render  sync.Mutex
+	regular *textfont.Face
+	arabic  *textfont.Face
+	err     error
+}
+
+func shareFonts() (*textfont.Face, *textfont.Face, error) {
+	shareFontState.once.Do(func() {
+		regularData, err := fontassets.FS.ReadFile("fonts/NotoSans.ttf")
+		if err != nil {
+			shareFontState.err = err
+			return
+		}
+		shareFontState.regular, shareFontState.err = textfont.ParseTTF(bytes.NewReader(regularData))
+		if shareFontState.err != nil {
+			return
+		}
+		arabicData, err := fontassets.FS.ReadFile("fonts/NotoSansArabic.ttf")
+		if err != nil {
+			shareFontState.err = err
+			return
+		}
+		shareFontState.arabic, shareFontState.err = textfont.ParseTTF(bytes.NewReader(arabicData))
+	})
+	return shareFontState.regular, shareFontState.arabic, shareFontState.err
+}
+
+func shareThemeMode(r *http.Request) string {
+	mode := "dark"
+	if cookie, err := r.Cookie("theme"); err == nil {
+		mode = cookie.Value
+	}
+	if mode == "auto" {
+		mode = "dark"
+		if strings.EqualFold(r.Header.Get("Sec-CH-Prefers-Color-Scheme"), "light") {
+			mode = "light"
+		}
+	}
+	return mode
+}
+
+func sharePalette(r *http.Request) shareImagePalette {
+	colors := sharedtheme.GetThemePalette(shareThemeMode(r))
+	return shareImagePalette{
+		background: rgbaFromHex(colors.Background),
+		surface:    rgbaFromHex(colors.Surface),
+		accent:     rgbaFromHex(colors.Primary),
+		text:       rgbaFromHex(colors.Foreground),
+		muted:      rgbaFromHex(colors.Muted),
+	}
+}
+
+func rgbaFromHex(value string) color.RGBA {
+	raw, err := hex.DecodeString(strings.TrimPrefix(value, "#"))
+	if err != nil || len(raw) != 3 {
+		return color.RGBA{A: 255}
+	}
+	return color.RGBA{R: raw[0], G: raw[1], B: raw[2], A: 255}
+}
 
 func NewShareImageHandler(st store.Store) *ShareImageHandler {
 	return &ShareImageHandler{store: st}
@@ -33,47 +114,65 @@ func (h *ShareImageHandler) GetSharePNG(w http.ResponseWriter, r *http.Request) 
 
 	test, err := h.store.GetSpeedTestByShareCode(r.Context(), shareCode)
 	if err != nil {
-		http.Error(w, "Database error", http.StatusInternalServerError)
+		http.Error(w, handlerCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}
 
 	if test == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+		http.Error(w, handlerCatalog(r).T("errors.http_404_message", nil), http.StatusNotFound)
 		return
 	}
 
-	if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
-		http.Error(w, "Unable to update share count", http.StatusInternalServerError)
-		return
+	if !requestutil.IsHeadRequest(r.Context()) {
+		if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
+			http.Error(w, handlerCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
+			return
+		}
 	}
 
+	palette := sharePalette(r)
+	catalog := handlerCatalog(r)
+	labels := map[string]string{
+		"brand": "CASSPEED", "download": catalog.T("result_page.download", nil), "upload": catalog.T("result_page.upload", nil),
+		"ping": catalog.T("result_page.ping", nil), "jitter": catalog.T("result_page.jitter", nil),
+		"packet_loss": catalog.T("result_page.packet_loss", nil),
+	}
 	img := image.NewRGBA(image.Rect(0, 0, 1200, 630))
-	draw.Draw(img, img.Bounds(), &image.Uniform{C: shareBackground}, image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(56, 48, 1144, 582), &image.Uniform{C: shareCard}, image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(56, 48, 66, 582), &image.Uniform{C: shareAccent}, image.Point{}, draw.Src)
-	drawText(img, 100, 88, "CASSPEED", shareAccent, 4)
-	drawText(img, 100, 175, "DOWNLOAD", shareMuted, 3)
-	drawText(img, 100, 218, fmt.Sprintf("%.1f MBPS", test.DownloadMbps), shareText, 6)
-	drawText(img, 620, 175, "UPLOAD", shareMuted, 3)
-	drawText(img, 620, 218, fmt.Sprintf("%.1f MBPS", test.UploadMbps), shareText, 6)
-	drawText(img, 100, 365, "PING", shareMuted, 3)
-	drawText(img, 100, 408, fmt.Sprintf("%.1f MS", test.PingMs), shareText, 5)
-	drawText(img, 390, 365, "JITTER", shareMuted, 3)
-	drawText(img, 390, 408, fmt.Sprintf("%.1f MS", test.JitterMs), shareText, 5)
-	drawText(img, 680, 365, "PACKET LOSS", shareMuted, 3)
-	drawText(img, 680, 408, fmt.Sprintf("%.1f%%", test.PacketLoss), shareText, 5)
-	drawText(img, 100, 515, test.Timestamp.UTC().Format("2006-01-02 15:04:05 UTC"), shareMuted, 2)
-
+	draw.Draw(img, img.Bounds(), &image.Uniform{C: palette.background}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(56, 48, 1144, 582), &image.Uniform{C: palette.surface}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(56, 48, 66, 582), &image.Uniform{C: palette.accent}, image.Point{}, draw.Src)
+	if err := drawShareText(img, 100, 88, labels["brand"], palette.accent, 32); err != nil {
+		http.Error(w, catalog.T("errors.http_500_message", nil), http.StatusInternalServerError)
+		return
+	}
+	for _, text := range []struct {
+		x, y, size int
+		value      string
+		color      color.Color
+	}{
+		{100, 175, 20, labels["download"], palette.muted}, {100, 218, 64, fmt.Sprintf("%.1f Mbps", test.DownloadMbps), palette.text},
+		{620, 175, 20, labels["upload"], palette.muted}, {620, 218, 64, fmt.Sprintf("%.1f Mbps", test.UploadMbps), palette.text},
+		{100, 365, 20, labels["ping"], palette.muted}, {100, 408, 50, fmt.Sprintf("%.1f ms", test.PingMs), palette.text},
+		{390, 365, 20, labels["jitter"], palette.muted}, {390, 408, 50, fmt.Sprintf("%.1f ms", test.JitterMs), palette.text},
+		{680, 365, 20, labels["packet_loss"], palette.muted}, {680, 408, 50, fmt.Sprintf("%.1f%%", test.PacketLoss), palette.text},
+		{100, 515, 15, h.formattedTimestamp(r, test.Timestamp, catalog), palette.muted},
+	} {
+		if err := drawShareText(img, text.x, text.y, text.value, text.color, text.size); err != nil {
+			http.Error(w, catalog.T("errors.http_500_message", nil), http.StatusInternalServerError)
+			return
+		}
+	}
 	buf := new(bytes.Buffer)
 	if err := png.Encode(buf, img); err != nil {
-		http.Error(w, "Image generation failed", http.StatusInternalServerError)
+		http.Error(w, handlerCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Add("Vary", "Cookie, Accept-Language, Sec-CH-Prefers-Color-Scheme")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(buf.Bytes())
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (h *ShareImageHandler) GetShareSVG(w http.ResponseWriter, r *http.Request) {
@@ -81,85 +180,186 @@ func (h *ShareImageHandler) GetShareSVG(w http.ResponseWriter, r *http.Request) 
 
 	test, err := h.store.GetSpeedTestByShareCode(r.Context(), shareCode)
 	if err != nil {
-		http.Error(w, "Database error", http.StatusInternalServerError)
+		http.Error(w, handlerCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}
 
 	if test == nil {
-		http.Error(w, "Share not found", http.StatusNotFound)
+		http.Error(w, handlerCatalog(r).T("errors.http_404_message", nil), http.StatusNotFound)
 		return
 	}
 
-	if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
-		http.Error(w, "Unable to update share count", http.StatusInternalServerError)
-		return
+	if !requestutil.IsHeadRequest(r.Context()) {
+		if err := h.store.IncrementShareViews(r.Context(), shareCode); err != nil {
+			http.Error(w, handlerCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
+			return
+		}
 	}
 
-	svg := fmt.Sprintf(`<svg width="1200" height="630" xmlns="http://www.w3.org/2000/svg">
-  <rect width="1200" height="630" fill="#0f172a"/>
-  <rect x="56" y="48" width="1088" height="534" rx="20" fill="#1e293b"/>
-  <rect x="56" y="48" width="10" height="534" fill="#2dd4bf"/>
-  <text x="100" y="125" font-family="system-ui,sans-serif" font-size="42" font-weight="700" fill="#2dd4bf">CASSPEED</text>
-  <text x="100" y="205" font-family="system-ui,sans-serif" font-size="20" fill="#94a3b8">DOWNLOAD</text>
-  <text x="100" y="275" font-family="system-ui,sans-serif" font-size="50" font-weight="700" fill="#f8fafc">%.1f MBPS</text>
-  <text x="620" y="205" font-family="system-ui,sans-serif" font-size="20" fill="#94a3b8">UPLOAD</text>
-  <text x="620" y="275" font-family="system-ui,sans-serif" font-size="50" font-weight="700" fill="#f8fafc">%.1f MBPS</text>
-  <text x="100" y="390" font-family="system-ui,sans-serif" font-size="20" fill="#94a3b8">PING</text>
-  <text x="100" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="#f8fafc">%.1f MS</text>
-  <text x="390" y="390" font-family="system-ui,sans-serif" font-size="20" fill="#94a3b8">JITTER</text>
-  <text x="390" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="#f8fafc">%.1f MS</text>
-  <text x="680" y="390" font-family="system-ui,sans-serif" font-size="20" fill="#94a3b8">PACKET LOSS</text>
-  <text x="680" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="#f8fafc">%.1f%%</text>
-  <text x="100" y="535" font-family="system-ui,sans-serif" font-size="16" fill="#94a3b8">%s</text>
-</svg>`, test.DownloadMbps, test.UploadMbps, test.PingMs, test.JitterMs, test.PacketLoss, test.Timestamp.UTC().Format("2006-01-02 15:04:05 UTC"))
+	catalog := handlerCatalog(r)
+	colors := sharedtheme.GetThemePalette(shareThemeMode(r))
+	labels := map[string]string{
+		"title":    catalog.T("result_page.title", nil),
+		"download": catalog.T("result_page.download", nil), "upload": catalog.T("result_page.upload", nil),
+		"ping": catalog.T("result_page.ping", nil), "jitter": catalog.T("result_page.jitter", nil),
+		"packet_loss": catalog.T("result_page.packet_loss", nil), "tested": catalog.T("result_page.tested", nil),
+	}
+	description := catalog.T("result_page.share_description", map[string]string{
+		"download": fmt.Sprintf("%.1f", test.DownloadMbps), "upload": fmt.Sprintf("%.1f", test.UploadMbps),
+		"ping": fmt.Sprintf("%.1f", test.PingMs),
+	})
+	escape := html.EscapeString
+	svg := fmt.Sprintf(`<svg width="1200" height="630" role="img" aria-labelledby="share-title share-description" lang="%s" xml:lang="%s" dir="%s" xmlns="http://www.w3.org/2000/svg">
+  <title id="share-title">%s</title>
+  <desc id="share-description">%s</desc>
+  <rect width="1200" height="630" fill="%s"/>
+  <rect x="56" y="48" width="1088" height="534" rx="20" fill="%s"/>
+  <rect x="56" y="48" width="10" height="534" fill="%s"/>
+  <text x="100" y="125" font-family="system-ui,sans-serif" font-size="42" font-weight="700" fill="%s">CASSPEED</text>
+  <text x="100" y="205" font-family="system-ui,sans-serif" font-size="20" fill="%s">%s</text>
+  <text x="100" y="275" font-family="system-ui,sans-serif" font-size="50" font-weight="700" fill="%s">%.1f Mbps</text>
+  <text x="620" y="205" font-family="system-ui,sans-serif" font-size="20" fill="%s">%s</text>
+  <text x="620" y="275" font-family="system-ui,sans-serif" font-size="50" font-weight="700" fill="%s">%.1f Mbps</text>
+  <text x="100" y="390" font-family="system-ui,sans-serif" font-size="20" fill="%s">%s</text>
+  <text x="100" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="%s">%.1f ms</text>
+  <text x="390" y="390" font-family="system-ui,sans-serif" font-size="20" fill="%s">%s</text>
+  <text x="390" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="%s">%.1f ms</text>
+  <text x="680" y="390" font-family="system-ui,sans-serif" font-size="20" fill="%s">%s</text>
+  <text x="680" y="445" font-family="system-ui,sans-serif" font-size="36" font-weight="700" fill="%s">%.1f%%</text>
+  <text x="100" y="535" font-family="system-ui,sans-serif" font-size="16" fill="%s">%s: %s</text>
+</svg>`,
+		catalog.Meta.Language, catalog.Meta.Language, catalog.Meta.Direction, escape(labels["title"]), escape(description),
+		colors.Background, colors.Surface, colors.Primary, colors.Primary, colors.Muted, escape(labels["download"]), colors.Foreground, test.DownloadMbps,
+		colors.Muted, escape(labels["upload"]), colors.Foreground, test.UploadMbps,
+		colors.Muted, escape(labels["ping"]), colors.Foreground, test.PingMs,
+		colors.Muted, escape(labels["jitter"]), colors.Foreground, test.JitterMs,
+		colors.Muted, escape(labels["packet_loss"]), colors.Foreground, test.PacketLoss,
+		colors.Muted, escape(labels["tested"]), escape(h.formattedTimestamp(r, test.Timestamp, catalog)))
 
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Add("Vary", "Cookie, Accept-Language, Sec-CH-Prefers-Color-Scheme")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	fmt.Fprint(w, svg)
+	_, _ = fmt.Fprint(w, svg)
 }
 
-func drawText(img *image.RGBA, x, y int, text string, col color.Color, scale int) {
-	for _, character := range strings.ToUpper(text) {
-		if character == ' ' {
-			x += 4 * scale
-			continue
-		}
-		glyph, exists := shareGlyphs[character]
-		if !exists {
-			x += 4 * scale
-			continue
-		}
-		for row, line := range glyph {
-			for column, bit := range line {
-				if bit == '1' {
-					draw.Draw(img, image.Rect(x+column*scale, y+row*scale, x+(column+1)*scale, y+(row+1)*scale), &image.Uniform{C: col}, image.Point{}, draw.Src)
+func (h *ShareImageHandler) formattedTimestamp(r *http.Request, value time.Time, catalog *i18n.Catalog) string {
+	zone := time.UTC
+	if shareImageRequestIsTorOrI2P(r) {
+		return i18n.FormatTimeInZone(value, catalog.Meta.Language, time.UTC)
+	}
+	zoneName := strings.TrimSpace(os.Getenv("TZ"))
+	if zoneName == "" {
+		zoneName = "America/New_York"
+	}
+	if location, err := time.LoadLocation(zoneName); err == nil {
+		zone = location
+	}
+	if !shareImageRequestIsTorOrI2P(r) {
+		if cookie, err := r.Cookie("user_session"); err == nil && cookie.Value != "" {
+			if session, err := h.store.GetSession(r.Context(), cookie.Value); err == nil && session != nil && session.ExpiresAt.After(time.Now()) {
+				if user, err := h.store.GetUser(r.Context(), session.UserID); err == nil && user != nil {
+					if location, err := time.LoadLocation(strings.TrimSpace(user.Timezone)); err == nil {
+						zone = location
+					}
+					datePreference, timePreference := "auto", "auto"
+					if settingsStore, ok := h.store.(store.UserSettingsReader); ok {
+						if settings, err := settingsStore.GetUserSettings(r.Context(), session.UserID); err == nil && settings != nil {
+							datePreference, timePreference = settings.DateFormat, settings.TimeFormat
+						}
+					}
+					return i18n.FormatTimeWithPreferencesInZone(value, catalog.Meta.Language, zone, datePreference, timePreference)
 				}
 			}
 		}
-		x += 4 * scale
+		zoneName := strings.TrimSpace(os.Getenv("TZ"))
+		if zoneName == "" {
+			zoneName = "America/New_York"
+		}
+		if location, err := time.LoadLocation(zoneName); err == nil {
+			zone = location
+		}
 	}
+	return i18n.FormatTimeInZone(value, catalog.Meta.Language, zone)
 }
 
-var shareGlyphs = map[rune][5]string{
-	'A': {"010", "101", "111", "101", "101"}, 'B': {"110", "101", "110", "101", "110"},
-	'C': {"011", "100", "100", "100", "011"}, 'D': {"110", "101", "101", "101", "110"},
-	'E': {"111", "100", "110", "100", "111"}, 'F': {"111", "100", "110", "100", "100"},
-	'G': {"011", "100", "101", "101", "011"}, 'H': {"101", "101", "111", "101", "101"},
-	'I': {"111", "010", "010", "010", "111"}, 'J': {"001", "001", "001", "101", "010"},
-	'K': {"101", "101", "110", "101", "101"}, 'L': {"100", "100", "100", "100", "111"},
-	'M': {"101", "111", "111", "101", "101"}, 'N': {"101", "111", "111", "111", "101"},
-	'O': {"010", "101", "101", "101", "010"}, 'P': {"110", "101", "110", "100", "100"},
-	'Q': {"010", "101", "101", "111", "011"}, 'R': {"110", "101", "110", "101", "101"},
-	'S': {"011", "100", "010", "001", "110"}, 'T': {"111", "010", "010", "010", "010"},
-	'U': {"101", "101", "101", "101", "111"}, 'V': {"101", "101", "101", "101", "010"},
-	'W': {"101", "101", "111", "111", "101"}, 'X': {"101", "101", "010", "101", "101"},
-	'Y': {"101", "101", "010", "010", "010"}, 'Z': {"111", "001", "010", "100", "111"},
-	'0': {"111", "101", "101", "101", "111"}, '1': {"010", "110", "010", "010", "111"},
-	'2': {"110", "001", "010", "100", "111"}, '3': {"110", "001", "010", "001", "110"},
-	'4': {"101", "101", "111", "001", "001"}, '5': {"111", "100", "110", "001", "110"},
-	'6': {"011", "100", "110", "101", "010"}, '7': {"111", "001", "010", "010", "010"},
-	'8': {"010", "101", "010", "101", "010"}, '9': {"010", "101", "011", "001", "110"},
-	'.': {"000", "000", "000", "000", "010"}, ':': {"000", "010", "000", "010", "000"},
-	'-': {"000", "000", "111", "000", "000"}, '%': {"101", "001", "010", "100", "101"},
+func shareImageRequestIsTorOrI2P(r *http.Request) bool {
+	host := strings.TrimSpace(strings.ToLower(r.Host))
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	host = strings.Trim(host, "[]")
+	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p")
+}
+
+func drawShareText(img *image.RGBA, x, top int, text string, col color.Color, size int) error {
+	regular, arabic, err := shareFonts()
+	if err != nil {
+		return fmt.Errorf("load share image fonts: %w", err)
+	}
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return nil
+	}
+	shareFontState.render.Lock()
+	defer shareFontState.render.Unlock()
+	face := regular
+	direction := di.DirectionLTR
+	for _, r := range runes {
+		if language.LookupScript(r).String() == "Arab" {
+			face = arabic
+			direction = di.DirectionRTL
+			break
+		}
+	}
+	output := (&shaping.HarfbuzzShaper{}).Shape(shaping.Input{
+		Text: runes, RunStart: 0, RunEnd: len(runes), Direction: direction, Face: face,
+		Size: fixed.I(size), Script: language.LookupScript(runes[0]),
+	})
+	baseline := top + size
+	penX := 0
+	for _, glyph := range output.Glyphs {
+		if outline, ok := face.GlyphDataOutline(glyph.GlyphID); ok {
+			glyphX := x + penX + glyph.XBearing.Round()
+			glyphY := baseline - glyph.YBearing.Round()
+			glyphWidth := max(1, glyph.Width.Round()+2)
+			glyphHeight := max(1, -glyph.Height.Round()+2)
+			rasterizer := vector.NewRasterizer(glyphWidth, glyphHeight)
+			scale := float32(size) / float32(face.Upem())
+			pathOpen := false
+			for _, segment := range outline.Segments {
+				point := func(index int) (float32, float32) {
+					arg := segment.Args[index]
+					return arg.X*scale - float32(glyph.XBearing)/64, float32(glyph.YBearing)/64 - arg.Y*scale
+				}
+				switch segment.Op {
+				case textopentype.SegmentOpMoveTo:
+					if pathOpen {
+						rasterizer.ClosePath()
+					}
+					a, b := point(0)
+					rasterizer.MoveTo(a, b)
+					pathOpen = true
+				case textopentype.SegmentOpLineTo:
+					a, b := point(0)
+					rasterizer.LineTo(a, b)
+				case textopentype.SegmentOpQuadTo:
+					a, b := point(0)
+					c, d := point(1)
+					rasterizer.QuadTo(a, b, c, d)
+				case textopentype.SegmentOpCubeTo:
+					a, b := point(0)
+					c, d := point(1)
+					e, f := point(2)
+					rasterizer.CubeTo(a, b, c, d, e, f)
+				}
+			}
+			if pathOpen {
+				rasterizer.ClosePath()
+			}
+			rasterizer.Draw(img, image.Rect(glyphX, glyphY, glyphX+glyphWidth, glyphY+glyphHeight), &image.Uniform{C: col}, image.Point{})
+		}
+		penX += glyph.Advance.Round()
+	}
+	return nil
 }

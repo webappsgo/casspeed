@@ -1,10 +1,29 @@
 package auth
 
 import (
+	"encoding/base32"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestNewTOTPSecretProducesTwentyRandomBytes(t *testing.T) {
+	first, err := NewTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(first)
+	if err != nil || len(decoded) != 20 {
+		t.Fatalf("decoded TOTP secret length = %d, err=%v", len(decoded), err)
+	}
+	second, err := NewTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("NewTOTPSecret returned the same value twice")
+	}
+}
 
 // TestHashPassword covers the basic hash→verify round-trip and format contract.
 func TestHashPassword(t *testing.T) {

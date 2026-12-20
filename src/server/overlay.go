@@ -10,6 +10,8 @@ import (
 
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/i2p"
+	"github.com/casapps/casspeed/src/swagger"
+	"github.com/go-chi/chi/v5"
 )
 
 type overlayRequestKey struct{}
@@ -45,7 +47,7 @@ func (s *Server) serveI2PBackend(listener net.Listener) error {
 			}
 			ctx := context.WithValue(r.Context(), overlayRequestKey{}, "i2p")
 			r.RemoteAddr = "i2p"
-			s.Router.ServeHTTP(w, r.WithContext(ctx))
+			s.serveCurrentRouter(w, r.WithContext(ctx))
 		}),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
@@ -63,14 +65,6 @@ func (s *Server) serveI2PBackend(listener net.Listener) error {
 }
 
 func (s *Server) startI2PManager(configDir, dataDir, logDir string, configured config.I2PConfig) error {
-	adminPath := configuredAdminPath(s.Config)
-	basePath := "/api/v1/server/" + adminPath + "/network/i2p"
-	s.Router.Post("/server/"+adminPath+"/network/i2p", s.AdminHandler.RequireAuth(s.handleI2PAdminPage))
-	s.Router.Get(basePath, s.requireOperatorAPI(s.handleI2PAdminAPI))
-	s.Router.Patch(basePath, s.requireOperatorAPI(s.handleI2PAdminAPI))
-	s.Router.Post(basePath+"/validate", s.requireOperatorAPI(s.handleI2PAdminValidate))
-	s.Router.Post(basePath+"/regenerate", s.requireOperatorAPI(s.handleI2PAdminAction))
-	s.Router.Post(basePath+"/restart", s.requireOperatorAPI(s.handleI2PAdminAction))
 	managerConfig := s.i2pRuntimeConfig(configDir, dataDir, logDir, configured)
 	managerConfig.BackendReady = s.serveI2PBackend
 	managerConfig.OnState = func(state i2p.State) {
@@ -88,6 +82,35 @@ func (s *Server) startI2PManager(configDir, dataDir, logDir string, configured c
 		return err
 	}
 	return nil
+}
+
+func (s *Server) registerI2PRoutes() {
+	adminPath := configuredAdminPath(s.Config)
+	s.routeRegistry.Mount(s.Router, swagger.Route{
+		Method: http.MethodGet, Kind: "page", Path: "/server/{adminPath}/network/i2p", RuntimePath: "/server/" + adminPath + "/network/i2p",
+		Summary: "Read I2P network status and settings", Auth: "operator", OperatorOnly: true,
+	}, s.AdminHandler.RequireAuth(s.handleI2PAdminPage))
+	s.routeRegistry.Mount(s.Router, swagger.Route{
+		Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/network/i2p", RuntimePath: "/server/" + adminPath + "/network/i2p",
+		Summary: "Update I2P network settings", Auth: "operator", OperatorOnly: true, Listed: false,
+	}, s.AdminHandler.RequireAuth(s.handleI2PAdminPage))
+}
+
+func (s *Server) registerI2PAPIRoutes(router chi.Router) {
+	adminPath := configuredAdminPath(s.Config)
+	for _, route := range []struct {
+		method  string
+		path    string
+		handler http.HandlerFunc
+	}{
+		{http.MethodGet, "/server/" + adminPath + "/network/i2p", s.requireOperatorAPI(s.handleI2PAdminAPI)},
+		{http.MethodPatch, "/server/" + adminPath + "/network/i2p", s.requireOperatorAPI(s.handleI2PAdminAPI)},
+		{http.MethodPost, "/server/" + adminPath + "/network/i2p/validate", s.requireOperatorAPI(s.handleI2PAdminValidate)},
+		{http.MethodPost, "/server/" + adminPath + "/network/i2p/regenerate", s.requireOperatorAPI(s.handleI2PAdminAction)},
+		{http.MethodPost, "/server/" + adminPath + "/network/i2p/restart", s.requireOperatorAPI(s.handleI2PAdminAction)},
+	} {
+		s.routeRegistry.MountOperation(router, route.method, route.path, route.handler)
+	}
 }
 
 func configuredAdminPath(cfg *config.Config) string {
@@ -159,13 +182,10 @@ func (s *Server) i2PHealth() healthI2P {
 		info.Enabled = configuredEnabled
 		info.Status = "unavailable"
 	case "no_provider", "disabled":
-		info.State = state.Status
-		if state.Status == "no_provider" && configuredEnabled {
-			info.Enabled = true
-			info.Status = "unavailable"
-		} else {
-			info.Provider = string(i2p.ProviderNone)
-		}
+		info.Enabled = false
+		info.Running = false
+		info.Status = "disabled"
+		info.Provider = string(i2p.ProviderNone)
 	}
 	if !configuredEnabled {
 		info.Enabled = false
@@ -178,7 +198,10 @@ func (s *Server) i2PHealth() healthI2P {
 }
 
 func (s *Server) exposedI2PAddress() string {
-	if s.Config == nil || !s.Config.Server.I2P.Expose {
+	s.configMu.RLock()
+	expose := s.Config != nil && s.Config.Server.I2P.Expose
+	s.configMu.RUnlock()
+	if !expose {
 		return ""
 	}
 	info := s.i2PHealth()

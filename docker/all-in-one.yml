@@ -1,0 +1,41 @@
+# nginx proxy address - http://172.17.0.1:64580
+# casspeed - All-in-One (app + PostgreSQL + Valkey)
+# Usage: docker compose -f docker/all-in-one.yml up -d
+
+name: casspeed
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "1"
+
+services:
+  casspeed:
+    image: ghcr.io/casapps/casspeed:latest-aio
+    container_name: casspeed-app
+    hostname: casspeed
+    restart: always
+    pull_policy: always
+    logging: *default-logging
+    environment:
+      PORT: 80
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - ./volumes/config:/config:z
+      - ./volumes/data:/data:z
+    ports:
+      - "172.17.0.1:64580:80"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/casspeed", "--status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks:
+      - casspeed
+
+networks:
+  casspeed:
+    name: casspeed
+    external: false

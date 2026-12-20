@@ -59,7 +59,7 @@ func (s *Server) handleCLIBinaryDownload(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		http.NotFound(w, r)

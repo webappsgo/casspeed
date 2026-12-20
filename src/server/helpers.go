@@ -11,7 +11,7 @@ func respondJSON(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	enc.Encode(body)
+	_ = enc.Encode(body)
 }
 
 // respondError writes a JSON error response.

@@ -17,7 +17,7 @@ type dbStatter interface {
 
 // registerDebugRoutes registers debug endpoints (--debug/DEBUG=true only).
 func (s *Server) registerDebugRoutes(r chi.Router) {
-	if !s.Mode.IsDebug() {
+	if !s.Mode.IsDebugEnabled() {
 		return
 	}
 
@@ -41,7 +41,11 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 
 		// Custom debug endpoints
 		r.Get("/config", s.handleDebugConfig)
+		r.Get("/error500", func(w http.ResponseWriter, r *http.Request) {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		})
 		r.Get("/routes", s.handleDebugRoutes)
+		r.Get("/components", s.handleDebugComponents)
 		r.Get("/cache", s.handleDebugCache)
 		r.Get("/db", s.handleDebugDB)
 		r.Get("/scheduler", s.handleDebugScheduler)
@@ -53,8 +57,8 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 // handleDebugConfig returns sanitized configuration.
 func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{
-		"mode":  s.Mode.String(),
-		"debug": s.Mode.IsDebug(),
+		"mode":  s.Mode.GetAppModeString(),
+		"debug": s.Mode.IsDebugEnabled(),
 	})
 }
 
@@ -70,7 +74,7 @@ func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
-	if err := chi.Walk(s.Router, walkFunc); err != nil {
+	if err := chi.Walk(s.currentRouter(), walkFunc); err != nil {
 		respondError(w, http.StatusInternalServerError, "Failed to walk routes")
 		return
 	}
@@ -105,7 +109,7 @@ func (s *Server) handleDebugGoroutines(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write(buf[:n])
+	_, _ = w.Write(buf[:n])
 }
 
 // handleDebugCache reports that this service does not retain a process cache.

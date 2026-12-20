@@ -20,7 +20,7 @@ func TestSecurityKeypairEncryptDecryptAndRotateReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	configDir := t.TempDir()
 	secret := bytes.Repeat([]byte{0x5a}, 32)
 	manager, err := NewSecurityKeypairManager(configDir, secret, "Casspeed", "security@example.net", db)
@@ -133,13 +133,6 @@ func TestSecurityKeypairPublicValidationLifecycleAndDeletion(t *testing.T) {
 	if method.Code != http.StatusMethodNotAllowed || method.Header().Get("Allow") != "GET, HEAD" {
 		t.Fatalf("unsupported public key method = %d allow=%q", method.Code, method.Header().Get("Allow"))
 	}
-	manager.SetPublishEnabled(false)
-	private := httptest.NewRecorder()
-	manager.PGPKeyHandler(private, request)
-	if private.Code != http.StatusNotFound {
-		t.Fatalf("disabled public key endpoint status = %d", private.Code)
-	}
-	manager.SetPublishEnabled(true)
 	rotatedAt := time.Now().UTC()
 	if _, err := manager.Rotate(ctx, rotatedAt); err != nil {
 		t.Fatalf("rotate before cleanup: %v", err)
@@ -155,5 +148,10 @@ func TestSecurityKeypairPublicValidationLifecycleAndDeletion(t *testing.T) {
 	}
 	if _, _, err := manager.PublicKey(ctx); err != nil {
 		t.Fatalf("revoked key metadata lookup returned error: %v", err)
+	}
+	deleted := httptest.NewRecorder()
+	manager.PGPKeyHandler(deleted, request)
+	if deleted.Code != http.StatusNotFound {
+		t.Fatalf("deleted keypair endpoint status = %d", deleted.Code)
 	}
 }

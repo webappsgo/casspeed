@@ -1,0 +1,5 @@
+{{define "account/subnav"}}
+  <nav class="account-subnav" aria-label="{{.AccountNavAria}}">
+    {{range .AccountNav}}<a class="account-nav-link" href="{{.Path}}" {{if .Current}}aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+  </nav>
+{{end}}

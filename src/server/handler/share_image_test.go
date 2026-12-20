@@ -2,6 +2,8 @@ package handler
 
 import (
 	"bytes"
+	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/go-chi/chi/v5"
 )
@@ -19,6 +22,46 @@ func serveShareImage(method, route, requestPath string, handler http.HandlerFunc
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(method, requestPath, nil))
 	return recorder
+}
+
+func TestShareImageTextRendersArabicWithEmbeddedFonts(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 320, 80))
+	if err := drawShareText(img, 8, 8, "التنزيل", image.Black, 32); err != nil {
+		t.Fatalf("draw shaped Arabic text: %v", err)
+	}
+	painted := 0
+	for index := 3; index < len(img.Pix); index += 4 {
+		if img.Pix[index] != 0 {
+			painted++
+		}
+	}
+	if painted == 0 {
+		t.Fatal("Arabic share label produced no visible glyphs")
+	}
+}
+
+func TestShareImageLocalizedLabelsRenderAcrossShippedLocales(t *testing.T) {
+	for _, locale := range []string{"ar", "de", "en", "es", "fr", "it"} {
+		t.Run(locale, func(t *testing.T) {
+			catalog, err := i18n.Resolve(locale)
+			if err != nil {
+				t.Fatalf("load %s locale: %v", locale, err)
+			}
+			img := image.NewRGBA(image.Rect(0, 0, 480, 80))
+			if err := drawShareText(img, 8, 8, catalog.T("result_page.download", nil), image.Black, 24); err != nil {
+				t.Fatalf("draw %s download label: %v", locale, err)
+			}
+			painted := 0
+			for index := 3; index < len(img.Pix); index += 4 {
+				if img.Pix[index] != 0 {
+					painted++
+				}
+			}
+			if painted == 0 {
+				t.Fatalf("%s download label produced no visible glyphs", locale)
+			}
+		})
+	}
 }
 
 func TestShareImageGetSharePNG(t *testing.T) {
@@ -50,6 +93,30 @@ func TestShareImageGetSharePNG(t *testing.T) {
 	}
 }
 
+func TestSharePNGUsesThemePaletteCookie(t *testing.T) {
+	store := newMockStore()
+	store.testsByCode["LIGHT1"] = &model.SpeedTest{ShareCode: "LIGHT1", DownloadMbps: 1, UploadMbps: 1, Timestamp: time.Now().UTC()}
+	handler := NewShareImageHandler(store)
+	router := chi.NewRouter()
+	router.MethodFunc(http.MethodGet, "/share/{code}.png", handler.GetSharePNG)
+	request := httptest.NewRequest(http.MethodGet, "/share/LIGHT1.png", nil)
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	img, err := png.Decode(bytes.NewReader(recorder.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("decode light-theme PNG response: %v", err)
+	}
+	background := color.RGBAModel.Convert(img.At(0, 0)).(color.RGBA)
+	accent := color.RGBAModel.Convert(img.At(60, 100)).(color.RGBA)
+	if background != (color.RGBA{R: 255, G: 255, B: 255, A: 255}) {
+		t.Errorf("light PNG background = %#v, want white", background)
+	}
+	if accent != (color.RGBA{R: 9, G: 105, B: 218, A: 255}) {
+		t.Errorf("light PNG accent = %#v, want the shared light primary token", accent)
+	}
+}
+
 func TestShareImageGetShareSVG(t *testing.T) {
 	store := newMockStore()
 	store.testsByCode["SVG123"] = &model.SpeedTest{
@@ -67,13 +134,43 @@ func TestShareImageGetShareSVG(t *testing.T) {
 	if recorder.Header().Get("Content-Type") != "image/svg+xml" || recorder.Header().Get("Cache-Control") != "public, max-age=3600" {
 		t.Errorf("image headers = %#v", recorder.Header())
 	}
-	for _, text := range []string{"<svg width=\"1200\" height=\"630\"", ">DOWNLOAD<", ">42.5 MBPS<", ">UPLOAD<", ">10.0 MBPS<", ">PING<", ">8.2 MS<", ">JITTER<", ">PACKET LOSS<", "2024-06-07 08:09:10 UTC"} {
+	for _, text := range []string{"role=\"img\" aria-labelledby=\"share-title share-description\"", "<title id=\"share-title\">Speed test result</title>", "<desc id=\"share-description\">Download 42.5 Mbps, upload 10.0 Mbps, ping 8.2 ms</desc>", ">Download<", ">42.5 Mbps<", ">Upload<", ">10.0 Mbps<", ">Ping<", ">8.2 ms<", ">Jitter<", ">Packet loss<"} {
 		if !strings.Contains(recorder.Body.String(), text) {
 			t.Errorf("SVG response is missing %q", text)
 		}
 	}
+	catalog, err := i18n.Resolve("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/s/SVG123.svg", nil)
+	wantTimestamp := handler.formattedTimestamp(request, store.testsByCode["SVG123"].Timestamp, catalog)
+	if !strings.Contains(recorder.Body.String(), wantTimestamp) {
+		t.Errorf("SVG response is missing locale-formatted timestamp %q", wantTimestamp)
+	}
 	if store.testsByCode["SVG123"].ShareViews != 1 {
 		t.Errorf("share views = %d, want incremented once", store.testsByCode["SVG123"].ShareViews)
+	}
+}
+
+func TestShareImageSVGUsesThemePaletteAndLocalizedLabels(t *testing.T) {
+	store := newMockStore()
+	store.testsByCode["THEME1"] = &model.SpeedTest{ShareCode: "THEME1", DownloadMbps: 20, UploadMbps: 5, PingMs: 3, Timestamp: time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)}
+	handler := NewShareImageHandler(store)
+	router := chi.NewRouter()
+	router.MethodFunc(http.MethodGet, "/s/{code}.svg", handler.GetShareSVG)
+	request := httptest.NewRequest(http.MethodGet, "/s/THEME1.svg?lang=fr", nil)
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	body := recorder.Body.String()
+	for _, expected := range []string{`lang="fr"`, `fill="#ffffff"`, `fill="#0969da"`, ">Téléchargement<", ">Envoi<"} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("light French share image is missing %q", expected)
+		}
+	}
+	if !strings.Contains(recorder.Header().Get("Vary"), "Sec-CH-Prefers-Color-Scheme") {
+		t.Error("share image response does not vary for automatic theme preference")
 	}
 }
 

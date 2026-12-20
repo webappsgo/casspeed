@@ -2,9 +2,6 @@ package graphql
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +27,7 @@ type resolverStore struct {
 	settings   *model.UserSettings
 	devices    []*model.Device
 	tokens     []*model.APIToken
+	passkeys   []*model.Passkey
 }
 
 func (s *resolverStore) GetSpeedTest(context.Context, string) (*model.SpeedTest, error) {
@@ -50,7 +48,7 @@ func (s *resolverStore) GetUser(context.Context, string) (*model.User, error) {
 func (s *resolverStore) GetAPITokenByToken(context.Context, string) (*model.APIToken, error) {
 	return s.token, nil
 }
-func (s *resolverStore) GetOrCreateUserSettings(context.Context, string) (*model.UserSettings, error) {
+func (s *resolverStore) GetUserSettings(context.Context, string) (*model.UserSettings, error) {
 	return s.settings, nil
 }
 func (s *resolverStore) GetUserDevices(context.Context, string) ([]*model.Device, error) {
@@ -62,6 +60,9 @@ func (s *resolverStore) GetUserAPITokens(context.Context, string) ([]*model.APIT
 func (s *resolverStore) ListUserSessions(context.Context, string) ([]*model.Session, error) {
 	return []*model.Session{s.session}, nil
 }
+func (s *resolverStore) GetPasskeys(context.Context, string, string) ([]*model.Passkey, error) {
+	return s.passkeys, nil
+}
 
 func TestHealthQueryReturnsFullSharedSnapshot(t *testing.T) {
 	handler := NewQueryHandler(Dependencies{Health: func(context.Context) (HealthSnapshot, error) {
@@ -71,84 +72,52 @@ func TestHealthQueryReturnsFullSharedSnapshot(t *testing.T) {
 			Uptime: "1h", Mode: "production", Timestamp: "2026-01-01T00:00:00Z",
 			Cluster:  HealthClusterSnapshot{Enabled: false, Status: "disabled"},
 			Features: HealthFeaturesSnapshot{Geoip: true, Tor: HealthTorSnapshot{Enabled: true, Running: true, Status: "ready", Hostname: "example.onion"}},
-			Checks:   HealthChecksSnapshot{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok"},
-			Stats:    HealthStatsSnapshot{RequestsTotal: 10, Requests24h: 4, ActiveConnections: 2},
+			Checks:   []HealthCheckSnapshot{{Name: "database", Status: "ok"}, {Name: "cache", Status: "ok"}},
+			Stats:    []HealthStatSnapshot{{Name: "requests_total", Value: 10}, {Name: "requests_24h", Value: 4}, {Name: "active_connections", Value: 2}},
 		}, nil
 	}})
-	response := executeGraphQL(t, handler, http.MethodPost, `{"query":"{health{project{name tagline description} status version goVersion build{commit date} uptime mode timestamp cluster{enabled status} features{geoip tor{enabled running status hostname}} checks{database cache disk scheduler} stats{requestsTotal requests24h activeConnections}}}"}`)
-	for _, expected := range []string{`"name":"CasSpeed"`, `"commit":"abc"`, `"hostname":"example.onion"`, `"requestsTotal":10`} {
+	response := executeGraphQL(t, handler, http.MethodPost, `{"query":"{health{project{name tagline description} status version goVersion build{commit date} uptime mode timestamp cluster{enabled status} features{geoip tor{enabled running status hostname}} checks{name status message} stats{name value}}}"}`)
+	for _, expected := range []string{`"name":"CasSpeed"`, `"commit":"abc"`, `"hostname":"example.onion"`, `"name":"requests_total"`, `"value":10`, `"name":"database"`} {
 		if !strings.Contains(response, expected) {
 			t.Errorf("health response missing %s: %s", expected, response)
 		}
 	}
 }
 
-func TestGraphQLHistoryUsesAuthenticatedSessionAndSafeFields(t *testing.T) {
-	store := &resolverStore{
-		token:   &model.APIToken{ID: "token", UserID: "user-1", Scope: "read"},
-		user:    &model.User{ID: 0},
-		history: []*model.SpeedTest{{ID: "result-1", UserID: "user-1", Timestamp: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), DownloadMbps: 12.5, ClientIPHash: "private-hash", UserAgent: "private-agent"}},
-	}
-	handler := NewQueryHandler(Dependencies{Store: store})
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{speedTests{ id downloadMbps timestamp }}"}`))
-	request.Header.Set("Authorization", "Bearer usr_0123456789abcdefghijklmnopqrstuv")
-	response := executeGraphQLRequest(t, handler, request)
-	for _, expected := range []string{`"id":"result-1"`, `"downloadMbps":12.5`} {
+func TestAPIRootQueryUsesConfiguredVersion(t *testing.T) {
+	response := executeGraphQL(t, NewQueryHandler(Dependencies{APIRoot: func(context.Context) (APIRootSnapshot, error) {
+		return APIRootSnapshot{Name: "CasSpeed", Version: "2.1.0", CurrentVersion: "v1", URLs: []string{"https://example.test"}, CLIVersions: []BinaryVersionSnapshot{{Platform: "linux-amd64", Version: "2.1.0", SHA256: "abc"}}, CLIMinVersion: "1.0.0", AgentVersions: []BinaryVersionSnapshot{}, AgentMinVersion: "1.0.0"}, nil
+	}}), http.MethodPost, `{"query":"{apiRoot{name version api{currentVersion} urls cliVersions{key value{version sha256}} cliMinVersion agentVersions{key value{version sha256}} agentMinVersion}}"}`)
+	for _, expected := range []string{`"name":"CasSpeed"`, `"version":"2.1.0"`, `"currentVersion":"v1"`, `"key":"linux-amd64"`, `"sha256":"abc"`} {
 		if !strings.Contains(response, expected) {
-			t.Errorf("history response missing %s: %s", expected, response)
+			t.Errorf("API root response missing %s: %s", expected, response)
 		}
-	}
-	if strings.Contains(response, "private-hash") || strings.Contains(response, "private-agent") {
-		t.Fatalf("private metadata was exposed: %s", response)
 	}
 }
 
-func TestGraphQLAnonymousOwnerAndSharedResultPrivacy(t *testing.T) {
-	secret := strings.Repeat("s", 32)
-	hash := sha256.Sum256([]byte(secret))
-	store := &resolverStore{test: &model.SpeedTest{ID: "owned", OwnerTokenHash: hex.EncodeToString(hash[:]), DownloadMbps: 7}}
+func TestGraphQLExposesOnlyPublicReadFields(t *testing.T) {
+	store := &resolverStore{
+		test:   &model.SpeedTest{ID: "owned", DownloadMbps: 7},
+		shared: &model.SpeedTest{ID: "public", ShareCode: "share123", UserAgent: "private-agent", ClientIPHash: "private-hash"},
+	}
 	handler := NewQueryHandler(Dependencies{Store: store})
-	request := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{speedTest(id:\"owned\"){id downloadMbps}}"}`))
-	request.AddCookie(&http.Cookie{Name: "casspeed_owner", Value: base64.RawURLEncoding.EncodeToString([]byte(secret))})
-	response := executeGraphQLRequest(t, handler, request)
-	if !strings.Contains(response, `"id":"owned"`) {
-		t.Fatalf("anonymous owner could not read result: %s", response)
+	for _, field := range []string{"speedTests", "speedTest", "userProfile", "userSettings", "userSecurity", "userDevices", "userTokens"} {
+		response := executeGraphQL(t, handler, http.MethodPost, `{"query":"{`+field+`}"}`)
+		if !strings.Contains(response, "Cannot query field") {
+			t.Errorf("private or owner-scoped field %q is exposed: %s", field, response)
+		}
 	}
-
-	request = httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{speedTest(id:\"owned\"){id}}"}`))
-	response = executeGraphQLRequest(t, handler, request)
-	if strings.Contains(response, `"id":"owned"`) {
-		t.Fatalf("unowned private result was exposed: %s", response)
-	}
-
-	store.shared = &model.SpeedTest{ID: "public", ShareCode: "share123", UserAgent: "private-agent", ClientIPHash: "private-hash"}
-	request = httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{sharedSpeedTest(code:\"share123\"){id}}"}`))
-	response = executeGraphQLRequest(t, handler, request)
+	response := executeGraphQL(t, handler, http.MethodPost, `{"query":"{sharedSpeedTest(code:\"share123\"){id downloadMbps}}"}`)
 	if !strings.Contains(response, `"id":"public"`) || strings.Contains(response, "private-agent") || strings.Contains(response, "private-hash") {
-		t.Fatalf("shared result response violated field privacy: %s", response)
+		t.Fatalf("public shared result response violated field privacy: %s", response)
 	}
 }
 
-func TestGraphQLAccountReadsAreOwnerScopedAndOmitSecrets(t *testing.T) {
-	store := &resolverStore{
-		token:    &model.APIToken{ID: "auth-token", UserID: "1", Scope: "read"},
-		user:     &model.User{ID: 1, Username: "alice", Email: "alice@example.test", PasswordHash: "private-password-hash", TOTPSecret: "private-totp"},
-		settings: &model.UserSettings{Theme: "dark", EmailSecurity: true},
-		devices:  []*model.Device{{ID: "device-1", UserID: "1", Name: "Laptop"}, {ID: "other", UserID: "2", Name: "Other"}},
-		tokens:   []*model.APIToken{{ID: "token-1", UserID: "1", Token: "private-token", TokenPrefix: "usr_abc", Name: "Read API", Scope: "read"}, {ID: "other", UserID: "2", Token: "other-secret", Name: "Other"}},
-	}
-	handler := NewQueryHandler(Dependencies{Store: store})
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{userProfile{username email} userSettings{theme emailSecurity} userSecurity{passwordConfigured activeSessions} userDevices{id name} userTokens{id tokenPrefix name scope}}"}`))
-	request.Header.Set("Authorization", "Bearer usr_0123456789abcdefghijklmnopqrstuv")
-	response := executeGraphQLRequest(t, handler, request)
-	for _, expected := range []string{`"username":"alice"`, `"theme":"dark"`, `"passwordConfigured":true`, `"id":"device-1"`, `"id":"token-1"`} {
+func TestGraphQLErrorsCarryHTTPStatusAndRESTCode(t *testing.T) {
+	response := executeGraphQL(t, NewQueryHandler(Dependencies{}), http.MethodPost, `{"query":"{sharedSpeedTest(code:\"share123\"){id}}"}`)
+	for _, expected := range []string{`"code":"SERVER_ERROR"`, `"status":500`} {
 		if !strings.Contains(response, expected) {
-			t.Errorf("GraphQL account reads missing %s: %s", expected, response)
-		}
-	}
-	for _, secret := range []string{"private-password-hash", "private-totp", "private-token", "other-secret", `"id":"other"`} {
-		if strings.Contains(response, secret) {
-			t.Errorf("GraphQL account reads exposed %q: %s", secret, response)
+			t.Errorf("GraphQL error missing %s: %s", expected, response)
 		}
 	}
 }

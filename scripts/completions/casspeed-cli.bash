@@ -1,15 +1,17 @@
 # Bash completion for casspeed-cli
 
-_casspeed_cli() {
-    local cur prev opts
+__casspeed_cli() {
+    local cur prev opts completion
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="--help --version --server --token --config"
+    opts="--help --version --server --token --config --admin test health history share login api server config set"
 
     case "${prev}" in
         --config)
-            COMPREPLY=( $(compgen -f -- ${cur}) )
+            while IFS= read -r completion; do
+                COMPREPLY+=("${completion}")
+            done < <(compgen -f -- "${cur}")
             return 0
             ;;
         --server)
@@ -20,8 +22,10 @@ _casspeed_cli() {
             ;;
     esac
 
-    COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
+    while IFS= read -r completion; do
+        COMPREPLY+=("${completion}")
+    done < <(compgen -W "${opts}" -- "${cur}")
     return 0
 }
 
-complete -F _casspeed_cli casspeed-cli
+complete -F __casspeed_cli casspeed-cli

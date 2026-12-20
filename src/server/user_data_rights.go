@@ -2,10 +2,22 @@ package server
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
+	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,55 +27,81 @@ import (
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
-const userDataExportTTL = 24 * time.Hour
+const userDataExportTTL = 7 * 24 * time.Hour
+const userDataRequestRetention = 30 * 24 * time.Hour
 const userDataExportThreshold = 10
 const userDataExportWindow = time.Hour
 
-var errUserDataExportRateLimit = errors.New("user data export rate limit exceeded")
-
-type userDataExportKey struct {
-	server *Server
-	id     string
+func writeLocalizedPageHTTPError(w http.ResponseWriter, r *http.Request, status int) {
+	key := "errors.http_500_message"
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge, http.StatusMethodNotAllowed:
+		key = "errors.http_400_message"
+	case http.StatusUnauthorized:
+		key = "errors.http_401_message"
+	case http.StatusForbidden:
+		key = "errors.http_403_message"
+	case http.StatusNotFound:
+		key = "errors.http_404_message"
+	case http.StatusServiceUnavailable, http.StatusTooManyRequests:
+		key = "errors.http_503_message"
+	}
+	http.Error(w, serverAdminCatalog(r).T(key, nil), status)
 }
+
+var errUserDataExportRateLimit = errors.New("user data export rate limit exceeded")
 
 type userDataExportRateKey struct {
 	server *Server
 	userID string
 }
 
-type userDataExport struct {
-	ownerID string
-	payload []byte
-	expires time.Time
-}
-
 type userDataExportCache struct {
 	sync.Mutex
-	entries  map[userDataExportKey]userDataExport
 	requests map[userDataExportRateKey][]time.Time
 	alerts   map[userDataExportRateKey]time.Time
 }
 
-var userExports = userDataExportCache{entries: make(map[userDataExportKey]userDataExport), requests: make(map[userDataExportRateKey][]time.Time), alerts: make(map[userDataExportRateKey]time.Time)}
+var userExports = userDataExportCache{requests: make(map[userDataExportRateKey][]time.Time), alerts: make(map[userDataExportRateKey]time.Time)}
 
 type userDataExportDocument struct {
-	ExportedAt    time.Time             `json:"exported_at"`
-	Profile       map[string]any        `json:"profile"`
-	Settings      *model.UserSettings   `json:"settings,omitempty"`
-	Devices       []*model.Device       `json:"devices"`
-	SpeedTests    []*model.SpeedTest    `json:"speed_tests"`
-	APITokens     []map[string]any      `json:"api_tokens"`
-	Notifications []*model.Notification `json:"notifications,omitempty"`
+	Format         int                          `json:"format"`
+	ExportedAt     time.Time                    `json:"exported_at"`
+	Profile        map[string]any               `json:"profile"`
+	ProfileAssets  []userDataExportAsset        `json:"profile_assets"`
+	Settings       *model.UserSettings          `json:"settings"`
+	Devices        []*model.Device              `json:"devices"`
+	SpeedTests     []*model.SpeedTest           `json:"speed_tests"`
+	LoginActivity  []store.UserLoginActivity    `json:"login_activity"`
+	APIDailyUsage  []store.UserDailyAPIActivity `json:"api_daily_usage"`
+	APITokens      []map[string]any             `json:"api_tokens"`
+	Notifications  []*model.Notification        `json:"notifications"`
+	ConsentHistory []store.UserConsentRecord    `json:"consent_history"`
 }
 
-var userDataExportPage = template.Must(template.New("user-data-export").Parse(`<p>{{.Lead}}</p>{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}<h2>{{.DeleteTitle}}</h2><p>{{.DeleteWarning}}</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form method="post" action="/users/data/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="delete-username">{{.UsernameLabel}}</label><input id="delete-username" name="confirm_username" autocomplete="username" required><label for="delete-password">{{.PasswordLabel}}</label><input id="delete-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="delete-code">{{.CodeLabel}}</label><input id="delete-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-danger" type="button" popovertarget="delete-account-confirm">{{.DeleteButton}}</button><div id="delete-account-confirm" popover aria-labelledby="delete-account-confirm-title"><h3 id="delete-account-confirm-title">{{.DeleteTitle}}</h3><p>{{.DeleteWarning}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-account-confirm" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit">{{.DeleteButton}}</button></div></form>`))
+type userDataExportAsset struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	DataBase64  string `json:"data_base64"`
+}
+
+var userDataExportPage = template.Must(template.New("user-data-export").Parse(`<p>{{.Lead}}</p>{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<h2>{{.ExportTitle}}</h2><form class="stack" method="post" action="/users/data/export"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="export-password">{{.PasswordLabel}}</label><input class="input" id="export-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="export-code">{{.CodeLabel}}</label><input class="input" id="export-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit">{{.ExportButton}}</button></form><h2>{{.DeleteTitle}}</h2><p>{{.DeleteWarning}}</p><form class="stack" method="post" action="/users/data/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="delete-username">{{.UsernameLabel}}</label><input class="input" id="delete-username" name="confirm_username" autocomplete="username" required><label for="delete-password">{{.PasswordLabel}}</label><input class="input" id="delete-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="delete-code">{{.CodeLabel}}</label><input class="input" id="delete-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-danger" type="button" popovertarget="delete-account-confirm">{{.DeleteButton}}</button><div id="delete-account-confirm" popover aria-labelledby="delete-account-confirm-title"><h3 id="delete-account-confirm-title">{{.DeleteTitle}}</h3><p>{{.DeleteWarning}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-account-confirm" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit">{{.DeleteButton}}</button></div></form>`))
+
+var userDataRequestPage = template.Must(template.New("user-data-request").Parse(`<p>{{.KindLabel}}: {{.Kind}}</p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p><p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p>{{if .Failure}}<p role="alert">{{.Failure}}</p>{{end}}{{if .HasDueAt}}<p>{{.DueLabel}}: <time datetime="{{.DueAt}}">{{.DueDisplay}}</time></p>{{end}}{{if .HasExpiresAt}}<p>{{.ExpiresLabel}}: <time datetime="{{.ExpiresAt}}">{{.ExpiresDisplay}}</time></p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .CanCancel}}<h2>{{.CancelTitle}}</h2><form class="stack" method="post" action="/users/data/delete/{{.RequestID}}/cancel"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="cancel-password">{{.PasswordLabel}}</label><input class="input" id="cancel-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="cancel-code">{{.CodeLabel}}</label><input class="input" id="cancel-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit">{{.CancelTitle}}</button></form>{{end}}`))
+
+var userDataStatusCapabilityPage = template.Must(template.New("user-data-status-capability").Parse(`<p>{{.Lead}}</p>{{if .Capability}}<p>{{.CapabilityLabel}}: <code class="long-string">{{.Capability}}</code></p><p><a href="{{.StatusURL}}">{{.StatusLink}}</a></p>{{else if .Status}}<p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p>{{else}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="status-capability">{{.CapabilityLabel}}</label><input class="input" id="status-capability" name="status_capability" type="password" autocomplete="off" required><button class="btn btn-primary" type="submit">{{.Submit}}</button></form>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
 
 func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load account", http.StatusInternalServerError)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		}
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -84,6 +122,10 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
 			return
 		}
+		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
+			s.writeReauthenticationRequired(w)
+			return
+		}
 		id, err := s.createUserDataExport(r.Context(), identity.User)
 		if err != nil {
 			if errors.Is(err, errUserDataExportRateLimit) {
@@ -94,27 +136,42 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		apiPrefix := strings.TrimSuffix(r.URL.Path, "/users/data/export")
-		writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "data": map[string]any{"id": id, "download_url": apiPrefix + "/users/data/export/" + id, "expires_at": time.Now().UTC().Add(userDataExportTTL)}})
+		writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "data": map[string]any{"request_id": id, "status_url": apiPrefix + "/users/data/requests/" + id}})
+		return
+	}
+	if r.Method == http.MethodPost {
+		if !sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r) {
+			s.renderPrivatePageError(w, r, http.StatusForbidden)
+			return
+		}
+		if !auth.VerifyPassword(r.FormValue("current_password"), identity.User.PasswordHash) {
+			http.Redirect(w, r, "/users/data/export?error=identity", http.StatusSeeOther)
+			return
+		}
+		if identity.User.TOTPEnabled {
+			valid, verifyErr := s.verifyUserTOTP(r.Context(), model.UserIDString(identity.User.ID), r.FormValue("code"))
+			if verifyErr != nil || !valid {
+				http.Redirect(w, r, "/users/data/export?error=identity", http.StatusSeeOther)
+				return
+			}
+		}
+		id, err := s.createUserDataExport(r.Context(), identity.User)
+		if err != nil {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, "/users/data/requests/"+url.PathEscape(id)+"?requested=1", http.StatusSeeOther)
 		return
 	}
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	id, err := s.createUserDataExport(r.Context(), identity.User)
-	if err != nil {
-		if errors.Is(err, errUserDataExportRateLimit) {
-			http.Error(w, "Data export request limit exceeded", http.StatusTooManyRequests)
-			return
-		}
-		http.Error(w, "Unable to prepare data export", http.StatusInternalServerError)
+		w.Header().Set("Allow", "GET, POST")
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Data page unavailable", http.StatusInternalServerError)
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		return
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
@@ -122,7 +179,18 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("error") == "identity" {
 		errorMessage = catalog.T("user_admin.data_identity_failed", nil)
 	}
-	data := s.userDataRightsLabels(catalog, identity.User, csrf, "/users/data/export/"+id, errorMessage)
+	download := ""
+	success := ""
+	if r.URL.Query().Get("requested") == "1" {
+		success = catalog.T("user_admin.data_export_requested", nil)
+	}
+	if r.URL.Query().Get("cancelled") == "1" {
+		success = catalog.T("user_admin.data_deletion_cancelled", nil)
+	}
+	data := s.userDataRightsLabels(catalog, identity.User, csrf, download, errorMessage)
+	data["Success"] = success
+	data["ExportTitle"] = catalog.T("user_admin.data_export_title", nil)
+	data["ExportButton"] = catalog.T("user_admin.data_export_button", nil)
 	page := publicPageTemplateData{Title: catalog.T("user_admin.data_title", nil), Lead: catalog.T("user_admin.data_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "user-data", Title: catalog.T("user_admin.data_title", nil), Content: template.HTML(executeTemplate(userDataExportPage, data))}}}
 	s.writePrivateUserPage(w, r, &page)
 }
@@ -130,7 +198,11 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUserDataDelete(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil {
-		http.Error(w, "Unable to load account", http.StatusInternalServerError)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		}
 		return
 	}
 	if identity == nil || identity.User == nil {
@@ -147,80 +219,507 @@ func (s *Server) handleUserDataDelete(w http.ResponseWriter, r *http.Request) {
 		if api {
 			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
 		} else {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		}
 		return
 	}
 	if !api && (!sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r)) {
-		http.Error(w, "Account deletion request failed security validation", http.StatusForbidden)
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
 		return
 	}
 	username, password := strings.TrimSpace(r.FormValue("confirm_username")), r.FormValue("current_password")
 	if api {
 		var request struct {
-			Username string `json:"confirm_username"`
-			Password string `json:"current_password"`
-			Code     string `json:"code"`
+			Confirm bool `json:"confirm"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
 			return
 		}
-		username, password = strings.TrimSpace(request.Username), request.Password
-		r = r.WithContext(context.WithValue(r.Context(), userDeletionCodeContextKey{}, request.Code))
-	}
-	if username != identity.User.Username || !auth.VerifyPassword(password, identity.User.PasswordHash) {
-		s.userDataDeleteFailure(w, r, api)
-		return
-	}
-	if identity.User.TOTPEnabled {
-		code := r.FormValue("code")
-		if api {
-			code, _ = r.Context().Value(userDeletionCodeContextKey{}).(string)
+		if !request.Confirm {
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Explicit confirmation is required"})
+			return
 		}
-		valid, verifyErr := s.verifyUserTOTP(r.Context(), model.UserIDString(identity.User.ID), code)
-		if verifyErr != nil || !valid {
+		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
+			s.writeReauthenticationRequired(w)
+			return
+		}
+	} else {
+		if username != identity.User.Username || !auth.VerifyPassword(password, identity.User.PasswordHash) {
 			s.userDataDeleteFailure(w, r, api)
 			return
 		}
+		if identity.User.TOTPEnabled {
+			valid, verifyErr := s.verifyUserTOTP(r.Context(), model.UserIDString(identity.User.ID), r.FormValue("code"))
+			if verifyErr != nil || !valid {
+				s.userDataDeleteFailure(w, r, api)
+				return
+			}
+		}
 	}
 	userID := model.UserIDString(identity.User.ID)
-	requestID, err := randomOpaqueValue()
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		if api {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_503_message", nil)})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
+		}
+		return
+	}
+	respondToExistingDeletion := func(active *model.UserDataRequest) {
+		if api {
+			prefix := strings.TrimSuffix(r.URL.Path, "/users/data/delete")
+			writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "data": map[string]any{"request_id": active.ID, "status": active.Status, "status_url": prefix + "/users/data/requests/" + active.ID, "due_at": active.DueAt}})
+			return
+		}
+		path := prefixPagePath(requestPathPrefix(r), "/users/data/requests/"+url.PathEscape(active.ID))
+		http.Redirect(w, r, path, http.StatusSeeOther)
+	}
+	active, activeErr := requestStore.GetActiveUserDataRequest(r.Context(), userID, "deletion")
+	if activeErr == nil && active != nil {
+		respondToExistingDeletion(active)
+		return
+	}
+	if activeErr != nil && !errors.Is(activeErr, sql.ErrNoRows) {
+		if api {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_503_message", nil)})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
+		}
+		return
+	}
+	requestID := uuid.NewString()
+	now := time.Now().UTC()
+	dueAt := now.Add(24 * time.Hour)
+	subjectID, err := s.userDataSubjectID(r.Context(), userID)
 	if err != nil {
 		if api {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to prepare account deletion"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_503_message", nil)})
 		} else {
-			http.Error(w, "Unable to prepare account deletion", http.StatusInternalServerError)
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
 		}
 		return
 	}
-	s.auditUserDataEvent("compliance.data_deletion_requested", identity.User.ID, requestID, 0)
-	if err := s.Store.DeleteUser(r.Context(), userID); err != nil {
+	request := &model.UserDataRequest{ID: requestID, UserID: userID, SubjectID: subjectID, Kind: "deletion", Status: "queued", CreatedAt: now, DueAt: &dueAt, UpdatedAt: now}
+	statusStore, ok := s.Store.(store.UserDataStatusCapabilityStore)
+	if !ok {
 		if api {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to delete account"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_503_message", nil)})
 		} else {
-			http.Error(w, "Unable to delete account", http.StatusInternalServerError)
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
 		}
 		return
 	}
-	s.purgeUserDataExports(userID)
-	s.auditUserDataEvent("compliance.data_deletion_completed", identity.User.ID, requestID, 0)
-	if api {
-		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"status": "deleted"}})
+	statusCapability, statusHash, err := newUserDataStatusCapability()
+	if err != nil {
+		if api {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_500_message", nil)})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		}
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "user_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/server/auth/login?deleted=1", http.StatusSeeOther)
+	if err := statusStore.CreateUserDataRequestWithStatusCapability(r.Context(), request, statusHash, dueAt.Add(userDataRequestRetention)); err != nil {
+		active, activeErr := requestStore.GetActiveUserDataRequest(r.Context(), userID, "deletion")
+		if activeErr == nil && active != nil {
+			respondToExistingDeletion(active)
+			return
+		}
+		if api {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serverAdminCatalog(r).T("errors.http_500_message", nil)})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		}
+		return
+	}
+	s.auditUserDataSubjectEvent("compliance.data_deletion_requested", subjectID, requestID, 0, "queued")
+	if api {
+		prefix := strings.TrimSuffix(r.URL.Path, "/users/data/delete")
+		writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "data": map[string]any{"request_id": requestID, "status": "queued", "status_url": prefix + "/users/data/requests/" + requestID + "/status", "status_capability": statusCapability, "due_at": dueAt}})
+		return
+	}
+	s.renderUserDataStatusCapabilityPage(w, r, requestID, statusCapability, "", "")
 }
 
-type userDeletionCodeContextKey struct{}
+func newUserDataStatusCapability() (string, string, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return "", "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret)
+	hash := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(hash[:]), nil
+}
+
+func (s *Server) handleUserDataStatusCapability(w http.ResponseWriter, r *http.Request) {
+	statusStore, ok := s.Store.(store.UserDataStatusCapabilityStore)
+	if !ok {
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
+		return
+	}
+	requestID := chi.URLParam(r, "request_id")
+	if r.Method == http.MethodGet {
+		s.renderUserDataStatusCapabilityPage(w, r, requestID, "", "", "")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ParseForm() != nil || !sameOriginPageRequest(r) || !validPreferenceCSRF(r) {
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
+		return
+	}
+	token := r.FormValue("status_capability")
+	request, err := statusStore.GetUserDataRequestByID(r.Context(), requestID)
+	if err != nil || request == nil || request.Kind != "deletion" || !terminalUserDataDeletionStatus(request.Status) {
+		s.renderUserDataStatusCapabilityPage(w, r, requestID, "", "", "")
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+	consumed, err := statusStore.ConsumeUserDataStatusCapability(r.Context(), requestID, hex.EncodeToString(hash[:]), request.Status, time.Now().UTC())
+	if err != nil || !consumed {
+		s.renderUserDataStatusCapabilityPage(w, r, requestID, "", "", "")
+		return
+	}
+	language, _ := requestLanguage(r)
+	catalog, err := i18n.Resolve(language)
+	if err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		return
+	}
+	status := catalog.T("user_admin.data_status_"+request.Status, nil)
+	s.renderUserDataStatusCapabilityPage(w, r, requestID, "", status, "")
+}
+
+func terminalUserDataDeletionStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) renderUserDataStatusCapabilityPage(w http.ResponseWriter, r *http.Request, requestID, capability, status, errorMessage string) {
+	language, _ := requestLanguage(r)
+	catalog, err := i18n.Resolve(language)
+	if err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		return
+	}
+	csrf := s.issuePreferenceCSRF(w, r)
+	content := executeTemplate(userDataStatusCapabilityPage, map[string]string{
+		"Lead":            catalog.T("user_admin.data_status_capability_lead", nil),
+		"CapabilityLabel": catalog.T("user_admin.data_status_capability_label", nil),
+		"Capability":      capability,
+		"Action":          r.URL.Path,
+		"CSRF":            csrf,
+		"Submit":          catalog.T("submit", nil),
+		"StatusLabel":     catalog.T("user_admin.data_request_status", nil),
+		"Status":          status,
+		"RequestIDLabel":  catalog.T("user_admin.data_request_id", nil),
+		"RequestID":       requestID,
+		"StatusURL":       "/users/data/requests/" + url.PathEscape(requestID) + "/status",
+		"StatusLink":      catalog.T("user_admin.data_status_capability_link", nil),
+		"Error":           errorMessage,
+	})
+	page := publicPageTemplateData{Title: catalog.T("user_admin.data_title", nil), Lead: catalog.T("user_admin.data_status_capability_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "data-status-capability", Title: catalog.T("user_admin.data_title", nil), Content: template.HTML(content)}}}
+	s.writePrivateUserPage(w, r, &page)
+}
+
+func (s *Server) handleUserDataRequest(w http.ResponseWriter, r *http.Request) {
+	identity, err := s.dataRightsIdentity(r)
+	if err != nil || identity == nil || identity.User == nil {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+			return
+		}
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		return
+	}
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Data requests are unavailable"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
+		}
+		return
+	}
+	request, err := requestStore.GetUserDataRequest(r.Context(), model.UserIDString(identity.User.ID), chi.URLParam(r, "request_id"))
+	if err != nil {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Request not found"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusNotFound)
+		}
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": request})
+		return
+	}
+	language, _ := requestLanguage(r)
+	catalog, err := i18n.Resolve(language)
+	if err != nil {
+		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
+		return
+	}
+	csrf := s.issuePreferenceCSRF(w, r)
+	due := ""
+	if request.DueAt != nil {
+		due = formatRequestTime(r, *request.DueAt)
+	}
+	download := ""
+	if request.Kind == "export" && request.Status == "ready" {
+		download = "/users/data/export/" + url.PathEscape(request.ID)
+	}
+	expiresAt := ""
+	if request.ExpiresAt != nil {
+		expiresAt = formatRequestTime(r, *request.ExpiresAt)
+	}
+	success := ""
+	if r.URL.Query().Get("requested") == "1" {
+		success = catalog.T("user_admin.data_export_requested", nil)
+	}
+	kind := catalog.T("user_admin.data_kind_"+request.Kind, nil)
+	status := catalog.T("user_admin.data_status_"+request.Status, nil)
+	failed := ""
+	if request.Status == "failed" {
+		failed = catalog.T("user_admin.data_request_failed", nil)
+	}
+	content := executeTemplate(userDataRequestPage, map[string]any{"KindLabel": catalog.T("user_admin.data_request_kind", nil), "Kind": kind, "RequestIDLabel": catalog.T("user_admin.data_request_id", nil), "RequestID": request.ID, "StatusLabel": catalog.T("user_admin.data_request_status", nil), "Status": status, "DueLabel": catalog.T("user_admin.data_request_due", nil), "DueAt": due, "DueDisplay": func() string {
+		if request.DueAt == nil {
+			return ""
+		}
+		return FormatTime(r, *request.DueAt, catalog.Meta.Language)
+	}(), "HasDueAt": due != "", "ExpiresAt": expiresAt, "ExpiresDisplay": func() string {
+		if request.ExpiresAt == nil {
+			return ""
+		}
+		return FormatTime(r, *request.ExpiresAt, catalog.Meta.Language)
+	}(), "HasExpiresAt": expiresAt != "", "Download": download, "DownloadLabel": catalog.T("user_admin.data_download", nil), "ExpiresLabel": catalog.T("user_admin.data_request_expires", nil), "Success": success, "Failure": failed, "CanCancel": request.Kind == "deletion" && request.Status == "queued", "CSRF": csrf, "CancelTitle": catalog.T("user_admin.data_cancel_request", nil), "PasswordLabel": catalog.T("user_admin.data_confirm_password", nil), "CodeLabel": catalog.T("user_admin.data_confirm_code", nil), "RequireTOTP": identity.User.TOTPEnabled})
+	page := publicPageTemplateData{Title: catalog.T("user_admin.data_title", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "user-data-request", Title: catalog.T("user_admin.data_title", nil), Content: template.HTML(content)}}}
+	s.writePrivateUserPage(w, r, &page)
+}
+
+func (s *Server) handleUserDataDeletionCancel(w http.ResponseWriter, r *http.Request) {
+	identity, err := s.dataRightsIdentity(r)
+	if err != nil || identity == nil || identity.User == nil {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+			return
+		}
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		return
+	}
+	api := strings.HasPrefix(r.URL.Path, "/api/")
+	if !api && (!sameOriginPageRequest(r) || r.ParseForm() != nil || !validPreferenceCSRF(r)) {
+		s.renderPrivatePageError(w, r, http.StatusForbidden)
+		return
+	}
+	if api {
+		var input map[string]json.RawMessage
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			return
+		}
+		if len(input) != 0 {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			return
+		}
+		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
+			s.writeReauthenticationRequired(w)
+			return
+		}
+	} else {
+		password, code := r.FormValue("current_password"), r.FormValue("code")
+		if !auth.VerifyPassword(password, identity.User.PasswordHash) {
+			s.userDataDeleteFailure(w, r, api)
+			return
+		}
+		if identity.User.TOTPEnabled {
+			valid, verifyErr := s.verifyUserTOTP(r.Context(), model.UserIDString(identity.User.ID), code)
+			if verifyErr != nil || !valid {
+				s.userDataDeleteFailure(w, r, api)
+				return
+			}
+		}
+	}
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		if api {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Data requests are unavailable"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
+		}
+		return
+	}
+	cancelled, err := requestStore.CancelUserDataDeletion(r.Context(), model.UserIDString(identity.User.ID), chi.URLParam(r, "request_id"))
+	if err != nil || !cancelled {
+		if api {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Request cannot be cancelled"})
+		} else {
+			s.renderPrivatePageError(w, r, http.StatusConflict)
+		}
+		return
+	}
+	if api {
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"status": "cancelled"}})
+		return
+	}
+	http.Redirect(w, r, "/users/data/export?cancelled=1", http.StatusSeeOther)
+}
+
+func (s *Server) processPrivacyRequests(ctx context.Context) error {
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		return errors.New("data request store is unavailable")
+	}
+	if err := s.processDueUserDataExports(ctx, requestStore); err != nil {
+		return err
+	}
+	requests, err := requestStore.ClaimDueUserDataDeletions(ctx, time.Now().UTC(), privacyRequestWorkerID())
+	if err != nil {
+		return err
+	}
+	for _, request := range requests {
+		subjectID := request.SubjectID
+		if subjectID == "" {
+			subjectID, err = s.userDataSubjectID(ctx, request.UserID)
+			if err != nil {
+				return err
+			}
+		}
+		exportIDs, err := requestStore.ListUserDataExportIDs(ctx, request.UserID)
+		if err != nil {
+			return err
+		}
+		deletedCount, anonymizedCount, err := requestStore.CompleteUserDataDeletion(ctx, request.ID, request.UserID)
+		if err != nil {
+			if updateErr := requestStore.FailUserDataDeletion(ctx, request.ID, "deletion_failed"); updateErr != nil {
+				return errors.Join(err, updateErr)
+			}
+			continue
+		}
+		for _, exportID := range exportIDs {
+			if err := os.Remove(s.userDataExportPath(exportID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		s.clearUserDataExportRateState(request.UserID)
+		s.auditUserDataDeletionCompleted(subjectID, request.ID, deletedCount, anonymizedCount)
+	}
+	return nil
+}
+
+func (s *Server) cleanupUserPrivacyRequests(ctx context.Context) error {
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		return errors.New("data request store is unavailable")
+	}
+	expired, err := requestStore.ExpireUserDataExports(ctx, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	for _, request := range expired {
+		if err := os.Remove(s.userDataExportPath(request.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		s.auditUserDataSubjectEvent("compliance.data_export_expired", request.SubjectID, request.ID, int(request.FileSize), "expired")
+	}
+	if err := requestStore.DeleteTerminalUserDataRequests(ctx, time.Now().UTC().Add(-userDataRequestRetention)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) processDueUserDataDeletions(ctx context.Context) error {
+	if err := s.processPrivacyRequests(ctx); err != nil {
+		return err
+	}
+	return s.cleanupUserPrivacyRequests(ctx)
+}
+
+func (s *Server) processDueUserDataExports(ctx context.Context, requestStore store.UserDataRequestStore) error {
+	now := time.Now().UTC()
+	failed, err := requestStore.RecoverStaleUserDataExports(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, request := range failed {
+		if err := s.removeUserDataExportFile(request.ID); err != nil {
+			return err
+		}
+		s.auditUserDataSubjectEvent("compliance.data_export_failed", request.SubjectID, request.ID, 0, "worker_lost")
+	}
+	requests, err := requestStore.ClaimQueuedUserDataExports(ctx, now, privacyRequestWorkerID())
+	if err != nil {
+		return err
+	}
+	for _, request := range requests {
+		user, err := s.Store.GetUser(ctx, request.UserID)
+		if err != nil || user == nil {
+			if removeErr := s.removeUserDataExportFile(request.ID); removeErr != nil {
+				return removeErr
+			}
+			if failErr := requestStore.SetUserDataExportFailed(ctx, request.ID, "subject_unavailable"); failErr != nil {
+				return errors.Join(err, failErr)
+			}
+			continue
+		}
+		payload, err := s.buildUserDataExport(ctx, user)
+		if err == nil {
+			err = s.writeEncryptedUserDataExport(request.ID, payload)
+		}
+		if err != nil {
+			if removeErr := s.removeUserDataExportFile(request.ID); removeErr != nil {
+				return removeErr
+			}
+			if failErr := requestStore.SetUserDataExportFailed(ctx, request.ID, "export_failed"); failErr != nil {
+				return errors.Join(err, failErr)
+			}
+			s.auditUserDataSubjectEvent("compliance.data_export_failed", request.SubjectID, request.ID, 0, "failed")
+			continue
+		}
+		readyAt := time.Now().UTC()
+		expiresAt := readyAt.Add(userDataExportTTL)
+		if err := requestStore.SetUserDataExportReady(ctx, request.ID, request.UserID, int64(len(payload)), readyAt, expiresAt); err != nil {
+			_ = os.Remove(s.userDataExportPath(request.ID))
+			return err
+		}
+		s.auditUserDataSubjectEvent("compliance.data_export_completed", request.SubjectID, request.ID, len(payload), "ready")
+	}
+	return nil
+}
+
+func (s *Server) removeUserDataExportFile(requestID string) error {
+	err := os.Remove(s.userDataExportPath(requestID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func privacyRequestWorkerID() string {
+	workerID, err := os.Hostname()
+	if err != nil || strings.TrimSpace(workerID) == "" {
+		return "local"
+	}
+	return workerID
+}
 
 func (s *Server) dataRightsIdentity(r *http.Request) (*pageIdentity, error) {
-	if identity := pageIdentityFromRequest(r); identity != nil {
-		return identity, nil
-	}
-	if token, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity); ok {
-		if token.Admin || token.UserID == "" {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		token, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
+		if !ok || token.Admin || token.UserID == "" {
 			return nil, nil
 		}
 		user, err := s.Store.GetUser(r.Context(), token.UserID)
@@ -229,11 +728,25 @@ func (s *Server) dataRightsIdentity(r *http.Request) (*pageIdentity, error) {
 		}
 		return &pageIdentity{User: user}, nil
 	}
+	if identity := pageIdentityFromRequest(r); identity != nil {
+		return identity, nil
+	}
 	return s.resolvePageIdentity(r)
 }
 
 func (s *Server) createUserDataExport(ctx context.Context, user *model.User) (string, error) {
 	userID := model.UserIDString(user.ID)
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		return "", errors.New("data request store is unavailable")
+	}
+	active, err := requestStore.GetActiveUserDataRequest(ctx, userID, "export")
+	if err == nil && active != nil {
+		return active.ID, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
 	now := time.Now().UTC()
 	rateKey := userDataExportRateKey{server: s, userID: userID}
 	userExports.Lock()
@@ -253,67 +766,117 @@ func (s *Server) createUserDataExport(ctx context.Context, user *model.User) (st
 		}
 		userExports.Unlock()
 		if alert {
-			s.auditUserDataEvent("security.mass_data_export", user.ID, "", 0)
+			if subjectID, subjectErr := s.userDataSubjectID(ctx, userID); subjectErr == nil {
+				s.auditUserDataSubjectEvent("security.mass_data_export", subjectID, "", 0, "blocked")
+			}
 			s.alertMassUserDataExport(user.ID)
 		}
 		return "", errUserDataExportRateLimit
 	}
 	userExports.requests[rateKey] = append(kept, now)
 	userExports.Unlock()
-	document := userDataExportDocument{ExportedAt: time.Now().UTC(), Profile: map[string]any{"id": user.ID, "username": user.Username, "email": user.Email, "email_verified": user.EmailVerified, "notification_email": user.NotificationEmail, "notification_email_verified": user.NotificationEmailVerified, "display_name": user.DisplayName, "bio": user.Bio, "location": user.Location, "website": user.Website, "avatar_url": user.AvatarURL, "timezone": user.Timezone, "language": user.Language, "visibility": user.Visibility, "org_visibility": user.OrgVisibility, "role": user.Role, "source": user.Source, "external_id": user.ExternalID, "groups": user.Groups, "last_sync": user.LastSync, "approved": user.Approved, "disabled": user.Disabled, "two_factor_enabled": user.TOTPEnabled, "created_at": user.CreatedAt, "updated_at": user.UpdatedAt, "last_login": user.LastLogin}}
-	devices, err := s.Store.GetUserDevices(ctx, userID)
+	id := uuid.NewString()
+	subjectID, err := s.userDataSubjectID(ctx, userID)
 	if err != nil {
 		return "", err
+	}
+	request := &model.UserDataRequest{ID: id, UserID: userID, SubjectID: subjectID, Kind: "export", Status: "queued", CreatedAt: now, UpdatedAt: now}
+	if err := requestStore.CreateUserDataRequest(ctx, request); err != nil {
+		active, activeErr := requestStore.GetActiveUserDataRequest(ctx, userID, "export")
+		if activeErr == nil && active != nil {
+			return active.ID, nil
+		}
+		return "", err
+	}
+	s.auditUserDataSubjectEvent("compliance.data_export_requested", subjectID, id, 0, "queued")
+	return id, nil
+}
+
+func (s *Server) buildUserDataExport(ctx context.Context, user *model.User) ([]byte, error) {
+	userID := model.UserIDString(user.ID)
+	document := userDataExportDocument{Format: 1, ExportedAt: time.Now().UTC(), Profile: map[string]any{"id": user.ID, "username": user.Username, "email": user.Email, "email_verified": user.EmailVerified, "notification_email": user.NotificationEmail, "notification_email_verified": user.NotificationEmailVerified, "display_name": user.DisplayName, "bio": user.Bio, "location": user.Location, "website": user.Website, "avatar_url": user.AvatarURL, "avatar_type": user.AvatarType, "timezone": user.Timezone, "language": user.Language, "visibility": user.Visibility, "role": user.Role, "source": user.Source, "external_id": user.ExternalID, "groups": user.Groups, "last_sync": user.LastSync, "approved": user.Approved, "disabled": user.Disabled, "two_factor_enabled": user.TOTPEnabled, "created_at": user.CreatedAt, "updated_at": user.UpdatedAt, "last_login": user.LastLogin}}
+	if strings.HasPrefix(user.AvatarURL, "/uploads/avatars/") {
+		if s.DataDir == "" {
+			return nil, errors.New("avatar storage is unavailable")
+		}
+		for _, size := range []string{"original", "256", "128", "64", "32"} {
+			name := fmt.Sprintf("user_%d_%s.png", user.ID, size)
+			asset, err := os.ReadFile(filepath.Join(s.DataDir, "uploads", "avatars", name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			document.ProfileAssets = append(document.ProfileAssets, userDataExportAsset{Filename: name, ContentType: "image/png", DataBase64: base64.StdEncoding.EncodeToString(asset)})
+		}
+	}
+	devices, err := s.Store.GetUserDevices(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	document.Devices = devices
 	for offset := 0; ; offset += 500 {
 		page, err := s.Store.GetUserSpeedTests(ctx, userID, 500, offset)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		document.SpeedTests = append(document.SpeedTests, page...)
 		if len(page) < 500 {
 			break
 		}
 	}
-	if settingsStore, ok := s.Store.(store.UserSettingsStore); ok {
-		document.Settings, err = settingsStore.GetOrCreateUserSettings(ctx, userID)
-		if err != nil {
-			return "", err
-		}
+	settingsStore, ok := s.Store.(store.UserSettingsReader)
+	if !ok {
+		return nil, errors.New("user settings export is unavailable")
+	}
+	document.Settings, err = settingsStore.GetUserSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	activityStore, ok := s.Store.(store.UserDataActivityExportStore)
+	if !ok {
+		return nil, errors.New("user activity export is unavailable")
+	}
+	document.LoginActivity, err = activityStore.ListUserLoginActivityForExport(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	document.APIDailyUsage, err = activityStore.ListUserAPIDailyActivityForExport(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	tokens, err := s.Store.GetUserAPITokens(ctx, userID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	document.APITokens = make([]map[string]any, 0, len(tokens))
 	for _, token := range tokens {
 		document.APITokens = append(document.APITokens, map[string]any{"id": token.ID, "name": token.Name, "scope": token.Scope, "token_prefix": token.TokenPrefix, "created_at": token.CreatedAt, "last_used": token.LastUsed, "expires_at": token.ExpiresAt})
 	}
-	if notifications, ok := s.Store.(store.UserNotificationStore); ok {
-		document.Notifications, err = notifications.GetUserNotifications(ctx, userID, 10000)
-		if err != nil {
-			return "", err
-		}
+	consentStore, ok := s.Store.(store.UserConsentStore)
+	if !ok {
+		return nil, errors.New("consent history export is unavailable")
 	}
+	document.ConsentHistory, err = consentStore.ListUserConsents(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	document.ConsentHistory = append([]store.UserConsentRecord{}, document.ConsentHistory...)
+	notifications, ok := s.Store.(store.UserNotificationStore)
+	if !ok {
+		return nil, errors.New("notification export is unavailable")
+	}
+	document.Notifications, err = notifications.GetUserNotifications(ctx, userID, 100)
+	if err != nil {
+		return nil, err
+	}
+	document.Notifications = append([]*model.Notification{}, document.Notifications...)
 	payload, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	id, err := randomOpaqueValue()
-	if err != nil {
-		return "", err
-	}
-	userExports.Lock()
-	for key, entry := range userExports.entries {
-		if !entry.expires.After(now) {
-			delete(userExports.entries, key)
-		}
-	}
-	userExports.entries[userDataExportKey{server: s, id: id}] = userDataExport{ownerID: userID, payload: payload, expires: now.Add(userDataExportTTL)}
-	userExports.Unlock()
-	s.auditUserDataEvent("compliance.data_export_requested", user.ID, id, len(payload))
-	return id, nil
+	return payload, nil
 }
 
 func (s *Server) alertMassUserDataExport(userID int64) {
@@ -331,19 +894,19 @@ func (s *Server) alertMassUserDataExport(userID int64) {
 
 func (s *Server) downloadUserDataExport(w http.ResponseWriter, r *http.Request, user *model.User) {
 	id := chi.URLParam(r, "id")
-	key := userDataExportKey{server: s, id: id}
-	userExports.Lock()
-	export, ok := userExports.entries[key]
-	if ok && !export.expires.After(time.Now()) {
-		delete(userExports.entries, key)
-		ok = false
-	}
-	if ok && export.ownerID != model.UserIDString(user.ID) {
-		ok = false
-	}
-	userExports.Unlock()
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	request, err := requestStore.GetUserDataRequest(r.Context(), model.UserIDString(user.ID), id)
+	if err != nil || request.Kind != "export" || request.Status != "ready" || request.ExpiresAt == nil || !request.ExpiresAt.After(time.Now()) {
+		http.NotFound(w, r)
+		return
+	}
+	payload, err := s.readEncryptedUserDataExport(id)
+	if err != nil {
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -351,22 +914,142 @@ func (s *Server) downloadUserDataExport(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(export.payload); err != nil {
+	if _, err := w.Write(payload); err != nil {
 		return
 	}
-	s.auditUserDataEvent("compliance.data_export_completed", user.ID, id, len(export.payload))
+	s.auditUserDataSubjectEvent("compliance.data_export_downloaded", request.SubjectID, id, len(payload), "downloaded")
 }
 
 func (s *Server) purgeUserDataExports(userID string) {
-	userExports.Lock()
-	for key, export := range userExports.entries {
-		if key.server == s && export.ownerID == userID {
-			delete(userExports.entries, key)
+	if requestStore, ok := s.Store.(store.UserDataRequestStore); ok {
+		ids, err := requestStore.ListUserDataExportIDs(context.Background(), userID)
+		if err == nil {
+			for _, id := range ids {
+				_ = os.Remove(s.userDataExportPath(id))
+			}
 		}
+		_ = requestStore.ExpireUserDataExportsForUser(context.Background(), userID)
 	}
+	s.clearUserDataExportRateState(userID)
+}
+
+func (s *Server) clearUserDataExportRateState(userID string) {
+	userExports.Lock()
 	delete(userExports.requests, userDataExportRateKey{server: s, userID: userID})
 	delete(userExports.alerts, userDataExportRateKey{server: s, userID: userID})
 	userExports.Unlock()
+}
+
+func (s *Server) userDataExportPath(id string) string {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed.String() != id || s.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(s.DataDir, "exports", id+".enc")
+}
+
+func (s *Server) writeEncryptedUserDataExport(id string, payload []byte) error {
+	path := s.userDataExportPath(id)
+	key := s.currentEncryptionKey()
+	if path == "" || len(key) != 32 {
+		return errors.New("data export encryption is unavailable")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	sealed := aead.Seal(nonce, nonce, payload, nil)
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(directory, 0700); err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(directory, ".export-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer func() { _ = os.Remove(temporaryPath) }()
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(sealed); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporaryPath, path)
+}
+
+func (s *Server) readEncryptedUserDataExport(id string) ([]byte, error) {
+	path := s.userDataExportPath(id)
+	key := s.currentEncryptionKey()
+	if path == "" || len(key) != 32 {
+		return nil, errors.New("data export encryption is unavailable")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return nil, errors.New("data export file permissions are invalid")
+	}
+	sealed, err := io.ReadAll(io.LimitReader(file, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < aead.NonceSize()+aead.Overhead() {
+		return nil, errors.New("data export file is incomplete")
+	}
+	nonce, ciphertext := sealed[:aead.NonceSize()], sealed[aead.NonceSize():]
+	plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
+	if err == nil {
+		return plaintext, nil
+	}
+	previous := s.previousEncryptionKeyForRead()
+	if len(previous) == 32 {
+		plaintext, previousErr := decryptAEADEnvelope(previous, sealed, nil)
+		if previousErr != nil {
+			return nil, previousErr
+		}
+		if reencrypted, encryptErr := encryptAEADEnvelope(key, plaintext, nil); encryptErr == nil {
+			if writeErr := writeSyncedPrivateFileExact(path, reencrypted); writeErr != nil {
+				return nil, writeErr
+			}
+		}
+		return plaintext, nil
+	}
+	return nil, err
 }
 
 func (s *Server) userDataDeleteFailure(w http.ResponseWriter, r *http.Request, api bool) {
@@ -381,11 +1064,32 @@ func (s *Server) userDataRightsLabels(catalog *i18n.Catalog, user *model.User, c
 	return map[string]any{"Lead": catalog.T("user_admin.data_lead", nil), "Download": download, "DownloadLabel": catalog.T("user_admin.data_download", nil), "DeleteTitle": catalog.T("user_admin.data_delete_title", nil), "DeleteWarning": catalog.T("user_admin.data_delete_warning", nil), "Error": errorMessage, "CSRF": csrf, "UsernameLabel": catalog.T("user_admin.data_confirm_username", nil), "PasswordLabel": catalog.T("user_admin.data_confirm_password", nil), "CodeLabel": catalog.T("user_admin.data_confirm_code", nil), "RequireTOTP": user.TOTPEnabled, "DeleteButton": catalog.T("user_admin.data_delete_button", nil), "Cancel": catalog.T("common.cancel", nil)}
 }
 
-func (s *Server) auditUserDataEvent(event string, userID int64, requestID string, size int) {
+func (s *Server) userDataSubjectID(ctx context.Context, userID string) (string, error) {
+	subjectStore, ok := s.Store.(store.UserDataSubjectStore)
+	if !ok {
+		return "", errors.New("opaque data subject identifiers are unavailable")
+	}
+	return subjectStore.GetOrCreateUserDataSubjectID(ctx, userID)
+}
+
+func (s *Server) auditUserDataSubjectEvent(event, subjectID, requestID string, size int, state string) {
 	if s.Logger == nil || s.Logger.Audit == nil {
 		return
 	}
-	entry, err := json.Marshal(map[string]any{"event": event, "user_id": userID, "request_id": requestID, "file_size": size, "timestamp": time.Now().UTC().Format(time.RFC3339Nano)})
+	if subjectID == "" {
+		return
+	}
+	entry, err := json.Marshal(map[string]any{"event": event, "subject_id": subjectID, "request_id": requestID, "state": state, "file_size": size, "timestamp": time.Now().UTC().Format(time.RFC3339Nano)})
+	if err == nil {
+		s.Logger.Audit.Printf("%s\n", entry)
+	}
+}
+
+func (s *Server) auditUserDataDeletionCompleted(subjectID, requestID string, deletedCount, anonymizedCount int) {
+	if s.Logger == nil || s.Logger.Audit == nil || subjectID == "" {
+		return
+	}
+	entry, err := json.Marshal(map[string]any{"event": "compliance.data_deletion_completed", "subject_id": subjectID, "request_id": requestID, "state": "completed", "deleted_count": deletedCount, "anonymized_count": anonymizedCount, "timestamp": time.Now().UTC().Format(time.RFC3339Nano)})
 	if err == nil {
 		s.Logger.Audit.Printf("%s\n", entry)
 	}

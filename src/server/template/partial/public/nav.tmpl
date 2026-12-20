@@ -1,0 +1,3 @@
+{{define "public/nav"}}
+  {{range .NavLinks}}<a class="nav-link" href="{{.Path}}" {{if .Current}}aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+{{end}}

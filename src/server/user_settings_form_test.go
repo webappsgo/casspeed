@@ -21,45 +21,44 @@ func TestApplyUserSettingsFormCategoriesAndValidation(t *testing.T) {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return r
 	}
-	if err := s.applyUserSettingsForm(form(url.Values{"display_name": {" Alice "}, "website": {"https://example.test/profile"}, "timezone": {"UTC"}, "language": {"en"}}), user, settings, "account"); err != nil {
+	if err := s.applyUserSettingsForm(form(url.Values{"display_name": {" Alice "}, "website": {"https://example.test/profile"}, "timezone": {"UTC"}}), user, settings, "account"); err != nil {
 		t.Fatalf("valid account form: %v", err)
 	}
 	if user.DisplayName != "Alice" || user.Website != "https://example.test/profile" {
 		t.Fatalf("account values = %#v", user)
 	}
 	for _, values := range []url.Values{
-		{"website": {"javascript:alert(1)"}, "language": {"en"}},
-		{"website": {"https://example.test"}, "timezone": {"Not/AZone"}, "language": {"en"}},
-		{"language": {"unsupported"}},
-		{"display_name": {strings.Repeat("x", 101)}, "language": {"en"}},
+		{"website": {"javascript:alert(1)"}},
+		{"website": {"http://example.test"}},
+		{"website": {"https://example.test"}, "timezone": {"Not/AZone"}},
+		{"date_format": {"nope"}},
+		{"language": {"en"}},
+		{"display_name": {strings.Repeat("x", 101)}},
 	} {
 		if err := s.applyUserSettingsForm(form(values), user, settings, "account"); err == nil {
 			t.Errorf("invalid account form accepted: %v", values)
 		}
 	}
-	if err := s.applyUserSettingsForm(form(url.Values{"visibility": {"private"}, "show_email": {"on"}, "searchable": {"true"}}), user, settings, "privacy"); err != nil {
+	if err := s.applyUserSettingsForm(form(url.Values{"visibility": {"private"}, "show_email": {"on"}}), user, settings, "privacy"); err != nil {
 		t.Fatalf("valid privacy form: %v", err)
 	}
-	if user.Visibility != "private" || !settings.ShowEmail || !settings.Searchable {
+	if user.Visibility != "private" || !settings.ShowEmail {
 		t.Fatalf("privacy values user=%#v settings=%#v", user, settings)
 	}
 	if err := s.applyUserSettingsForm(form(url.Values{"visibility": {"secret"}}), user, settings, "privacy"); err == nil {
 		t.Fatal("invalid privacy visibility was accepted")
 	}
-	if err := s.applyUserSettingsForm(form(url.Values{"email_digest": {"weekly"}, "email_session": {"on"}}), user, settings, "notifications"); err != nil {
+	if err := s.applyUserSettingsForm(form(url.Values{"webui.api_token_created": {"on"}, "webui.api_token_revoked": {"false"}, "webui.profile_updated": {"on"}}), user, settings, "notifications"); err != nil {
 		t.Fatalf("valid notification form: %v", err)
 	}
-	if !settings.EmailSecurity || !settings.EmailSession || settings.EmailDigest != "weekly" {
+	if !settings.NotificationWebUI["api_token_created"] || settings.NotificationWebUI["api_token_revoked"] || !settings.NotificationWebUI["profile_updated"] {
 		t.Fatalf("notification values = %#v", settings)
 	}
-	if err := s.applyUserSettingsForm(form(url.Values{"email_digest": {"hourly"}}), user, settings, "notifications"); err == nil {
-		t.Fatal("invalid notification digest was accepted")
-	}
-	appearance := url.Values{"theme": {"light"}, "font_size": {"large"}, "date_format": {"DD/MM/YYYY"}, "time_format": {"24h"}, "reduce_motion": {"true"}}
+	appearance := url.Values{"theme": {"light"}, "font_size": {"large"}, "date_format": {"auto"}, "time_format": {"auto"}, "reduce_motion": {"true"}}
 	if err := s.applyUserSettingsForm(form(appearance), user, settings, "appearance"); err != nil {
 		t.Fatalf("valid appearance form: %v", err)
 	}
-	if settings.Theme != "light" || settings.FontSize != "large" || !settings.ReduceMotion {
+	if settings.Theme != "light" || settings.FontSize != "large" || settings.DateFormat != "auto" || settings.TimeFormat != "auto" || !settings.ReduceMotion {
 		t.Fatalf("appearance values = %#v", settings)
 	}
 	appearance.Set("theme", "neon")

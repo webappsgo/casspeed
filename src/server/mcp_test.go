@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
+	"github.com/casapps/casspeed/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -74,6 +76,19 @@ func TestMCPToolsListUsesOpenAPIOperationIDs(t *testing.T) {
 	t.Fatal("tools/list omitted startSpeedTest")
 }
 
+func TestMCPUserRequestsCountInDailyAPIActivity(t *testing.T) {
+	s, token := mcpTestServer(t)
+	recorder := httptest.NewRecorder()
+	s.handleMCP(recorder, mcpRequestFor("tools/list", `{}`, token))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	daily, err := s.Store.(store.UserActivityStore).GetUserAPIDailyActivity(t.Context(), "1", time.Now().UTC().Format("2006-01-02"))
+	if err != nil || len(daily) != 1 || daily[0].RequestCount != 1 {
+		t.Fatalf("MCP daily activity = %#v, err=%v", daily, err)
+	}
+}
+
 func TestMCPToolsRespectScopeAndOperatorAccess(t *testing.T) {
 	s := minimalServer()
 	s.Router = chi.NewRouter()
@@ -111,16 +126,50 @@ func TestMCPToolsRespectScopeAndOperatorAccess(t *testing.T) {
 }
 
 func TestMCPRouteFilterExcludesSystemAndSecretRoutes(t *testing.T) {
-	for _, path := range []string{"/server/auth/login", "/users/tokens", "/server/passkeys/register", "/server/mcp", "/server/metrics/prometheus", "/server/debug", "/server/preferences/sync/import", "/api/autodiscover"} {
-		if !mcpRouteExcluded(path) {
-			t.Errorf("MCP route filter allowed %q", path)
+	operations := map[string]bool{}
+	for _, operation := range swagger.OperationRegistry() {
+		operations[operation.Path+" "+operation.Method] = operation.MCPExcluded
+	}
+	for _, route := range []string{"/server/auth/login POST", "/users/tokens POST", "/server/mcp POST"} {
+		if !operations[route] {
+			t.Errorf("MCP route contract did not exclude %q", route)
 		}
 	}
-	for _, path := range []string{"/speed-tests", "/speed-tests/{id}", "/shares/{code}"} {
-		if mcpRouteExcluded(path) {
-			t.Errorf("MCP route filter blocked ordinary API route %q", path)
+	for _, route := range []string{"/speed-tests POST", "/shares/{code} GET", "/server/{adminPath}/ssl GET", "/server/{adminPath}/roles GET"} {
+		if operations[route] {
+			t.Errorf("MCP route contract unexpectedly excluded %q", route)
 		}
 	}
+	server, _ := mcpTestServer(t)
+	tools, err := server.mcpToolsFor(httptest.NewRequest(http.MethodGet, "/", nil), "global", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolNames := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		toolNames[tool.Name] = true
+	}
+	if !toolNames["getServerSSLSettings"] || !toolNames["listServerRoles"] {
+		t.Fatal("operator tool inventory omitted contract-visible administration operations")
+	}
+}
+
+func TestMCPBinaryResponseMetadataComesFromOpenAPIContract(t *testing.T) {
+	server := minimalServer()
+	server.Router = chi.NewRouter()
+	tools, err := server.mcpToolsFor(httptest.NewRequest(http.MethodGet, "/", nil), "global", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if tool.Name == "exportSharedSpeedTestSVG" {
+			if tool.ResponseBinary != "image/svg+xml" {
+				t.Fatalf("binary response type = %q, want image/svg+xml", tool.ResponseBinary)
+			}
+			return
+		}
+	}
+	t.Fatal("MCP inventory omitted public SVG export operation")
 }
 
 func TestMCPToolCallDispatchesInProcess(t *testing.T) {
@@ -129,7 +178,7 @@ func TestMCPToolCallDispatchesInProcess(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"data":{"id":"test-1"}}`))
 	})
-	req := mcpRequestFor("tools/call", `{"name":"startSpeedTest","arguments":{"body":{}}}`, token)
+	req := mcpRequestFor("tools/call", `{"name":"startSpeedTest","arguments":{}}`, token)
 	req.Header.Set("Mcp-Name", "startSpeedTest")
 	recorder := httptest.NewRecorder()
 	s.handleMCP(recorder, req)
@@ -229,12 +278,13 @@ func TestMCPNameAndOriginValidation(t *testing.T) {
 		t.Fatal("malformed encoded MCP name was accepted")
 	}
 	s := minimalServer()
+	s.Config.Server.PublicOrigin = "http://localhost"
 	request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	request.Header.Set("Origin", "http://example.com")
+	request.Header.Set("Origin", "http://localhost")
 	if !s.mcpOriginAllowed(request) {
 		t.Fatal("same-origin request was rejected")
 	}
-	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Origin", "https://localhost")
 	if s.mcpOriginAllowed(request) {
 		t.Fatal("cross-scheme origin was accepted")
 	}

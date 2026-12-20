@@ -1,0 +1,10 @@
+{{define "public/header"}}
+  <header class="site-header" role="banner">
+    <a class="site-brand" href="{{.BasePath}}/">
+      {{if .BrandLogo}}<img src="{{.BrandLogo}}" alt="{{if .Brand}}{{.Brand}}{{else}}CasSpeed{{end}}">{{else}}{{if .Brand}}{{.Brand}}{{else}}CasSpeed{{end}}{{end}}
+    </a>
+    <nav id="navigation" class="nav-links" aria-label="{{.NavAria}}">{{template "public/nav" .}}</nav>
+    {{if .HasDrawer}}<label class="nav-toggle" for="nav-toggle" aria-label="{{.NavToggleLabel}}">☰</label>{{end}}
+    <div class="site-header-actions">{{if .SignedIn}}{{template "public/actions_user" .}}{{else}}{{template "public/actions_guest" .}}{{end}}</div>
+  </header>
+{{end}}

@@ -2,7 +2,9 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -63,6 +65,70 @@ func TestStartTest_ReturnsTestID(t *testing.T) {
 	}
 }
 
+func TestUserTokenFormatAndScopeValidation(t *testing.T) {
+	validToken := "usr_" + strings.Repeat("A", 32)
+	for _, test := range []struct {
+		token string
+		valid bool
+	}{
+		{token: validToken, valid: true},
+		{token: "adm_0123456789abcdefghijklmnoABCDEF"},
+		{token: "usr_short"},
+		{token: "usr_" + strings.Repeat("A", 31) + "!"},
+	} {
+		if got := validUserTokenFormat(test.token); got != test.valid {
+			t.Errorf("validUserTokenFormat(%q) = %t, want %t", test.token, got, test.valid)
+		}
+	}
+	for _, test := range []struct {
+		scope string
+		valid bool
+	}{
+		{scope: "global", valid: true},
+		{scope: "read-write", valid: true},
+		{scope: "read", valid: true},
+		{scope: "admin"},
+		{scope: ""},
+	} {
+		if got := validUserTokenScope(test.scope); got != test.valid {
+			t.Errorf("validUserTokenScope(%q) = %t, want %t", test.scope, got, test.valid)
+		}
+	}
+}
+
+func TestSameOriginChecksSchemeAndAuthority(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		origin string
+		host   string
+		tls    bool
+		want   bool
+	}{
+		{name: "no origin", host: "example.test", want: true},
+		{name: "matching HTTP", origin: "http://example.test", host: "example.test", want: true},
+		{name: "case-insensitive host", origin: "http://EXAMPLE.TEST", host: "example.test", want: true},
+		{name: "matching HTTPS", origin: "https://example.test", host: "example.test", tls: true, want: true},
+		{name: "wrong scheme", origin: "https://example.test", host: "example.test"},
+		{name: "wrong authority", origin: "http://attacker.test", host: "example.test"},
+		{name: "malformed origin", origin: "://bad", host: "example.test"},
+		{name: "missing origin host", origin: "http:", host: "example.test"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+			request.Host = test.host
+			if test.tls {
+				request.TLS = &tls.ConnectionState{}
+			}
+			if test.origin != "" {
+				request.Header.Set("Origin", test.origin)
+			}
+			if got := sameOrigin(request); got != test.want {
+				t.Fatalf("sameOrigin() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestDownloadRejectsNonOwner(t *testing.T) {
 	st := newMockStore()
 	st.tests["private-test"] = &model.SpeedTest{ID: "private-test", OwnerTokenHash: "different-owner"}
@@ -92,7 +158,7 @@ func TestTestStatusPersistsOwnerMeasurements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect status WebSocket: %v (response: %#v)", err, response)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := conn.WriteJSON(map[string]interface{}{
 		"type": "result", "download_mbps": 120.5, "upload_mbps": 23.25,
 		"ping_ms": 8.5, "jitter_ms": 0.7, "packet_loss": 10.0,
@@ -372,6 +438,48 @@ func TestGetHistory_OnlyAuthenticatedUser(t *testing.T) {
 	}
 }
 
+func TestGetHistoryReturnsBoundedPaginationMetadata(t *testing.T) {
+	st := newMockStore()
+	st.users["1"] = &model.User{ID: 1, Approved: true, EmailVerified: true}
+	st.tests["owned-a"] = &model.SpeedTest{ID: "owned-a", UserID: "1", ClientIPHash: "private"}
+	st.tests["owned-b"] = &model.SpeedTest{ID: "owned-b", UserID: "1", ClientIPHash: "private"}
+	token := "usr_0123456789abcdefghijklmnopqrstuv"
+	hash := sha256.Sum256([]byte(token))
+	st.tokens["history"] = &model.APIToken{ID: "history", UserID: "1", Token: hex.EncodeToString(hash[:]), Scope: "read"}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/speed-tests?limit=1&offset=0", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	NewSpeedTestHandler(st, service.NewSpeedTestService(1, 65536)).GetHistory(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("history status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var body model.SpeedTestHistoryEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data) != 1 || body.Pagination.Limit != 1 || body.Pagination.Offset != 0 || !body.Pagination.HasMore {
+		t.Fatalf("history pagination = %#v with %d results", body.Pagination, len(body.Data))
+	}
+	if strings.Contains(response.Body.String(), "private") {
+		t.Fatal("history response exposed private client metadata")
+	}
+}
+
+func TestGetHistoryRejectsOutOfRangePagination(t *testing.T) {
+	st := newMockStore()
+	st.users["1"] = &model.User{ID: 1, Approved: true, EmailVerified: true}
+	token := "usr_0123456789abcdefghijklmnopqrstuv"
+	hash := sha256.Sum256([]byte(token))
+	st.tokens["history"] = &model.APIToken{ID: "history", UserID: "1", Token: hex.EncodeToString(hash[:]), Scope: "read"}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/speed-tests?limit=0", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	NewSpeedTestHandler(st, service.NewSpeedTestService(1, 65536)).GetHistory(response, req)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range pagination status = %d, want 400", response.Code)
+	}
+}
+
 func TestGetHistory_DBError(t *testing.T) {
 	st := newMockStore()
 	st.errGetHistory = errDB
@@ -460,7 +568,9 @@ func TestLogin_Success(t *testing.T) {
 	}
 
 	var resp map[string]interface{}
-	json.NewDecoder(rr.Body).Decode(&resp)
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
 	if resp["ok"] != true {
 		t.Errorf("ok = %v, want true", resp["ok"])
 	}
@@ -474,6 +584,62 @@ func TestLogin_Success(t *testing.T) {
 	}
 	if !found {
 		t.Error("expected session cookie to be set")
+	}
+}
+
+func TestAPILoginIssuesOneDayBearerTokenWithoutCookie(t *testing.T) {
+	st := newMockStore()
+	hash, _ := auth.HashPassword("s3cr3t!")
+	st.users["1"] = &model.User{ID: 1, Username: "alice", Email: "alice@example.com", EmailVerified: true, Approved: true, PasswordHash: hash}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/login", strings.NewReader(`{"identifier":"alice","password":"s3cr3t!"}`))
+	rr := httptest.NewRecorder()
+	NewAuthHandler(st).Login(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("API login status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if cookies := rr.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("API login set cookies: %#v", cookies)
+	}
+	var response struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+		t.Fatalf("decode API login response: %v", err)
+	}
+	if !strings.HasPrefix(response.Data.Token, "usr_") {
+		t.Fatalf("token = %q, want usr_ prefix", response.Data.Token)
+	}
+	if len(st.tokens) != 1 {
+		t.Fatalf("stored tokens = %d, want 1", len(st.tokens))
+	}
+	var stored *model.APIToken
+	for _, stored = range st.tokens {
+	}
+	digest := sha256.Sum256([]byte(response.Data.Token))
+	if stored.Token != hex.EncodeToString(digest[:]) || stored.Name != "login" || stored.UserID != "1" || stored.Scope != "read-write" {
+		t.Fatalf("unexpected stored token: %#v", stored)
+	}
+	if stored.ExpiresAt == nil || time.Until(*stored.ExpiresAt) < 23*time.Hour || time.Until(*stored.ExpiresAt) > 24*time.Hour {
+		t.Fatalf("token expiry = %v, want approximately 24 hours", stored.ExpiresAt)
+	}
+}
+
+func TestAPILoginAcceptsEmailAndUserIDIdentifiers(t *testing.T) {
+	for _, identifier := range []string{"alice@example.com", "1"} {
+		t.Run(identifier, func(t *testing.T) {
+			st := newMockStore()
+			hash, _ := auth.HashPassword("s3cr3t!")
+			st.users["1"] = &model.User{ID: 1, Username: "alice", Email: "alice@example.com", EmailVerified: true, Approved: true, PasswordHash: hash}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/login", strings.NewReader(`{"identifier":"`+identifier+`","password":"s3cr3t!"}`))
+			rr := httptest.NewRecorder()
+			NewAuthHandler(st).Login(rr, req)
+			if rr.Code != http.StatusOK || len(st.tokens) != 1 {
+				t.Fatalf("login status = %d, stored tokens = %d: %s", rr.Code, len(st.tokens), rr.Body.String())
+			}
+		})
 	}
 }
 
@@ -543,6 +709,47 @@ func TestPasswordResetRequest_AlwaysOK(t *testing.T) {
 	}
 }
 
+func TestUsernameReminderRequestDoesNotRevealAccountExistence(t *testing.T) {
+	st := newMockStore()
+	st.users["1"] = &model.User{ID: 1, Username: "known-user", Email: "exists@example.com"}
+	h := NewAuthHandler(st)
+	delivered := make(chan string, 1)
+	h.SetUsernameReminderSender(func(recipient, username string) error {
+		delivered <- recipient + ":" + username
+		return nil
+	})
+	for _, email := range []string{"exists@example.com", "nobody@example.com"} {
+		request := httptest.NewRequest(http.MethodPost, "/username-forgot", strings.NewReader(`{"email":"`+email+`"}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.UsernameReminderRequest(response, request)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"ok":true`) {
+			t.Fatalf("email %q response = %d %s", email, response.Code, response.Body.String())
+		}
+	}
+	select {
+	case got := <-delivered:
+		if got != "exists@example.com:known-user" {
+			t.Fatalf("username reminder delivery = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("username reminder email was not delivered")
+	}
+}
+
+func TestUsernameReminderRequestRejectsUnknownAndTrailingJSON(t *testing.T) {
+	h := NewAuthHandler(newMockStore())
+	for _, body := range []string{`{"email":"user@example.test","extra":true}`, `{"email":"user@example.test"}{}`, `{"email":"user@example.test"} trailing`} {
+		request := httptest.NewRequest(http.MethodPost, "/username-forgot", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.UsernameReminderRequest(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("body %q status = %d, want %d", body, response.Code, http.StatusBadRequest)
+		}
+	}
+}
+
 func TestPasswordResetRequest_InvalidJSON(t *testing.T) {
 	st := newMockStore()
 	h := NewAuthHandler(st)
@@ -558,7 +765,8 @@ func TestPasswordResetRequest_InvalidJSON(t *testing.T) {
 }
 
 func TestPasswordRecoveryBrowserPages(t *testing.T) {
-	h := NewAuthHandler(newMockStore())
+	st := newMockStore()
+	h := NewAuthHandler(st)
 	for _, page := range []struct {
 		name string
 		run  func(http.ResponseWriter, *http.Request)
@@ -568,16 +776,30 @@ func TestPasswordRecoveryBrowserPages(t *testing.T) {
 	} {
 		t.Run(page.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			page.run(recorder, httptest.NewRequest(http.MethodGet, "/?token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nil))
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			if page.name == "reset" {
+				routeContext := chi.NewRouteContext()
+				routeContext.URLParams.Add("token", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+				request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+			}
+			page.run(recorder, request)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", recorder.Code)
 			}
 			if recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
 				t.Fatalf("sensitive form headers missing: %v", recorder.Header())
 			}
-			for _, expected := range []string{"<main id=\"main-content\"", "theme-dark.css", "theme-light.css", "<h1"} {
+			for _, expected := range []string{"<main id=\"main-content\"", "<h1", "<form", "method=\"post\"", "<label for=\"field\">"} {
 				if !strings.Contains(recorder.Body.String(), expected) {
 					t.Errorf("page does not contain %q", expected)
+				}
+			}
+			if page.name == "reset" {
+				if st.passwordResetChecks != 1 {
+					t.Fatalf("GET checked token %d times, want once", st.passwordResetChecks)
+				}
+				if !strings.Contains(recorder.Body.String(), "/server/auth/password/reset/0123456789abcdef") {
+					t.Fatalf("reset form action does not keep token in the path: %s", recorder.Body.String())
 				}
 			}
 		})
@@ -586,9 +808,10 @@ func TestPasswordRecoveryBrowserPages(t *testing.T) {
 
 func TestPasswordResetRequest_BrowserFormRequiresSameOrigin(t *testing.T) {
 	h := NewAuthHandler(newMockStore())
-	request := httptest.NewRequest(http.MethodPost, "http://example.test/password-reset", strings.NewReader("email=person%40example.test"))
+	request := httptest.NewRequest(http.MethodPost, "http://example.test/password-reset", strings.NewReader("email=person%40example.test&csrf_token=csrf-value"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "http://example.test")
+	request.AddCookie(&http.Cookie{Name: "casspeed_preferences_csrf", Value: "csrf-value"})
 	recorder := httptest.NewRecorder()
 	h.PasswordResetRequest(recorder, request)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "If an account with that email exists") {

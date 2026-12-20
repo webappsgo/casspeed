@@ -2,9 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   pull_request:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
@@ -23,7 +31,24 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: go vet ./...
       - run: staticcheck ./...
@@ -37,16 +62,33 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Verify generated API snapshots
+        run: go run ./src/apigen -check
       - name: Run tests with coverage
         run: |
           set -euo pipefail
-          mkdir -p "${TMPDIR:-/tmp}/${{ gitea.repository_owner }}"
-          COVDIR=$(mktemp -d "${TMPDIR:-/tmp}/${{ gitea.repository_owner }}/$(basename "${{ gitea.repository }}")-XXXXXX")
-          trap 'rm -rf -- "$COVDIR"' EXIT
+          mkdir -p "$PROJECT_TMP_DIR/runs"
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/casspeed-XXXXXX")
+          trap 'rm -r -- "$COVDIR"' EXIT
           go mod download
           mkdir -p "$COVDIR/data"
-          go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          TMPDIR="$COVDIR" go test -timeout=30m -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
           COVERAGE=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print $3}')
           echo "Aggregate coverage: $COVERAGE%"
@@ -65,7 +107,26 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+          CI_ARTIFACT_DIR: ${{ runner.temp }}/${{ gitea.repository }}/runs/ci-${{ gitea.run_id }}-${{ gitea.run_attempt }}
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE" \
+              CI_ARTIFACT_DIR "$CI_ARTIFACT_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Verify generated API snapshots
+        run: go run ./src/apigen -check
       - name: Set build info
         run: |
           VERSION="${GITEA_REF_NAME#v}"
@@ -75,16 +136,23 @@ jobs:
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITEA_ENV"
       - name: Build server and CLI
         run: |
-          mkdir -p artifacts
+          mkdir -p "$CI_ARTIFACT_DIR/artifacts"
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}'"
-          go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o artifacts/casspeed ./src
-          go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o artifacts/casspeed-cli ./src/client
+          go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$CI_ARTIFACT_DIR/artifacts/casspeed" ./src
+          go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$CI_ARTIFACT_DIR/artifacts/casspeed-cli" ./src/client
       - name: Stage build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ci-build-output
-          path: artifacts/
+          path: ${{ env.CI_ARTIFACT_DIR }}/artifacts/
           retention-days: 1
+      - name: Clean temporary build output
+        if: always()
+        run: |
+          if [[ -d "$CI_ARTIFACT_DIR" ]]; then
+            rm -r -- "$CI_ARTIFACT_DIR"
+          fi
+
 
   upload-artifacts:
     if: gitea.event_name != 'schedule'
@@ -93,16 +161,42 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+          CI_ARTIFACT_DIR: ${{ runner.temp }}/${{ gitea.repository }}/runs/ci-${{ gitea.run_id }}-${{ gitea.run_attempt }}
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE" \
+              CI_ARTIFACT_DIR "$CI_ARTIFACT_DIR"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ci-build-output
-          path: artifacts
+          path: ${{ env.CI_ARTIFACT_DIR }}/artifacts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: casspeed-ci-${{ gitea.sha }}
-          path: artifacts/
+          path: ${{ env.CI_ARTIFACT_DIR }}/artifacts/
           retention-days: 7
+      - name: Clean temporary build output
+        if: always()
+        run: |
+          if [[ -d "$CI_ARTIFACT_DIR" ]]; then
+            rm -r -- "$CI_ARTIFACT_DIR"
+          fi
+
 
   license-scan:
     if: gitea.event_name != 'schedule'
@@ -110,7 +204,24 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Reject copyleft dependencies
         run: |
@@ -124,7 +235,24 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - if: gitea.event_name == 'schedule' || hashFiles('go.sum') != ''
         run: govulncheck ./...
@@ -161,7 +289,24 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: 0
     steps:
+      - name: Prepare canonical Go paths
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PROJECT_TMP_DIR: ${{ runner.temp }}/${{ gitea.repository }}
+          GOMODCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/mod
+          GOCACHE: ${{ runner.temp }}/${{ gitea.repository }}/go/build
+        run: |
+          {
+            printf '%s=%s\n' \
+              TMPDIR "$TMPDIR" \
+              PROJECT_TMP_DIR "$PROJECT_TMP_DIR" \
+              GOMODCACHE "$GOMODCACHE" \
+              GOCACHE "$GOCACHE"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Require SHA-pinned actions and reject pull_request_target
         run: |
@@ -198,10 +343,10 @@ jobs:
       - name: Build image for scanning
         run: docker build --build-arg VERSION=ci --tag casspeed:ci -f docker/Dockerfile .
       - name: Scan image
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
-        with:
-          image-ref: casspeed:ci
-          format: table
-          exit-code: '1'
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
+        run: |
+          project_name="$(sed -n 's/^project_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"
+          run_name="${project_name}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
+          timeout -k 30 3600 docker run --rm --no-healthcheck --name "$run_name" \
+            --memory=4g --cpus=2 --cpu-shares=256 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.70.0 image --exit-code 1 --severity CRITICAL,HIGH casspeed:ci

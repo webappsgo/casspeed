@@ -1,0 +1,4 @@
+{{define "content"}}<section class="section-card" aria-labelledby="server-info-heading">
+<h2 id="server-info-heading">{{t "admin.legacy.runtime"}}</h2>
+<dl class="health-details"><dt>{{t "admin.legacy.version"}}</dt><dd>{{.Version}}</dd><dt>{{t "admin.legacy.mode"}}</dt><dd>{{.ModeLabel}}</dd><dt>{{t "admin.legacy.go_version"}}</dt><dd>{{.GoVersion}}</dd><dt>{{t "admin.legacy.platform"}}</dt><dd>{{.Platform}}</dd><dt>{{t "admin.legacy.uptime"}}</dt><dd>{{.Uptime}}</dd></dl>
+</section>{{end}}

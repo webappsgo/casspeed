@@ -12,45 +12,60 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/casapps/casspeed/src/server/model"
 )
 
 func (s *Server) handleAPIAutodiscover(w http.ResponseWriter, r *http.Request) {
-	version := "v1"
-	if s.Config != nil && strings.TrimSpace(s.Config.Server.APIVersion) != "" {
-		version = strings.TrimSpace(s.Config.Server.APIVersion)
-	}
-	cliMinVersion, agentMinVersion := "", ""
-	cliDirectory := filepath.Join(s.DataDir, "cli")
-	if s.Config != nil {
-		cliMinVersion = s.Config.Server.Update.CLIMinVersion
-		agentMinVersion = s.Config.Server.Update.AgentMinVersion
-		if strings.TrimSpace(s.Config.CLI.BinaryDownload.Dir) != "" {
-			cliDirectory = s.Config.CLI.BinaryDownload.Dir
-		}
-	}
-	data := map[string]any{
-		"name":              "CasSpeed",
-		"version":           s.version,
-		"api":               map[string]string{"current_version": version},
-		"urls":              s.autodiscoverURLs(r),
-		"cli_versions":      s.readBinaryVersionCatalog(cliDirectory, "casspeed-cli-"),
-		"cli_min_version":   cliMinVersion,
-		"agent_versions":    s.readBinaryVersionCatalog(filepath.Join(s.DataDir, "agent"), "casspeed-agent-"),
-		"agent_min_version": agentMinVersion,
-	}
-	if address := s.exposedI2PAddress(); address != "" {
-		data["i2p"] = address
-	}
-	if s.Config != nil && s.Config.Server.Tor.Expose {
-		if state := s.currentTorState(); state.Running && state.Hostname != "" {
-			data["tor"] = state.Hostname
-		}
-	}
+	data := s.apiDiscoveryData(r)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": data})
+	_ = json.NewEncoder(w).Encode(model.APIDiscoveryEnvelope{OK: true, Data: data})
+}
+
+func (s *Server) apiDiscoveryData(r *http.Request) model.APIDiscoveryData {
+	version := "v1"
+	if s.Config != nil && strings.TrimSpace(s.Config.Server.APIVersion) != "" {
+		version = strings.TrimSpace(s.Config.Server.APIVersion)
+	}
+	cliMinVersion := ""
+	cliDirectory := filepath.Join(s.DataDir, "cli")
+	var agentVersions map[string]model.BinaryVersion
+	agentMinVersion := ""
+	if s.Config != nil {
+		cliMinVersion = s.Config.Server.Update.CLIMinVersion
+		if agentComponentEnabled {
+			agentMinVersion = s.Config.Server.Update.AgentMinVersion
+			agentVersions = binaryVersionModels(s.readBinaryVersionCatalog(filepath.Join(s.DataDir, "agent"), "casspeed-agent-"))
+		}
+		if strings.TrimSpace(s.Config.CLI.BinaryDownload.Dir) != "" {
+			cliDirectory = s.Config.CLI.BinaryDownload.Dir
+		}
+	}
+	data := model.APIDiscoveryData{
+		Name: "casspeed", Version: s.version, API: model.APIDiscoveryVersion{CurrentVersion: version}, URLs: s.autodiscoverURLs(r),
+		CLIVersions: binaryVersionModels(s.readBinaryVersionCatalog(cliDirectory, "casspeed-cli-")), CLIMinVersion: cliMinVersion,
+		AgentVersions: agentVersions, AgentMinVersion: agentMinVersion,
+	}
+	if address := s.exposedI2PAddress(); address != "" {
+		data.I2P = address
+	}
+	if s.Config != nil && s.Config.Server.Tor.Expose {
+		if state := s.currentTorState(); state.Running && state.Hostname != "" {
+			data.Onion = state.Hostname
+		}
+	}
+	return data
+}
+
+func binaryVersionModels(values map[string]map[string]string) map[string]model.BinaryVersion {
+	versions := make(map[string]model.BinaryVersion, len(values))
+	for platform, value := range values {
+		versions[platform] = model.BinaryVersion{Version: value["version"], SHA256: value["sha256"]}
+	}
+	return versions
 }
 
 func (s *Server) readBinaryVersionCatalog(directory, prefix string) map[string]map[string]string {
@@ -70,7 +85,7 @@ func (s *Server) readBinaryVersionCatalog(directory, prefix string) map[string]m
 	if err != nil {
 		return catalog
 	}
-	defer checksumFile.Close()
+	defer func() { _ = checksumFile.Close() }()
 	checksums := make(map[string]string)
 	scanner := bufio.NewScanner(checksumFile)
 	for scanner.Scan() {
@@ -145,8 +160,7 @@ func (s *Server) autodiscoverURLs(r *http.Request) []string {
 	if overlayRequestKind(r) == "tor" {
 		return urls
 	}
-	for _, entry := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		entry = strings.TrimSpace(entry)
+	for _, entry := range requestDomains() {
 		if entry == "" || strings.HasPrefix(entry, "*.") {
 			continue
 		}

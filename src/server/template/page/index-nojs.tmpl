@@ -1,0 +1,26 @@
+{{define "content"}}
+    <div class="container stack">
+      <header class="page-header text-center stack">
+        <h1 class="page-title">{{.BrandTitle}}</h1>
+        <p class="page-lead">{{if .BrandTagline}}{{.BrandTagline}}{{else}}{{t "subtitle"}}{{end}}</p>
+      </header>
+      <section class="section-card stack" id="homepage-section-speed-test" aria-labelledby="homepage-section-title-speed-test">
+        <h2 id="homepage-section-title-speed-test">{{t "title"}}</h2>
+        <section class="speed-test" aria-label="{{t "interface"}}">
+          <section class="nojs-fallback" aria-labelledby="nojs-title">
+            <h2 id="nojs-title">{{t "nojs_required"}}</h2>
+            <p>{{t "nojs_message"}} <code>{{.APIBase}}/speed-tests</code>.</p>
+            <form class="stack" method="post" action="{{.BasePath}}/speed-tests" enctype="multipart/form-data">
+              <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+              <div class="form-group">
+                <label for="speed-test-upload">{{t "upload"}}</label>
+                <input class="input" id="speed-test-upload" type="file" name="payload" required>
+              </div>
+              <button class="btn btn-primary btn-lg start-btn start-btn--idle" type="submit">{{t "start"}}</button>
+            </form>
+          </section>
+        </section>
+      </section>
+    </div>
+
+{{end}}
