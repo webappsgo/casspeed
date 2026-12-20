@@ -13044,14 +13044,15 @@ PHASE 5: Server startup (actual server start)
     ├─ Resolve {startup_datetime} = the current time at this step in the server's timezone (`TZ`, default `America/New_York`), human-readable as `%B %d, %Y at %H:%M:%S %Z` ("Human-Readable Values (Frontend)")
     └─ Build `urls` from the resolved {proto}/{fqdn}/{port} plus the configured `server.baseurl` (appended when it is not `/`; no reverse-proxy headers exist at startup) and call
        PrintServerStartupBanner(info) with a
-       ServerBannerInfo built from the resolved placeholders — the banner's "Listening on" line shows the
-       resolved {fqdn}, never the raw bind {address}, and is OMITTED when {fqdn} is unresolved (no URL is built from a guess) (see "Banner
+       ServerBannerInfo built from the resolved placeholders — the banner prints the lines of "Responsive Startup Banner": its
+       `listening on` line (line 4) shows `{global_ip}:{port}`, never the raw bind {address}, and is omitted when no global address is known; each clearnet URL line (line 8) is built from the resolved {fqdn} and is omitted when {fqdn} is unresolved (no URL is built from a guess) (see "Banner
        Placeholders (Must Be Defined)" for the full placeholder list)
 
 21. Log startup complete:
     ├─ Log "Listening on {address}:{port}" (raw bind address is fine in logs
-    │  — only logs may show {address}; the banner, API, and frontend must
-    │  always show the resolved {fqdn} from step 20)
+    │  — only logs may show {address}; the banner, API, and frontend never show it:
+    │  the API and frontend show the resolved {fqdn} from step 20, the banner
+    │  its lines 4 and 8)
     ├─ Log "Mode: {production|development|debug}"
     ├─ Log "Tor: {.onion address}" (if enabled and already known; otherwise the Tor manager logs it once when it appears)
     ├─ Log "I2P: {.b32.i2p address}" (if enabled and already known; otherwise the I2P manager logs it once when it appears)
@@ -13118,7 +13119,7 @@ PHASE 5: Server startup (actual server start)
 | **One event, one line** | Every event is logged exactly once, as a plain-text log line (no icons, colors or box drawing: "Console Output Rules"). A decorated copy of the same event (`✅ GraphQL API enabled`, `⚠️ Failed to start ...`, `📡 For documentation see ...`, `🕐 Ready: ...`) is a second line and is forbidden. The startup banner and `--status` are the only decorated output |
 | **No extra console lines** | Nothing but the banner (step 20) and log lines is written to the console at startup. "Ready", "Documentation" and "feature enabled" announcements are NOT separate lines: the banner carries the URLs, and a feature is logged once at INFO when it starts |
 | **The banner is one write** | The banner is built as ONE string and written with ONE write while holding the lock the logger uses (`logging.ConsoleMu`, the mutex the logger takes for every console line), so no log line from any goroutine (Tor, I2P, scheduler, file watcher) can land between two banner lines. Work that finishes after step 20 is logged after the banner |
-| **Banner header** | `{appName} · {version}` always shows the version. The first-run state is the line after the banner, never a replacement for the version |
+| **Banner header** | Line 1 of "Responsive Startup Banner" (`{app_name}: {project_version}`) shows the version in every layout except small, the one layout that prints only the name, the first URL and, when this start generated `server.token`, the token value without its label. The first-run state is the line after the banner, never a replacement for the version |
 | **Banner order** | One sequence, in this order: the startup log lines of steps 1–19, then the banner (step 20, one contiguous write), then the step 21 lines (`Listening on {address}:{port}`, `Mode`, `Tor`, `I2P`) and any work that finishes after step 20, then the main loop. Nothing credential- or setup-related comes before the banner: the token line (inside the banner, when this start generated `server.token`) and then the setup URL line (after it, first run only) are part of the same write, and the setup token is never in console output except the TTY-only disclosure |
 | **Disabled is silent** | An optional feature that is not active logs nothing at INFO or above: I2P with `i2p.enabled` false (step 17b; I2P enabled with no provider is a requested feature that cannot start, so it logs the ONE WARN of that step), or a feature the project does not have. A missing Tor binary logs only the one INFO line of step 17 |
 | **Failure wording** | `Failed to start {feature}: {reason}` is only for an enabled feature that failed, logged ONCE at WARN (step 17: "log WARN, continue") |
@@ -14553,9 +14554,9 @@ CREATE TABLE IF NOT EXISTS users (
     location    TEXT,
     -- Personal website URL
     website     TEXT,
-    -- gravatar, upload, url
+    -- gravatar, upload
     avatar_type TEXT NOT NULL DEFAULT 'gravatar',
-    -- URL for upload/url types, null for gravatar
+    -- the uploaded image's own URL path for the upload type (never an external URL), null for gravatar
     avatar_url  TEXT,
     -- public, private
     visibility  TEXT NOT NULL DEFAULT 'public',
@@ -14738,9 +14739,9 @@ CREATE TABLE IF NOT EXISTS orgs (
     -- Display name
     name        TEXT NOT NULL,
     description TEXT,
-    -- gravatar, upload, url
+    -- gravatar, upload
     avatar_type TEXT NOT NULL DEFAULT 'gravatar',
-    -- URL for upload/url types
+    -- the uploaded image's own URL path for the upload type (never an external URL), null for gravatar
     avatar_url  TEXT,
     -- public, private
     visibility  TEXT NOT NULL DEFAULT 'public',
@@ -17178,7 +17179,7 @@ If now - last_heartbeat > cluster.prune_after (default 1 hour):
 | Side | Action |
 |------|--------|
 | **Server-side** (from the removing node) | Delete the row from `nodes` table. Record the `app_secrets` versions the node held as rows `(name, version, node_id)` in `app_secret_revocations` so audit can see the removal happened mid-rotation if applicable. "Held" means, for each name the heartbeat reports (`installation_secret`, `cookie_signing_key`, `csrf_token_secret`): the version the node last reported, and, when the cluster's current version is higher (a rotation happened while the node was offline, so it may have read the newer row afterwards), that current version too; the `{name}_previous` rows are not a separate version, they are the earlier version already counted. A node that never sent a heartbeat records the cluster's current version. Emit `cluster.node_removed` audit event. |
-| **Removed-node-side** (immediately, in the same self-removal flow; or, when its row turns out to be gone, at its next heartbeat: PART 34 heartbeats are direct database updates, so there is no HTTP status, and an `UPDATE` of its own `nodes` row that affects 0 rows means the row is gone) | The binary on the removed node MUST: (1) wipe `{config_dir}/security/pgp.priv.asc.enc` if present (PGP keys are cluster-shared and the removed node has lost permission to participate); (2) wipe its `app_secrets` cache and the cluster-shared keys in `secrets.yml` (the cluster encryption key with its version and the database password; in a self-removal only after the standalone export of "Removing a Node" has been verified, and a pruned node has no export to wait for); (3) leave `server.yml` minus the cluster section; (4) log `cluster.removed_self_cleanup` to local `audit.log`; (5) refuse to serve requests until re-joined. The binary does NOT delete logs, data files, or user content — those stay on the removed host for forensic / audit purposes. |
+| **Removed-node-side** (immediately, in the same self-removal flow; or, when its row turns out to be gone, at its next heartbeat: PART 34 heartbeats are direct database updates, so there is no HTTP status, and an `UPDATE` of its own `nodes` row that affects 0 rows means the row is gone) | The binary on the removed node MUST: (1) wipe `{config_dir}/security/pgp.priv.asc.enc` if present (PGP keys are cluster-shared and the removed node has lost permission to participate); (2) wipe its `app_secrets` cache and the cluster-shared keys in `secrets.yml` (the cluster encryption key with its version and the database password; in a self-removal only after the standalone export of "Removing a Node" has been verified, and a pruned node has no export to wait for); (3) leave `server.yml` minus the cluster section; (4) log `cluster.removed_self_cleanup` to local `audit.log`; (5) only when the node was PRUNED (it never ran the standalone export, and it still points at the shared database it was removed from): refuse to serve requests until it is re-joined or reverted to standalone by an operator with the "Remote → SQLite (Downgrade to Local)" procedure. A node that removed ITSELF has already reverted to standalone SQLite with its own copy of the data, so it keeps serving as a standalone server and skips (5). The binary does NOT delete logs, data files, or user content — those stay on the removed host for forensic / audit purposes. |
 | **If the removed node is offline at removal time** | The cleanup happens whenever the removed node next attempts to communicate. Until then, it's running with stale secrets — but per the secret-version-mismatch flow above, its requests would already fail because `installation_secret` may have rotated. Manual removal is self-only (PART 34), so an operator removes a running node from ITS OWN page and stops it afterwards. A node that is already dead ages to `offline` and is removed by the primary after `cluster.prune_after` ("Automatic Node Removal"), and the Caveat below applies (rotate the secrets it held). The admin panel surfaces this guidance. |
 
 **Caveat:** removed-node cleanup is best-effort. A truly compromised host that's been removed cannot be trusted to wipe its own secrets — assume the secrets it had ARE in attacker hands. Always rotate `installation_secret` and `security.encryption_key` (the two manual rotations, run from any live node with `--maintenance secret rotate {name}`) after removing a compromised node, and change the admin password (that also rotates `csrf_token_secret`; `cookie_signing_key` follows its 90-day schedule); rotate the project PGP keypair as PART 11 defines. Rotation is a separate operator action on a live node, never part of the removal, because the removed or compromised node cannot trigger it: the Remove Node dialog lists these steps and has no rotate button.
@@ -17196,9 +17197,8 @@ If now - last_heartbeat > cluster.prune_after (default 1 hour):
 
 **What Primary Node Handles:**
 
-- Scheduled tasks (only primary runs cron jobs)
+- The Global scheduled tasks (the list in "Cluster Mode Task Distribution", PART 19: each runs once per cluster); the Local tasks run on every node, the GeoIP, blocklist and CVE refreshes among them
 - Cluster-wide maintenance
-- GeoIP/blocklist updates (once, shared via DB)
 
 ### Extended Node Functions (PER-PROJECT)
 
@@ -17214,6 +17214,8 @@ If now - last_heartbeat > cluster.prune_after (default 1 hour):
 | Proxmox-type | ✓ | + Manage VMs + HA failover |
 
 **Extended functions are defined in the project's AI.md under "Node Functions".**
+
+**Node state beyond health.** `srv_nodes.status` is heartbeat health only (`healthy`, `degraded`, `offline`) and every heartbeat rewrites it. Operator state that a project adds (draining a node from new work, a maintenance flag, a role) is never a value of `status`: it is its own column of `srv_nodes`, added by the idempotent schema step, or a row of `srv_cluster_state` with that node's `node_id`, and the heartbeat never writes it, so a heartbeat cannot undo it. A project whose IDEA.md names such an action also names its target: a cluster node (a row of `srv_nodes`) or the project's own worker (a record of the project's agent or worker table, PART 33). A worker is never a `srv_nodes` row, and the template defines no worker registry.
 
 ### High Availability (Specialized Apps Only)
 
@@ -19323,7 +19325,7 @@ CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
 );
 ```
 
-`keyservers_published` is JSON text. **Generate** and **Import** insert or replace the row in the same step that writes the key files; **Delete** sets `revoked` and keeps the row and its fingerprint. **Startup adoption:** when `pgp.pub.asc` exists and the table has no row (a crash between the file write and the insert, or an installation that kept the metadata elsewhere), the server reads the public key, inserts the row with its fingerprint, creation and expiry times and a NULL `last_rotated_at`, and then runs the rotation crash recovery above. With neither the key files nor the row there is no PGP key and no row. The row is restored with the other `security_reports` rows.
+`keyservers_published` is JSON text. **Generate** and **Import** insert or replace the row in the same step that writes the key files; **Delete** sets `revoked` and keeps the row and its fingerprint. **Startup adoption:** when `pgp.pub.asc` exists and the table has no row (a crash between the file write and the insert, or an installation that kept the metadata elsewhere), the server reads the public key, inserts the row with its fingerprint, creation and expiry times and a NULL `last_rotated_at`, and then runs the rotation crash recovery above. With neither the key files nor the row there is no PGP key and no row. The row is backed up and restored together with the `security_reports` rows ("Backup Integration (PART 22)").
 
 ### Backup Integration (PART 22)
 
@@ -19333,12 +19335,16 @@ CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
 |------|----------|-------|
 | `{config_dir}/security/pgp.pub.asc` | Always | Public key (also published, but back up anyway for completeness) |
 | `{config_dir}/security/pgp.priv.asc.enc` | Always | Encrypted private key. The decryption KDF input is `installation_secret`, which is also part of the backup — so a backup is sufficient to restore. |
-| Security reports DB rows | Always | Tracking metadata. The encrypted report bodies are restored too (encrypted at rest with the same PGP key). |
-| `{config_dir}/security/keyservers.state` | Always | Per-keyserver publish state, so a restore doesn't double-submit. |
+| `security_reports` rows and the `security_pgp_key_metadata` row | With the local SQLite database only | Tracking metadata, the encrypted report bodies (encrypted at rest with the same PGP key) and the key's fingerprint and dates. With the SQLite driver all of them are in `server.db`, so ONE archive restores them together. With a remote driver they live in the remote database, which is never part of a backup (PART 22 → "Backup Contents"): the remote database's own provider backs those rows up and restores them, and the archive carries only the keypair, inside `app_secrets.json`. |
+| `{config_dir}/security/keyservers.state` | Single Instance only | Per-keyserver publish state, so a restore doesn't double-submit. A cluster keeps this state in the database (Cluster Mode below), so a cluster archive holds no such file |
 
 **Cluster Mode.** All nodes serve the same keypair (one fingerprint in `security.txt`). The primary stores the encrypted private key and the public key as the `app_secrets` rows `pgp_priv_enc` and `pgp_pub` (the private key stays encrypted with the key derived from `installation_secret`), every node writes its `{config_dir}/security/pgp.priv.asc.enc` and `pgp.pub.asc` files from those rows at start and whenever the row version changes, and a joining node reads them from the shared database after it connects, like every other `app_secrets` row (the join payload carries no `app_secrets` row: "Join Cluster Flow"). Files are never copied between nodes, and a rotation updates the rows in one transaction with the version bump.
 
-**Restore behavior:** the keypair rows `pgp_priv_enc` and `pgp_pub` are `app_secrets` rows, so a restore treats them exactly as PART 22 → "Backup Contents" treats `app_secrets.json`. A restore into SQLite writes them back with the files `pgp.priv.asc.enc` and `pgp.pub.asc`. A restore into a remote database installs the archived keypair only when the live `app_secrets` rows are absent (the node then writes the files from the rows and every other node follows the row version, as above), and otherwise KEEPS the live keypair: no row changes, no node reloads it, and the archive's two key files are not written to `{config_dir}/security/` but to `{data_dir}/restore-skipped/{UTC timestamp}/` (`0700`, never loaded, named in the restore report; the operator deletes it). When the archived keypair becomes the live one, the restore also re-installs `keyservers.state` and then submits the public key only to the configured keyservers that the restored state does not already list for this fingerprint (a keyserver added since the backup, or a different fingerprint); when the live keypair is kept, the live `keyservers.state` is kept too and nothing is submitted. A keyserver already listed is not contacted again, and a submission that does happen is idempotent because keyservers de-duplicate by fingerprint. The `installation_secret` is restored together with an archived keypair (or kept together with the live one), so the encrypted private key decrypts correctly in both cases.
+**Keyserver state in a cluster.** `keyservers.state` is shared state, so in a cluster it is not a file: its content (the same JSON, for the active fingerprint only; a rotation or an import starts it empty) is the global `srv_cluster_state` row `pgp.keyservers` (`node_id` empty), and no cluster node writes or reads the file. Wherever this section says `keyservers.state`, a cluster reads and writes that row: a publish on any node (generate, rotate, import, Republish) and every `keyserver_retry` run read it and change it with one `UPDATE` whose `WHERE` names the `value` they read, and a run that loses the race reads again. `keyserver_retry` is a Global task ("Cluster Mode Task Distribution", PART 19), so each due submission is made once per cluster.
+
+**Restore behavior:** the keypair rows `pgp_priv_enc` and `pgp_pub` are `app_secrets` rows, so a restore treats them exactly as PART 22 → "Backup Contents" treats `app_secrets.json`. A restore into SQLite writes them back with the files `pgp.priv.asc.enc` and `pgp.pub.asc`. A restore into a remote database installs the archived keypair only when the live `app_secrets` rows are absent (the node then writes the files from the rows and every other node follows the row version, as above), and otherwise KEEPS the live keypair: no row changes, no node reloads it, and the archive's two key files are not written to `{config_dir}/security/` but to `{data_dir}/restore-skipped/{UTC timestamp}/` (`0700`, never loaded, named in the restore report; the operator deletes it). When the archived keypair becomes the live one, the restore also re-installs `keyservers.state` and then submits the public key only to the configured keyservers that the restored state does not already list for this fingerprint (a keyserver added since the backup, or a different fingerprint); when the live keypair is kept, the live `keyservers.state` is kept too and nothing is submitted. A keyserver already listed is not contacted again, and a submission that does happen is idempotent because keyservers de-duplicate by fingerprint. The `installation_secret` is restored together with an archived keypair (or kept together with the live one), so the encrypted private key decrypts correctly in both cases. In a cluster the archive holds no `keyservers.state`: when the restore installs the archived keypair it deletes the row `pgp.keyservers` and submits the public key to every configured keyserver (idempotent), and when the live keypair is kept it keeps the row.
+
+**Report rows and the metadata row on restore.** A restore into SQLite writes `security_reports` and `security_pgp_key_metadata` back with `server.db`, so the rows, the key files and `keyservers.state` come from one archive and match. A restore into a remote database never copies the `security_pgp_key_metadata` row, because that row describes the key that is live in the remote database: startup adoption (above) creates it from the live `pgp.pub.asc` when it is missing, and the seeding of an empty remote skips that row. `security_reports` rows reach a remote database only by that seeding, from an archive taken with SQLite (PART 22 → "Backup Contents"); an archive taken with a remote driver carries none.
 
 **Operator UX:** running `{project_name} --maintenance backup` and `{project_name} --maintenance restore` covers the security keypair without any extra steps. Admin panel "Test Backup" verifies a backup without touching live data: it uses the newest backup in `{backup_dir}` unless the admin picks one, asks for the backup password in a field when the backup is encrypted; when encrypted, it authenticates and decrypts the ciphertext first (the manifest is inside it); then extracts into a temporary directory and verifies every content file against `manifest.json` `sha256`, decrypts `pgp.priv.asc.enc` with the `installation_secret` found in that same backup, compares the fingerprint of the decrypted key with `pgp.pub.asc`, reports each result, and removes the temporary directory.
 
@@ -19756,7 +19762,7 @@ metrics:
 | `oidc.login_failed` | OIDC login failed | Provider name, IP, reason |
 | `oidc.user_created` | Auto-provisioned user via OIDC | User ID, provider name |
 | `oidc.logout` | User logged out of an OIDC-backed session | User ID, provider name, whether IdP RP-initiated logout was triggered |
-| `oidc.backchannel_logout` | A valid IdP back-channel logout token revoked sessions | Provider name, sessions revoked, masked `sub` |
+| `oidc.backchannel_logout` | A valid IdP back-channel logout token revoked sessions | Provider name, sessions revoked, masked `sub`, `token_id` |
 | `oidc.admin_granted` | Admin access via group mapping | User ID, provider name, group name |
 | `oidc.admin_revoked` | Admin access removed (group change) | User ID, provider name |
 | `oidc.token_refreshed` | Access token refreshed via refresh token | User ID, provider name |
@@ -21719,7 +21725,7 @@ if !subtle.ConstantTimeCompare([]byte(got), []byte(want)) {
 }
 ```
 
-**Inbound webhooks (only the receivers IDEA.md declares).** The template defines no inbound route; a receiver that IDEA.md names (a CI or git-host event, for example) follows this contract and its own request and response contract ("Routes that only IDEA.md names"). The route is `POST /hooks/{webhook_id}`, unauthenticated by session and exempt from CSRF like every machine route: `{webhook_id}` is an opaque random identifier that selects the webhook, its owning account and its secret, never anything read from the body. The secret is 32 random bytes generated by the server, shown once at creation and stored as an `enc:v1:` value with the webhook row, never in a log or a response afterwards. Verification runs on the RAW body bytes before any parsing and compares in constant time: GitHub `X-Hub-Signature-256` (`sha256=` plus the hex HMAC-SHA256 of the body), Gitea and Forgejo `X-Gitea-Signature` or `X-Forgejo-Signature` (the hex HMAC-SHA256 of the body), GitLab `X-Gitlab-Token` (equal to the secret); any other provider uses its documented scheme as declared in IDEA.md. The body is at most 1 MiB (`413`) and its type is `application/json` (`415`). A delivery id header (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Forgejo-Delivery` or `X-Gitlab-Event-UUID`) is remembered for 24 hours and a repeat answers `200` without being processed again. Answers: `404` for an unknown `{webhook_id}`, `401` with an empty body for a missing or wrong signature, `202` once the event is queued; the limits of the failed-authentication class apply per IP and per webhook. Rotation creates a new secret and keeps the previous one valid for 10 minutes; revoking deletes the webhook and later deliveries answer `404`. A rejected delivery is audited as `webhook.inbound_rejected` with the reason and the webhook id, never the body or the signature.
+**Inbound webhooks (only the receivers IDEA.md declares).** The template defines no inbound route; a receiver that IDEA.md names (a CI or git-host event, for example) follows this contract and its own request and response contract ("Routes that only IDEA.md names"). The route is `POST /hooks/{webhook_id}` unless IDEA.md names another path for the receiver (for example `/api/{api_version}/webhooks/{provider}/{webhook_id}`). A named path changes only where the route is mounted, never the model: it always ends in `{webhook_id}`, and a `{provider}` segment only selects the signature scheme below and must equal the provider stored with the webhook (otherwise `404`). The route is unauthenticated by session and exempt from CSRF like every machine route: `{webhook_id}` is an opaque random identifier that selects the webhook, its owning account and its secret, never anything read from the body. A path with no `{webhook_id}` and one global secret in configuration are both forbidden: every secret belongs to exactly one webhook row. The webhook row is created, rotated and revoked through the routes IDEA.md declares with their full contract; a receiver whose IDEA.md names no such registration is not built, and the gap is reported like any incomplete route ("Routes that only IDEA.md names"). The secret is 32 random bytes generated by the server, shown once at creation and stored as an `enc:v1:` value with the webhook row, never in a log or a response afterwards. Verification runs on the RAW body bytes before any parsing and compares in constant time: GitHub `X-Hub-Signature-256` (`sha256=` plus the hex HMAC-SHA256 of the body), Gitea and Forgejo `X-Gitea-Signature` or `X-Forgejo-Signature` (the hex HMAC-SHA256 of the body), GitLab `X-Gitlab-Token` (equal to the secret); any other provider uses its documented scheme as declared in IDEA.md. The body is at most 1 MiB (`413`) and its type is `application/json` (`415`). A delivery id header (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Forgejo-Delivery` or `X-Gitlab-Event-UUID`) is remembered for 24 hours and a repeat answers `200` without being processed again. Answers: `404` for an unknown `{webhook_id}`, `401` with an empty body for a missing or wrong signature, `202` once the event is queued; the limits of the failed-authentication class apply per IP and per webhook. Rotation creates a new secret and keeps the previous one valid for 10 minutes; revoking deletes the webhook and later deliveries answer `404`. A rejected delivery is audited as `webhook.inbound_rejected` with the reason and the webhook id, never the body or the signature.
 
 **Failure handling:** a `2xx` answer is delivered. A timeout, a connection error, `408`, `429` and every `5xx` answer are retried with exponential backoff (1m, 5m, 15m, 1h, 6h, 24h — then drops); a `Retry-After` longer than the next step delays that attempt. Every other answer (`3xx` and the remaining `4xx`, for example `400`, `401`, `403`, `404`, `410`, `422`) is permanent: it is not retried and is logged at once as `notify.webhook_failed`. Retries reuse the same `X-Webhook-ID` so the receiver can dedupe. Permanent failures are logged as `notify.webhook_failed`, rate-limited per `{role}.{transport}` (at most one line per minute for each), because a background delivery has no request IP; a broken receiver therefore never floods the logs.
 
@@ -26459,7 +26465,7 @@ func isDevTLD(host, projectName string) bool {
 
 | # | Line (`en`) | Shown |
 |---|-------------|-------|
-| 1 | `{app_name}: {project_version}` | Always; the version is never replaced |
+| 1 | `{app_name}: {project_version}` | Always, except in the small layout (it prints the name and the first URL only); the version is never replaced by any other text |
 | 2 | `mode: {app_mode}` | Always; `{app_mode}` is `GetAppModeString()`: `production`, `development` or `debug`, with ` [debugging]` appended when debugging is on, never a separate line |
 | 3 | `running as: {user} {group}` | Always; the effective user and group of the process AFTER the privilege drop (the numeric ID when a name does not resolve; on Windows the account name and no group) |
 | 4 | `listening on: {global_ip}:{port}` | The server's global (public) address ("Public IP" refresh) and the bound port of its HTTP listener, ONE line (an IPv6 literal in brackets); another protocol listener has its own row below, never a second `listening on` line; omitted when no global address is known |
@@ -26467,7 +26473,7 @@ func isDevTLD(host, projectName string) bool {
 | 6 | `http://{i2p_address}` | Only while I2P runs and its address is known |
 | 7 | `smtp: {smtp_address}:{smtp_port}` | Only while the project's SMTP listener runs |
 | 8 | `{proto}://{fqdn}[:{port}]` | One line per clearnet URL, built like every other URL (the URL builder): the resolved `{fqdn}` (an IPv6 literal in brackets) with `:{port}` appended exactly when the active listener port is not the scheme's default (80 for `http`, 443 for `https`), never the raw bind address and never shortened to `:port` alone (the host is never dropped); with no resolved `{fqdn}` the line is omitted (the one startup WARN of the resolution order already says why) |
-| 9 | `token: {admin_token} (shown once)` | Only when THIS start generated `server.token` ("First-start disclosure"); inside the box, which is sized to its widest line, so the token is never wrapped or truncated; in the layouts without a box the renderer still never inserts a line break inside the token value (a terminal narrower than the line applies its own soft wrap, which does not change the copied text) |
+| 9 | `token: {admin_token} (shown once)` | Only when THIS start generated `server.token` ("First-start disclosure"); in the small layout the value alone, without the `token: ` label and the note; inside the box, which is sized to its widest line, so the token is never wrapped or truncated; in the layouts without a box the renderer still never inserts a line break inside the token value (a terminal narrower than the line applies its own soft wrap, which does not change the copied text) |
 | 10 | `started on {startup_datetime}` | Always, in the one user-facing timestamp format (`%B %d, %Y at %H:%M:%S %Z`, `December 04, 2026 at 18:19:15 EST`), never another layout |
 
 The banner is the LAST startup output: it prints after every initialization step (directories, files, permissions, the privilege drop, listeners, overlays), as one write. It is one box with no inner dividers; with color enabled each line carries its emoji and the box is colored, and under a non-empty `NO_COLOR` (or any Plain condition below) it is raw text, the same lines without emoji, color or box.
@@ -37131,7 +37137,7 @@ Admin clicks "Invite New Admin"
 
 ## Server Admin Privacy
 
-**Server Admins CANNOT see other Server Admin accounts, similar to user privacy. The one exception is the username of an admin who is logged in right now ("Admin Session Visibility" below).**
+**Server Admins CANNOT see other Server Admin accounts, similar to user privacy. The one exception is the username of an admin who is logged in right now, shown in the admin panel header only ("Admin Session Visibility" below), never on the `/admins` page.**
 
 | What Admin CAN See | What Admin CANNOT See |
 |--------------------|----------------------|
@@ -37169,7 +37175,7 @@ Admin clicks "Invite New Admin"
 | Action | Allowed? | Notes |
 |--------|----------|-------|
 | Know total count | ✓ | Number only, no details |
-| See who is logged in | ✓ | Username only (e.g., "administrator logged in") |
+| See who is logged in | ✓ | Username only (e.g., "administrator logged in"), in the admin panel header only |
 | Add new admin (invite) | ✓ | Creates invite, one-time invitation URL shown once to new admin |
 | Remove admin (non-primary) | ✓ | By username only (must know it) |
 | View other admin details | ✗ | Privacy by design |
@@ -37196,6 +37202,8 @@ Admin Panel Header:
 ```
 
 **What IS Shown:** Username of logged-in admins, online status, total count
+
+**Where it is shown:** ONLY in this header dropdown, which every admin page carries. The `/server/{admin_path}/admins` page, its API and `admins/count` stay as their contracts say (the admin's own account and the aggregate count, no list), and no other page or API response lists the online admins.
 
 **What is NOT Shown:** IP address, session duration, last activity, device/browser info
 
@@ -40338,6 +40346,7 @@ notify:
 | Deduplication | One WARN and email per volume when the threshold is first crossed; repeated at most once per `notify.disk_low.repeat` (default `24h`) while usage stays above it |
 | Switch | `notify.disk_low.enabled` (default `true`) controls the check and its email together; there is no separate `events.disk_low` email switch, so while it is on the email follows the matrix below (sent whenever SMTP works) |
 | Recovery | When usage falls 5 percentage points below the threshold, log INFO `Disk space recovered` (log only) and reset the deduplication state |
+| Cluster | `disk_check` is a Local task ("Cluster Mode Task Distribution"): every node measures the volumes of ITS OWN `{data_dir}`, `{log_dir}` and `{backup_dir}`, notifies for them, and keeps its own deduplication state, so a healthy node never hides a full one |
 
 ```yaml
 notify:
@@ -41151,6 +41160,7 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 - `privacy_request_cleanup`
 - `cluster_prune` (removes nodes past `cluster.prune_after`; "Automatic Node Removal")
 - `update_check` (the check and notification run once; with `auto_install: true` the install is rolled out node-by-node — never all nodes at once, so the cluster stays available)
+- `keyserver_retry` (its retry state is ONE shared record per cluster, the row `pgp.keyservers` of `srv_cluster_state`, so each due submission is made once and survives the loss of the node that began it; PART 11 → "GPG Keypair Management", Cluster Mode)
 
 **Local Tasks (run on each node):**
 - `geoip_update`, `blocklist_update` and `cve_update` (each refreshes files under that node's own `{data_dir}`, so a node that did not run them would never have the data; "Dataset refresh in a cluster")
@@ -41160,10 +41170,12 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 - `token_cleanup`
 - `log_rotation`
 - `healthcheck_self`
+- `health_probe` (refreshes this node's own cached results behind its `checks.*`, so every node answers `/server/healthz` from its own probes)
 - `tor_health`
 - `i2p_health`
 - `cluster_heartbeat`
 - `database_check` (each node probes its own connection to the database)
+- `disk_check` (each node measures its own volumes; "Disk Space Low")
 
 **Dataset refresh in a cluster.** The three dataset tasks run on every node, each at the scheduled time plus a stagger of `sha256(node_id) mod 1800` seconds, and a node with no copy of a dataset also fetches it at its start with the same stagger, so the sources are not hit by every node at once. The NVD limit applies to the cluster as a whole: before each NVD request a node reads and advances the global state key `cve.nvd_next_request_at` of `srv_cluster_state` by the per-request interval (6 seconds without `data.cve.api_key`, 0.6 seconds with one), so the nodes together never exceed it; in Single Instance the same interval is kept in memory. A failed refresh keeps that node's last good copy, exactly as on a single node.
 
@@ -44158,7 +44170,7 @@ A successful manual `--update check` or `update_check` task upserts the singleto
 - Re-exec the candidate with the internal `{PROJECT_NAME}_UPDATE_ATTEMPT={new_version}` environment marker, set only by the elevated updater for that child. The candidate skips pending-update recovery only for that matching attempt, starts a 60-second watchdog, and after its listeners are bound and local readiness check succeeds writes `{data_dir}/update/{new_version}.ready`. If not ready by the deadline it exits nonzero; the service manager or next manual elevated start then enters recovery. The ready marker is an availability signal only, never authorization or checksum evidence. Do not emit `update_installed` before readiness.
 - On the next elevated startup, startup step 7b checks `{current_binary}.update-pending.json` before applying another staged version. A matching `{new_version}.ready` marker finalizes the update: record `update.installed` with previous/new versions, remove the marker, pending record and `.previous`, then continue startup. If the marker is absent or does not match, stop the service, restore `.previous`, remove the failed candidate and pending state, record `update.rollback_started` and then `update.rolled_back` (or `update.rollback_failed` when the restore itself fails) with `previous_version`, `attempted_version`, `failure_stage`, and `reason`, and send Server Admins the existing `update_failed` notification with both versions and the failure stage/reason. Never include filesystem paths or secrets in the notification.
 - **Windows handoff of the attempt marker.** The Service Control Manager starts a service with its configured environment, so the elevated updater cannot pass `{PROJECT_NAME}_UPDATE_ATTEMPT` to the restarted service, and the service account cannot write the protected install directory, so the pending record beside the binary stays read-only to it. The marker therefore travels as its own one-shot file in the service-writable update directory: the elevated updater writes `{data_dir}/update/{new_version}.attempt` (owned by the service account, content: the attempted version) before it stops and starts the service through the SCM, and records the same version as `attempt` in `{current_binary}.update-pending.json` (Administrator-owned, unchanged ACL). At startup step 7b the service reads the pending record (read access is enough), and when its `attempt` equals its own version it consumes the marker by renaming `{new_version}.attempt` to `{new_version}.attempt.consumed` (one atomic rename inside its own directory; only the start whose rename succeeds counts) and treats this one start exactly as a start that carried the environment marker (it skips pending-update recovery and runs the 60-second watchdog). A later start that finds only the `.consumed` file and no matching `{new_version}.ready` marker is the failed-attempt case and enters recovery, so the marker works once and cannot be replayed. Finalization and rollback (both elevated) remove the record and both marker files; the service account never gains create or delete rights in the install directory.
-- **Windows recovery (who finalizes or rolls back).** A Windows service runs as its virtual service account and is never elevated, so it never performs step 7b's finalize-or-rollback and never installs automatically (a non-elevated server only notifies). For a Windows SERVICE install the update is always the elevated `--update yes` process, and that process performs the recovery itself (a per-user Windows install has no service and follows "Per-user installs" below, unelevated): after the SCM start it waits up to 90 seconds (the candidate's own 60-second readiness deadline plus a 30-second margin for the service start and the marker write; a candidate that missed its 60 seconds has already exited nonzero) for `{data_dir}/update/{new_version}.ready`; when the marker appears it finalizes (records `update.installed`, removes the record, the markers and `.previous`); when it does not, it stops the service through the SCM, restores `.previous` as described below, starts the service again and records `update.rollback_started` and `update.rolled_back` (or `update.rollback_failed`). It appends those events to `audit.log` itself and leaves `{data_dir}/update/{new_version}.rolled_back` (owned by the service account), from which the restarted service sends the `update_failed` notification once and then deletes the file. The service's own step 7b only consumes the attempt marker.
+- **Windows recovery (who finalizes or rolls back).** A Windows service runs as its virtual service account and is never elevated, so it never performs step 7b's finalize-or-rollback and never installs automatically (a non-elevated server only notifies). For a Windows SERVICE install the update is always the elevated `--update yes` process, and that process performs the recovery itself (a per-user Windows install has no service and follows "Per-user installs" below, unelevated): after the SCM start it waits up to 90 seconds (the candidate's own 60-second readiness deadline plus a 30-second margin for the service start and the marker write; a candidate that missed its 60 seconds has already exited nonzero) for `{data_dir}/update/{new_version}.ready`; when the marker appears it finalizes (records `update.installed`, removes the record, the markers and `.previous`); when it does not, it stops the service through the SCM, appends `update.rollback_started` to `audit.log`, restores `.previous` as described below and appends `update.rolled_back` (or `update.rollback_failed`), in that order. Only after those events are written does it create `{data_dir}/update/{new_version}.rolled_back` (owned by the service account, mode `0600`; the content is `previous_version`, `attempted_version`, `failure_stage` and `reason`, the fields of the audit event) and ONLY THEN start the service through the SCM. The restarted service is the one consumer of that marker, so the marker must exist before it can start: a marker written after the start can be missed, and the `update_failed` notification would then never be sent. The restarted service sends the `update_failed` notification once from the marker's content and then deletes the file. The service's own step 7b only consumes the attempt marker.
 - **Per-user installs (never elevated).** A manual `--update yes` on a user-installed binary ("Automatic installation privilege") runs the same flow with every root- or Administrator-owned file read as owned by the installing UID (`.previous`, the pending record, mode `0600`) and every "elevated startup" read as a start by that same UID. The `--update yes` process supervises readiness like the Windows updater: when a user service manager (systemd `--user`, launchd agent) runs the server, it restarts it there, waits up to 90 seconds for the ready marker and finalizes or rolls back itself; with no supervisor it writes the one-shot `.attempt` file and leaves the pending record, and the next start by that UID consumes the marker exactly like a Windows service start and runs the watchdog, while a later start that finds only `.attempt.consumed` and no ready marker rolls back. It never escalates privileges. This holds on Windows too: a per-user install there (the binary under the user's own profile, no Windows service) uses this unelevated flow, never the elevated updater of "Windows recovery".
 - A new update is not staged or applied while a prior update is pending. Both candidate and previous binaries remain on the same filesystem to preserve atomic rename semantics. A failed or mismatched restore leaves the pending record and backup intact, fails startup closed, and alerts Server Admins for manual recovery.
 - Unix restores with an atomic same-directory rename. Windows first stops the service/process so the running image is unlocked, renames the failed candidate aside, then renames `.previous` into place; `.previous` is never scheduled for reboot deletion while the update is pending. Apply the original owner and mode to the restored binary.
@@ -58677,7 +58689,7 @@ separate Makefile target is needed.
 
 ### Date/Time/Number Formatting
 
-**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (**Date and time layouts**: en `01/02/2006`, `3:04 PM` and `January 02, 2006 at 15:04:05 MST`; de `02.01.2006`, `15:04` and `02.01.2006 15:04:05 MST`; every shipped language (every entry of the locale registry and its embedded locale file) sets all three in its locale file, and the table below shows examples only; an account's `date_format` or `time_format` other than `auto` replaces the date or time part of the layout for that account, and `auto`, the default, keeps the language's layout), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTimeInZone(t, lang, zone)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits; the request-aware `FormatTime(r, t, lang)` resolves `zone` as below and calls it, and code without a request passes an explicit IANA zone and never reads the host's implicit local timezone.
+**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (**Date and time layouts**: en `01/02/2006`, `3:04 PM` and `January 02, 2006 at 15:04:05 MST`; de `02.01.2006`, `15:04` and `02.01.2006 15:04:05 MST`; es, fr and it `02/01/2006`, `15:04` and `02/01/2006 15:04:05 MST`; ar `02/01/2006`, `3:04 PM` and `02/01/2006 3:04:05 PM MST`, with `format.am`, `format.pm` and `format.digits` set as the ar-SA column below shows; every shipped language (every entry of the locale registry and its embedded locale file) sets all three in its locale file, and the table below shows examples only; an account's `date_format` or `time_format` other than `auto` replaces the date or time part of the layout for that account, and `auto`, the default, keeps the language's layout), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTimeInZone(t, lang, zone)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits; the request-aware `FormatTime(r, t, lang)` resolves `zone` as below and calls it, and code without a request passes an explicit IANA zone and never reads the host's implicit local timezone.
 
 **Time zone for formatting.** `zone` is a `*time.Location` argument that the caller resolves once per request, in this order: (1) a Tor request, `UTC` ("Tor Timestamp Normalization"); (2) a signed-in user's `timezone` preference (IANA name; unset or Auto-detect means none; an admin has no timezone preference); (3) the server timezone (`TZ`, default `America/New_York`). The zone is never read from global state and never from the request's `Accept-Language`. This order is the server's; the client binaries (CLI, TUI and the agent's own output) run on the user's machine and format in that machine's zone (`TZ` when set, else the operating-system zone). A stored zone that is not a valid IANA name is treated as unset. API bodies, logs and audit entries are not affected: they stay RFC 3339 UTC.
 
@@ -59111,7 +59123,7 @@ The app is free to route any of its own outbound behavior through Tor when `use_
 This closes the `onion visitor → app → onion/clearnet target` path (e.g. an anonymous visitor using the app as a relay to flood a third party). Concretely:
 
 - No endpoint may accept an arbitrary URL/host from a request and fetch it through the outbound Tor client (classic SSRF, made worse by Tor's anonymity)
-- Any feature that fetches a caller-supplied URL (link preview, webhook delivery, avatar-by-URL, etc.) either never uses the Tor outbound client, or validates the destination against an app-owned allowlist first
+- Any feature that fetches a caller-supplied URL (link preview, webhook delivery, a project's import-by-URL, etc.) either never uses the Tor outbound client, or validates the destination against an app-owned allowlist first
 - The hidden service (inbound) and the outbound Tor client (outbound) are separate code paths — a request arriving via `.onion` must never be able to select or influence the destination of an outbound Tor request
 
 **torrc hardening (in addition to the settings above):**
@@ -65633,6 +65645,7 @@ Agent both sends data AND receives commands. Full two-way communication.
 | **Trust** | The agent pins the public key it received at registration, over TLS, and trusts only pinned keys. A rotation is a `key_rollover` instruction signed by a currently trusted key that introduces the next `kid` and public key; a `key_revoke` names a `kid` to stop trusting and must be signed by a DIFFERENT trusted key. An agent left with no trusted key reports `policy_state: key_unknown` in its next heartbeat ("Agent protocol contract") and applies nothing until it is enrolled again |
 | **Verification, in order** | (1) `kid` is trusted and the signature verifies (constant time); (2) `agent_id` is this agent's own; (3) `expires_at` has not passed and `issued_at` is not in the future, each with 5 minutes of clock skew; (4) `seq` is greater than the last applied `seq` for this agent, which the agent persists; (5) `type` is known; (6) `body` validates against its schema. An instruction that fails any step is dropped whole, logged once at WARN with the failing step, never partly applied, and never executed |
 | **Replay and revocation** | A replayed or older `seq`, an expired payload and a payload for another agent are rejected by steps 2–4. Revoking an agent's token ("Agent Tokens") stops delivery at once; deleting the signing key is a rotation, never a silent regeneration |
+| **Crash recovery and outcomes** | The agent persists its progress in this order: (1) after verification, the record `{seq, type, status: accepted}` is written and synced; (2) the effect is performed; (3) the outcome (`applied`, or `failed` with a reason code) is written and synced, and only this step advances the last applied `seq` that `after_seq` is taken from. At start, before its first poll, the agent finds every `accepted` record without an outcome and reconciles it: it reads the real state the type controls and either records `applied` (the effect is already there) or performs the type's effect again and then records the outcome. An interrupted instruction is therefore never skipped and never counted as applied before it is. Every type's effect MUST be idempotent (applying it twice leaves the same state), and an effect that creates or deletes something outside the agent's own files is keyed by `(agent_id, seq)`, so a repeat finds its own earlier effect instead of making a second one. A project that returns outcomes to the server declares that route in IDEA.md ("Routes that only IDEA.md names"); the server keeps the FIRST outcome per `(agent_id, seq)`, answers an identical repeat `200` and a different one `409`, and the agent resends an outcome until it is acknowledged, so server state converges after any restart |
 | **Delivery** | The agent polls `GET {base}/policy?after_seq={n}` with its own agent token; the answer is the list of envelopes with a greater `seq`, oldest first, possibly empty |
 | **Tests** | A tampered payload, a wrong `kid`, an expired payload, a repeated `seq`, another agent's `agent_id`, an unknown `type` and a body that fails its schema are each rejected and none changes the agent's state; a `key_rollover` signed by the current key is accepted and the old key still verifies until it is revoked |
 
@@ -67319,7 +67332,7 @@ func GetUserProfile(requestingUserID, targetUserID int) (*User, error) {
 
 ### Avatar Settings
 
-**Users and organizations can set their avatar using three methods.**
+**Users and organizations can set their avatar using two methods, Gravatar and Upload (an external URL is not a method).**
 
 **Avatar Types:**
 
@@ -67368,7 +67381,6 @@ func ValidateAvatar(file io.Reader, filename string) error {
         return fmt.Errorf("invalid image type: %s", mimeType)
     }
 
-    // External URL validation is syntax-only; fetching is forbidden.
     return nil
 }
 
@@ -67433,7 +67445,7 @@ PATCH /api/{api_version}/users/avatar
 }
 ```
 
-**Uploaded-avatar serving and privacy:** The `/uploads/avatars/{owner_type}_{owner_id}_{size}.{ext}` paths are handled by an application route, never by directory-wide static serving. The handler resolves the owner from the database and serves only an existing generated raster variant; it does not accept a filesystem path, list a directory, or follow symlinks. A user avatar is public only when that user's profile visibility is public. An organization avatar is public only when the organization visibility is public. Private-owner variants require an authenticated owner or organization member with access; otherwise return the same `404` as a missing variant to avoid disclosure. Responses use `X-Content-Type-Options: nosniff`; public variants may be cached for at most five minutes with an ETag, while private variants use `Cache-Control: private, no-store`. External avatar URLs are stored as metadata and are never fetched or proxied by the server; on Tor requests, the external URL (including Gravatar) is replaced with the built-in default avatar, as required by PART 12 → "Tor Privacy Rules".
+**Uploaded-avatar serving and privacy:** The `/uploads/avatars/{owner_type}_{owner_id}_{size}.{ext}` paths are handled by an application route, never by directory-wide static serving. The handler resolves the owner from the database and serves only an existing generated raster variant; it does not accept a filesystem path, list a directory, or follow symlinks. A user avatar is public only when that user's profile visibility is public. An organization avatar is public only when the organization visibility is public. Private-owner variants require an authenticated owner or organization member with access; otherwise return the same `404` as a missing variant to avoid disclosure. Responses use `X-Content-Type-Options: nosniff`; public variants may be cached for at most five minutes with an ETag, while private variants use `Cache-Control: private, no-store`. An external avatar URL is never accepted, stored, fetched or proxied (the avatar type is `gravatar` or `upload`). The one external image is the Gravatar URL derived from the email hash, which the server never fetches or proxies either; on Tor requests it is replaced with the built-in default avatar, as required by PART 12 → "Tor Privacy Rules".
 
 ### Server Admin Limitations
 
@@ -68100,11 +68112,12 @@ auth:
 |------|----------|
 | Limits | Body at most 8 KiB (`413` beyond it), `logout_token` at most 4 KiB, a wrong content type is `415` |
 | Validation | OIDC Back-Channel Logout 1.0: the signature verifies against the provider's JWKS (algorithm from the discovery allow-list, never `none`), `iss` equals the provider issuer, `aud` contains the provider's `client_id`, `iat` is within `clock_skew` and not in the future, `exp` (when present) has not passed, `events` contains the key `http://schemas.openid.net/event/backchannel-logout`, at least one of `sid` or `sub` is present, and `nonce` is absent |
-| Replay | A `jti` is accepted once per provider: it is remembered for 10 minutes in the cache (`cache` keyspace `oidc:bcl:{provider}`; with `cache.type: none`, which only a single instance may use, in the memory of the one process, because a restart that forgets it is harmless: the effect below is idempotent) and a repeat answers `400` |
+| Replay | A `jti` is accepted once per provider: it is remembered (step 4 of "Order and failure") for 10 minutes in the cache (`cache` keyspace `oidc:bcl:{provider}`; with `cache.type: none`, which only a single instance may use, in the memory of the one process, because a restart that forgets it is harmless: the effect below is idempotent) and a repeat answers `400` |
 | Effect | Every `admin_sessions` and `user_sessions` row with `source = oidc:{provider}` whose `idp_sid` equals the token `sid` (when present) or whose `idp_sub` equals the token `sub` (when no `sid`) is deleted. A token that matches no session still succeeds. Only sessions are ended: a login token that the API-mode exchange issued (`login-{8 hex}`, 24 hours, "API login") is an ordinary token that its owner or an administrator revokes and that otherwise lives until its expiry, so a native client treats `401` as the end of its login. The browser callback sets a session cookie, and the callback of a login that began with a `request_id` stores its result for the exchange instead of setting one |
+| Order and failure | The receiver runs these steps in this order, and the IdP's retry of a failed delivery is what makes a failure converge: (1) read the ids of the matching sessions and count them (N); (2) append the audit event with N and the `token_id` to `audit.log`: when the append fails nothing has been changed, the `jti` is not remembered and the answer is `503` (Failure row), so the retry starts again at step 1; (3) delete those sessions (a deletion that fails answers the same `503` and the retry repeats the steps); (4) remember the `jti`: a failed cache write is logged at WARN and never changes the answer, because `iat` must be within `clock_skew`, which bounds a replay; (5) answer `200`. The count is never held in the cache or in memory between requests. The event is written before the deletion, so a repeat can duplicate it but never leave it missing; a retry that finds the sessions already deleted (a crash fell between steps 3 and 5) records a second event with `revoked` 0 and the same `token_id`, which is read together with the first |
 | Success | `200` with an empty body, `Cache-Control: no-store` |
-| Failure | `400` with `Cache-Control: no-store` and the body `{ "error": "invalid_request", "error_description": "…" }` (the OIDC error shape, not the project envelope; the description never echoes the token) for any failed check above; `404` for a provider that does not exist or has the receiver off |
-| Audit | `oidc.backchannel_logout` with the provider, the number of sessions revoked and the masked `sub`; a rejected token is logged at WARN with the reason, never the token |
+| Failure | `400` with `Cache-Control: no-store` and the body `{ "error": "invalid_request", "error_description": "…" }` (the OIDC error shape, not the project envelope; the description never echoes the token) for any failed check above; `404` for a provider that does not exist or has the receiver off; `503` with `Retry-After: 30`, `Cache-Control: no-store` and the OIDC error body with `error` `temporarily_unavailable` when step 2 or 3 of "Order and failure" fails |
+| Audit | `oidc.backchannel_logout` with the provider, the number of sessions revoked, the masked `sub` and `token_id` (the first 16 hex characters of the SHA-256 of the `jti`, never the `jti` itself); a rejected token is logged at WARN with the reason, never the token |
 
 A provider whose `backchannel_logout` is turned on after users signed in has `NULL` `idp_sid` for those sessions: only sessions created afterwards can be revoked this way.
 
@@ -68592,7 +68605,7 @@ The `permissions` mapping defines custom roles only. Built-in permission sets ar
 | `email` | String | Yes | Yes | No | Primary email (private by default) |
 | `display_name` | String | No | Yes | Yes | Public display name |
 | `avatar_type` | Enum | Yes | Yes | Yes | `gravatar`, `upload` |
-| `avatar_url` | String | No | Yes | Yes | Avatar URL (if type is upload/url) |
+| `avatar_url` | String | No | Yes | Yes | Avatar URL (the `upload` type only; never an external URL) |
 | `bio` | String | No | Yes | Yes | Short biography (max 500 chars) |
 | `location` | String | No | Yes | Yes | Location (free text) |
 | `website` | String | No | Yes | Yes | Personal website URL |
@@ -69425,7 +69438,7 @@ Organizations - only for projects with multi-user collaboration.
 
 | Path | Description |
 |------|-------------|
-| `/server/{admin_path}/admins` | Your own admin account and the aggregate admin count (no list and no other-admin detail page: Server Admin Privacy) |
+| `/server/{admin_path}/admins` | Your own admin account and the aggregate admin count (no list and no other-admin detail page: Server Admin Privacy; the online usernames of "Admin Session Visibility" are in the header dropdown, never on this page) |
 | `/server/{admin_path}/admins/invite` | Invite new Server Admin (generates the link): POST only, the form is on `/server/{admin_path}/admins` and a `GET` answers `405` (not a page) |
 
 ### Admin - Moderation (`/server/{admin_path}/moderation/`)
@@ -70828,6 +70841,7 @@ func updateHeartbeat(db *sql.DB, nodeID string) {
    - Node reverts to standalone mode (local SQLite) by the procedure of "Remote → SQLite (Downgrade to Local)": it exports ALL data of the shared database, imports it into its local SQLite files, verifies the row counts and only then disconnects, so the node keeps a standalone copy of the data (it never starts empty). Encrypted values (`enc:v1:`) are decrypted with the cluster `security.encryption_key` while the node still holds it and re-encrypted, as they are imported, under a NEW `security.encryption_key` (version 1) that the node generates for its standalone life; the `srv_secrets` rows are decrypted into the node's own `secrets.yml` the same way, so no encrypted value is stranded
    - Its shared settings (the generated `server.d/cluster.yml`) are written into its own `server.yml` and the `assets.{name}` rows into `{data_dir}/assets/`, because after the leave no database supplies them
    - Other nodes see removal, adjust node count
+   - The node keeps serving as a standalone server from its own SQLite copy: the "refuse to serve until re-joined" rule of "Removed-Node Local Cleanup" applies only to a pruned node
 
 **Cannot remove other nodes by hand** - prevents accidental/malicious removal. The one exception is automatic: the primary removes a node that has sent no heartbeat for `cluster.prune_after` (default 1 hour; PART 10 → "Automatic Node Removal"), so a stopped autoscaled or CI node disappears on its own.
 
@@ -74088,7 +74102,7 @@ make docker
 - [ ] **Machine** used for named systems (not "host")
 - [ ] **FQDN** used for fully qualified domain names
 - [ ] **Hostname** used for short hostname (`hostname -s`)
-- [ ] **"host"** NEVER used in documentation (except HTTP headers, config fields)
+- [ ] **"host"** NEVER used for a machine in documentation (say "machine"); it stays only as a technical term: HTTP headers and config fields, the host part of a URL, "Docker host" (Docker's own term), "host platform" (the platform a build runs on, in build and test text), and a managed or virtualization host that the project's own AI.md or IDEA.md names
 - [ ] **"local"** used for development machine context
 - [ ] **"remote machine"** used (not "remote host")
 
@@ -74096,7 +74110,7 @@ make docker
 
 - [ ] **`make build`** used for prebuilds (not `make host`); the test scripts build their host-platform binary directly
 - [ ] **"local binary"** used (not "host binary")
-- [ ] **"local platform"** used (not "host platform")
+- [ ] **"host platform"** used only for the platform a build runs on (a platform, never a machine); a machine is "local" or a "remote machine"
 - [ ] **"locally"** used for dev machine context (not "on host")
 
 ### Agent Terminology
