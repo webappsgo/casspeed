@@ -45,7 +45,7 @@ casspeed-cli --shell init fish
 ```sh
 casspeed-cli --help
 casspeed-cli --server https://YOUR_SERVER test
-casspeed-cli --server https://YOUR_SERVER --output json test
+casspeed-cli --server https://YOUR_SERVER --format json test
 casspeed-cli --server https://YOUR_SERVER health
 casspeed-cli --server https://YOUR_SERVER --token-file ./token history
 casspeed-cli --server https://YOUR_SERVER login YOUR_TOKEN
@@ -70,12 +70,12 @@ Commands are `test`, `health`, `history`, `share TEST_ID`, `login [TOKEN]`, and 
 | `--token TOKEN` | None | API bearer token |
 | `--token-file FILE` | None | Read the bearer token from a permission-restricted file |
 | `--user NAME` | Authenticated account | Select URL-scoped user resources for `api`; `@NAME` forces user context and `+NAME` is rejected |
-| `--output FORMAT` | `table` | Select `table`, `json`, or `plain` output |
+| `--format FORMAT` | `table` | Select `table`, `json`, or `plain` output |
 | `--update [ACTION]` | Automatic check; bare option means `yes` | `check` reports the available release; `yes` requests an update |
 | `-h`, `--help` | — | Show usage and exit |
 | `-v`, `--version` | — | Show build version and exit |
 
-There is no compiled-in server address. Resolution order is `--server`, `CASSPEED_SERVER_PRIMARY`, then `server.primary` in the selected `cli.yml`; an interactive first run prompts for a URL and saves it only when the configured value is empty or invalid. Non-interactive use without a resolved URL exits with setup instructions. The API version comes from `server.api_version`, then `v1`; it controls speed-test, health-discovery, and transfer routes. The only other application-specific client environment settings are `CASSPEED_SERVER_TIMEOUT`, `CASSPEED_TOKEN`, `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI`, and `CASSPEED_DEBUG`. The output variables accept the application's boolean values but have no effect when `NO_COLOR` is non-empty; `TERM=dumb` suppresses emojis. On startup, the CLI creates user-scope config, data, cache, and log directories with private permissions. It creates a default config with the documented settings for the default or named in-scope profile without replacing an existing file. Relative profiles resolve beneath the CLI config directory; `~/...` expands to the invoking user's home directory. A specified config outside the user config directory must already exist. Config and token files must be private: mode `0600` on Unix and a current-user-only ACL on Windows.
+There is no compiled-in server address. Resolution order is `--server`, `CASSPEED_SERVER_PRIMARY`, `DOMAIN` plus `PORT`, `server.primary`, then advertised cluster nodes; each candidate is checked with `/api/autodiscover` for this project identity (HTTPS except localhost); an interactive first run uses a full-screen setup wizard at 40 or more terminal columns and a plain inline wizard on smaller or dumb terminals. Both ask for a server URL, optional hidden API token, and configuration/default-server choices, and check server identity and token validity before saving. Non-interactive use without a resolved URL exits with setup instructions. The API version comes from `server.api_version`, then `v1`; it controls speed-test, health-discovery, and transfer routes. The only other application-specific client environment settings are `CASSPEED_SERVER_TIMEOUT`, `CASSPEED_TOKEN`, `CASSPEED_OUTPUT_FORMAT`, `CASSPEED_OUTPUT_COLOR`, `CASSPEED_OUTPUT_EMOJI`, and `CASSPEED_DEBUG`. The output variables accept the application's boolean values but have no effect when `NO_COLOR` is non-empty; `TERM=dumb` suppresses emojis. On startup, the CLI creates user-scope config, data, cache, and log directories with private permissions. It creates a default config with the documented settings for the default or named in-scope profile without replacing an existing file. Relative profiles resolve beneath the CLI config directory; `~/...` expands to the invoking user's home directory. A specified config outside the user config directory must already exist. Config and token files must be private: mode `0600` on Unix and a current-user-only ACL on Windows.
 
 Server administrator configuration changes use the authenticated server API and require an `adm_` token. They are written by the server's DB-first settings synchronization path; the CLI never edits a local server config file. The currently supported keys are `server.port`, `server.mode`, `test.max_threads`, `test.default_duration`, `test.max_concurrent`, and `branding.title`, `branding.tagline`, `branding.description`, `branding.logo`, `branding.favicon`, `branding.theme`, and `branding.accent_color`. Other keys are rejected until the server exposes a matching settings API.
 

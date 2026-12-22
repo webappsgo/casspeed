@@ -94,7 +94,7 @@ In an interactive terminal, run `casspeed-cli` to open the TUI menu for speed te
 
 ```sh
 casspeed-cli --server https://YOUR_SERVER test
-casspeed-cli --server https://YOUR_SERVER --output json test
+casspeed-cli --server https://YOUR_SERVER --format json test
 casspeed-cli --server https://YOUR_SERVER api GET /api/v1/server/about
 ```
 
