@@ -17981,7 +17981,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 |-----|--------|------|
 | Password hash | Argon2id, 32-byte output | Stays |
 | Encryption at rest | AES-256-GCM | Stays; no AES-128 and no 128-bit key for anything that must last |
-| Hashes and checksums | SHA-256 and longer | Stays; no SHA-1 and no MD5 (two inherited exceptions, both fixed by the OpenPGP protocols: the SHA-1 fingerprint of an OpenPGP v4 key, and the Web Key Directory file name of the well-known table; each is an identifier or a file name, never an integrity or authentication check) |
+| Hashes and checksums | SHA-256 and longer | Stays; no SHA-1 and no MD5 (three inherited exceptions: two are fixed by the OpenPGP protocols, the SHA-1 fingerprint of an OpenPGP v4 key and the Web Key Directory file name of the well-known table, each an identifier or a file name and never an integrity or authentication check; the third is the legacy TSIG algorithms `hmac-sha1.` and `hmac-md5.sig-alg.reg.int.` of the DNS update provider, which only the operator selects for a peer that supports nothing newer, never the default and never available in the Rust build). Gravatar is not an exception: its avatar hash is SHA-256 |
 | HMAC, tokens, secrets | HMAC-SHA-256, 32 random bytes | Stays; no truncation below 256 bits |
 
 **Public-key uses.** Every use of RSA, elliptic curves or Diffie-Hellman in this specification, its quantum risk and what the template requires now:
@@ -67525,7 +67525,7 @@ func GetUserProfile(requestingUserID, targetUserID int) (*User, error) {
 
 | Type | Description | Storage |
 |------|-------------|---------|
-| **Gravatar** | Default. Uses email hash to fetch from gravatar.com | No storage needed |
+| **Gravatar** | Default. Fetches from gravatar.com by the lowercase hex SHA-256 of the trimmed, lowercased email (never MD5, which Gravatar also accepts) | No storage needed |
 | **Upload** | User uploads image file | Stored locally or S3 |
 | **URL** | Unsupported; external avatar URLs cannot be safely type-checked without fetching and are not accepted | n/a |
 
@@ -67578,11 +67578,11 @@ func ValidateAvatarURL(rawURL string) error {
 
 **Gravatar Integration:**
 ```go
-import "crypto/md5"
+import "crypto/sha256"
 
 func GetGravatarURL(email string, size int) string {
     email = strings.TrimSpace(strings.ToLower(email))
-    hash := md5.Sum([]byte(email))
+    hash := sha256.Sum256([]byte(email))
     return fmt.Sprintf("https://www.gravatar.com/avatar/%x?s=%d&d=identicon", hash, size)
 }
 ```
