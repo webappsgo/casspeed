@@ -57,3 +57,40 @@ state; it is not a substitute for that project backlog.
   information pages.
 - [ ] Re-run the complete verification matrix after the current restore-seed
   changes. The 2026-12-05 test results above are historical until then.
+
+## AI.md Alignment Findings (2026-12-23)
+
+- [x] PART 34 public reports required the full source IP while the producer
+  hashed it and the admin viewer accepted only hashes. The producer, viewer,
+  configuration, docs, and locales now use the full address and redact invalid
+  values; malformed supported reports return status-only `204`, unsupported
+  media returns `415`, invalid methods return `405`, and rate limits return
+  `429` with `Retry-After`. Focused verification remains pending.
+- [x] PART 33 first-run setup omitted server name/version and token kind, and
+  did not distinguish `401` invalid tokens. TUI and inline setup now report
+  autodiscovery name/version, token kind on `200`, and an invalid-token error
+  on `401`; focused client tests pass.
+- [x] PART 10 cluster heartbeat `system_info` used flat CPU, memory, and disk
+  fields instead of nested stats. The heartbeat now stores nested stats while
+  node details preserve the documented flat API projection and legacy reads;
+  focused server tests pass.
+- [x] PART 10 startup database failures discarded the migration error. Startup
+  now logs the underlying table/statement context while redacting configured
+  database credentials; focused startup/log redaction tests pass.
+- [x] PART 11 encryption-key rotation staged the key before persisting its
+  actor/reason intent and omitted `security.encryption_key_rotated_at` from the
+  staged file. The durable intent, timestamp, recovery audit completion, and
+  intent cleanup are implemented; focused rotation verification remains
+  pending.
+- [ ] PART 11 automated breach detection was absent. Detector work is in
+  progress for brute force, credential stuffing, new-country sensitive access,
+  mass export, privilege escalation, API abuse, session anomalies, and the
+  required security audit events. The adjacent database-anomaly contract also
+  needs scheduled driver-specific integrity/foreign-key checks and typed engine
+  error classification for only the listed codes; do not classify by message
+  text or SQL-looking parameter values. Complete the no-TOTP step-up and
+  database-anomaly paths, then verify every trigger/action in the primary gate.
+
+The current full E2E browser suite and final Docker/lint/provider gates are
+still running or pending; the historical verification results above do not
+cover these 2026-12-23 changes.

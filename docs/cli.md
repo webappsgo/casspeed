@@ -2,6 +2,8 @@
 
 `casspeed-cli` runs a speed test from a terminal or script. Set the server with `--server URL` or `CASSPEED_SERVER_PRIMARY`; the client does not guess a local or public-site URL. In an interactive terminal, starting it without a command opens the TUI. In a non-interactive shell, provide a command; starting without one returns a usage error.
 
+When no server is configured, interactive first-run setup checks the server identity and shows its name and version. If you enter a token, setup checks it at the configured API version and shows its kind; a `401` response reports that the token is invalid. The setup only saves the server and token when you accept the configuration choices.
+
 ## Server maintenance commands
 
 The server binary also accepts maintenance operations. `--maintenance backup test [file]` verifies the selected backup without restoring it; when `file` is omitted it selects the newest full backup by its filename. It also verifies the daily and hourly incremental archives when present, including each full base. For encrypted archives, set `CASSPEED_BACKUP_PASSWORD` or run from an interactive terminal to enter the password securely. Encrypted restore also requires `CASSPEED_BACKUP_PASSWORD_NEW` for the future scheduled-backup password. Verification authenticates and extracts each archive in a private temporary directory, then checks its manifest and every content-file checksum. Incremental verification checks its full base and restore applies the delta over that base. Restore stages and installs the archived `config/`, `data/`, and `db/` roots as one rollback-capable operation, preserving live roots if validation or installation fails. Restore requires an interactive terminal to type `RESTORE` after authorization.

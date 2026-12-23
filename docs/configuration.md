@@ -600,7 +600,6 @@ The URL Detection page is `/server/{admin_path}/url`. If `server.public_origin` 
 | `server.privacy.data.sharing[].when` | `string` | `""` | No | When this data-sharing disclosure applies. |
 | `server.privacy.data.sold` | `bool` | `false` | No | Whether the privacy notice states that data may be sold. |
 | `server.privacy.data.stored_on_server` | `bool` | `true` | No | Whether the privacy notice states that data is stored on the server. |
-| `server.privacy.hash_report_ips` | `bool` | `false` | No | Whether privacy disclosures and data handling stores report IP addresses only as hashes. |
 | `server.privacy.retention.deletion_available` | `bool` | `true` | No | Whether privacy-data retention and export rights offers account-data deletion. |
 | `server.privacy.retention.export_available` | `bool` | `true` | No | Whether privacy-data retention and export rights offers account-data export. |
 | `server.privacy.retention.period` | `string` | `"Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months."` | No | Retention period applied by privacy-data retention and export rights. |
@@ -809,6 +808,7 @@ The URL Detection page is `/server/{admin_path}/url`. If `server.public_origin` 
 | `server.users.auth.password_require_uppercase` | `bool` | `false` | No | Sets the password require uppercase for user authentication policy. |
 | `server.users.auth.require_2fa` | `bool` | `false` | No | Whether user authentication policy requires 2fa. |
 | `server.users.enabled` | `bool` | `true` | No | Whether user accounts is enabled. |
+| `server.users.password_reset_ttl` | `string` | `"1h"` | No | Lifetime of one-time password-reset links; must be a positive Go duration. |
 | `server.users.registration.allowed_domains` | `[]string` | `null` | No | Email domains permitted by new account registration. |
 | `server.users.registration.blocked_domains` | `[]string` | `null` | No | Email domains denied by new account registration. |
 | `server.users.registration.invite_expiration` | `string` | `"7d"` | No | How long an invitation remains valid before new account registration expires it. |
