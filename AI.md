@@ -8686,7 +8686,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 
 ## Environment Variables
 
-**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener, names the host, selects the run mode or shapes terminal output: values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel and in `--maintenance config show` with the variable named as its source (a variable that has no configuration key, such as `DATABASE_DIR`, is listed there in its own `environment` group with its name, effective value and source `environment`), except `PID_FILE` and `DEBUG`: the PID file path is an operational path with no configuration key (`server.pid` only turns the PID file on or off) and the debug flag is a per-run opt-in that deliberately has no `server.yml` key ("Debug Flag"), so neither is stored and neither `--maintenance config show` nor the admin panel lists them. No other variable is read (there is no generic `{PROJECT_NAME}_*` override, and the client binaries follow the same rule with their own closed lists), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file. The closed lists govern configuration overrides only: operational detection inputs are read where their own sections define them and never feed a key or appear in `--maintenance config show` as a source. They are `DISPLAY` and `WAYLAND_DISPLAY` (display and privilege detection), `container`, `KUBERNETES_SERVICE_HOST`, `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR` and `S6_LOGGING` (container and service-manager detection) and, for CLI output only, `LANG` and `LC_ALL` (the system-locale step of language selection; a configured language key or flag outranks them).
+**Which variables are read when.** An environment variable is read at EVERY start only when it locates the app's files, binds its listener, names the host, selects the run mode or shapes terminal output: values a service definition or a container sets per deployment, which must win over the files and must never be stored. Every other variable is INIT-ONLY: it is read once, on the first run, to seed `server.yml` (a credential goes to `secrets.yml`), and is ignored afterwards; a later change of an init-only variable has no effect, and the setting is changed in the files or the admin panel instead ("Configuration Files"). An every-start variable is never written to any file, overrides every file, and appears read-only in the admin panel and in `--maintenance config show` with the variable named as its source (a variable that has no configuration key, such as `DATABASE_DIR`, is listed there in its own `environment` group with its name, effective value and source `environment`), except `PID_FILE` and `DEBUG`: the PID file path is an operational path with no configuration key (`server.pid` only turns the PID file on or off) and the debug flag is a per-run opt-in that deliberately has no `server.yml` key ("Debug Flag"), so neither is stored and neither `--maintenance config show` nor the admin panel lists them. No other variable is read (there is no generic `{PROJECT_NAME}_*` override, and the client binaries follow the same rule with their own closed lists), with one explicit exception: a variable that the operator names in a `${NAME}` reference inside a configuration value ("Connection Strings" → "References") is read at every configuration load. That is the operator's own indirection, so the name needs no declaration and is never written to a file. The closed lists govern configuration overrides only: operational detection inputs are read where their own sections define them and never feed a key or appear in `--maintenance config show` as a source. They are `DISPLAY` and `WAYLAND_DISPLAY` (display and privilege detection), `container`, `KUBERNETES_SERVICE_HOST`, `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR` and `S6_LOGGING` (container and service-manager detection), `SSH_CLIENT`, `SSH_TTY`, `SSH_CONNECTION`, `MOSH`, `TMUX`, `STY`, `__CFBundleIdentifier` (macOS) and `SESSIONNAME` (Windows) (remote, multiplexer and GUI-session detection), `SHELL` (completion shell detection), the platform base directories `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData` and `TMPDIR` (default paths) and, for CLI output only, `LANG` and `LC_ALL` (the system-locale step of language selection; a configured language key or flag outranks them).
 
 
 ### Every-Start Variables
@@ -11799,6 +11799,9 @@ package display
 
 import (
     "os"
+    "strings"
+
+    "golang.org/x/sys/windows"
 )
 
 // detectPlatformDisplay - Windows display detection
@@ -11823,7 +11826,7 @@ func (e *DisplayEnv) detectPlatformDisplay() {
     }
 
     // Check for remote desktop session
-    if os.Getenv("SESSIONNAME") == "RDP-Tcp#0" || os.Getenv("SESSIONNAME") != "" {
+    if strings.HasPrefix(os.Getenv("SESSIONNAME"), "RDP-Tcp") {
         // Remote desktop - has display but may want different behavior
         e.HasDisplay = true
         e.DisplayType = "windows-rdp"
@@ -12333,7 +12336,7 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 
 **All binaries (server, client, agent) MUST respect the [NO_COLOR](https://no-color.org/) standard.**
 
-All output policy applies to stdout. ANSI color and emoji output are allowed only when stdout is a TTY; no CLI flag or config setting enables either for a pipe or file. **A non-empty `NO_COLOR` turns off ALL color and ALL emojis, and the output is plain text: nothing overrides it, not `--color`, not `output.color` or `output.emoji`, not `{PROJECT_NAME}_OUTPUT_*`.** This is stricter than the NO_COLOR spec's per-invocation override, on purpose. `NO_COLOR` unset or empty means automatic: on a capable TTY color and emojis are on. `TERM=dumb` blocks configured color and all emojis; while `NO_COLOR` is not set, `--color=on` is the only way to restore ANSI color under `TERM=dumb`, and it never enables emojis, TUI, cursor control or other terminal features.
+All output policy applies to stdout. ANSI color and emoji output are allowed only when stdout is a TTY; no CLI flag or config setting enables either for a pipe or file. **A non-empty `NO_COLOR` turns off ALL color and ALL emojis, and the output is plain text (no color and no emojis; bold, underline and italic may remain): nothing overrides it, not `--color`, not `output.color` or `output.emoji`, not `{PROJECT_NAME}_OUTPUT_*`.** This is stricter than the NO_COLOR spec's per-invocation override, on purpose. `NO_COLOR` unset or empty means automatic: on a capable TTY color and emojis are on. `TERM=dumb` blocks configured color and all emojis; while `NO_COLOR` is not set, `--color=on` is the only way to restore ANSI color under `TERM=dumb`, and it never enables emojis, TUI, cursor control or other terminal features.
 
 **`--color` values:** `auto` (the default) or any truthy or falsey value of "Boolean Handling" (`on`/`off`, `yes`/`no`, `1`/`0`, `true`/`false`, ...), written `--color=value` or `--color value`; help and completions show `auto|on|off`.
 
@@ -12417,7 +12420,7 @@ output:
 # Colors and emojis enabled (default)
 {project_name} --status
 
-# NO_COLOR: plain text, and nothing overrides it
+# NO_COLOR: no color and no emojis, and nothing overrides it
 NO_COLOR=1 {project_name} --status
 NO_COLOR=1 {project_name} --status --color=on
 
@@ -16266,9 +16269,8 @@ When requesting SSL certificates (Let's Encrypt), the FQDN must be **publicly re
 func IsValidSSLHost(host string) bool {
     lower := strings.ToLower(host)
 
-    // .onion addresses cannot use Let's Encrypt (not publicly resolvable)
-    // Tor provides end-to-end encryption, so SSL is optional for .onion
-    if strings.HasSuffix(lower, ".onion") {
+    // Overlay hosts never get a certificate, issued or self-signed: the overlay already encrypts
+    if strings.HasSuffix(lower, ".onion") || strings.HasSuffix(lower, ".i2p") || strings.HasSuffix(lower, ".exit") {
         return false
     }
 
@@ -16280,9 +16282,9 @@ func IsValidSSLHost(host string) bool {
 
 **Behavior:**
 - SSL with Let's Encrypt: Must pass production-mode validation (no dev TLDs)
-- .onion addresses: Cannot use Let's Encrypt (Tor provides encryption)
+- Overlay hosts (`.onion`, `.i2p`, `.exit`): no certificate is ever issued or self-signed; the overlay layer already encrypts
 - If Let's Encrypt requested with invalid host: Log warning, skip cert request, continue without SSL
-- Self-signed certs: Can use any valid host for current mode
+- Self-signed certs: any valid host for the current mode, never an overlay host
 
 ### Reverse Proxy Header Support (All Headers Supported)
 
@@ -41159,7 +41161,7 @@ Every project MUST include these scheduled tasks:
 | `ssl_renewal` | Daily at 03:00 | Renew `{config_dir}/ssl/letsencrypt/{fqdn}/` certs when 30 days or fewer remain (the 30-day window is fixed; the run time is `scheduler.ssl_renewal.schedule`) | No |
 | `geoip_update` | Weekly (Sunday 03:00) | Download/update ip-location-db GeoIP databases | Yes |
 | `blocklist_update` | Daily at 04:00 | Download/update IP/domain blocklists | Yes |
-| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, and delete `user_activity` login rows older than 90 days | No |
+| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete `user_activity` login rows older than 90 days | No |
 | `keyserver_retry` | Every 15 minutes | Retry only persisted pending submissions whose `next_attempt` has passed (PGP publishing, PART 11); skip without a public key or pending publish state, and do nothing when no attempt is due | No |
 | `cve_update` | Daily at 05:00 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 (`scheduler.cookie_key_rotation.schedule`) | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
@@ -45919,6 +45921,7 @@ This allows any port configuration without service file changes.
 ```ini
 [Unit]
 Description={project_name} service
+# Canonical docs URL (PART 30 item 7): written only when a docs host is configured and answers, otherwise omitted
 Documentation=https://{project_org}.github.io/{project_name}
 After=network-online.target
 Wants=network-online.target
@@ -64339,7 +64342,7 @@ defaults:
 | 3 | Config file | `output.format: json` |
 | 4 | Compiled default | `table` |
 
-**Environment variables (the complete list).** The client reads exactly these names and no others; there is no generic `{PROJECT_NAME}_*` mapping, so a config key without a row here has no environment variable.
+**Environment variables (the complete list).** The client reads exactly these names as configuration overrides and no others (operational detection inputs, PART 5 → "Which variables are read when", never set a key); there is no generic `{PROJECT_NAME}_*` mapping, so a config key without a row here has no environment variable.
 
 | Variable | Config key |
 |----------|------------|
@@ -66545,7 +66548,7 @@ mode: ""
 | 3 | Config file | `server.primary: https://...` |
 | 4 | Compiled default | (none for server, must be configured) |
 
-**Environment variables (the complete list).** The agent reads exactly these names and no others; there is no generic `{PROJECT_NAME}_*` or `{PROJECT_NAME}_AGENT_*` mapping, so a config key without a row here has no environment variable.
+**Environment variables (the complete list).** The agent reads exactly these names as configuration overrides and no others (operational detection inputs, PART 5 → "Which variables are read when", never set a key); there is no generic `{PROJECT_NAME}_*` or `{PROJECT_NAME}_AGENT_*` mapping, so a config key without a row here has no environment variable.
 
 | Variable | Config key |
 |----------|------------|

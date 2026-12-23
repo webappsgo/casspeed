@@ -82,14 +82,14 @@ state; it is not a substitute for that project backlog.
   staged file. The durable intent, timestamp, recovery audit completion, and
   intent cleanup are implemented; focused rotation verification remains
   pending.
-- [ ] PART 11 automated breach detection was absent. Detector work is in
-  progress for brute force, credential stuffing, new-country sensitive access,
-  mass export, privilege escalation, API abuse, session anomalies, and the
-  required security audit events. The adjacent database-anomaly contract also
-  needs scheduled driver-specific integrity/foreign-key checks and typed engine
-  error classification for only the listed codes; do not classify by message
-  text or SQL-looking parameter values. Complete the no-TOTP step-up and
-  database-anomaly paths, then verify every trigger/action in the primary gate.
+- [ ] PART 11 automated breach detection is now wired for brute force,
+  credential stuffing, new-country sensitive access, mass export, privilege
+  escalation, API abuse, session anomalies, and the required security audit
+  events; automated detections persist breach records and queue admin alerts.
+  Driver-specific scheduled database integrity checks and typed engine error
+  classification are present, with dialect checks in focused tests. Remaining
+  audit work: verify no-TOTP step-up and every detector/action against its AI.md
+  trigger, plus the primary gate.
 
 The current full E2E browser suite and final Docker/lint/provider gates are
 still running or pending; the historical verification results above do not
