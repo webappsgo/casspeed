@@ -18798,9 +18798,9 @@ func extractContextFromPath(path string) (*Context, error) {
 | `/server/auth/oidc/{provider}` | GET | Start OIDC login for user/admin auth |
 | `/server/auth/oidc/{provider}/callback` | GET | Complete OIDC browser login and apply user/admin mapping rules |
 | `/server/auth/oidc/{provider}/backchannel-logout` | POST | OIDC Back-Channel Logout receiver, called by the IdP server-to-server (only for a provider with `backchannel_logout: true`; any other provider answers `404`); contract in "OIDC Back-Channel Logout receiver" |
-| `/server/auth/ldap` | GET | LDAP provider chooser when one or more LDAP providers are enabled |
+| `/server/auth/ldap` | GET | LDAP provider chooser when one or more LDAP providers are enabled; linked from the shared login page |
 | `/server/auth/ldap/{provider}` | GET/POST | LDAP login flow for the selected LDAP provider |
-| `/server/auth/saml` | GET | SAML provider chooser, a server-rendered page that works without JavaScript: one plain link per enabled SAML provider (its display name, linking to `GET /server/auth/saml/{provider}`), from the same list as `GET /api/{api_version}/server/auth/saml`; no form fields and no session needed; mounted only when at least one SAML provider is enabled, otherwise `404` |
+| `/server/auth/saml` | GET | SAML provider chooser, a server-rendered page that works without JavaScript: one plain link per enabled SAML provider (its display name, linking to `GET /server/auth/saml/{provider}`), from the same list as `GET /api/{api_version}/server/auth/saml`; no form fields and no session needed; mounted only when at least one SAML provider is enabled, otherwise `404`; linked from the shared login page |
 | `/server/auth/saml/{provider}` | GET | Start SP-initiated SAML login (redirect to IdP with an AuthnRequest) |
 | `/server/auth/saml/{provider}/acs` | POST | Assertion Consumer Service — IdP POSTs the SAMLResponse; validate assertion and apply user/admin mapping rules |
 | `/server/auth/saml/{provider}/metadata` | GET | SP metadata XML (public/enabled by default) so IdP admins can configure the relying party |
@@ -37457,6 +37457,7 @@ Admin Panel Header:
 - No links to the public site of its own: the login page is not a shell exception, so it carries the shared header and footer (including the shell's brand link to `/`), and the card adds no further public links
 - Version number at bottom (small)
 - No standing "Forgot password" link on the page: the only place the link appears is the generic failed-login message (see "Generic Errors"), and only when the project implements PART 34 (admins recover with their recovery keys or the CLI)
+- Single sign-on links, only while an external provider is enabled: below the forms, after an "or" separator, one plain link per enabled OIDC provider (to `GET /server/auth/oidc/{provider}`), one link to the LDAP provider chooser `/server/auth/ldap` when any LDAP provider is enabled, and one link to the SAML provider chooser `/server/auth/saml` when any SAML provider is enabled. Each label is the i18n key `auth.sign_in_with` with `{provider}` set to the provider's `display_name` (OIDC) or to `LDAP` or `SAML` (the two choosers). Every link is a plain `<a>` that works without JavaScript. The links follow the same per-request enabled state as the routes they point to: a disabled provider or family shows no link, and with no provider enabled the separator and the links are absent. A login-page test enables one provider of each kind and asserts the links and their targets, then disables them and asserts that none remain
 - The operator-token form submits only by POST with CSRF protection after initial setup. It sends only the `server_token` field; account-credential fields and `server_token` are mutually exclusive, and ambiguous or invalid submissions receive the same generic login error. The field is cleared after every response and its value is never echoed, logged, or stored in browser storage. A valid token with NO two-factor configured creates the persistent server-side admin session; with two-factor configured (a TOTP secret or a passkey) the server creates the shared `Partial-session` instead and sends the browser to `/server/auth/2fa` (the API login answers `data.requires_2fa` and `data.partial_token`), and only a successful second factor creates the session, exactly as for a password login; refreshes never re-submit it.
 
 ### Dashboard (`/server/{admin_path}`)
@@ -57443,6 +57444,7 @@ var localeFS embed.FS
     "email": "Correo electrónico",
     "already_have_account": "¿Ya tienes una cuenta? Inicia sesión",
     "no_account": "¿No tienes cuenta? Regístrate",
+    "sign_in_with": "Iniciar sesión con {provider}",
     "show_password": "Mostrar contraseña",
     "hide_password": "Ocultar contraseña",
     "password_requirements": "Requisitos de contraseña",
