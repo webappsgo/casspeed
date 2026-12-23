@@ -1323,7 +1323,7 @@ Quick reference: Accept `yes/no`, `true/false`, `1/0`, `on/off`, `enable/disable
 | **Go files** | lowercase, snake_case | `user_service.go` | `UserService.go` |
 | **Config files** | lowercase, dot-extension | `server.yml`, `mkdocs.yml` | `SERVER.yml` |
 | **Documentation** | `UPPERCASE.md` for project-level files (the root and `.github/`); lowercase `.md` names for the pages under `docs/` (PART 30) and the files of `.claude/`, words joined with `-` | `README.md`, `LICENSE.md`; `docs/index.md`, `docs/brand-assets.md`, `.claude/rules/ai-rules.md` | `readme.md` in the root, `docs/Index.md`, `docs/brand_assets.md` |
-| **Scripts** | lowercase, snake_case | `run_tests.sh` | `RunTests.sh` |
+| **Scripts** | lowercase, snake_case; a script this spec names is written exactly as the spec names it (for example `scripts/verify-licenses.sh`) | `run_tests.sh` | `RunTests.sh` |
 | **Binaries** | `{project_name}-{os}-{arch}` | `echoip-linux-amd64` | `echoip_linux_amd64` |
 
 ### NEVER Create These Files
@@ -9090,7 +9090,7 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `web.cors` | `"*"` | `*` (default: origin resolution continues), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |
+| `web.cors` | `"*"` | `*` (default: every origin allowed, credentials not allowed, no allow-list is built), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |
 | `web.hsts.enabled` | `true` | Send the `Strict-Transport-Security` header |
 | `web.hsts.max_age_seconds` | `63072000` | HSTS lifetime in seconds (2 years, preload-list eligible) |
 | `web.hsts.include_subdomains` | `true` | Add `includeSubDomains` to the HSTS header |
@@ -16134,7 +16134,7 @@ This properly handles complex suffixes like `.co.uk`, `.com.au`, `.org.uk`, etc.
 | `app.test` | |
 | `staging.internal` | |
 
-**Validation Requirements:**
+**Validation Requirements** (for host NAMES taken from input: `DOMAIN`, `HOSTNAME`, the request `Host` and certificate names). The public-IP fallback of `{fqdn}` (resolution priorities 5 and 6) is a valid URL host: the server detects it itself, so it never passes through these rules, and no certificate is requested for it:
 
 | Mode | Rules |
 |------|-------|
@@ -16179,7 +16179,7 @@ func IsValidHost(host string, devMode bool, projectName string) bool {
         return false
     }
 
-    // Reject IP addresses always
+    // Reject IP literals: input only, the public-IP fallback of {fqdn} never passes through here
     if net.ParseIP(lower) != nil {
         return false
     }
