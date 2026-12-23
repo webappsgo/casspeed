@@ -46638,7 +46638,7 @@ release:
 
 	# Source archive (exclude VCS and build artifacts)
 	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-		--exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+		--exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
 		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
 
 	# Checksums
@@ -46792,7 +46792,7 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 2. Builds the PRODUCTION binaries for every platform into `$PROJECT_TMP_DIR/go/release/{project_name}-{os}-{arch}` (8 platforms; the CLI and agent binaries too when they exist)
 3. Production build: `-s -w` (symbols stripped), `-trimpath`, optimized, `CGO_ENABLED=0` static binaries, Version, CommitID, BuildEpoch and OfficialSite embedded via `-ldflags`
 4. Writes `$PROJECT_TMP_DIR/go/release/version.txt` with the current version (unprefixed)
-5. Creates the source archive (excludes `.git`, `.github`, `.gitea`, `binaries/`, `releases/`) and generates `sha256.txt` / `sha512.txt` for every other staged release asset; neither manifest includes itself or the other manifest
+5. Creates the source archive (excludes `.git`, `.github`, `.gitea`, `.forgejo`, `binaries/`, `releases/`, `volumes/` and the personal and runtime AI files) and generates `sha256.txt` / `sha512.txt` for every other staged release asset; neither manifest includes itself or the other manifest
 6. **Builds only: it never tags, pushes or creates a release.** CI/CD tags, builds and publishes (a stable release from the pushed `MAJOR.MINOR.PATCH` tag, with or without a leading `v` or `V`), so `$PROJECT_TMP_DIR/go/release/` is for checking the production artifacts locally
 7. All builds via Docker (`casjaysdev/go:latest`), in ONE container
 
@@ -46974,7 +46974,7 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 | `version.txt` | Version string only | `1.2.3`, `20251218060432-beta`, `a1b2c3d` |
 | `sha256.txt` | SHA-256 checksums for every uploaded release asset except the two checksum manifests (`sha256sum` output) | `{hash}  {filename}` per line |
 | `sha512.txt` | SHA-512 checksums for all uploaded binaries (`sha512sum` output) | `{hash}  {filename}` per line |
-| `{project_name}-{version}-source.tar.gz` | Source code archive | Excludes VCS and build output (`binaries/`, `releases/`), `volumes/`, and the personal and runtime AI files (`.claude/settings.local.json`, `.claude/*.lock`, `.claude/backups/`, `.claude/cache/`, `.claude/history.jsonl`, `.cursor/settings.json`, `.windsurf/settings.json`, `CLAUDE.local.md`), so a local `make release` never ships them |
+| `{project_name}-{version}-source.tar.gz` | Source code archive | Excludes VCS and CI provider directories (`.git`, `.github`, `.gitea`, `.forgejo`), build output (`binaries/`, `releases/`), `volumes/`, and the personal and runtime AI files (`.claude/settings.local.json`, `.claude/*.lock`, `.claude/backups/`, `.claude/cache/`, `.claude/history.jsonl`, `.cursor/settings.json`, `.windsurf/settings.json`, `CLAUDE.local.md`), so a local `make release` never ships them |
 
 ### version.txt Content
 
@@ -49185,7 +49185,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -49421,7 +49421,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -49660,7 +49660,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -50531,7 +50531,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -50759,7 +50759,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -50991,7 +50991,7 @@ jobs:
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+            --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
             -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
 
       - name: Generate checksums
@@ -51903,7 +51903,7 @@ release:
     # isolated directory), so already-staged release assets (binaries, sbom,
     # checksums) are excluded to avoid archiving our own output
     - >
-      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries'
+      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='releases' --exclude='*.tar.gz' --exclude='binaries'
       -czf binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz .
     # Consolidated sha256.txt/sha512.txt over every release asset (version.txt +
     # binaries + SBOM + source archive) - the job runs in the full repo
@@ -52042,7 +52042,7 @@ release:beta:
     # isolated directory), so already-staged release assets are excluded to
     # avoid archiving our own output
     - >
-      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries'
+      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='releases' --exclude='*.tar.gz' --exclude='binaries'
       -czf binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz .
     # Consolidated sha256.txt/sha512.txt over every release asset (version.txt +
     # binaries + SBOM + source archive) - the job runs in the full repo
@@ -52194,7 +52194,7 @@ release:devel:
     # isolated directory), so already-staged release assets are excluded to
     # avoid archiving our own output
     - >
-      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries'
+      tar --exclude='.git' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='releases' --exclude='*.tar.gz' --exclude='binaries'
       -czf binaries/${PROJECT_NAME}-${CI_COMMIT_SHA:0:7}-source.tar.gz .
     # Consolidated sha256.txt/sha512.txt over every release asset (version.txt +
     # binaries + SBOM + source archive) - the job runs in the full repo
@@ -53295,7 +53295,7 @@ pipeline {
                     done
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' \
+                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
@@ -53334,7 +53334,7 @@ pipeline {
                     done
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' \
+                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
@@ -53373,7 +53373,7 @@ pipeline {
                     done
 
                     tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='binaries' \
+                        --exclude='.forgejo' --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' --exclude='./volumes' --exclude='releases' --exclude='binaries' \
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
