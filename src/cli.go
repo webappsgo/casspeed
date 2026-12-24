@@ -39,6 +39,10 @@ import (
 var runAppWithConfigLoader = app.RunWithConfigLoader
 
 func runCLI(args []string) int {
+	return runCLIContext(context.Background(), args)
+}
+
+func runCLIContext(ctx context.Context, args []string) int {
 	args = normalizeServiceValue(args)
 	// Get binary name for help text
 	binaryName := filepath.Base(os.Args[0])
@@ -284,7 +288,7 @@ func runCLI(args []string) int {
 		}
 		return showStatusInfo(binaryName, cfg, appPaths.DB)
 	}
-	if err := runAppWithConfigLoader(context.Background(), runtimeInfo, startup, func() (*config.Config, error) {
+	if err := runAppWithConfigLoader(ctx, runtimeInfo, startup, func() (*config.Config, error) {
 		return loadConfig()
 	}); err != nil {
 		if errors.Is(err, serverRuntime.ErrUpdateRestart) || errors.Is(err, serverRuntime.ErrDatabaseRecoveryRestart) || errors.Is(err, serverRuntime.ErrAdminRestart) {

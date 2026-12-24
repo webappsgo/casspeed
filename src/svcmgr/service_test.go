@@ -677,6 +677,8 @@ func TestWindowsInstallUninstallCommandsAndFailures(t *testing.T) {
 	want := []recordedCommand{
 		{name: "sc", args: []string{"create", "casspeed-test", "binPath=", "/usr/bin/casspeed", "start=", "auto"}},
 		{name: "sc", args: []string{"config", "casspeed-test", "obj=", "NT SERVICE\\casspeed-test"}},
+		{name: "sc", args: []string{"failure", "casspeed-test", "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/5000"}},
+		{name: "sc", args: []string{"failureflag", "casspeed-test", "flag=", "1"}},
 		{name: "sc", args: []string{"start", "casspeed-test"}},
 		{name: "sc", args: []string{"stop", "casspeed-test"}},
 		{name: "sc", args: []string{"delete", "casspeed-test"}},
@@ -697,6 +699,19 @@ func TestWindowsInstallUninstallCommandsAndFailures(t *testing.T) {
 	}
 	if len(runner.commands) != 1 {
 		t.Fatalf("delete ran despite stop failure: %#v", runner.commands)
+	}
+}
+
+func TestWindowsInstallDoesNotStartWithoutRecoveryActions(t *testing.T) {
+	runner := &fakeRunner{results: map[string]commandResult{
+		"sc failureflag casspeed-test flag= 1": {err: errors.New("failure behavior configuration failed")},
+	}}
+	manager := testManager("windows", runner)
+	if err := manager.Install(); err == nil {
+		t.Fatal("Windows service install succeeded without recovery actions")
+	}
+	if len(runner.commands) != 4 || runner.commands[3].name != "sc" || runner.commands[3].args[0] != "failureflag" {
+		t.Fatalf("service start continued after recovery action setup failed: %#v", runner.commands)
 	}
 }
 

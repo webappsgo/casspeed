@@ -16,8 +16,5 @@ func restartSelf() error {
 }
 
 func restartRecoveredServer(_ *Server) (bool, bool, error) {
-	if err := restartSelf(); err != nil {
-		return false, true, err
-	}
-	return true, false, nil
+	return restartRecoveredWith(nil, restartSelf, true)
 }

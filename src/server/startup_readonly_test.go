@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,6 +75,68 @@ func TestStartupRecoverySignalsOneControlledRestart(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("recovery attempts = %d, want 1 after restart was requested", attempts)
+	}
+}
+
+func TestMaintenanceSelfHealingAttemptLimitStopsImmediately(t *testing.T) {
+	server := newMaintenanceRetryTestServer(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server.startMaintenanceMonitor(ctx)
+	server.observeMaintenance("database_connection")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		server.maintenanceMu.Lock()
+		attempts := server.maintenanceAttempts
+		exhausted := server.maintenanceExhausted
+		nextTry := server.maintenanceNextTry
+		server.maintenanceMu.Unlock()
+		if attempts > 0 {
+			if !exhausted || !nextTry.IsZero() {
+				t.Fatalf("one failed attempt left healing active: attempts=%d exhausted=%t next=%s", attempts, exhausted, nextTry)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("self-healing did not make its first retry")
+}
+
+func TestMaintenanceSelfHealingUnlimitedAttemptsContinue(t *testing.T) {
+	server := newMaintenanceRetryTestServer(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server.startMaintenanceMonitor(ctx)
+	server.observeMaintenance("database_connection")
+
+	deadline := time.Now().Add(3500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		server.maintenanceMu.Lock()
+		attempts := server.maintenanceAttempts
+		exhausted := server.maintenanceExhausted
+		server.maintenanceMu.Unlock()
+		if exhausted {
+			t.Fatal("unlimited self-healing attempts became exhausted")
+		}
+		if attempts >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("unlimited self-healing did not continue to a second retry")
+}
+
+func newMaintenanceRetryTestServer(maxAttempts int) *Server {
+	cfg := config.Default()
+	cfg.Server.Maintenance.SelfHealing.RetryInterval = "1s"
+	cfg.Server.Maintenance.SelfHealing.MaxAttempts = maxAttempts
+	return &Server{
+		Config:                  cfg,
+		startupReadOnlyFallback: true,
+		startupRecovery: func(context.Context) error {
+			return errors.New("database is unavailable")
+		},
 	}
 }
 

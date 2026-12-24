@@ -949,6 +949,12 @@ func (m *Manager) installWindows() error {
 	if err := m.commands().Run("sc", "config", m.ServiceName, "obj=", "NT SERVICE\\"+m.ServiceName); err != nil {
 		return err
 	}
+	if err := m.commands().Run("sc", "failure", m.ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/5000"); err != nil {
+		return err
+	}
+	if err := m.commands().Run("sc", "failureflag", m.ServiceName, "flag=", "1"); err != nil {
+		return err
+	}
 	if m.runner == nil {
 		configDir, dataDir, cacheDir, logDir, _ := m.serviceDirs()
 		for _, dir := range []string{configDir, dataDir, cacheDir, logDir} {

@@ -3372,6 +3372,7 @@ func (s *Server) startMaintenanceMonitor(parent context.Context) {
 						return
 					} else if s.startupReadOnlyFallback {
 						checkCancel()
+						s.finishMaintenanceAttempt()
 						continue
 					} else if databaseReady(checkCtx, s.Store) {
 						usage, diskErr := diskUsagePercent(s.DataDir)
@@ -3389,11 +3390,33 @@ func (s *Server) startMaintenanceMonitor(parent context.Context) {
 					checkCancel()
 					if ready {
 						s.observeMaintenance("")
+					} else {
+						s.finishMaintenanceAttempt()
 					}
 				}
 			}
 		}()
 	})
+}
+
+func (s *Server) finishMaintenanceAttempt() {
+	s.maintenanceMu.Lock()
+	if s.maintenanceSince.IsZero() || s.maintenanceExhausted {
+		s.maintenanceMu.Unlock()
+		return
+	}
+	limit := s.Config.Server.Maintenance.SelfHealing.MaxAttempts
+	if limit <= 0 || s.maintenanceAttempts < limit {
+		s.maintenanceMu.Unlock()
+		return
+	}
+	s.maintenanceExhausted = true
+	s.maintenanceNextTry = time.Time{}
+	shouldNotify := !s.maintenanceNotified
+	s.maintenanceNotified = true
+	attempts := s.maintenanceAttempts
+	s.maintenanceMu.Unlock()
+	s.recordMaintenanceExhausted(attempts, shouldNotify)
 }
 
 func (s *Server) attemptStartupRecovery(ctx context.Context) bool {

@@ -20,11 +20,8 @@ func restartSelf() error {
 }
 
 func restartRecoveredServer(s *Server) (bool, bool, error) {
-	if err := s.Shutdown(); err != nil {
-		return false, false, err
+	if platformRestartSupervisor() {
+		return restartRecoveredWithSupervisor(s.Shutdown)
 	}
-	if err := restartSelf(); err != nil {
-		return false, false, err
-	}
-	return true, false, nil
+	return restartRecoveredWith(s.Shutdown, restartSelf, false)
 }
