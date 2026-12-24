@@ -249,7 +249,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
 - `### API routes` MUST list every route the project defines beyond the template's own: method, path, auth requirement, purpose and a request/response summary, native and compatibility APIs included. A project with none writes `No project-defined routes.` The route drift test (PART 14) reads this inventory
 - `### Page routes` is REQUIRED for every project that serves server-rendered pages or HTML form actions of its own beyond the template's (pages and token or form actions of an IDEA.md feature): each row gives method, path, page or action, auth requirement, purpose and, for an action, its form fields and paired API route (or `N/A`). A project with none writes `No project-defined pages.` API routes and server-rendered page routes have SEPARATE inventories (`### API routes` and `### Page routes`): a route is listed in exactly one, and the route drift test (PART 14) reads both.
 - `### Homepage` is REQUIRED for every project that serves a web page at `/`: the content "Homepage Rendering" draws. Fields: `title` (the page title that names what the page does; default the branding `tagline`, or the translated "Home" when there is none; never the app name, which is the brand, so the `<h1>` never repeats the brand text), `description` (default the branding `tagline`), optional `badge` (a label and a status of `ok`, `info`, `warning` or `neutral`, showing a real state), optional `lead_component` (the main functional block shown in the lead, such as a search box, named as it appears in `### UI components`), optional `actions` (at most two links, each a stable `id`, `label` and `url`, the first one primary), optional `stats` (each a stable `id`, `label` and a real `value`), and `sections` in order, each with a stable `id`, a `title` (required for `items` and `commands`; a `component` section without a title is drawn directly on the page with no heading and no card, the "Tool homepage" form), an optional `description`, and ONE of: `items` (feature or link cards: each a stable `id`, `label`, `description` and an optional `url`), `commands` (a Quick Start: each a stable `id`, a `lang` label such as `bash` and the `command` text) or one functional `component` (named as in `### UI components`)
-- `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
+- `### Agent` is REQUIRED when the project enables the agent (`Component: agent`): its purpose, its capabilities ("Agent Binary"), its direction ("Agent Communication Patterns": `send`, `receive` or `both`), what it listens on (nothing, or its ports and protocols), `agent_privileges: service-user` (default) or `root` with the reason, and `placement: host` or `container` ("Agent Is a Small Server")
 - `### UI components` is REQUIRED for every project that adds a feature component beyond the "Component catalog": a table of name, block and elements, variants and states ("Feature components and exempt CSS"); a project with none writes `No project-defined components.`
 - `### JavaScript features` is REQUIRED for every project that has a scoped JavaScript file ("Scoped JavaScript files") or whose `app.js` holds code beyond the closed list of "JavaScript budget and the closed list": one row per feature with its file (`static/js/pages/{page}.js`, `static/js/components/{component}.js`, or `app.js`), the page or component it serves, the user action and why HTML and CSS cannot do it; a project with none writes `No project-defined JavaScript.`
 - `### Threat model & abuse cases` MUST name:
@@ -19798,6 +19798,11 @@ metrics:
 | `admin.token_regenerated` | Admin API token regenerated | Admin username, IP |
 | `agent.signing_key_rotated` | An operator rotated the agent signing key (`key_rollover` queued for every agent) | Admin username, new `kid`, previous `kid`, agents queued |
 | `agent.signing_key_revoked` | An operator revoked an old agent signing key (`key_revoke` queued for every agent) | Admin username, revoked `kid`, agents queued |
+| `agent.task_created` | A task was queued (`tasks` capability) | Actor, agent, task id, type |
+| `agent.task_cancelled` | A task was cancelled | Actor, agent, task id |
+| `agent.task_finished` | A task ended `succeeded`, `failed` or `expired` | Agent, task id, type, state |
+| `agent.shell_opened` | A remote session started (`shell` capability) | Actor, agent, session id, mode, account |
+| `agent.shell_closed` | A remote session ended | Actor, agent, session id, duration |
 | `admin.session_expired` | Admin session timed out (logged once per session: when a request first presents the timed-out session, or when the purge removes it, whichever comes first) | Admin username, session ID |
 | `admin.session_revoked` | Admin session manually ended | Admin username, revoked by |
 | `admin.passkey_renamed` | Admin renamed one of their own passkeys | Admin username, passkey id, old name, new name |
@@ -39230,8 +39235,13 @@ Agents can belong to admin, user, or org scope. Same API pattern, different rout
 | `{base}/register` | POST | Agent | Agent self-registration (one-time) |
 | `{base}/heartbeat` | POST | Agent | Agent health check / keepalive |
 | `{base}/report` | POST | Agent | Submit collected data (project-specific) |
+| `{base}/{name}/tasks[/{id}]` | GET, POST, DELETE | Account | Queue, list and cancel tasks (`tasks` capability only, "Task Queue") |
+| `{base}/tasks/claim`, `{base}/tasks/{id}[/logs]` | POST, PATCH | Agent | Claim, update and log tasks (`tasks` capability only) |
+| `{base}/channel` | GET | Agent | WebSocket upgrade (`stream` capability only) |
 | `{base}/policy` | GET | Agent | The signed instructions for this agent after `after_seq`, oldest first ("Server-to-Agent Instructions"); for every agent (a `send`-only agent has no instruction types and always gets an empty list) |
 | `{base}/agent/binaries/{project_name}-agent-{os}-{arch}` | GET | Agent | Download the agent binary for self-update ("Agent Auto-Update") |
+
+**Reserved agent names:** `register`, `heartbeat`, `report`, `policy`, `tasks`, `channel` and `agent` are route segments under `{base}`, so no agent is named them (a clash takes the `-2` suffix).
 
 **Token Access:**
 - Account tokens (`adm_`, `usr_`, `org_` with a scope other than `agent`): Full agent management (CRUD, view metrics)
@@ -39247,7 +39257,7 @@ Agents can belong to admin, user, or org scope. Same API pattern, different rout
 | **Report** | `POST {base}/report`, body `{"samples": [ ... ]}` with at most `collection.batch_size` samples, oldest first. That agent setting only chooses how many to send (default 100); the limit the server enforces is its own fixed maximum of 1,000 samples per report, never a value the agent controls: a larger batch answers `400 VALIDATION_FAILED` and stores nothing, and `limit.max_body_size` applies as to every request. One sample is one collection cycle: `recorded_at` (RFC 3339 UTC), the metric fields of `agent_metrics` and an optional `custom_metrics` JSON object. The server stores one `agent_metrics` row per sample, `custom_metrics` as JSON text. `collection.buffer_size` is how many samples the agent keeps while offline; the oldest are dropped first |
 | **Liveness** | An agent is `online` while a heartbeat or report arrived within the last 90 seconds (three missed 30-second heartbeats), `offline` after that, and `pending` until its first registration completes. The server derives `status` from `last_seen_at`; it is not agent-reported |
 | **Health** | `Error` when the agent is offline, or any of `cpu_percent`, `memory_percent`, `disk_percent` is 95 or higher; `Warn` when any is 80 or higher, or the newest sample is older than three times the agent's `interval_seconds` (stored from registration and every heartbeat), or its `policy_state` is `key_unknown`; otherwise `Good`. An agent with no samples yet is `Warn`. These are fixed constants, not settings |
-| **Tasks** | There is no task queue and no task API: an agent collects and reports. A project that needs server-assigned tasks defines that API itself in `IDEA.md` and `SPEC.md`; this template does not |
+| **Tasks** | Only an agent with the `tasks` capability has a queue ("Task Queue"); without it there is no task API |
 | **Split SQLite** | `agents` and `agent_metrics` live in `server.db` and `tokens` in `users.db`, so `agents.token_id` is a LOGICAL reference: a real foreign key only in a single remote database. The application enforces it: deleting an agent deletes its token row, revoking the token sets the agent `offline` and the daily cleanup removes an agent whose token row is gone |
 
 **Examples:**
@@ -65907,13 +65917,25 @@ Server Version: {project_version} (compatible)
 
 **Agent is OPTIONAL.** Most projects do NOT need one.
 
-**An agent is a headless, lighter part of the server, placed where a full server is not needed.** The server stays the one place that owns accounts, settings, data and decisions; the agent does one bounded job on another machine. It has no web UI, no admin panel, no setup wizard and no cluster membership. **The agent the template builds has no task queue and no remote shell**; a project whose product needs them (a CI runner, remote access, a SIEM) defines them itself ("Agents a Project May Define Beyond the Template"). It dials out to the server, enrolls with a token the server issued, reports, and applies only what it declares.
+**An agent is a headless, lighter part of the server, placed where a full server is not needed.** The server stays the one place that owns accounts, settings, data and decisions; the agent does one bounded job on another machine. It has no web UI, no admin panel, no setup wizard and no cluster membership. A task queue and a remote shell exist only in a project whose product needs them (a CI runner, automation, remote access, a SIEM), declared as capabilities. It dials out to the server, enrolls with a token the server issued, reports, and applies only what it declares.
 
-| The template's agent never | The template's agent may |
-|----------------|--------------|
-| Open a shell on its host, or run a command string, script or code the server sends | Apply a closed set of signed, declarative instructions ("Server-to-Agent Instructions") |
-| Take free-form jobs from a queue or a task API | Create and operate the workloads the server manages (a workspace, a VM, a container), and open a console into those workloads only |
-| Own accounts, settings or data of record | Keep the last applied state and continue with it while the server is unreachable |
+**An agent has the capabilities its project needs, and no others.** IDEA.md `### Agent` lists them; the server offers and the agent accepts only what is listed.
+
+| Capability | What it adds | Contract |
+|------------|--------------|----------|
+| `report` | Heartbeat, metrics and results (every agent) | "Agent protocol contract" |
+| `instructions` | Signed, declarative settings and desired state | "Server-to-Agent Instructions" |
+| `service` | Serves part of the product on its own ports | "Agent listeners" |
+| `stream` | Live traffic over a connection the agent opens | "Streaming channel" |
+| `tasks` | A task queue: jobs, builds, automation | "Task Queue" |
+| `shell` | Remote shell and interactive sessions | "Remote Shell" |
+
+| An agent never | Why |
+|----------------|-----|
+| Does anything its project did not declare | A send-only monitor must not be usable as a shell |
+| Accepts unsigned work from the server | TLS alone does not prove who issued it |
+| Lets the server raise what the host administrator has switched off | The host's `agent.yml` has the last word |
+| Owns accounts, settings or data of record | The server stays the authority |
 
 ### When Agent is Needed vs Not Needed
 
@@ -65989,7 +66011,7 @@ Must something happen on a machine other than the server's?
         ├─► Something is measured or read        → Reporting or Host agent
         ├─► Part of the service must run there   → Service agent
         ├─► The server's workloads must run there → Workload agent
-        └─► The product runs jobs, commands or remote sessions there → project-defined agent ("Agents a Project May Define Beyond the Template")
+        └─► The product runs jobs, commands or remote sessions there → agent with the `tasks` or `shell` capability
 ```
 
 ### Agent vs Webhook/API Callback
@@ -66006,9 +66028,9 @@ Must something happen on a machine other than the server's?
 
 **Every connection is opened by the agent. The direction says what travels over it.**
 
-**What this template builds.** The template implements `send`, plus one inbound channel for `receive` and `both`: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and applies signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
+**What this template builds.** The template implements `send`, plus one inbound channel for `receive` and `both`: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and applies signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; the task queue and the remote shell are built only for the capabilities `tasks` and `shell`. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
 
-**Streaming channel (only when IDEA.md declares it).** A workload or service agent whose product needs live traffic (a terminal or desktop inside a workload, previews, file transfer) keeps one TLS connection open to the server. The traffic is session data for a workload that a signed instruction already created on that agent: it never creates, changes or removes anything, never reaches the host, and the server checks the user's access before relaying it. Frames are bounded in size, the agent accepts only its own workloads, and every session is audited. IDEA.md or SPEC.md defines the route, the frame format and the limits.
+**Streaming channel (only when IDEA.md declares it).** A workload or service agent whose product needs live traffic (a terminal or desktop inside a workload, previews, file transfer) keeps one WebSocket open to the server (`GET {base}/channel`, its agent token). The traffic is session data for a workload that a signed instruction already created on that agent: it never creates, changes or removes anything, never reaches the host, and the server checks the user's access before relaying it. Frames are bounded in size, the agent accepts only its own workloads, and every session is audited. IDEA.md or SPEC.md defines the streams, the frame format and the limits.
 
 **Agent listeners.** The agent opens no listener by default. Only a project whose IDEA.md `### Agent` subsection declares an inbound protocol gets one. Each listener of the declared protocol follows the server listener rules ("Raw Protocol Ports (Non-HTTP Listeners)": "Per-protocol config" and "Listener profiles"): its own address and port keys (`{proto}.address` and `{proto}.port`, or `{proto}.{profile}.address` and `{proto}.{profile}.port` for a protocol with profiles such as SMTP's `mx`, `submission` and `smtps`), the flags `--address` and `--port` (one listener) or `--{profile}-address` and `--{profile}-port` (several) and the environment variable `{PROTO}_PORT` (`{PROTO}_{PROFILE}_PORT`, for example `SMTP_SUBMISSION_PORT`). These rows belong to the project: IDEA.md `### Agent` lists them, and they are added to the Agent Configuration Key Reference, the flag table and the environment list, which are complete for the template's own rows and are never otherwise open. Only an HTTP listener serves `/healthz` and `/api/{api_version}/healthz`; a raw protocol such as SMTP never shares its socket with HTTP (the protocol greeting and an HTTP response cannot both be the first bytes), so an agent with a raw listener has no health URL and its health is `--status`.
 
@@ -66025,9 +66047,9 @@ Must something happen on a machine other than the server's?
 | Report and apply settings or desired state | `both` |
 | Run the server's workloads on its machine | `both` |
 
-### Agents a Project May Define Beyond the Template
+### Agent Examples by Kind
 
-The template builds none of these. A project whose product IS one of them defines it in IDEA.md `### Agent` and SPEC.md, and meets "What a command-capable agent must add" below; everything in this PART still applies to it.
+Use these to choose capabilities for a new project. A kind is a starting point: a project combines what it needs.
 
 #### Send (Agent → Server)
 
@@ -66073,19 +66095,20 @@ The template builds none of these. A project whose product IS one of them define
 | **Device management** | Fleet, MDM-style desktop agents | Posture and compliance | Policies, lock, wipe, software install |
 | **Database replica manager** | Replication and failover agents | Lag and health | Promote, repoint, rebuild |
 
-#### What a command-capable agent must add
+#### Capabilities by project type
 
-An agent that runs jobs, commands or remote sessions is remote code execution by design, so SPEC.md defines all of these before any code:
-
-| Requirement | Rule |
-|-------------|------|
-| **Opt in on the host** | The capability is off until the host's administrator enables it in `agent.yml`; the server cannot switch it on |
-| **Authorization** | A permission separate from agent management; fresh authentication for a shell, a response action, a wipe or a restore |
-| **Signed work** | Every job, command and session start is a signed instruction with an expiry and a sequence number; session traffic belongs to one such instruction |
-| **Limits** | An allow-list of actions or paths where the product allows one; the least privilege, a timeout, resource caps and a sandbox or container for job code |
-| **Secrets** | Job secrets are scoped to one job, never written to disk or logs, and gone when it ends |
-| **Audit** | Who asked, what ran, where, when and the outcome, recorded by the server and by the agent; remote sessions are visible to a user present at the machine |
-| **Kill switch** | The host administrator can stop the service or revoke the token and all access ends at once |
+| Project type | Capabilities |
+|--------------|--------------|
+| Monitoring, inventory, log shipping | `report` |
+| Uptime and network checks | `report`, `instructions` |
+| Configuration and update management | `report`, `instructions` |
+| DNS, mail, proxy, gateway, VPN, cache, signage | `report`, `instructions`, `service` |
+| CI/CD, automation, build, render, AI workers | `report`, `instructions`, `tasks` |
+| Backup orchestration | `report`, `instructions`, `tasks` |
+| Cloud IDE, virtualization, containers, game hosting | `report`, `instructions`, `stream`, `tasks` |
+| Remote access, support, device management | `report`, `instructions`, `stream`, `shell` |
+| Security, SIEM and EDR | `report`, `instructions`, `tasks`, `shell` for response actions |
+| Hosting control panel | `report`, plus `instructions`, `tasks`, `stream` or `shell` as its features need them |
 
 ### Agent identity in project tables
 
@@ -66093,12 +66116,12 @@ An agent that runs jobs, commands or remote sessions is remote code execution by
 
 ### Server-to-Agent Instructions (signed, declarative, bounded)
 
-**Applies to every instruction the server delivers, so in practice when the direction is `receive` or `both`.** A `send`-only agent has no instruction types: `{base}/policy` exists for every agent and answers an empty list, and the agent never accepts or runs anything ("What this template builds"). Anything the server delivers to an agent that changes what the agent does (a policy, a schedule, a configuration) is a SIGNED, DECLARATIVE instruction: values from a closed schema, never a script, a shell command or code, and never a task queue ("Tasks" above). TLS carries it, in addition to the signature and never instead of it.
+**Applies to every instruction the server delivers, so in practice when the direction is `receive` or `both`.** A `send`-only agent has no instruction types: `{base}/policy` exists for every agent and answers an empty list, and the agent never accepts or runs anything ("What this template builds"). Anything the server delivers to an agent that changes what the agent does (a policy, a schedule, a configuration) is a SIGNED, DECLARATIVE instruction: values from a closed schema, never a script, a shell command or code. Jobs go through the "Task Queue" and sessions through "Remote Shell", only for agents that declare those capabilities. TLS carries it, in addition to the signature and never instead of it.
 
 | Item | Contract |
 |------|----------|
 | **Envelope** | JSON `{ "kid": "...", "alg": "ed25519", "payload": "<base64url JSON>", "sig": "<base64url Ed25519 signature over the payload bytes>" }` |
-| **Payload** | `{ "agent_id": "...", "seq": 42, "issued_at": "RFC 3339 UTC", "expires_at": "RFC 3339 UTC", "type": "...", "body": { ... } }`. `type` is one of the closed set the project declares in IDEA.md `### Agent` (plus the built-in `key_rollover` and `key_revoke`); `body` is validated against that type's schema, which IDEA.md also declares |
+| **Payload** | `{ "agent_id": "...", "seq": 42, "issued_at": "RFC 3339 UTC", "expires_at": "RFC 3339 UTC", "type": "...", "body": { ... } }`. `type` is one of the closed set the project declares in IDEA.md `### Agent` (plus the built-in `key_rollover` and `key_revoke`, and `shell_open` for agents with `shell`); `body` is validated against that type's schema, which IDEA.md also declares |
 | **Signing key** | An Ed25519 key the server generates the first time it needs one; the private half is `agents.signing_key` in `secrets.yml` (`enc:v1:`, shared in Cluster Mode through `srv_secrets`), the public half and its `kid` (the first 16 hex characters of the SHA-256 of the public key) are returned in the registration response as `kid` and `public_key` (the 32 raw bytes of the Ed25519 public key, base64url without padding) and by the agent's policy poll |
 | **Trust** | The agent pins the public key it received at registration, over TLS, and trusts only pinned keys. A rotation is a `key_rollover` instruction signed by a currently trusted key that introduces the next `kid` and public key; a `key_revoke` names a `kid` to stop trusting and must be signed by a DIFFERENT trusted key. An agent left with no trusted key reports `policy_state: key_unknown` in its next heartbeat ("Agent protocol contract") and applies nothing until it is enrolled again |
 | **Verification, in order** | (1) `kid` is trusted and the signature verifies (constant time); (2) `agent_id` is this agent's own; (3) `expires_at` has not passed and `issued_at` is not in the future, each with 5 minutes of clock skew; (4) `seq` is greater than the last applied `seq` for this agent, which the agent persists; (5) `type` is known; (6) `body` validates against its schema. An instruction that fails any step is dropped whole, logged once at WARN with the failing step, never partly applied, and never executed |
@@ -66131,6 +66154,70 @@ Both write the audit events `agent.signing_key_rotated` and `agent.signing_key_r
 - Audit logging (who did what)
 - Input validation (prevent injection)
 - Sandboxing where possible
+
+### Task Queue (capability `tasks`)
+
+Only when IDEA.md `### Agent` lists `tasks`. The server queues work, the agent claims it, runs it and reports. IDEA.md declares the closed set of task types with each payload schema, whether a type is safe to run again (`idempotent`), its timeout and its attempts.
+
+```sql
+-- agent_tasks: work queued for agents; only when the agent declares the tasks capability
+CREATE TABLE agent_tasks (
+    id TEXT PRIMARY KEY,
+    -- NULL while queued for any agent with matching labels
+    agent_id TEXT REFERENCES agents(id) ON DELETE NO ACTION,
+    type TEXT NOT NULL,
+    -- the signed envelope, built like an instruction envelope, with the task id in place of seq
+    envelope TEXT NOT NULL,
+    -- JSON array of labels an agent must have; set by the application
+    labels TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'claimed', 'running', 'succeeded', 'failed', 'cancelled', 'expired')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 1,
+    lease_expires_at TIMESTAMP,
+    requested_by TEXT NOT NULL,
+    result TEXT,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_queue ON agent_tasks(state, agent_id, created_at);
+-- Lives in server.db beside agents. Deleting an agent deletes its tasks in the same transaction; the daily cleanup
+-- deletes finished and expired tasks after the retention IDEA.md declares (default 30 days)
+```
+
+| Route | Contract |
+|-------|----------|
+| `GET {base}/{name}/tasks` | Account token: the agent's tasks, newest first, paginated like every list |
+| `POST {base}/{name}/tasks` | Account token: queue a task, `{ "type", "payload", "labels", "expires_at" }`; `201` with its `id`; an undeclared type or a payload outside its schema is `400 VALIDATION_FAILED` |
+| `DELETE {base}/{name}/tasks/{id}` | Account token: cancel; a finished task is `409 CONFLICT` |
+| `POST {base}/tasks/claim` | Agent token: `{ "slots": n, "labels": [...] }`; long poll up to 30 seconds; `data` is `{ "tasks": [envelopes], "cancel": [ids] }`, at most `n` tasks, claimed in one transaction so no task reaches two agents, on any cluster node |
+| `PATCH {base}/tasks/{id}` | Agent token: `{ "state": "running" \| "succeeded" \| "failed", "result": {...} }`; renews the lease; another agent's task is `404 NOT_FOUND`, a lost lease `409 CONFLICT` |
+| `POST {base}/tasks/{id}/logs` | Agent token: `{ "offset": n, "data": "..." }`; a repeated offset is ignored; past the log size limit `413 CONTENT_TOO_LARGE` |
+
+Every response uses the standard envelope and error codes ("Standard Response Formats", "Standard Error Codes"). The account routes exist in each scope the agent has, under that scope's `{base}`, and are in the route inventory like every API route.
+
+| Rule | Detail |
+|------|--------|
+| **Lease** | 60 seconds, renewed by each status or log call. An expired lease re-queues an idempotent task while attempts remain; any other becomes `failed` with `lease_lost`, never run twice |
+| **Cancel** | A queued task becomes `cancelled` at once; a running one is named in `cancel`, stopped with its process group, then reported |
+| **Concurrency** | `tasks.concurrency` (default `1`) slots; each task runs in its own directory under `tasks.work_dir`, removed when it ends |
+| **Scripts** | A type whose payload is a command or script (a CI step, an automation action) is declared as such in IDEA.md and runs only while the host has `tasks.scripts: true` (default `false`), as `tasks.run_as`, never as root unless `agent_privileges: root` is declared |
+| **Secrets** | Sent with the claimed task only, masked in logs, never written to disk, discarded when the task ends |
+
+### Remote Shell (capability `shell`)
+
+Only when IDEA.md `### Agent` lists `shell`, with `stream`. It is for products whose job is remote access or interactive operation of the host.
+
+| Rule | Detail |
+|------|--------|
+| **Host opt-in** | `shell.enabled` is `false` until the host's administrator sets it in `agent.yml`; no server setting or instruction turns it on |
+| **Session start** | A signed `shell_open` instruction, body `{ "session_id", "mode": "pty" or "exec", "expires_at" }`, a built-in type like `key_rollover` for agents with `shell`; the agent then carries that session over the streaming channel, and commands travel there, never in an instruction |
+| **Who** | A permission separate from agent management; fresh authentication plus a second factor when the account has one |
+| **Account** | The session runs as `shell.run_as` (default: the service user); root only with `agent_privileges: root` and an explicit `shell.run_as: root` |
+| **Limits** | Closed after `shell.idle_timeout` (default `15m`) and at most 8 hours; revoking the token or stopping the service closes every session at once |
+| **Audit** | Open and close with actor, agent, account and duration, on server and agent; an `exec` command line is recorded; a transcript only when IDEA.md declares it and tells the user |
+
+A project may offer file transfer and remote desktop the same way: a declared capability, host opt-in, a signed session start, the streaming channel and the same audit.
 
 ### Agent Runs Directly on the System, NOT Container
 
@@ -66565,6 +66652,13 @@ func GenerateAgentToken(scope AgentScope) string {
 | `collection.interval` | `60s` | - | `{PROJECT_NAME}_AGENT_COLLECTION_INTERVAL` | Collection interval |
 | `collection.batch_size` | `100` | - | - | Samples per report request; at most `1000`, the server's fixed limit |
 | `collection.buffer_size` | `1000` | - | - | Samples buffered while offline; the oldest are dropped first |
+| `tasks.concurrency` | `1` | - | - | Task slots (`tasks` capability) |
+| `tasks.work_dir` | `""` | - | - | Task directories; empty is `{data_dir}/tasks` |
+| `tasks.scripts` | `false` | - | - | Host opt-in for command and script task types |
+| `tasks.run_as` | `""` | - | - | Account for task processes; empty is the service user |
+| `shell.enabled` | `false` | - | - | Host opt-in for remote sessions (`shell` capability) |
+| `shell.run_as` | `""` | - | - | Account for sessions; empty is the service user |
+| `shell.idle_timeout` | `15m` | - | - | Idle sessions are closed |
 | `health.enabled` | `true` | - | - | Report health to the server |
 | `health.interval` | `30s` | - | - | Health report interval |
 | `log.level` | `info` | - | - | `debug`, `info`, `warn` or `error` |
@@ -67010,7 +67104,7 @@ SERVER STARTUP                          AGENT STARTUP
 | Authenticate with agent token | User operations |
 | Perform its designated function | Interactive modes (TUI/GUI) |
 | Report status/data to server | Server configuration |
-| Collect and report data (no task API: a project defines its own) | Anything outside its scope |
+| Collect and report data, and run what its declared capabilities allow | Anything outside its scope |
 
 **Example by project type:**
 
@@ -74427,7 +74521,7 @@ make docker
 - [ ] Config: `/etc/{internal_org}/{internal_name}/agent.yml`
 - [ ] Connects to central server
 - [ ] Same flags as the server; `--port` and `--address` exist only for a declared listener ("Agent listeners")
-- [ ] No remote shell, no task queue, no command strings from the server, unless SPEC.md defines a command-capable agent with every requirement of "What a command-capable agent must add"
+- [ ] Only the capabilities IDEA.md `### Agent` lists exist; `tasks` follows "Task Queue" and `shell` follows "Remote Shell"
 - [ ] Shape and direction documented in IDEA.md `### Agent`:
   - [ ] `send`: reports only
   - [ ] `receive`: applies signed settings, minimal outcome back
