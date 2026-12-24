@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -156,6 +157,56 @@ func TestTrivyUpdaterRejectsCorruptGzipTrailerWithoutReplacingData(t *testing.T)
 		if err != nil || string(got) != want {
 			t.Errorf("%s after failed update = %q, %v; want %q", name, got, err, want)
 		}
+	}
+}
+
+func TestTrivyUpdaterPersistsFailureHealthAndRetriesTransientErrors(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	layer := makeTrivyTestLayer(t, []byte(`{"NextUpdate":1900000000}`), []byte("valid trivy db"))
+	layerDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(layer))
+	status := http.StatusNotFound
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/aquasecurity/trivy-db/manifests/2" {
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = fmt.Fprintf(w, `{"layers":[{"mediaType":%q,"digest":%q}]}`, trivyLayerMediaType, layerDigest)
+			return
+		}
+		if r.URL.Path == "/v2/aquasecurity/trivy-db/blobs/"+layerDigest {
+			_, _ = w.Write(layer)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer registry.Close()
+	directory := filepath.Join(nvdTestTempDir(t), "trivy")
+	updater := &TrivyUpdater{Directory: directory, Source: registry.Listener.Addr().String() + "/aquasecurity/trivy-db:2", Client: registry.Client(), Now: func() time.Time { return now }}
+	if err := updater.Update(context.Background()); err == nil || IsRetryable(err) {
+		t.Fatalf("gone registry response error=%v retryable=%t", err, IsRetryable(err))
+	}
+	markerPath := filepath.Join(directory, ".last_error")
+	if got, err := os.ReadFile(markerPath); err != nil || string(got) != "gone\n" {
+		t.Fatalf("gone source state=%q, err=%v", got, err)
+	}
+	status = http.StatusServiceUnavailable
+	if err := updater.Update(context.Background()); err == nil || !IsRetryable(err) {
+		t.Fatalf("transient registry response error=%v retryable=%t", err, IsRetryable(err))
+	}
+	if got, err := os.ReadFile(markerPath); err != nil || string(got) != "transient\n" {
+		t.Fatalf("transient source state=%q, err=%v", got, err)
+	}
+	status = http.StatusOK
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("valid Trivy update: %v", err)
+	}
+	if _, err := os.Stat(markerPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("successful Trivy update retained failure state: %v", err)
+	}
+	if err := ValidateTrivyDatabase(directory); err != nil {
+		t.Fatalf("valid Trivy database after recovery: %v", err)
 	}
 }
 

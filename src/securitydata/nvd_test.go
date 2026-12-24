@@ -52,6 +52,121 @@ func TestNVDFeedFirstLoadDownloadsAndMergesVerifiedFeeds(t *testing.T) {
 	}
 }
 
+func TestNVDFeedStaleUpdateRefreshesChangedYearAndModifiedFeeds(t *testing.T) {
+	directory := t.TempDir()
+	feeds := map[string][]byte{
+		"2030":     []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-03T03:04:05.000"}}]}`),
+		"modified": []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-04T03:04:05.000"}}]}`),
+	}
+	server := nvdFeedServer(t, feeds)
+	defer server.Close()
+	now := time.Date(2030, 2, 3, 4, 5, 6, 0, time.UTC)
+	updater := &NVDUpdater{Directory: directory, Source: server.URL, Client: server.Client(), FirstYear: 2030, Now: func() time.Time { return now }, Wait: func(context.Context, time.Duration) error { return nil }}
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("initial NVD update: %v", err)
+	}
+	feeds["2030"] = []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-02-10T03:04:05.000"}}]}`)
+	feeds["modified"] = []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0002","published":"2030-02-10T03:04:05.000","lastModified":"2030-02-10T03:04:05.000"}}]}`)
+	now = now.Add(8 * 24 * time.Hour)
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("stale NVD update: %v", err)
+	}
+	records, err := readNVDRecords(filepath.Join(directory, "nvd.json"))
+	if err != nil || len(records) != 2 || !strings.Contains(string(records["CVE-2030-0001"]), "2030-02-10T03:04:05.000") || len(records["CVE-2030-0002"]) == 0 {
+		t.Fatalf("stale backfill records = %#v, error = %v", records, err)
+	}
+	marker, err := readNVDMarker(filepath.Join(directory, ".last_updated"))
+	if err != nil || !marker.Equal(now) {
+		t.Fatalf("stale backfill freshness = %s, error = %v", marker, err)
+	}
+}
+
+func TestNVDFeedUnchangedDailyUpdateSkipsVerifiedFeedDownloads(t *testing.T) {
+	directory := t.TempDir()
+	feed := []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-03T03:04:05.000"}}]}`)
+	feeds := map[string][]byte{"2030": feed, "modified": feed}
+	requests := make(map[string]int)
+	server := nvdFeedServerWithCounts(t, feeds, requests)
+	defer server.Close()
+	now := time.Date(2030, 2, 3, 4, 5, 6, 0, time.UTC)
+	updater := &NVDUpdater{Directory: directory, Source: server.URL, Client: server.Client(), FirstYear: 2030, Now: func() time.Time { return now }, Wait: func(context.Context, time.Duration) error { return nil }}
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("initial NVD update: %v", err)
+	}
+	now = now.Add(24 * time.Hour)
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("unchanged daily NVD update: %v", err)
+	}
+	for _, name := range []string{"2030", "modified"} {
+		key := "nvdcve-2.0-" + name + ".json.gz"
+		if requests[key] != 1 {
+			t.Errorf("unchanged daily run downloaded %s %d times, want once", key, requests[key])
+		}
+	}
+	marker, err := readNVDMarker(filepath.Join(directory, ".last_updated"))
+	if err != nil || !marker.Equal(now) {
+		t.Fatalf("unchanged run freshness = %s, error = %v", marker, err)
+	}
+}
+
+func TestNVDFeedFailedFirstLoadResumesVerifiedYearArtifact(t *testing.T) {
+	directory := t.TempDir()
+	feeds := map[string][]byte{
+		"2030":     []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-03T03:04:05.000"}}]}`),
+		"modified": []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0002","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-04T03:04:05.000"}}]}`),
+	}
+	failModifiedDownloads := 4
+	requests := make(map[string]int)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(r.URL.Path), "nvdcve-2.0-"), ".meta")
+		if strings.HasSuffix(r.URL.Path, ".json.gz") {
+			name = strings.TrimSuffix(name, ".json.gz")
+			requests[name]++
+			if name == "modified" && failModifiedDownloads > 0 {
+				failModifiedDownloads--
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			content := feeds[name]
+			var compressed bytes.Buffer
+			writer := gzip.NewWriter(&compressed)
+			if _, err := writer.Write(content); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = w.Write(compressed.Bytes())
+			return
+		}
+		content := feeds[name]
+		digest := sha256.Sum256(content)
+		_, _ = fmt.Fprintf(w, "lastModifiedDate: 2030-01-01T00:00:00Z\nsize: %d\nsha256: %s\n", len(content), hex.EncodeToString(digest[:]))
+	}))
+	defer server.Close()
+	now := time.Date(2030, 2, 3, 4, 5, 6, 0, time.UTC)
+	updater := &NVDUpdater{Directory: directory, Source: server.URL, Client: server.Client(), FirstYear: 2030, Now: func() time.Time { return now }, Wait: func(context.Context, time.Duration) error { return nil }}
+	if err := updater.Update(context.Background()); err == nil {
+		t.Fatal("first load succeeded after all modified-feed retries failed")
+	}
+	if fileHasContent(filepath.Join(directory, "nvd.json")) || fileHasContent(filepath.Join(directory, ".last_updated")) {
+		t.Fatal("failed first load committed a dataset or freshness marker")
+	}
+	if !fileHasContent(filepath.Join(directory, "feeds", "nvdcve-2.0-2030.json")) {
+		t.Fatal("verified year feed was not retained for resume")
+	}
+	if err := updater.Update(context.Background()); err != nil {
+		t.Fatalf("resumed NVD first load: %v", err)
+	}
+	if requests["2030"] != 1 || requests["modified"] != 5 {
+		t.Fatalf("resumed feed download counts = %#v, want year once and modified five times", requests)
+	}
+	records, err := readNVDRecords(filepath.Join(directory, "nvd.json"))
+	if err != nil || len(records) != 2 {
+		t.Fatalf("resumed dataset records = %#v, error = %v", records, err)
+	}
+}
+
 func TestNVDFeedFailurePreservesAppliedDataAndMarker(t *testing.T) {
 	directory := t.TempDir()
 	feed := []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2030-0001","published":"2030-01-02T03:04:05.000","lastModified":"2030-01-03T03:04:05.000"}}]}`)
@@ -181,9 +296,16 @@ func nvdTestTempDir(t *testing.T) string {
 }
 
 func nvdFeedServer(t *testing.T, feeds map[string][]byte) *httptest.Server {
+	return nvdFeedServerWithCounts(t, feeds, nil)
+}
+
+func nvdFeedServerWithCounts(t *testing.T, feeds map[string][]byte, requests map[string]int) *httptest.Server {
 	t.Helper()
 	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := filepath.Base(r.URL.Path)
+		if requests != nil {
+			requests[base]++
+		}
 		name := strings.TrimSuffix(strings.TrimPrefix(base, "nvdcve-2.0-"), ".meta")
 		if strings.HasSuffix(base, ".json.gz") {
 			name = strings.TrimSuffix(name, ".json.gz")

@@ -51,7 +51,7 @@ func (s *Server) blocklistHealthChecks() (map[string]string, []string) {
 		if err := securitydata.ValidateTrivyDatabase(trivyDirectory); err != nil {
 			checks["trivy_db"] = "error"
 		} else {
-			checks["trivy_db"] = securityDatasetHealth(filepath.Join(trivyDirectory, "trivy.db"), filepath.Join(trivyDirectory, ".last_updated"))
+			checks["trivy_db"] = securityDatasetHealth(filepath.Join(trivyDirectory, "trivy.db"), filepath.Join(trivyDirectory, ".last_updated"), filepath.Join(trivyDirectory, ".last_error"))
 		}
 		order = append(order, "trivy_db")
 	}

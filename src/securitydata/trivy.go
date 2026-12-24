@@ -60,6 +60,29 @@ func (updater *TrivyUpdater) Update(ctx context.Context) error {
 	if strings.TrimSpace(updater.Directory) == "" {
 		return errors.New("trivy database directory is required")
 	}
+	err := updater.update(ctx)
+	errorPath := filepath.Join(updater.Directory, ".last_error")
+	if err != nil {
+		kind := "transient"
+		var failure *nvdFeedFailure
+		if errors.As(err, &failure) && (failure.kind == "gone" || failure.kind == "configuration") {
+			kind = failure.kind
+		}
+		if writeErr := writeNVDAtomic(errorPath, []byte(kind+"\n")); writeErr != nil {
+			return errors.Join(err, fmt.Errorf("record Trivy failure state: %w", writeErr))
+		}
+		return err
+	}
+	if removeErr := os.Remove(errorPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return fmt.Errorf("clear Trivy failure state: %w", removeErr)
+	}
+	return nil
+}
+
+func (updater *TrivyUpdater) update(ctx context.Context) error {
+	if strings.TrimSpace(updater.Source) == "" {
+		return &nvdFeedFailure{message: "trivy database source is required", kind: "configuration"}
+	}
 	now := time.Now
 	if updater.Now != nil {
 		now = updater.Now
@@ -71,7 +94,7 @@ func (updater *TrivyUpdater) Update(ctx context.Context) error {
 	}
 	host, repository, reference, err := parseOCIReference(updater.Source)
 	if err != nil {
-		return err
+		return &nvdFeedFailure{message: "invalid Trivy OCI source", kind: "configuration", cause: err}
 	}
 	client := updater.Client
 	if client == nil {
@@ -160,7 +183,7 @@ func registryGET(ctx context.Context, client *http.Client, address, accept strin
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("registry returned HTTP %d", response.StatusCode)
+		return nil, nvdHTTPFailure(response.StatusCode, "Trivy registry", parseNVDRetryAfter(response.Header.Get("Retry-After"), time.Now()))
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20+1))
 	if err != nil {
@@ -235,7 +258,7 @@ func registryBearerToken(ctx context.Context, client *http.Client, challenge str
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("registry token service returned HTTP %d", response.StatusCode)
+		return "", nvdHTTPFailure(response.StatusCode, "Trivy token service", parseNVDRetryAfter(response.Header.Get("Retry-After"), time.Now()))
 	}
 	var result struct {
 		Token       string `json:"token"`
@@ -260,7 +283,7 @@ func (updater *TrivyUpdater) downloadLayer(ctx context.Context, client *http.Cli
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("trivy database layer returned HTTP %d", response.StatusCode)
+		return nvdHTTPFailure(response.StatusCode, "Trivy database layer", parseNVDRetryAfter(response.Header.Get("Retry-After"), time.Now()))
 	}
 	digest, err := expectedLayerDigest(address)
 	if err != nil {

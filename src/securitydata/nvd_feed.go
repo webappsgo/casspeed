@@ -104,6 +104,17 @@ func updateNVDFeeds(ctx context.Context, updater *NVDUpdater) error {
 		}
 	}
 	staleBackfill := !firstLoad && finishedAt.Sub(lastUpdated) > 7*24*time.Hour
+	if firstLoad {
+		for _, name := range feedNames {
+			meta, err := readRemoteNVDMeta(ctx, updater, client, base, timeout, name)
+			if err != nil {
+				return err
+			}
+			if err := ensureNVDFeed(ctx, updater, client, base, timeout, name, meta); err != nil {
+				return err
+			}
+		}
+	}
 	modifiedMeta, err := readRemoteNVDMeta(ctx, updater, client, base, timeout, "modified")
 	if err != nil {
 		return err
@@ -130,17 +141,6 @@ func updateNVDFeeds(ctx context.Context, updater *NVDUpdater) error {
 		}
 		if !firstLoad && !sameAppliedNVDModified(updater.Directory, modifiedMeta.SHA256) {
 			feedNames = append(feedNames, "modified")
-		}
-	}
-	if firstLoad {
-		for _, name := range feedNames {
-			meta, err := readRemoteNVDMeta(ctx, updater, client, base, timeout, name)
-			if err != nil {
-				return err
-			}
-			if err := ensureNVDFeed(ctx, updater, client, base, timeout, name, meta); err != nil {
-				return err
-			}
 		}
 	}
 	if !firstLoad && sameAppliedNVDModified(updater.Directory, modifiedMeta.SHA256) && !staleBackfill {
