@@ -4387,7 +4387,7 @@ ls -la docker/
 
 ### PART 33: Client & Agent (CLI REQUIRED, agent optional)
 
-**CLI is REQUIRED for all projects. Agent is OPTIONAL (only for monitoring/remote management projects).**
+**CLI is REQUIRED for all projects. Agent is OPTIONAL: a lighter, headless part of the server for machines where a full server is not needed ("Agent Binary").**
 
 ### OPTIONAL Sections (Become NON-NEGOTIABLE When Implemented)
 
@@ -39206,7 +39206,7 @@ func getDefaultAgentName() string {
 
 ### Scoped Agents API
 
-**OPTIONAL — This route set is included only when PART 33's Agent feature is declared in IDEA.md (`Component: agent`, see "Agent management") for external-node monitoring or remote management. Record `x-mounted-when: PART 33 Agent enabled`; when disabled, omit these routes and do not register them. The admin scope is always available when Agent is enabled; user scope additionally requires PART 34, and org scope requires PART 35.**
+**OPTIONAL — This route set is included only when PART 33's Agent feature is declared in IDEA.md (`Component: agent`, see "Agent management") for machines where a full server is not needed. Record `x-mounted-when: PART 33 Agent enabled`; when disabled, omit these routes and do not register them. The admin scope is always available when Agent is enabled; user scope additionally requires PART 34, and org scope requires PART 35.**
 
 Agents can belong to admin, user, or org scope. Same API pattern, different routes.
 
@@ -62388,7 +62388,7 @@ Every server MUST have a companion client. The client provides terminal-based ac
 - CI/CD pipelines
 - Power users who prefer terminal
 
-**Agent remains optional** - only needed for monitoring, remote management, or similar projects (see "When Agent is Needed" section).
+**Agent remains optional** - only needed where part of the product runs on, or observes, a machine that needs no full server (see "When Agent is Needed" section).
 
 When a project includes a client, it provides a terminal-based interface for interacting with the server. The client supports both standard command-line usage and an interactive TUI (Terminal User Interface) mode.
 
@@ -65905,76 +65905,91 @@ Server Version: {project_version} (compatible)
 
 ## Agent Binary (OPTIONAL - NON-NEGOTIABLE WHEN IMPLEMENTED)
 
-**Agent is OPTIONAL and only needed for very specific project types.** Most projects do NOT need an agent.
+**Agent is OPTIONAL.** Most projects do NOT need one.
+
+**An agent is a headless, lighter part of the server, placed where a full server is not needed.** The server stays the one place that owns accounts, settings, data and decisions; the agent does one bounded job on another machine. It has no web UI, no admin panel, no setup wizard, no cluster membership, **no task queue and no remote shell**. It dials out to the server, enrolls with a token the server issued, reports, and applies only what it declares.
+
+| An agent never | An agent may |
+|----------------|--------------|
+| Open a shell on its host, or run a command string, script or code the server sends | Apply a closed set of signed, declarative instructions ("Server-to-Agent Instructions") |
+| Take free-form jobs from a queue or a task API | Create and operate the workloads the server manages (a workspace, a VM, a container), and open a console into those workloads only |
+| Own accounts, settings or data of record | Keep the last applied state and continue with it while the server is unreachable |
 
 ### When Agent is Needed vs Not Needed
 
-**Key Question: Does the server need to reach INTO remote machines to collect data or execute commands?**
+**Key question: does part of the product have to run on, or observe, a machine where a full server is not wanted?**
 
-| Scenario | Agent Needed? | Why |
+| Scenario | Agent needed? | Why |
 |----------|---------------|-----|
-| Server collects CPU/RAM/disk from 50 machines | ✅ YES | Agent runs on each machine, pushes metrics |
-| Users upload files via web form | ❌ NO | User initiates, server receives |
-| API serves random quotes | ❌ NO | Server has all data locally |
-| Execute shell commands on remote servers | ✅ YES | Agent receives commands, executes locally |
-| CI/CD pipeline runner on build machines | ✅ YES | Agent pulls jobs, runs builds |
-| Pastebin with user submissions | ❌ NO | Pull-based, users push data |
-| Centralized log aggregation | ✅ YES | Agent tails local logs, ships to server |
-| Weather API (fetches from external sources) | ❌ NO | Server fetches, no machine access needed |
-| Backup orchestration across servers | ✅ YES | Agent runs backup commands locally |
-| Git hosting (Gitea, Forgejo) | ❌ NO | Users push/pull via git protocol |
+| A small appliance in a branch office must answer DNS even when the server is offline | ✅ YES | Part of the service runs there |
+| Users want measurements taken from their own machines | ✅ YES | The measurement only exists on that machine |
+| Workloads must be spread over extra hosts | ✅ YES | The agent provides the capacity |
+| The server needs inventory and health of managed hosts | ✅ YES | Only a process on the host can read it |
+| A network segment the server cannot reach must be checked from inside | ✅ YES | The check has to start there |
+| Users upload files through a web form | ❌ NO | The user connects to the server |
+| The API serves data it already holds | ❌ NO | Nothing runs elsewhere |
+| The server fetches data from external services | ❌ NO | The server does the request itself |
+| A full second copy of the service is wanted | ❌ NO | That is cluster mode, not an agent |
+
+### Agent Shapes
+
+One agent may combine shapes; IDEA.md `### Agent` says which it has.
+
+| Shape | What it does | Direction | Listens | Typical privileges and placement | Server unreachable |
+|-------|--------------|-----------|---------|----------------------------------|--------------------|
+| **Reporting** | Measures and sends; applies nothing | `send` | Nothing | `service-user`, host | Buffers within a bound, drops the oldest |
+| **Host** | Reports on the machine; applies declared collection or policy settings | `send` or `both` | Nothing | `root` where inventory needs it, host | Keeps the last policy and buffers |
+| **Service** | Runs part of the server's service near its users | `both` | Its protocol ports | `service-user` after binding, or `root` for host networking; host or container | Keeps serving the last applied state |
+| **Workload** | Provides capacity: runs the server's workloads on another machine | `both` | Nothing; dials out | `service-user`, or `root` to control a hypervisor; host | Running workloads continue; none are placed or moved |
 
 ### Project Examples: Agent vs No Agent
 
-**Projects that DO need an agent:**
+**Examples of projects with an agent, one row per job:**
 
-| Project Type | Example Names | What Agent Does |
-|--------------|---------------|-----------------|
-| **System Monitoring** | Zabbix, Nagios, Beszel, Netdata | Collects CPU, RAM, disk, network stats from each machine |
-| **Remote Desktop/Shell** | MeshCentral, RustDesk, Teleport | Provides remote access tunnel from the machine |
-| **Log Management** | Fluentd, Filebeat, Vector, Loki | Tails log files, ships to central server |
-| **CI/CD Runners** | GitLab Runner, GitHub Actions Runner, Drone | Pulls jobs from server, executes builds |
-| **Backup Agents** | Restic, Borg, Velero, Bacula | Runs backup commands, ships data to server |
-| **Config Management** | Puppet Agent, Salt Minion, CFEngine | Pulls and applies configuration from server |
-| **Security Scanning** | OSSEC, Wazuh, Falco, Lynis | Monitors files, processes, runs audits |
-| **Container Orchestration** | Kubernetes Kubelet, Nomad Client | Runs containers as directed by control plane |
-| **Network Monitoring** | Prometheus Node Exporter, Telegraf | Exposes machine metrics for scraping |
-| **Update Management** | Landscape Client, WSUS Client | Checks for and applies updates |
+| Product | Shape | What the agent does | What it is never given |
+|---------|-------|---------------------|------------------------|
+| DNS platform | Service | Serves the zones assigned to it, relays DHCP, applies block lists | Other zones, the management API |
+| Mail platform | Service | Accepts mail for verified domains, queues it, forwards it to the server | Mailboxes, filtering decisions |
+| Network gateway | Service | Runs DNS, DHCP, VPN and static routes on a remote appliance from a desired-state profile | Arbitrary firewall commands, a local policy editor |
+| VPN or tunnel product | Service | Terminates tunnels and applies the assigned address and filter rules | Changes to host networking outside its own interfaces and rules |
+| Cloud IDE | Workload | Runs user workspaces on extra machines and relays their terminals | A shell on the host |
+| Virtualization manager | Workload and host | Starts and stops assigned VMs and containers, reports host health | Storage, network or migration commands |
+| Directory and device management | Host | Reports inventory, packages, accounts and posture under a signed collection policy | File contents, credentials, logins |
+| Uptime monitor | Host and reporting | Reports host telemetry and runs its own checks against local services | Inbound ports on the monitored host |
+| Speed or network quality test | Reporting | Measures throughput, latency and loss from the user's machine | Other users' data, administration |
+| CI or hosting platform | Reporting | Reports health and metrics of managed machines | Jobs, builds or configuration |
+| Content delivery or cache | Service | Serves cached copies of the server's published content at a remote site | Authoring, accounts |
+| Kiosk or signage | Service | Shows the assigned playlist and keeps showing it offline | Any command beyond the declared playlist and schedule |
+| Sensor or meter collector | Reporting | Reads local devices and sends readings | Writes to the devices |
+| Backup target on a second site | Service | Receives encrypted backup copies and applies the declared retention | Decryption keys |
 
 **Projects that do NOT need an agent:**
 
-| Project Type | Example Names | Why No Agent |
-|--------------|---------------|--------------|
-| **Content APIs** | Jokes API, Quotes API, Facts API | Data is on server, clients just fetch |
-| **Pastebin/URL Shortener** | Hastebin, YOURLS, Shlink | Users push content, server stores it |
-| **Git Hosting** | Gitea, Forgejo, GitLab | Git protocol handles push/pull |
-| **Image Hosting** | Immich, Photoprism, Piwigo | Users upload, server stores/serves |
-| **Chat/Forum** | Mattermost, Discourse, Flarum | Users connect via web/API |
-| **Wiki/Docs** | Wiki.js, BookStack, Outline | Users edit via web interface |
-| **File Sharing** | Nextcloud, Seafile, FileBrowser | Web/WebDAV uploads, no machine access |
-| **Media Server** | Jellyfin, Plex, Navidrome | Serves content from local storage |
-| **Auth/SSO** | Authentik, Authelia, Keycloak | Applications connect to auth server |
-| **Status Pages** | Uptime Kuma, Gatus, Cachet | Server checks endpoints (pull-based) |
+| Project Type | Why No Agent |
+|--------------|--------------|
+| **Content APIs** (jokes, quotes, facts) | The data is on the server; clients fetch it |
+| **Pastebin / URL shortener** | Users push content and the server stores it |
+| **Git, image, file or media hosting** | Users upload and the server serves |
+| **Chat, forum, wiki** | Users connect through the web or API |
+| **Auth / SSO** | Applications connect to the auth server |
+| **Status page** | The server checks public endpoints itself |
 
 ### Agent Architecture Decision Tree
 
 ```
-Does your server need to:
+Must something happen on a machine other than the server's?
 │
-├─► Collect data FROM remote machines (metrics, logs, files)?
-│   └─► YES → Agent needed (runs on each machine, pushes to server)
+├─► NO  → no agent: users and clients connect to the server
 │
-├─► Execute commands ON remote machines (shell, backup, updates)?
-│   └─► YES → Agent needed (receives commands from server)
-│
-├─► Run jobs/tasks ON remote machines (builds, scans)?
-│   └─► YES → Agent needed (pulls jobs, executes locally)
-│
-├─► Provide remote access TO machines (shell, desktop, file transfer)?
-│   └─► YES → Agent needed (establishes reverse tunnel)
-│
-└─► Just serve an API/web interface that clients call?
-    └─► NO agent - users/clients connect TO your server
+└─► YES → Is it a whole second copy of the service?
+    │
+    ├─► YES → cluster mode, not an agent
+    │
+    └─► NO  → What happens there?
+        ├─► Something is measured or read        → Reporting or Host agent
+        ├─► Part of the service must run there   → Service agent
+        ├─► The server's workloads must run there → Workload agent
+        └─► Someone wants to type commands there → not an agent: use SSH
 ```
 
 ### Agent vs Webhook/API Callback
@@ -65983,99 +65998,32 @@ Does your server need to:
 
 | Mechanism | Direction | Use Case |
 |-----------|-----------|----------|
-| **Agent** | Machine ↔ Server (persistent) | Continuous metrics, remote commands, bidirectional |
-| **Webhook** | External → Server (triggered) | Event notifications, CI triggers |
+| **Agent** | Your own process on another machine ↔ server | A bounded job that must run there |
+| **Webhook** | External → Server (triggered) | Event notifications |
 | **API Poll** | Server → External (scheduled) | Weather data, external service status |
-
-**Agent = persistent daemon on remote machine communicating with central server**
 
 ### Agent Communication Patterns (CRITICAL)
 
-**Agents can SEND, RECEIVE, or BOTH depending on the project type.**
+**Every connection is opened by the agent. The direction says what travels over it.**
 
-**What this template builds.** The template implements the Send Only pattern plus ONE inbound channel: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and may poll signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. The Receive Only and Bidirectional rows and the examples below (CI/CD runners, remote management, orchestration, backup, SIEM) describe what a project MAY define for itself in IDEA.md and SPEC.md, with the requirements listed for bidirectional agents; the template builds none of them. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
+**What this template builds.** The template implements `send`, plus one inbound channel for `receive` and `both`: the closed, signed instruction poll ("Server-to-Agent Instructions"). An agent collects and reports, and applies signed instructions of the types the project defines in the `### Agent` subsection of IDEA.md; there is no task queue, no task API, no job definitions and no remote shell. When IDEA.md defines no instruction types the catalogue is EMPTY: `{base}/policy` answers an empty list and an agent never accepts or runs an instruction.
+
+**Streaming channel (only when IDEA.md declares it).** A workload or service agent whose product needs live traffic (a terminal or desktop inside a workload, previews, file transfer) keeps one TLS connection open to the server. The traffic is session data for a workload that a signed instruction already created on that agent: it never creates, changes or removes anything, never reaches the host, and the server checks the user's access before relaying it. Frames are bounded in size, the agent accepts only its own workloads, and every session is audited. IDEA.md or SPEC.md defines the route, the frame format and the limits.
 
 **Agent listeners.** The agent opens no listener by default. Only a project whose IDEA.md `### Agent` subsection declares an inbound protocol gets one. Each listener of the declared protocol follows the server listener rules ("Raw Protocol Ports (Non-HTTP Listeners)": "Per-protocol config" and "Listener profiles"): its own address and port keys (`{proto}.address` and `{proto}.port`, or `{proto}.{profile}.address` and `{proto}.{profile}.port` for a protocol with profiles such as SMTP's `mx`, `submission` and `smtps`), the flags `--address` and `--port` (one listener) or `--{profile}-address` and `--{profile}-port` (several) and the environment variable `{PROTO}_PORT` (`{PROTO}_{PROFILE}_PORT`, for example `SMTP_SUBMISSION_PORT`). These rows belong to the project: IDEA.md `### Agent` lists them, and they are added to the Agent Configuration Key Reference, the flag table and the environment list, which are complete for the template's own rows and are never otherwise open. Only an HTTP listener serves `/healthz` and `/api/{api_version}/healthz`; a raw protocol such as SMTP never shares its socket with HTTP (the protocol greeting and an HTTP response cannot both be the first bytes), so an agent with a raw listener has no health URL and its health is `--status`.
 
+| Direction | What travels | Example |
+|-----------|--------------|---------|
+| `send` | Agent → server: reports, metrics, heartbeats | Speed test, sensor collector |
+| `receive` | Server → agent: signed settings, with a minimal outcome back | Signage playlist, cache content |
+| `both` | Reports up and signed instructions down | DNS or mail node, workspace host, gateway appliance |
 
-| Pattern | Direction | Description |
-|---------|-----------|-------------|
-| **Send Only** | Agent → Server | Agent pushes data to server (metrics, logs, status) |
-| **Receive Only** | Server → Agent | Agent receives commands/config from server |
-| **Bidirectional** | Agent ↔ Server | Agent both sends data AND receives commands |
-
-#### Send Only (Agent → Server)
-
-Agent collects local data and pushes to server. Server does NOT send commands back.
-
-| Project Type | Examples | What Agent Sends |
-|--------------|----------|------------------|
-| **Metrics Collection** | Beszel Agent, Telegraf, collectd | CPU, RAM, disk, network stats |
-| **Log Shipping** | Filebeat, Fluentd, Vector, Promtail | Log entries, parsed logs |
-| **Health Reporting** | Consul Agent (client mode), Serf | Node health, service status |
-| **Event Streaming** | Kafka producers, NATS publishers | Application events |
-| **Uptime Monitoring** | Uptime Kuma push mode, Healthchecks.io | Heartbeats, alive signals |
-
-**Characteristics:**
-- Simple, stateless agents
-- Server is passive receiver
-- Agent initiates all communication
-- No command execution on agent
-- Lower security risk (no remote code execution)
-
-#### Receive Only (Server → Agent)
-
-Agent receives configuration or commands from server. Agent does NOT push data back (or minimal status only).
-
-| Project Type | Examples | What Agent Receives |
-|--------------|----------|---------------------|
-| **Config Management (pull)** | Puppet Agent, CFEngine | Configuration manifests, policies |
-| **Update Distribution** | WSUS Client, Landscape Client | Package updates, patches |
-| **DNS Updates** | Dynamic DNS clients | Zone changes, record updates |
-| **Certificate Distribution** | Vault Agent, cert-manager | TLS certificates, secrets |
-| **Feature Flags** | LaunchDarkly SDK, Unleash | Flag states, targeting rules |
-
-**Characteristics:**
-- Agent polls server for changes
-- Server pushes config/commands
-- Minimal feedback (success/failure only)
-- Agent applies changes locally
-
-#### Bidirectional (Agent ↔ Server) - MOST COMMON
-
-Agent both sends data AND receives commands. Full two-way communication.
-
-| Project Type | Examples | Agent Sends | Agent Receives |
-|--------------|----------|-------------|----------------|
-| **CI/CD Runners** | Jenkins Agent, GitLab Runner, GitHub Actions Runner, Drone Runner, Buildkite Agent | Build logs, artifacts, test results, status | Job definitions, build commands, environment vars |
-| **Remote Management** | MeshCentral Agent, RustDesk, Teleport, Apache Guacamole | Screen capture, file data, command output | Mouse/keyboard input, file transfers, shell commands |
-| **Container Orchestration** | Kubernetes Kubelet, Nomad Client, Docker Swarm Agent | Pod status, resource usage, container logs | Pod specs, deployments, scaling commands |
-| **Backup Orchestration** | Veeam Agent, Commvault, Bacula File Daemon | Backup status, file metadata, transfer progress | Backup schedules, retention policies, restore commands |
-| **Security/SIEM** | Wazuh Agent, OSSEC, Velociraptor | Security events, file integrity, process info | Detection rules, response actions, hunt queries |
-| **Config Management (push)** | SaltStack Minion, Ansible (with callback) | Execution results, state reports | State definitions, ad-hoc commands |
-| **Edge Computing** | Azure IoT Edge, AWS Greengrass | Telemetry, processed data | Deployment manifests, ML models |
-| **Database Replication** | MySQL Replica, PostgreSQL Standby | Replication lag, health status | WAL segments, replication commands |
-
-**Characteristics:**
-- Persistent connection (WebSocket, gRPC, or long-poll)
-- Full command-and-control capability
-- Rich status reporting
-- Higher complexity and security considerations
-- Requires authentication and authorization
-
-### Communication Pattern Decision Matrix
-
-| If your agent needs to... | Pattern | Example |
-|---------------------------|---------|---------|
-| Only report metrics/logs | **Send Only** | Beszel, Filebeat |
-| Only receive config updates | **Receive Only** | Puppet, WSUS |
-| Report status AND execute commands | **Bidirectional** | Jenkins, MeshCentral |
-| Provide remote shell/desktop | **Bidirectional** | RustDesk, Teleport |
-| Run builds/jobs on demand | **Bidirectional** | GitLab Runner, Drone |
-| Execute backups on schedule from server | **Bidirectional** | Veeam, Bacula |
-| Only push heartbeats | **Send Only** | Healthchecks.io |
-| Apply configurations pulled from server | **Receive Only** | Puppet, CFEngine |
-| Both apply config AND report detailed state | **Bidirectional** | Salt, Ansible+callback |
+| If your agent needs to... | Direction |
+|---------------------------|-----------|
+| Only report | `send` |
+| Only apply what the server publishes | `receive` |
+| Report and apply settings or desired state | `both` |
+| Run the server's workloads on its machine | `both` |
 
 ### Agent identity in project tables
 
@@ -66111,48 +66059,16 @@ Both write the audit events `agent.signing_key_rotated` and `agent.signing_key_r
 
 | Pattern | Risk Level | Key Concerns |
 |---------|------------|--------------|
-| **Send Only** | Low | Data exfiltration, DoS via flood |
-| **Receive Only** | Medium | Malicious config, unauthorized updates |
-| **Bidirectional** | High | Remote code execution, lateral movement |
+| `send` | Low | Data exfiltration, DoS via flood |
+| `receive` | Medium | Malicious config, unauthorized updates |
+| `both` | High | Unauthorized changes on the agent's machine, abuse of its workloads, lateral movement |
 
-**Bidirectional agents require:**
+**`both` agents require:**
 - Strong authentication (mTLS, tokens)
 - Authorization (what commands can execute)
 - Audit logging (who did what)
 - Input validation (prevent injection)
 - Sandboxing where possible
-
-### Determining If YOUR Project Needs Agent
-
-Answer these questions for your specific project:
-
-1. **Where does the data originate?**
-   - On user devices → No agent (users submit data)
-   - On remote servers you manage → Agent likely needed
-
-2. **Who initiates the connection?**
-   - User/client initiates → No agent (standard API)
-   - Server needs to reach machines → Agent needed
-
-3. **What runs on remote machines?**
-   - Nothing (just users with browsers) → No agent
-   - Background daemon collecting/executing → Agent needed
-
-4. **Is it push or pull?**
-   - Server pulls from external APIs → No agent
-   - Machines push data to server → Agent needed
-
-### Project Types That Need Agent
-
-| Category | Examples | Agent Purpose |
-|----------|----------|---------------|
-| **Monitoring** | Zabbix, Nagios, Prometheus Node Exporter | Machine metrics, health checks |
-| **Remote Management** | MeshCentral, RustDesk, TeamViewer | Remote shell, desktop, file transfer |
-| **System Monitor** | Beszel, Netdata, Glances | Real-time system stats |
-| **Log Shipping** | Fluentd, Filebeat, Vector | Tail and forward logs |
-| **Backup** | Restic, Borg, Duplicati | Execute local backups |
-| **Config Management** | Puppet, Ansible (pull mode), Salt | Apply configurations |
-| **Security/Compliance** | OSSEC, Wazuh, Lynis | Security scanning, audit |
 
 ### Agent Runs Directly on the System, NOT Container
 
@@ -74440,19 +74356,20 @@ make docker
   - [ ] Auto-update cli.yml with discovered nodes
   - [ ] Automatic failover to next node if primary fails
 
-*Agent (only for monitoring/remote management projects):*
+*Agent (only when the project declares `Component: agent`):*
 - [ ] Binary: `{project_name}-agent`
 - [ ] `src/agent/` directory exists
-- [ ] Runs directly on system, NOT in container
+- [ ] Placement as IDEA.md declares: host, or container for a service agent
 - [ ] Same version as server
 - [ ] Systemd/launchd/Windows service support
 - [ ] Config: `/etc/{internal_org}/{internal_name}/agent.yml`
 - [ ] Connects to central server
-- [ ] Same flags as server EXCEPT no `--port`/`--address` (agents don't serve HTTP)
-- [ ] Communication pattern documented:
-  - [ ] **Send Only**: Agent pushes data to server (metrics, logs)
-  - [ ] **Receive Only**: Agent receives config/commands from server
-  - [ ] **Bidirectional**: Agent both sends data AND receives commands
+- [ ] Same flags as the server; `--port` and `--address` exist only for a declared listener ("Agent listeners")
+- [ ] No remote shell, no task queue, no command strings from the server
+- [ ] Shape and direction documented in IDEA.md `### Agent`:
+  - [ ] `send`: reports only
+  - [ ] `receive`: applies signed settings, minimal outcome back
+  - [ ] `both`: reports up and signed instructions down
 - [ ] Cluster failover support:
   - [ ] `server.primary` and `server.cluster` in agent.yml
   - [ ] Read the cluster node list from the health response (`cluster.primary`, `cluster.nodes`), not from autodiscover
