@@ -134,7 +134,7 @@ var (
 	postgresUnlimitedOffsetPattern = regexp.MustCompile(`(?i)\s+LIMIT\s+-1\s+(OFFSET)`)
 	postgresNoCasePattern          = regexp.MustCompile(`(?i)([a-z_][a-z0-9_]*)\s+COLLATE\s+NOCASE`)
 	postgresJSONColumnPattern      = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*_json)\s+TEXT\b`)
-	postgresTimestampPattern       = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
+	postgresTimestampPattern       = regexp.MustCompile(`(?i)(\b[a-z_][a-z0-9_]*\s+)TIMESTAMP\b`)
 )
 
 var postgresReturningTables = map[string]struct{}{
@@ -153,7 +153,7 @@ func (postgresQueryDialect) prepare(query string, args []any) (string, []any, er
 	converted = strings.ReplaceAll(converted, "BLOB", "BYTEA")
 	converted = strings.ReplaceAll(converted, "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
 	converted = postgresJSONColumnPattern.ReplaceAllString(converted, "$1 JSONB")
-	converted = postgresTimestampPattern.ReplaceAllString(converted, "TIMESTAMPTZ")
+	converted = postgresTimestampPattern.ReplaceAllString(converted, "${1}TIMESTAMPTZ")
 	converted = postgresNoCasePattern.ReplaceAllString(converted, "LOWER($1)")
 	converted = postgresStrftimePattern.ReplaceAllString(converted, "FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP))::BIGINT")
 	converted = postgresEpochColumnPattern.ReplaceAllString(converted, `to_char(to_timestamp($1), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`)

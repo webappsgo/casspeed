@@ -362,6 +362,33 @@ func TestSAMLRotationRecoversAfterSecretPersistenceFailures(t *testing.T) {
 			t.Fatal("promotion retry did not install the staged certificate")
 		}
 	})
+
+	t.Run("stage cleanup", func(t *testing.T) {
+		server, provider := newSAMLRotationTestServer(t)
+		if err := server.reconcileSAMLProviderRotation(context.Background(), provider, time.Now().UTC()); err != nil {
+			t.Fatalf("stage certificate: %v", err)
+		}
+		secretPath := config.ExternalAuthSecretsPath(server.ConfigPath)
+		original := blockSAMLConfigSave(t, secretPath)
+		if err := server.clearSAMLRotationStage(context.Background(), provider.Name); err == nil {
+			t.Fatal("stage cleanup succeeded after encrypted secret persistence was blocked")
+		}
+		if err := restoreSAMLConfigSave(t, secretPath, original); err != nil {
+			t.Fatalf("restore encrypted secrets after cleanup failure: %v", err)
+		}
+		staged := server.Config.Server.Auth.SAML.Providers[0]
+		if staged.SPCertificatePEMNext == "" || staged.SPPromoteAt == "" {
+			t.Fatal("stage metadata was cleared before encrypted key removal succeeded")
+		}
+		if err := server.clearSAMLRotationStage(context.Background(), provider.Name); err != nil {
+			t.Fatalf("retry stage cleanup after secret store recovery: %v", err)
+		}
+		cleared := server.Config.Server.Auth.SAML.Providers[0]
+		stagedKey, err := config.ReadExternalAuthSecrets(secretPath, server.encryptionKey, "saml", provider.Name, "sp_private_key_pem_next")
+		if err != nil || cleared.SPCertificatePEMNext != "" || cleared.SPPromoteAt != "" || stagedKey != "" {
+			t.Fatalf("stage cleanup did not converge: err=%v, staged_key_present=%t", err, stagedKey != "")
+		}
+	})
 }
 
 func newSAMLRotationTestServer(t *testing.T) (*Server, config.SAMLProviderConfig) {

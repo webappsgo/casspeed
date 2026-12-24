@@ -841,6 +841,9 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 `
 
 	if _, postgres := s.dialect.(postgresQueryDialect); postgres {
+		if err := s.migrateRemoteConfigSchema("postgres"); err != nil {
+			return err
+		}
 		if err := s.migratePostgres(schema); err != nil {
 			return err
 		}
@@ -850,12 +853,12 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 		if err := s.migrateManagedAgents(); err != nil {
 			return err
 		}
-		if err := s.migrateRemoteConfigSchema("postgres"); err != nil {
-			return err
-		}
 		return s.checkRequiredSchema(context.Background(), schema)
 	}
 	if _, mysql := s.dialect.(mysqlQueryDialect); mysql {
+		if err := s.migrateRemoteConfigSchema("mysql"); err != nil {
+			return err
+		}
 		if err := s.migrateMySQL(schema); err != nil {
 			return err
 		}
@@ -865,12 +868,12 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 		if err := s.migrateManagedAgents(); err != nil {
 			return err
 		}
-		if err := s.migrateRemoteConfigSchema("mysql"); err != nil {
-			return err
-		}
 		return s.checkRequiredSchema(context.Background(), schema)
 	}
 	if _, mssql := s.dialect.(mssqlQueryDialect); mssql {
+		if err := s.migrateRemoteConfigSchema("mssql"); err != nil {
+			return err
+		}
 		if err := s.migrateMSSQL(schema); err != nil {
 			return err
 		}
@@ -878,9 +881,6 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 			return err
 		}
 		if err := s.migrateManagedAgents(); err != nil {
-			return err
-		}
-		if err := s.migrateRemoteConfigSchema("mssql"); err != nil {
 			return err
 		}
 		return s.checkRequiredSchema(context.Background(), schema)

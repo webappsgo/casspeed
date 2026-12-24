@@ -358,19 +358,15 @@ func (s *Server) saveSAMLRotationConfig(ctx context.Context, name string, update
 func (s *Server) clearSAMLRotationConfig(ctx context.Context, name string) error {
 	return s.saveSAMLRotationConfig(ctx, name, func(provider *config.SAMLProviderConfig) {
 		provider.SPCertificatePEMNext = ""
+		provider.SPPromoteAt = ""
 	})
 }
 
 func (s *Server) clearSAMLRotationStage(ctx context.Context, name string) error {
-	if err := s.clearSAMLRotationConfig(ctx, name); err != nil {
+	if err := s.persistSAMLRotationSecret(ctx, name, "sp_private_key_pem_next", ""); err != nil {
 		return err
 	}
-	if err := s.saveSAMLRotationConfig(ctx, name, func(provider *config.SAMLProviderConfig) {
-		provider.SPPromoteAt = ""
-	}); err != nil {
-		return err
-	}
-	return s.persistSAMLRotationSecret(ctx, name, "sp_private_key_pem_next", "")
+	return s.clearSAMLRotationConfig(ctx, name)
 }
 
 func parseSAMLPEMCertificate(certificatePEM string) []byte {

@@ -50,18 +50,10 @@ func TestPostgresHistoricalTablesUseRemotePrefixes(t *testing.T) {
 	}
 }
 
-func TestPostgresUserDataClaimColumnsAreAdditive(t *testing.T) {
-	want := map[string]bool{"claimed_at": false, "claimed_by": false, "attempts": false}
+func TestPostgresLegacyUserDataRequestsAreNotPartOfCurrentSchemaMigration(t *testing.T) {
 	for _, migration := range postgresAdditiveColumns {
 		if migration.table == "user_data_requests" {
-			if _, ok := want[migration.name]; ok {
-				want[migration.name] = true
-			}
-		}
-	}
-	for column, found := range want {
-		if !found {
-			t.Errorf("PostgreSQL additive migration omits user_data_requests.%s", column)
+			t.Errorf("legacy user_data_requests.%s is scheduled as an additive migration despite the current privacy_requests schema", migration.name)
 		}
 	}
 }

@@ -160,6 +160,17 @@ func TestPostgresDialectConvertsSchemaAndSQLiteExpressions(t *testing.T) {
 	}
 }
 
+func TestPostgresDialectPreservesTimestampColumnName(t *testing.T) {
+	query, _, err := (postgresQueryDialect{}).prepare(`CREATE TABLE speed_tests(id TEXT PRIMARY KEY, timestamp TIMESTAMP NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `CREATE TABLE usr_speed_tests(id TEXT PRIMARY KEY, timestamp TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)`
+	if query != want {
+		t.Fatalf("converted schema = %q, want %q", query, want)
+	}
+}
+
 func TestPostgresDialectProvidesGeneratedIDsForStoreInserts(t *testing.T) {
 	query, _, err := (postgresQueryDialect{}).prepare(`INSERT INTO users(username) VALUES(?)`, []any{"alice"})
 	if err != nil {

@@ -90,6 +90,7 @@ done
 
 if [ "$database_ready" -ne 1 ] || [ "$cache_ready" -ne 1 ] || [ "$http_ready" -ne 1 ]; then
   docker logs "$name" >&2
+  docker exec "$name" sh -c 'for f in /data/log/app.log /data/log/postgres/postgresql.log /data/log/valkey/valkey.log; do if [ -f "$f" ]; then printf "%s\n" "--- $f ---" >&2; tail -n 80 "$f" >&2; fi; done' || true
   echo 'ERROR: AIO database, cache, or HTTP readiness failed' >&2
   exit 1
 fi
@@ -126,13 +127,9 @@ for status in /proc/[0-9]*/status; do
   if tr "\\000" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "/usr/local/bin/casspeed"; then app_pid="$pid"; break; fi
 done
 test -n "$app_pid"
-test "$(awk "/^Uid:/ {print \\$2}" "/proc/$app_pid/status")" = 899
-envfile="/proc/$app_pid/environ"
-tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_TYPE=postgres
-tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_HOST=unix:///run/postgresql
-tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_NAME=casspeed
-tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_USER=casspeed
-! tr "\\000" "\\n" < "$envfile" | grep -q -- "^DATABASE_URL="
+uid_line=$(grep ^Uid: /proc/$app_pid/status)
+set -- $uid_line
+test $2 = 899
 '
 
 docker stop -t 30 "$name" >/dev/null

@@ -38,6 +38,9 @@ export DB_NAME DB_USER
 
 mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres /data/log/valkey /run/postgresql /run/valkey
 install -d -o casspeed -g casspeed -m 0750 /config/casspeed /data/casspeed
+install -d -o casspeed -g casspeed -m 0750 /data/db/sqlite
+install -d -o casspeed -g casspeed -m 0750 /data/backups/casspeed
+install -d -o casspeed -g casspeed -m 0750 /data/log/casspeed
 chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql
 chown -R valkey:valkey /data/db/valkey /data/log/valkey
 # The AIO build reserves the highest available service account ID for casspeed.
@@ -86,4 +89,14 @@ chmod 0600 "$PGDATA/app-password"
 DB_PASSWORD="$(< "$PGDATA/app-password")"
 export DB_TYPE=postgres DB_HOST=unix:///run/postgresql DB_NAME DB_USER DB_PASSWORD
 
-exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
+/usr/bin/supervisord -c /etc/supervisor/supervisord.conf &
+supervisor_pid=$!
+trap 'kill -TERM "$supervisor_pid" 2>/dev/null || true' RTMIN+3 TERM INT
+set +e
+wait "$supervisor_pid"
+status=$?
+if kill -0 "$supervisor_pid" 2>/dev/null; then
+	wait "$supervisor_pid"
+	status=$?
+fi
+exit "$status"
