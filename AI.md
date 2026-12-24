@@ -2830,12 +2830,12 @@ Before I proceed, can you confirm [specific question]?
 
 ### Verification Checklist (Run Every Time)
 
-**Before EVERY response that claims completion:**
+**Before the response that claims a task complete** (a mental check of work already done: nothing here runs a command again):
 
 ```
 □ I read the relevant files (not just claimed to)
 □ I searched for existing patterns
-□ I tested my changes (or explained why I couldn't)
+□ The gate ran once over the finished change set (or I explained why it couldn't)
 □ I verified the output matches expectations
 □ I am confident this is correct
 □ I did NOT guess or assume
@@ -2850,7 +2850,7 @@ Before I proceed, can you confirm [specific question]?
 | Rule | Description |
 |------|-------------|
 | **AI.md is source of truth** | ALWAYS read relevant PART before implementing. NEVER guess. |
-| **Read relevant parts before each task** | Spec drift is #1 cause of violations. Read only the PART(s) directly needed for the current task. |
+| **Read relevant parts before each task** | Spec drift is #1 cause of violations. Read only the PART(s) directly needed for the current task; a PART already read is read again only when its file changed or the context was compacted. |
 | **IDEA.md = WHAT** | Business logic, data models, features |
 | **AI.md (PARTS 0-36 = HOW; PART 37 = reference)** | Implementation patterns, standards |
 | **No report files** | Fix issues directly. No AUDIT.md, COMPLIANCE.md, SUMMARY.md, etc. Temporary `AUDIT.AI.md` is allowed only for explicit audits and must be deleted when resolved |
@@ -2858,7 +2858,7 @@ Before I proceed, can you confirm [specific question]?
 ### Mandatory Workflow
 
 ```
-1. Before each task: identify relevant PARTs
+1. Before each task: identify relevant PARTs (one already in context and unchanged is not read again)
 2. Read those PARTs completely (not snippets)
 3. Implement exactly as specified
 4. When you see "See PART X": jump, read, return to original location
@@ -3292,11 +3292,11 @@ See IDEA.md for the full project breakdown.
 
 ## During Work
 
-1. **Read the relevant spec section before each implementation** - the specific PART covering what you are about to write
+1. **Have the relevant spec section in context before implementing** - read it once; read it again only when its file changed or the context was compacted
 2. **Follow spec EXACTLY** - no "improvements" without explicit permission
 3. **Check yourself every 3-5 changes** - am I drifting?
 4. **Keep TODO.AI.md true at every commit** (see "TODO Hygiene"): remove an item in the SAME change that resolves it, before the commit is made; also mark matching items done in TODO.md in place if present
-5. **Test your changes** - don't commit untested code
+5. **Test your changes** - once, after all of them are made; don't commit untested code
 6. **Keep changes focused** - one feature/fix per task
 7. **If uncertain** - STOP, read the relevant spec section, or ASK
 
@@ -3305,7 +3305,7 @@ See IDEA.md for the full project breakdown.
 1. **Update IDEA.md** if features changed
 2. **Update SPEC.md** if activating optional PARTS 34-36 or adding project-specific rule overrides
 3. **Update TODO.AI.md** with any new tasks discovered
-4. **Verify compliance** - check against the FINAL CHECKPOINT
+4. **Verify compliance** - once, for the task's own changes: the PARTs they touched and the matching FINAL CHECKPOINT items, never the whole checklist
 
 ## Self-Validation Loop
 
@@ -3322,7 +3322,7 @@ Getting code correct on the first try is much harder than iterating with feedbac
 | Backend logic / API endpoints | Run `make test`; hit the endpoint with curl/test; compare response body, status, and headers against expected |
 | CLI binary / command | Build with `make build`; run the binary; exercise relevant flags including `--help`/`--version`; check stdout, stderr, and exit code |
 | Behavior-preserving refactor | Diff outputs of old vs. new path on representative inputs (don't just trust the diff "looks right") |
-| Frontend / UI change | Start the dev server, open the page in a browser, exercise the feature; if a design was provided, visually compare and iterate |
+| Frontend / UI change | Run the built binary in a container, open the page in a browser, exercise the feature; if a design was provided, visually compare and iterate |
 | Performance change | Measure before AND after — don't assume parallelism, caching, or "lighter" code is faster |
 | Bug fix | Reproduce the bug FIRST so you have a failing signal, then verify the fix makes the signal disappear; add a regression test where feasible |
 | Schema / migration | Run forward and rollback against a real DB copy; check row counts and constraints; verify the app boots cleanly against the new schema |
@@ -17423,7 +17423,7 @@ SQLite allows ONE writer at a time. Without the rules below, concurrent requests
 | Rows are closed first | Rows from a query are fully read and closed before a write in the same flow: collect the ids, close, then write. A cursor held open across a write is a defect |
 | Batches | Cleanup, retention, audit purge and import work in batches of at most 500 rows per transaction, with a short yield between batches (the scheduler tasks of PART 19). `VACUUM` runs only from a maintenance task on the write handle, never inside a transaction and never during a request |
 | Hot counters | Rate-limit counters, request metrics, session `last_used` and other per-request bookkeeping are NOT written per request. They live in memory and one goroutine flushes them every 30 s and on shutdown, in one transaction per database file (a single transaction cannot span `server.db` and `users.db`): a failed flush of one file leaves its counters in memory for the next flush and never blocks or rolls back the other. `last_used` (a token's `last_used_at`, and a session's where the template has sessions) is updated only when the stored value is older than 60 seconds and then reaches the database with the next flush, so a token or session is written at most once a minute |
-| Retry | `Write` retries a busy or locked error (`SQLITE_BUSY`, `SQLITE_LOCKED` and their extended codes) up to 5 times with exponential backoff (25 ms base, doubled each time) plus jitter, always inside the context deadline. A callback is never retried after its commit succeeded |
+| Retry | `Write` makes at most 5 attempts (the first one and 4 retries) on a busy or locked error (`SQLITE_BUSY`, `SQLITE_LOCKED` and their extended codes) with exponential backoff (25 ms base, doubled each time) plus jitter, always inside the context deadline. A callback is never retried after its commit succeeded |
 | One process | Only the server process writes the file. A CLI or `--maintenance` command that runs while the server is up uses the same store helper (same pragmas, same busy timeout, short transactions). A second server instance is refused by the PID check; `--maintenance restore` requires the server to be stopped (the WebUI and API restore run the same flow inside the running server, see "Restore Behavior"). A CLI or `--maintenance` command started as root drops to `{internal_name}:{internal_name}` (after creating any missing directory and repairing ownership as start steps 8b-8d do) BEFORE it opens the database or writes any app file, so no `-wal`, `-shm`, database, backup, key or `secrets.yml` file is ever left owned by root (the ONE exception is the step that replaces the installed binary, `--update yes` and the install step of `--maintenance update`: it stays root because replacing the binary needs it, and it touches only the binary path and its temporary sibling; every other update command, `--update check` and `--update branch` included, drops to the service user like any other command before it writes update state or `server.yml`): such a file makes every write of the server fail with `attempt to write a readonly database` (or a permission error) until the next start repairs it |
 | Location | A local disk only, never NFS, SMB or a FUSE mount. The `-wal` and `-shm` files stay next to the database. In Docker the data volume is a local volume or bind mount |
 | Backups | The SQLite online backup API or `VACUUM INTO` through the write handle, never `cp` of a live file |
@@ -17676,9 +17676,11 @@ func ReserveTicket(ctx context.Context, db *sql.DB, eventID, userID int) error {
 
 ### Retry on Serialization Failure
 
+`maxAttempts` counts every attempt, the first one included.
+
 ```go
-func WithSerializableRetry(ctx context.Context, db *sql.DB, maxRetries int, fn func(*sql.Tx) error) error {
-    for attempt := 0; attempt < maxRetries; attempt++ {
+func WithSerializableRetry(ctx context.Context, db *sql.DB, maxAttempts int, fn func(*sql.Tx) error) error {
+    for attempt := 0; attempt < maxAttempts; attempt++ {
         tx, err := db.BeginTx(ctx, &sql.TxOptions{
             Isolation: sql.LevelSerializable
         })
@@ -17690,7 +17692,7 @@ func WithSerializableRetry(ctx context.Context, db *sql.DB, maxRetries int, fn f
         if err != nil {
             tx.Rollback()
             // Check if serialization failure (retry)
-            if isSerializationError(err) && attempt < maxRetries-1 {
+            if isSerializationError(err) && attempt < maxAttempts-1 {
                 time.Sleep(time.Duration(attempt*10) * time.Millisecond)
                 continue
             }
@@ -17698,7 +17700,7 @@ func WithSerializableRetry(ctx context.Context, db *sql.DB, maxRetries int, fn f
         }
 
         if err := tx.Commit(); err != nil {
-            if isSerializationError(err) && attempt < maxRetries-1 {
+            if isSerializationError(err) && attempt < maxAttempts-1 {
                 continue
             }
             return err
