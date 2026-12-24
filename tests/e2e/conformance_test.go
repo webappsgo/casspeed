@@ -883,6 +883,14 @@ func checkPageConformance(t *testing.T, tab context.Context) {
 	if err := chromedp.Run(tab, chromedp.Evaluate(`(() => {
 const errors = [];
 const width = window.innerWidth;
+for (const form of document.forms) {
+  if (form.method === "dialog") continue;
+  for (const button of form.elements) {
+    if (button.type === "submit" && !button.dataset.loadingText?.trim()) {
+      errors.push("submit control has no visible loading text: form=" + form.action + " button=" + (button.name || button.textContent.trim() || button.value));
+    }
+  }
+}
 if (document.documentElement.scrollWidth > width || document.body.scrollWidth > width) {
   const offenders = Array.from(document.body.querySelectorAll("*"))
     .map((element) => ({element, rect: element.getBoundingClientRect()}))

@@ -56,9 +56,9 @@ chmod 700 "$PROJECT_TMP_DIR" "$RUNS_DIR"
 RUN_DIR="$(mktemp -d "$RUNS_DIR/$INTERNAL_NAME-XXXXXX")"
 chmod 700 "$RUN_DIR"
 RUN_ID="$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-CHROME_NAME="$PROJECT_NAME-$RUN_ID"
+CHROME_NAME="$PROJECT_NAME-browser-$RUN_ID"
 RUNNER_NAME="$PROJECT_NAME-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-NETWORK_NAME="$PROJECT_NAME-e2e-$RUN_ID"
+NETWORK_NAME="$PROJECT_NAME-$RUN_ID"
 NETWORK_CREATED=0
 CHROME_STARTED=0
 RUNNER_STARTED=0
@@ -123,6 +123,7 @@ if ! timeout -k 30 "${CASSPEED_E2E_TIMEOUT:-6900}" docker run --rm --no-healthch
   -e CASSPEED_E2E_TEST_REGEX="${CASSPEED_E2E_TEST_REGEX:-}" \
   -e CASSPEED_E2E_PAGE_SHARD="${CASSPEED_E2E_PAGE_SHARD:-}" \
   -e CASSPEED_E2E_PAGE_FILTER="${CASSPEED_E2E_PAGE_FILTER:-}" \
+  -e CASSPEED_E2E_TEST_TIMEOUT="${CASSPEED_E2E_TEST_TIMEOUT:-100m}" \
   casjaysdev/go:latest bash -ec '
     mkdir -p /e2e-run/config /e2e-run/data /e2e-run/cache /e2e-run/log /e2e-run/backup /e2e-run/bin
     chmod 711 /e2e-run
@@ -204,7 +205,7 @@ EOF
     export CASSPEED_E2E_BROWSER_URL="http://$runner_ip:$port"
     export CASSPEED_E2E_SETUP_TOKEN="$setup_token"
     export CASSPEED_E2E_OPERATOR_TOKEN="$operator_token"
-    test_args=(-count=1 -tags=e2e -timeout=100m)
+    test_args=(-count=1 -tags=e2e "-timeout=${CASSPEED_E2E_TEST_TIMEOUT:-100m}")
     printf "%s  %s\n" "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c" "tests/e2e/vendor/axe.min.js" | sha256sum -c - >/dev/null
     if [ -n "$CASSPEED_E2E_TEST_REGEX" ]; then
       test_args+=(-run "$CASSPEED_E2E_TEST_REGEX")

@@ -29,6 +29,7 @@ func agentPageLabels(catalog *i18n.Catalog) map[string]string {
 	for _, key := range keys {
 		labels[key] = catalog.T("agent_pages."+key, nil)
 	}
+	labels["loading"] = catalog.T("common.loading", nil)
 	return labels
 }
 
@@ -189,7 +190,7 @@ func (s *Server) renderAgentDetail(w http.ResponseWriter, r *http.Request, ident
 		tokenPath = "/server/" + configuredAdminPath(s.Config) + "/agents/token"
 	}
 	content += executeTemplate(agentUpdateForm, map[string]any{"Action": prefixPagePath(requestPathPrefix(r), updatePath), "CSRF": csrf, "ID": agent.ID, "Name": agent.Name, "Tags": strings.Join(tags, ", "), "Labels": agentPageLabels(catalog)})
-	content += `<section class="section-card stack"><h2>` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_heading", nil)) + `</h2><p>` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_description", nil)) + `</p><form method="post" action="` + template.HTMLEscapeString(prefixPagePath(requestPathPrefix(r), tokenPath)) + `"><input type="hidden" name="csrf_token" value="` + template.HTMLEscapeString(csrf) + `"><input type="hidden" name="agent_id" value="` + template.HTMLEscapeString(agent.ID) + `"><label for="agent-rotate-confirm">` + template.HTMLEscapeString(catalog.T("agent_pages.type_rotate", nil)) + `</label><input class="input" id="agent-rotate-confirm" name="confirm" required pattern="ROTATE"><button class="btn btn-secondary" type="submit">` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_credential", nil)) + `</button></form></section>`
+	content += `<section class="section-card stack"><h2>` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_heading", nil)) + `</h2><p>` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_description", nil)) + `</p><form method="post" action="` + template.HTMLEscapeString(prefixPagePath(requestPathPrefix(r), tokenPath)) + `"><input type="hidden" name="csrf_token" value="` + template.HTMLEscapeString(csrf) + `"><input type="hidden" name="agent_id" value="` + template.HTMLEscapeString(agent.ID) + `"><label for="agent-rotate-confirm">` + template.HTMLEscapeString(catalog.T("agent_pages.type_rotate", nil)) + `</label><input class="input" id="agent-rotate-confirm" name="confirm" required pattern="ROTATE"><button class="btn btn-secondary" type="submit" data-loading-text="` + template.HTMLEscapeString(catalog.T("common.loading", nil)) + `">` + template.HTMLEscapeString(catalog.T("agent_pages.regenerate_credential", nil)) + `</button></form></section>`
 	removePath := prefixPagePath(requestPathPrefix(r), "/users/agents/remove")
 	if adminPage {
 		removePath = prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/agents/remove")

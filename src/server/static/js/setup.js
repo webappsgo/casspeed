@@ -19,6 +19,30 @@
     feedback.hidden = false;
   }
 
+  function setSubmitBusy(busy) {
+    Array.from(form.elements).filter(function (element) { return element.type === 'submit'; }).forEach(function (button) {
+      if (busy) {
+        button.dataset.idleText = button.tagName === 'INPUT' ? button.value : button.textContent;
+        button.setAttribute('aria-busy', 'true');
+        button.setAttribute('aria-disabled', 'true');
+        if (script.dataset.saving) {
+          if (button.tagName === 'INPUT') { button.value = script.dataset.saving; }
+          else { button.textContent = script.dataset.saving; }
+        }
+      } else {
+        button.removeAttribute('aria-busy');
+        button.removeAttribute('aria-disabled');
+        if (button.dataset.idleText) {
+          if (button.tagName === 'INPUT') { button.value = button.dataset.idleText; }
+          else { button.textContent = button.dataset.idleText; }
+          delete button.dataset.idleText;
+        }
+      }
+    });
+    if (busy) { form.setAttribute('aria-busy', 'true'); }
+    else { form.removeAttribute('aria-busy'); }
+  }
+
   function hideFeedback() {
     feedback.textContent = '';
     feedback.hidden = true;
@@ -152,18 +176,22 @@
   }
 
   form.addEventListener('submit', async function (event) {
+    if (form.getAttribute('aria-busy') === 'true') {
+      event.preventDefault();
+      return;
+    }
+    if (event.submitter && event.submitter.hasAttribute('formaction')) {
+      setSubmitBusy(true);
+      return;
+    }
     event.preventDefault();
-    if (form.getAttribute('aria-busy') === 'true') { return; }
-    var submitter = event.submitter;
-    if (submitter) { submitter.disabled = true; }
-    form.setAttribute('aria-busy', 'true');
+    setSubmitBusy(true);
     showFeedback(script.dataset.saving);
     try {
       if (currentStep === 6) { await completeSetup(); }
       else { await nextStep(currentStep); }
     } finally {
-      if (submitter) { submitter.disabled = false; }
-      form.removeAttribute('aria-busy');
+      setSubmitBusy(false);
     }
   });
 

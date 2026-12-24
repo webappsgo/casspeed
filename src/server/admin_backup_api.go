@@ -64,14 +64,14 @@ func (s *Server) adminBackupService(backupTypes ...string) *backup.Service {
 			if err := s.saveBackupMetadata(filename, backupType); err != nil && s.Logger != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("backup.metadata_save_failed filename=%q size=%d error=%q", filepath.Base(filename), size, err.Error())
 			}
-			if s.Logger != nil && s.Logger.Audit != nil {
-				s.Logger.Audit.Printf("backup.created filename=%q size=%d encrypted=%t verified=true created_by=system\n", filename, size, s.Config.Server.Backup.Encryption.Password != "")
+			if s.Logger != nil {
+				s.Logger.AuditLog("backup.created", map[string]interface{}{"source": "scheduler", "filename": filepath.Base(filename), "size": size, "encrypted": s.Config.Server.Backup.Encryption.Password != "", "verified": true, "created_by": "system"})
 			}
 			_ = s.NotifyAdminEvent(context.Background(), "backup_complete", "success", "Backup completed", fmt.Sprintf("Backup %s completed (%d bytes).", filepath.Base(filename), size), "/server/"+configuredAdminPath(s.Config)+"/backup")
 		},
 		OnFailure: func(failure error) {
-			if s.Logger != nil && s.Logger.Audit != nil {
-				s.Logger.Audit.Printf("backup.failed error=%q\n", failure.Error())
+			if s.Logger != nil {
+				s.Logger.AuditLog("backup.failed", map[string]interface{}{"source": "scheduler", "error": failure.Error()})
 			}
 			_ = s.NotifyAdminEvent(context.Background(), "backup_failed", "error", "Backup failed", "A backup could not be completed. Review the server logs for details.", "/server/"+configuredAdminPath(s.Config)+"/backup")
 		},
@@ -143,46 +143,46 @@ func (s *Server) handleAdminBackups(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		files, err := s.adminBackupList()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to list backups"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "backups": files})
 	case http.MethodPost:
 		if len(s.currentEncryptionKey()) != 32 {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "backup encryption is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		path, err := s.adminBackupService("manual").CreateSnapshotWithTimestamp(s.adminBackupSources(), time.Now().UTC())
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "backup creation failed"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.auditAdminBackup(r, "created", filepath.Base(path))
 		info, err := os.Stat(path)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "backup created but metadata is unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "backup": adminBackupFile{ID: filepath.Base(path), Name: filepath.Base(path), Size: info.Size(), CreatedAt: info.ModTime().UTC()}})
 	default:
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
 func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !validAdminBackupID(id) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid backup id"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	path := filepath.Join(s.adminBackupDirectory(), id)
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "backup not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to read backup"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	switch r.Method {
@@ -191,18 +191,18 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		dependents, err := s.adminBackupService().DependentIncrementals(path)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to inspect dependent backups"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if len(dependents) > 0 {
-			if s.Logger != nil && s.Logger.Audit != nil {
-				s.Logger.Audit.Printf("backup.delete_rejected id=%q dependents=%q remote=%q reason=base_in_use\n", id, dependents, r.RemoteAddr)
+			if s.Logger != nil {
+				s.Logger.AuditLog("backup.delete_rejected", map[string]interface{}{"source": "api", "actor_id": adminBackupActorID(r), "target_type": "backup", "target_id": id, "dependents": dependents, "ip": resolveClientIP(r, trustedProxyConfig(r)), "reason": "base_in_use"})
 			}
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "BACKUP_BASE_IN_USE", "dependents": dependents})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "BACKUP_BASE_IN_USE", "message": localizedHTTPMessage(r, http.StatusConflict), "dependents": dependents})
 			return
 		}
 		if err := os.Remove(path); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to delete backup"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.removeBackupMetadata(id); err != nil && s.Logger != nil && s.Logger.Error != nil {
@@ -211,24 +211,26 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 		s.auditAdminBackup(r, "deleted", id)
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
 func (s *Server) handleAdminBackupDownload(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !validAdminBackupID(id) {
-		http.Error(w, "invalid backup id", http.StatusBadRequest)
+		s.recordFileAccessAnomaly(r, adminBackupActorID(r), id)
+		writeLocalizedHTTPError(w, r, http.StatusBadRequest)
 		return
 	}
 	path := filepath.Join(s.adminBackupDirectory(), id)
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
+		s.recordFileAccessAnomaly(r, adminBackupActorID(r), id)
 		http.NotFound(w, r)
 		return
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		http.Error(w, "backup unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -244,15 +246,15 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 		Confirm                 string `json:"confirm"`
 	}
 	if err := decodeAdminBackupJSON(w, r, &input); err != nil || input.BackupFile != "" && !validAdminBackupID(input.BackupFile) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup_file must be a valid backup id when supplied"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if input.Confirm != "RESTORE" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": "confirm must be RESTORE"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if !s.restoreInProgress.CompareAndSwap(false, true) {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "restore already in progress"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	accepted := false
@@ -269,15 +271,15 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 		path = filepath.Join(s.adminBackupDirectory(), input.BackupFile)
 	}
 	if err != nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "no full backup is available"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "backup not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if len(s.currentEncryptionKey()) != 32 {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "backup decryption is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	encrypted := strings.HasSuffix(path, ".enc")
@@ -292,22 +294,23 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.adminBackupService().VerifyBackup(path, input.Password); err != nil {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "backup verification failed"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	sourceDatabaseDriver, err := s.adminBackupService().ReadBackupDatabaseDriver(path, input.Password)
 	if err != nil {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "backup verification failed"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
-	backupID, remoteAddr := input.BackupFile, r.RemoteAddr
+	backupID := input.BackupFile
+	actorID, clientIP := adminBackupAuditContext(r)
 	accepted = true
 	s.restartStarted.Store(true)
 	writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": "restoring"})
-	go s.runAdminBackupRestore(path, backupID, remoteAddr, input.Password, input.ScheduledBackupPassword, encrypted, sourceDatabaseDriver)
+	go s.runAdminBackupRestore(path, backupID, actorID, clientIP, input.Password, input.ScheduledBackupPassword, encrypted, sourceDatabaseDriver)
 }
 
-func (s *Server) runAdminBackupRestore(path, backupID, remoteAddr, archivePassword, scheduledPassword string, encrypted bool, sourceDatabaseDriver string) {
+func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archivePassword, scheduledPassword string, encrypted bool, sourceDatabaseDriver string) {
 	if s.restartDone != nil {
 		defer close(s.restartDone)
 	}
@@ -379,7 +382,7 @@ func (s *Server) runAdminBackupRestore(path, backupID, remoteAddr, archivePasswo
 		s.Config.Server.Backup.Encryption.Password = scheduledPassword
 		s.Config.Server.Backup.Encryption.PasswordUnreadable = false
 	}
-	s.auditAdminBackup(&http.Request{RemoteAddr: remoteAddr}, "restored", backupID)
+	s.auditAdminBackupEvent("restored", backupID, actorID, clientIP)
 	s.restartAfterBackupRestore()
 }
 
@@ -429,25 +432,78 @@ func (s *Server) handleAdminBackupTest(w http.ResponseWriter, r *http.Request) {
 		BackupFile string `json:"backup_file"`
 		Password   string `json:"password"`
 	}
-	if err := decodeAdminBackupJSON(w, r, &input); err != nil || input.BackupFile == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup_file is required"})
-		return
-	}
-	path, err := filepath.Abs(input.BackupFile)
-	backupRoot, rootErr := filepath.Abs(s.adminBackupDirectory())
-	if err != nil || rootErr != nil || filepath.Dir(path) != backupRoot || !validAdminBackupID(filepath.Base(path)) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup file must be in the backup directory"})
+	if err := decodeAdminBackupJSON(w, r, &input); err != nil {
 		return
 	}
 	if len(s.currentEncryptionKey()) != 32 {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "backup verification is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
-	if err := s.adminBackupService().VerifyBackup(path, input.Password); err != nil {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "valid": false, "error": "backup verification failed"})
+	if input.BackupFile != "" {
+		path, pathErr := filepath.Abs(input.BackupFile)
+		root, rootErr := filepath.Abs(s.adminBackupDirectory())
+		if pathErr != nil || rootErr != nil || filepath.Dir(path) != root || !validAdminBackupID(filepath.Base(path)) {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+			return
+		}
+	}
+	paths, err := s.adminBackupTestPaths(input.BackupFile)
+	if err != nil {
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "valid": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "valid": true})
+	type result struct {
+		BackupFile string `json:"backup_file"`
+		Valid      bool   `json:"valid"`
+		Error      string `json:"error,omitempty"`
+	}
+	results := make([]result, 0, len(paths))
+	valid := true
+	service := s.adminBackupService()
+	for _, path := range paths {
+		item := result{BackupFile: filepath.Base(path)}
+		if err := service.VerifyBackup(path, input.Password); err != nil {
+			valid = false
+			item.Error = "backup verification failed"
+			if strings.HasSuffix(path, ".enc") && (strings.Contains(err.Error(), "password is incorrect") || strings.Contains(err.Error(), "backup authentication failed")) {
+				item.Error = "password_mismatch"
+			}
+		} else {
+			item.Valid = true
+		}
+		results = append(results, item)
+	}
+	status := http.StatusOK
+	if !valid {
+		status = http.StatusUnprocessableEntity
+	}
+	writeUserJSON(w, status, map[string]any{"ok": valid, "valid": valid, "results": results})
+}
+
+func (s *Server) adminBackupTestPaths(backupFile string) ([]string, error) {
+	root, err := filepath.Abs(s.adminBackupDirectory())
+	if err != nil {
+		return nil, err
+	}
+	if backupFile != "" {
+		path, err := filepath.Abs(backupFile)
+		if err != nil || filepath.Dir(path) != root || !validAdminBackupID(filepath.Base(path)) {
+			return nil, errors.New("backup file must be in the backup directory")
+		}
+		return []string{path}, nil
+	}
+	full, err := s.adminBackupService().NewestFullBackup()
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{full}
+	for _, name := range []string{"casspeed-daily.tar.gz", "casspeed-daily.tar.gz.enc", "casspeed-hourly.tar.gz", "casspeed-hourly.tar.gz.enc"} {
+		path := filepath.Join(root, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }
 
 func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Request) {
@@ -465,14 +521,14 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 		HourlyEnabled *bool                      `json:"hourly_enabled"`
 	}
 	if err := decodeAdminBackupJSON(w, r, &input); err != nil || input.Retention == nil && input.HourlyEnabled == nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid backup settings"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	for key, raw := range input.Retention {
 		if key == "max_total_size" {
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" || len(value) > 32 {
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "max_total_size must be a size, percentage, or 0"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 			settings.MaxTotalSize = strings.TrimSpace(value)
@@ -480,7 +536,7 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 		}
 		var value int
 		if err := json.Unmarshal(raw, &value); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "retention values must be integers"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		max := 0
@@ -494,11 +550,11 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 		case "keep_yearly":
 			max = 10
 		default:
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown retention setting"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if value < 0 || value > max || key == "max_backups" && value < 1 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "retention value is outside its valid range"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		switch key {
@@ -527,7 +583,7 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 	err := config.Save(s.Config, s.ConfigPath)
 	s.configMu.Unlock()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to save backup settings"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if s.Scheduler != nil {
@@ -537,7 +593,7 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 			err = s.Scheduler.DisableTask("backup_hourly")
 		}
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "backup settings saved but scheduler update failed"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	}
@@ -562,8 +618,25 @@ func decodeAdminBackupJSON(w http.ResponseWriter, r *http.Request, target any) e
 }
 
 func (s *Server) auditAdminBackup(r *http.Request, action, id string) {
-	if s.Logger == nil || s.Logger.Audit == nil {
+	actorID, clientIP := adminBackupAuditContext(r)
+	s.auditAdminBackupEvent(action, id, actorID, clientIP)
+}
+
+func (s *Server) auditAdminBackupEvent(action, id, actorID, clientIP string) {
+	if s.Logger == nil {
 		return
 	}
-	s.Logger.Audit.Printf("backup.%s id=%q remote=%q\n", action, id, r.RemoteAddr)
+	s.Logger.AuditLog("backup."+action, map[string]interface{}{"source": "api", "actor_id": actorID, "target_type": "backup", "target_id": id, "ip": clientIP})
+}
+
+func adminBackupActorID(r *http.Request) string {
+	adminID, ok := adminIDFromRequest(r)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprint(adminID)
+}
+
+func adminBackupAuditContext(r *http.Request) (string, string) {
+	return adminBackupActorID(r), resolveClientIP(r, trustedProxyConfig(r))
 }

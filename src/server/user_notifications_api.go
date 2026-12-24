@@ -24,12 +24,12 @@ type userNotificationPreferencesRequest struct {
 func (s *Server) handleUserNotificationsAPI(w http.ResponseWriter, r *http.Request) {
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	notifications, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Notifications are unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	switch r.Method {
@@ -38,24 +38,24 @@ func (s *Server) handleUserNotificationsAPI(w http.ResponseWriter, r *http.Reque
 		if raw := r.URL.Query().Get("limit"); raw != "" {
 			parsed, err := strconv.Atoi(raw)
 			if err != nil || parsed < 1 || parsed > 100 {
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "limit must be between 1 and 100"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 			limit = parsed
 		}
 		unreadOnly, err := optionalBoolQuery(r, "unread")
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unread must be true or false"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		items, err := notifications.GetUserNotifications(r.Context(), userID, 100)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load notifications"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		unreadCount, err := notifications.CountUnreadUserNotifications(r.Context(), userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load unread count"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		result := make([]map[string]any, 0, limit)
@@ -74,42 +74,42 @@ func (s *Server) handleUserNotificationsAPI(w http.ResponseWriter, r *http.Reque
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result, "count": len(result), "unread_count": unreadCount}})
 	case http.MethodDelete:
 		if !s.passkeyMutationAllowed(r, userID) {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		if err := notifications.ClearUserNotifications(r.Context(), userID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to clear notifications"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"status": "cleared"}})
 	default:
 		w.Header().Set("Allow", "GET, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
 func (s *Server) handleUserNotificationReadAPI(w http.ResponseWriter, r *http.Request) {
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	if !s.passkeyMutationAllowed(r, userID) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	notifications, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Notifications are unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if notificationID := chi.URLParam(r, "notification_id"); notificationID != "" {
 		if err := notifications.MarkUserNotificationRead(r.Context(), userID, notificationID, time.Now().UTC()); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update notification"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	} else if err := notifications.MarkAllUserNotificationsRead(r.Context(), userID, time.Now().UTC()); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update notifications"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"status": "read"}})
@@ -118,12 +118,12 @@ func (s *Server) handleUserNotificationReadAPI(w http.ResponseWriter, r *http.Re
 func (s *Server) handleUserNotificationPreferencesAPI(w http.ResponseWriter, r *http.Request) {
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	settingsStore, ok := s.Store.(store.UserSettingsStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Notification preferences are unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	var settings *model.UserSettings
@@ -136,7 +136,7 @@ func (s *Server) handleUserNotificationPreferencesAPI(w http.ResponseWriter, r *
 		err = errors.New("settings reader is unavailable")
 	}
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load notification preferences"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -145,44 +145,44 @@ func (s *Server) handleUserNotificationPreferencesAPI(w http.ResponseWriter, r *
 	}
 	if r.Method != http.MethodPatch {
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if !s.passkeyMutationAllowed(r, userID) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	var request userNotificationPreferencesRequest
 	if err := decoder.Decode(&request); err != nil || decoder.Decode(&struct{}{}) != io.EOF || len(request.WebUI)+len(request.Email) == 0 {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid notification preferences"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	for event, enabled := range request.WebUI {
 		if _, exists := settings.NotificationWebUI[event]; !exists {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unknown WebUI notification event"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if _, required := requiredUserNotificationEvents[event]; required && !enabled {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Security notification preferences are required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		settings.NotificationWebUI[event] = enabled
 	}
 	for event, enabled := range request.Email {
 		if _, exists := settings.NotificationEmail[event]; !exists {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unknown email notification event"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if _, required := requiredUserNotificationEmailEvents[event]; required && !enabled {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Security notification preferences are required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		settings.NotificationEmail[event] = enabled
 	}
 	if err := settingsStore.UpdateUserSettings(r.Context(), settings); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save notification preferences"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"notifications": map[string]any{"webui": settings.NotificationWebUI, "email": settings.NotificationEmail}}})

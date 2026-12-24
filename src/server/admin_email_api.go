@@ -163,7 +163,7 @@ func (s *Server) handleAdminEmailAPI(w http.ResponseWriter, r *http.Request) {
 			} `json:"from"`
 		}
 		if err := decodeEmailJSON(w, r, &patch); err != nil || patch.SMTP == nil && patch.From == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid email settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.configMu.Lock()
@@ -197,19 +197,19 @@ func (s *Server) handleAdminEmailAPI(w http.ResponseWriter, r *http.Request) {
 		if err := validateAdminEmailSettings(cfg.SMTP, cfg.From); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := s.Config.Validate(); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "email settings are invalid"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to save email settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.EmailService = serviceFromEmailConfig(cfg.SMTP, cfg.From, s.Config.Server.FQDN)
@@ -218,7 +218,7 @@ func (s *Server) handleAdminEmailAPI(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.EmailService != nil && s.EmailService.Available()})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -227,26 +227,26 @@ func (s *Server) handleAdminEmailTestAPI(w http.ResponseWriter, r *http.Request)
 		To string `json:"to"`
 	}
 	if err := decodeEmailJSON(w, r, &input); err != nil || !validEmailAddress(input.To) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "valid recipient address required"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	s.configMu.RLock()
 	service := s.EmailService
 	s.configMu.RUnlock()
 	if service == nil || !service.Available() {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "email requires working SMTP configuration"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	content, err := s.loadAdminEmailTemplate("test")
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "test template unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	values := s.emailSampleData(input.To)
 	subject := "[TEST] " + renderAdminEmailText(content.Subject, values)
 	body := renderAdminEmailText(content.Body, values)
 	if err := service.SendMessage(input.To, "", subject, body); err != nil {
-		writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "test email delivery failed"})
+		writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadGateway)})
 		return
 	}
 	if s.Logger != nil && s.Logger.Audit != nil {
@@ -258,13 +258,13 @@ func (s *Server) handleAdminEmailTestAPI(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAdminEmailTemplatesAPI(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	if !emailTemplateNamePattern.MatchString(name) && name != "" {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "template not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if name == "" {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 			return
 		}
 		names := make([]string, 0, len(defaultAdminEmailTemplates))
@@ -281,14 +281,14 @@ func (s *Server) handleAdminEmailTemplatesAPI(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if _, exists := defaultAdminEmailTemplates[name]; !exists {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "template not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
 		templateValue, err := s.loadAdminEmailTemplate(name)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to load template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		_, statErr := os.Stat(s.adminEmailTemplatePath(name))
@@ -296,30 +296,30 @@ func (s *Server) handleAdminEmailTemplatesAPI(w http.ResponseWriter, r *http.Req
 	case http.MethodPut:
 		var value adminEmailTemplate
 		if err := decodeEmailJSON(w, r, &value); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid template"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := validateAdminEmailTemplate(name, value); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		path := s.adminEmailTemplatePath(name)
 		if s.ConfigPath == "" {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "configuration directory is unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to store template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := os.Chmod(filepath.Dir(path), 0700); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to secure template directory"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		data := []byte("Subject: " + value.Subject + "\n---\n" + value.Body + "\n")
 		temp, err := os.CreateTemp(filepath.Dir(path), ".email-template-*")
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to store template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		tempName := temp.Name()
@@ -338,30 +338,30 @@ func (s *Server) handleAdminEmailTemplatesAPI(w http.ResponseWriter, r *http.Req
 		}
 		if err != nil {
 			_ = os.Remove(tempName)
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to store template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "custom": true, "template": value})
 	default:
 		w.Header().Set("Allow", "GET, PUT")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
 func (s *Server) handleAdminEmailTemplateActionAPI(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	if !emailTemplateNamePattern.MatchString(name) {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "template not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if _, exists := defaultAdminEmailTemplates[name]; !exists {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "template not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/reset") && r.Method == http.MethodPost:
 		if err := os.Remove(s.adminEmailTemplatePath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to reset template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "custom": false, "template": defaultAdminEmailTemplates[name]})
@@ -371,18 +371,18 @@ func (s *Server) handleAdminEmailTemplateActionAPI(w http.ResponseWriter, r *htt
 			To       string              `json:"to"`
 		}
 		if err := decodeEmailJSON(w, r, &input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid preview request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		value, err := s.loadAdminEmailTemplate(name)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to load template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if input.Template != nil {
 			value = *input.Template
 			if err := validateAdminEmailTemplate(name, value); err != nil {
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 		}
@@ -399,17 +399,17 @@ func (s *Server) handleAdminEmailTemplateActionAPI(w http.ResponseWriter, r *htt
 			Body    *string `json:"body"`
 		}
 		if err := decodeEmailJSON(w, r, &input); err != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid test request"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		input.To = strings.TrimSpace(input.To)
 		if !validEmailAddress(input.To) {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "valid recipient address required"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		value, err := s.loadAdminEmailTemplate(name)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to load template"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if input.Subject != nil {
@@ -419,20 +419,20 @@ func (s *Server) handleAdminEmailTemplateActionAPI(w http.ResponseWriter, r *htt
 			value.Body = *input.Body
 		}
 		if err := validateAdminEmailTemplate(name, value); err != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid template value"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		s.configMu.RLock()
 		service := s.EmailService
 		s.configMu.RUnlock()
 		if service == nil || !service.Available() {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "email requires working SMTP configuration"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		subject := "[TEST] " + renderAdminEmailText(value.Subject, s.emailSampleData(input.To))
 		body := renderAdminEmailText(value.Body, s.emailSampleData(input.To))
 		if err := service.SendMessage(input.To, "", subject, body); err != nil {
-			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "test email delivery failed"})
+			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadGateway)})
 			return
 		}
 		if s.Logger != nil && s.Logger.Audit != nil {
@@ -441,7 +441,7 @@ func (s *Server) handleAdminEmailTemplateActionAPI(w http.ResponseWriter, r *htt
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "sent_to": input.To, "template": name, "subject": subject})
 	default:
 		w.Header().Set("Allow", "POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

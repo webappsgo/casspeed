@@ -5,13 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"strconv"
 	"time"
 )
 
 func (s *SQLiteStore) AppendUserConsents(ctx context.Context, userID string, records []UserConsentRecord) error {
-	ownerID, err := strconv.ParseInt(userID, 10, 64)
-	if err != nil || ownerID < 1 || len(records) == 0 || len(records) > 2 {
+	ownerID := userID
+	if ownerID == "" || len(records) == 0 || len(records) > 2 {
 		return fmt.Errorf("invalid user consent records")
 	}
 	return s.WriteUser(ctx, func(tx sqlTransaction) error {
@@ -42,8 +41,8 @@ func (s *SQLiteStore) AppendUserConsents(ctx context.Context, userID string, rec
 }
 
 func (s *SQLiteStore) ListUserConsents(ctx context.Context, userID string) ([]UserConsentRecord, error) {
-	ownerID, err := strconv.ParseInt(userID, 10, 64)
-	if err != nil || ownerID < 1 {
+	ownerID := userID
+	if ownerID == "" {
 		return nil, fmt.Errorf("invalid user id")
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT category,granted,policy_version,source,occurred_at FROM user_consents WHERE user_id=? ORDER BY occurred_at DESC,id DESC`, ownerID)

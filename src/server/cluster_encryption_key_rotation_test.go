@@ -18,11 +18,7 @@ type sharedEncryptionRotationTestStore struct {
 func (sharedEncryptionRotationTestStore) IsSharedClusterStore() bool { return true }
 
 func TestSharedEncryptionKeyRotationConvergesAndRetriesIdempotently(t *testing.T) {
-	database, err := store.NewSQLiteStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	ctx := context.Background()
 	st := sharedEncryptionRotationTestStore{SQLiteStore: database}
 	now := time.Now().UTC().Truncate(time.Second)

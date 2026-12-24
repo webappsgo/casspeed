@@ -76,7 +76,7 @@ func TestAdminRateLimitPageUsesLocalizedCopyAndAccessibleControls(t *testing.T) 
 		Path: "/server/administration/security/ratelimit",
 		Labels: map[string]string{
 			"lead": "Localized lead", "general_limits": "Localized general limits", "requests": "Localized requests",
-			"window_seconds": "Localized window", "global_burst": "Localized burst", "auth_limits": "Localized auth limits", "save": "Localized save",
+			"window_seconds": "Localized window", "global_burst": "Localized burst", "auth_limits": "Localized auth limits", "save": "Localized save", "loading": "Localized saving",
 		},
 		Limits:      []adminRateLimitField{{Name: "read", Label: "Localized read", Requests: 10, Window: 60}},
 		AuthLimits:  []adminRateLimitField{{Name: "login", Label: "Localized login", Requests: 5, Window: 30}},

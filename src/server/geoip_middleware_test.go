@@ -80,6 +80,49 @@ func TestGeoIPMiddlewareBlocksConfiguredCountryAfterLookup(t *testing.T) {
 	}
 }
 
+func TestGeoIPMiddlewareAppliesUnknownPolicyToMissingClientAddress(t *testing.T) {
+	server := minimalServer()
+	server.Config.Server.GeoIP.UnknownBehavior = "block"
+	var lookupCalled bool
+	server.geoIPCountryLookup = func(address net.IP) (string, bool, bool) {
+		lookupCalled = true
+		if address != nil {
+			t.Fatalf("missing client address was parsed as %q", address)
+		}
+		return "", true, false
+	}
+	wrapped := server.geoIPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/", nil)
+	request.RemoteAddr = "invalid"
+	response := httptest.NewRecorder()
+	wrapped.ServeHTTP(response, request)
+	if !lookupCalled || response.Code != http.StatusForbidden {
+		t.Fatalf("missing-address GeoIP response = %d, lookup called = %t; want forbidden with lookup", response.Code, lookupCalled)
+	}
+}
+
+func TestGeoIPMiddlewareDoesNotApplyUnknownPolicyToPrivateAddress(t *testing.T) {
+	server := minimalServer()
+	server.Config.Server.GeoIP.UnknownBehavior = "block"
+	lookupCalled := false
+	server.geoIPCountryLookup = func(net.IP) (string, bool, bool) {
+		lookupCalled = true
+		return "", true, false
+	}
+	wrapped := server.geoIPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/", nil)
+	request.RemoteAddr = "10.0.0.1:1234"
+	response := httptest.NewRecorder()
+	wrapped.ServeHTTP(response, request)
+	if lookupCalled || response.Code != http.StatusNoContent {
+		t.Fatalf("private-address GeoIP response = %d, lookup called = %t; want allowed without lookup", response.Code, lookupCalled)
+	}
+}
+
 func TestGeoIPRiskSignalContextAccess(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/", nil)
 	if _, ok := GeoIPRiskSignalFromContext(request.Context()); ok {

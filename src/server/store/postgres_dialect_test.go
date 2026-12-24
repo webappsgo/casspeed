@@ -90,6 +90,34 @@ func TestPostgresDSNFromConfigVerifiesWhenCACertificateIsConfigured(t *testing.T
 	}
 }
 
+func TestPostgresDSNFromConfigAddsTLSCertificatePathsToURLAndSplitSettings(t *testing.T) {
+	for _, database := range []config.Database{
+		{Driver: "postgres", URL: "postgresql://db.example.test/casspeed?sslmode=verify-full", SSLCA: "/config/ssl/ca.pem", SSLCert: "/config/ssl/client.pem", SSLKey: "/config/ssl/client.key"},
+		{Driver: "postgres", Host: "db.example.test", Name: "casspeed", Username: "app", SSLCA: "/config/ssl/ca.pem", SSLCert: "/config/ssl/client.pem", SSLKey: "/config/ssl/client.key"},
+	} {
+		dsn, err := PostgresDSNFromConfig(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, expected := range []string{"sslrootcert=%2Fconfig%2Fssl%2Fca.pem", "sslcert=%2Fconfig%2Fssl%2Fclient.pem", "sslkey=%2Fconfig%2Fssl%2Fclient.key"} {
+			if !strings.Contains(dsn, expected) {
+				t.Errorf("DSN %q does not contain %q", dsn, expected)
+			}
+		}
+	}
+}
+
+func TestPostgresDSNFromConfigRejectsPartialOrDisabledClientTLS(t *testing.T) {
+	for _, database := range []config.Database{
+		{Driver: "postgres", Host: "db.example.test", Name: "casspeed", Username: "app", SSLCert: "client.pem"},
+		{Driver: "postgres", URL: "postgresql://db.example.test/casspeed?sslmode=disable", SSLCA: "ca.pem"},
+	} {
+		if _, err := PostgresDSNFromConfig(database); err == nil {
+			t.Errorf("expected invalid TLS configuration to be rejected: %#v", database)
+		}
+	}
+}
+
 func TestPostgresHostRequiresTLSOnlyForRemoteHosts(t *testing.T) {
 	for host, want := range map[string]bool{
 		"/run/postgresql":       false,

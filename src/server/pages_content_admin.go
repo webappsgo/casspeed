@@ -23,12 +23,12 @@ func (s *Server) handlePrivacyPageContentAPI(w http.ResponseWriter, r *http.Requ
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&patch); err != nil || len(patch) != 1 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid privacy page content"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var content string
 		if err := json.Unmarshal(patch["content"], &content); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Privacy page content must be Markdown text"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.configMu.Lock()
@@ -43,14 +43,14 @@ func (s *Server) handlePrivacyPageContentAPI(w http.ResponseWriter, r *http.Requ
 		}
 		s.configMu.Unlock()
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unable to update privacy page content"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.auditPrivacyEvent("pages.privacy_updated", map[string]any{"source": "admin_api"})
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"content": content}})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": serverAdminText(r, "errors.http_405_message")})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -68,12 +68,12 @@ func (s *Server) handleAdminPagePreviewAPI(w http.ResponseWriter, r *http.Reques
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid page preview content"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	rendered, err := renderMarkdown(request.Content)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unable to render page preview"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"html": rendered}})
@@ -105,14 +105,14 @@ func (s *Server) resetAdminPageContent(w http.ResponseWriter, r *http.Request, p
 	}
 	s.configMu.Unlock()
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unable to reset page content"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	s.auditPrivacyEvent("pages.content_reset", map[string]any{"page": page})
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-var helpAdminPageTemplate = template.Must(template.New("help-admin-page").Parse(`<form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea class="input" id="help-content" name="content" rows="18">{{.Content}}</textarea><p><a href="{{.Preview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p><button class="btn btn-primary" type="submit">{{index .Labels "save_page_settings"}}</button></form>`))
+var helpAdminPageTemplate = template.Must(template.New("help-admin-page").Parse(`<form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea class="input" id="help-content" name="content" rows="18">{{.Content}}</textarea><p><a href="{{.Preview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{index .Labels "save_page_settings"}}</button></form>`))
 
 func (s *Server) handleHelpAdminPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -153,7 +153,7 @@ func (s *Server) handleHelpAdminPage(w http.ResponseWriter, r *http.Request) {
 		body.WriteString(`<p role="status">` + html.EscapeString(serverAdminText(r, "admin.legacy.pages.help_saved")) + `</p>`)
 	}
 	catalog := serverAdminCatalog(r)
-	if err := helpAdminPageTemplate.Execute(&body, map[string]any{"CSRF": csrf, "Content": content, "Preview": prefixPagePath(requestPathPrefix(r), "/server/help"), "Labels": serverAdminLabels(r, "admin.legacy.pages", "help_markdown", "preview_public_page", "save_page_settings")}); err != nil {
+	if err := helpAdminPageTemplate.Execute(&body, map[string]any{"Loading": serverAdminCatalog(r).T("common.loading", nil), "CSRF": csrf, "Content": content, "Preview": prefixPagePath(requestPathPrefix(r), "/server/help"), "Labels": serverAdminLabels(r, "admin.legacy.pages", "help_markdown", "preview_public_page", "save_page_settings")}); err != nil {
 		http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}

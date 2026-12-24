@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"io/fs"
 	"path"
 	"sort"
@@ -131,6 +132,54 @@ func IsSupportedTag(language string) bool {
 		}
 	}
 	return false
+}
+
+// RequestCatalog resolves the request language using the shared query, cookie,
+// and Accept-Language preference order.
+func RequestCatalog(r *http.Request) *Catalog {
+	candidates := []string{r.URL.Query().Get("lang")}
+	if cookie, err := r.Cookie("lang"); err == nil {
+		candidates = append(candidates, cookie.Value)
+	}
+	for _, value := range strings.Split(r.Header.Get("Accept-Language"), ",") {
+		candidates = append(candidates, strings.TrimSpace(strings.SplitN(value, ";", 2)[0]))
+	}
+	for _, candidate := range candidates {
+		if IsSupportedTag(candidate) {
+			catalog, err := Resolve(candidate)
+			if err == nil {
+				return catalog
+			}
+		}
+	}
+	catalog, _ := Resolve("en")
+	return catalog
+}
+
+// HTTPErrorMessage returns a localized user-facing message for an HTTP status.
+func HTTPErrorMessage(r *http.Request, status int) string {
+	key := "errors.http_500_message"
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		key = "errors.http_400_message"
+	case http.StatusUnauthorized:
+		key = "errors.http_401_message"
+	case http.StatusForbidden, http.StatusMisdirectedRequest:
+		key = "errors.http_403_message"
+	case http.StatusNotFound, http.StatusGone:
+		key = "errors.http_404_message"
+	case http.StatusConflict:
+		key = "errors.http_409_message"
+	case http.StatusMethodNotAllowed:
+		key = "errors.http_405_message"
+	case http.StatusTooManyRequests:
+		key = "errors.http_429_message"
+	case http.StatusBadGateway:
+		key = "errors.http_502_message"
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		key = "errors.http_503_message"
+	}
+	return RequestCatalog(r).T(key, nil)
 }
 
 func (c *Catalog) T(key string, values map[string]string) string {

@@ -14,7 +14,7 @@ import (
 	"github.com/casapps/casspeed/src/config"
 )
 
-var adminRateLimitTemplate = template.Must(template.New("admin-rate-limit").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><p>{{.T "lead"}}</p><fieldset><legend>{{.T "general_limits"}}</legend>{{range .Limits}}<label for="{{.Name}}-requests">{{.Label}} {{$.T "requests"}}</label><input class="input" id="{{.Name}}-requests" name="{{.Name}}_requests" type="number" min="1" max="1000000" value="{{.Requests}}" required><label for="{{.Name}}-window">{{.Label}} {{$.T "window_seconds"}}</label><input class="input" id="{{.Name}}-window" name="{{.Name}}_window" type="number" min="1" max="31536000" value="{{.Window}}" required>{{end}}<label for="global-burst">{{.T "global_burst"}}</label><input class="input" id="global-burst" name="global_burst" type="number" min="1" max="1000000" value="{{.GlobalBurst}}" required></fieldset><fieldset><legend>{{.T "auth_limits"}}</legend>{{range .AuthLimits}}<label for="auth-{{.Name}}-requests">{{.Label}} {{$.T "requests"}}</label><input class="input" id="auth-{{.Name}}-requests" name="auth_{{.Name}}_requests" type="number" min="1" max="1000000" value="{{.Requests}}" required><label for="auth-{{.Name}}-window">{{.Label}} {{$.T "window_seconds"}}</label><input class="input" id="auth-{{.Name}}-window" name="auth_{{.Name}}_window" type="number" min="1" max="31536000" value="{{.Window}}" required>{{end}}</fieldset><button class="btn btn-primary" type="submit">{{.T "save"}}</button></form>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
+var adminRateLimitTemplate = template.Must(template.New("admin-rate-limit").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><p>{{.T "lead"}}</p><fieldset><legend>{{.T "general_limits"}}</legend>{{range .Limits}}<label for="{{.Name}}-requests">{{.Label}} {{$.T "requests"}}</label><input class="input" id="{{.Name}}-requests" name="{{.Name}}_requests" type="number" min="1" max="1000000" value="{{.Requests}}" required><label for="{{.Name}}-window">{{.Label}} {{$.T "window_seconds"}}</label><input class="input" id="{{.Name}}-window" name="{{.Name}}_window" type="number" min="1" max="31536000" value="{{.Window}}" required>{{end}}<label for="global-burst">{{.T "global_burst"}}</label><input class="input" id="global-burst" name="global_burst" type="number" min="1" max="1000000" value="{{.GlobalBurst}}" required></fieldset><fieldset><legend>{{.T "auth_limits"}}</legend>{{range .AuthLimits}}<label for="auth-{{.Name}}-requests">{{.Label}} {{$.T "requests"}}</label><input class="input" id="auth-{{.Name}}-requests" name="auth_{{.Name}}_requests" type="number" min="1" max="1000000" value="{{.Requests}}" required><label for="auth-{{.Name}}-window">{{.Label}} {{$.T "window_seconds"}}</label><input class="input" id="auth-{{.Name}}-window" name="auth_{{.Name}}_window" type="number" min="1" max="31536000" value="{{.Window}}" required>{{end}}</fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{.T "loading"}}">{{.T "save"}}</button></form>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
 
 type adminRateLimitField struct {
 	Name, Label string
@@ -42,18 +42,18 @@ func (s *Server) handleAdminRateLimitAPI(w http.ResponseWriter, r *http.Request)
 		var patch map[string]json.RawMessage
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		if err := decoder.Decode(&patch); err != nil || patch == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid rate limit settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid rate limit settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		for key := range patch {
 			switch key {
 			case "read", "write", "health", "strict", "auth_failures", "global_burst", "auth":
 			default:
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid rate limit settings"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 		}
@@ -71,14 +71,14 @@ func (s *Server) handleAdminRateLimitAPI(w http.ResponseWriter, r *http.Request)
 		strictDecoder.DisallowUnknownFields()
 		if err := strictDecoder.Decode(&updated); err != nil || validateRateLimit(updated) != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid rate limit settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.Config.Server.RateLimit = updated
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.RateLimit = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to save rate limit settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -86,7 +86,7 @@ func (s *Server) handleAdminRateLimitAPI(w http.ResponseWriter, r *http.Request)
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -155,7 +155,7 @@ func (s *Server) handleAdminRateLimitPage(w http.ResponseWriter, r *http.Request
 	}{Path: path, CSRF: csrf, Status: status, Error: pageError, GlobalBurst: limits.GlobalBurst}
 	data.Limits = []adminRateLimitField{{Name: "read", Label: catalog.T("admin.ratelimit.read", nil), Requests: limits.Read.Requests, Window: limits.Read.Window}, {Name: "write", Label: catalog.T("admin.ratelimit.write", nil), Requests: limits.Write.Requests, Window: limits.Write.Window}, {Name: "health", Label: catalog.T("admin.ratelimit.health", nil), Requests: limits.Health.Requests, Window: limits.Health.Window}, {Name: "strict", Label: catalog.T("admin.ratelimit.strict", nil), Requests: limits.Strict.Requests, Window: limits.Strict.Window}, {Name: "auth_failures", Label: catalog.T("admin.ratelimit.auth_failures", nil), Requests: limits.AuthFailures.Requests, Window: limits.AuthFailures.Window}}
 	data.AuthLimits = []adminRateLimitField{{Name: "login", Label: catalog.T("admin.ratelimit.login", nil), Requests: limits.Auth.Login.Requests, Window: limits.Auth.Login.Window}, {Name: "password_reset", Label: catalog.T("admin.ratelimit.password_reset", nil), Requests: limits.Auth.PasswordReset.Requests, Window: limits.Auth.PasswordReset.Window}, {Name: "registration", Label: catalog.T("admin.ratelimit.registration", nil), Requests: limits.Auth.Registration.Requests, Window: limits.Auth.Registration.Window}}
-	labels := map[string]string{"lead": catalog.T("admin.ratelimit.lead", nil), "general_limits": catalog.T("admin.ratelimit.general_limits", nil), "requests": catalog.T("admin.ratelimit.requests", nil), "window_seconds": catalog.T("admin.ratelimit.window_seconds", nil), "global_burst": catalog.T("admin.ratelimit.global_burst", nil), "auth_limits": catalog.T("admin.ratelimit.auth_limits", nil), "save": catalog.T("admin.ratelimit.save", nil)}
+	labels := map[string]string{"lead": catalog.T("admin.ratelimit.lead", nil), "general_limits": catalog.T("admin.ratelimit.general_limits", nil), "requests": catalog.T("admin.ratelimit.requests", nil), "window_seconds": catalog.T("admin.ratelimit.window_seconds", nil), "global_burst": catalog.T("admin.ratelimit.global_burst", nil), "auth_limits": catalog.T("admin.ratelimit.auth_limits", nil), "save": catalog.T("admin.ratelimit.save", nil), "loading": catalog.T("common.loading", nil)}
 	dataWithLabels := adminRateLimitPageData{Path: data.Path, CSRF: data.CSRF, Status: data.Status, Error: data.Error, Limits: data.Limits, AuthLimits: data.AuthLimits, GlobalBurst: data.GlobalBurst, Labels: labels}
 	var content strings.Builder
 	if err := adminRateLimitTemplate.Execute(&content, dataWithLabels); err != nil {

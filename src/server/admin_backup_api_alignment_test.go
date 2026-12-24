@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/casapps/casspeed/src/backup"
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -74,6 +75,23 @@ func TestAdminBackupAPICreateListDownloadAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(backupDir, id)); !os.IsNotExist(err) {
 		t.Fatalf("deleted backup still exists: %v", err)
+	}
+}
+
+func TestUnrequestedBackupDownloadIsBlockedAndDetected(t *testing.T) {
+	server, _, _ := newAdminBackupAPITestServer(t)
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("id", "missing-backup.tar.gz")
+	request := httptest.NewRequest(http.MethodGet, "/backup/missing-backup.tar.gz/download", nil)
+	request.RemoteAddr = "192.0.2.30:4567"
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+	response := httptest.NewRecorder()
+	server.handleAdminBackupDownload(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unrequested backup download status = %d, want 404", response.Code)
+	}
+	if len(server.securityBreaches.triggered) != 1 {
+		t.Fatalf("unrequested backup access detection entries = %d, want one", len(server.securityBreaches.triggered))
 	}
 }
 
@@ -179,6 +197,32 @@ func TestAdminBackupAPIRestoreVerificationAndGuards(t *testing.T) {
 	withoutKey.handleAdminBackups(blocked, httptest.NewRequest(http.MethodPost, "/backup", nil))
 	if blocked.Code != http.StatusServiceUnavailable {
 		t.Fatalf("backup without encryption key = %d %s", blocked.Code, blocked.Body.String())
+	}
+}
+
+func TestAdminBackupTestWithoutNameVerifiesNewestFullAndIncremental(t *testing.T) {
+	server, dataDir, backupDir := newAdminBackupAPITestServer(t)
+	state := filepath.Join(dataDir, "state.txt")
+	if err := os.WriteFile(state, []byte("base"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := server.adminBackupService()
+	full, err := service.CreateSnapshot([]backup.SnapshotSource{{ArchivePath: "data", SourcePath: dataDir}}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	daily := filepath.Join(backupDir, "casspeed-daily.tar.gz")
+	if err := service.CreateIncrementalBackup(dataDir, full, daily, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	response := httptest.NewRecorder()
+	server.handleAdminBackupTest(response, adminBackupAPIRequest(http.MethodPost, "/backup/test", `{}`, ""))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"valid":true`) || !strings.Contains(response.Body.String(), filepath.Base(full)) || !strings.Contains(response.Body.String(), filepath.Base(daily)) {
+		t.Fatalf("default backup verification = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -301,4 +345,17 @@ func adminBackupAPIRequest(method, path, body, id string) *http.Request {
 		request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
 	}
 	return request
+}
+
+func TestAdminBackupActorIDUsesAuthenticatedAdminContext(t *testing.T) {
+	request := httptest.NewRequest(http.MethodDelete, "/backup/item.tar.gz", nil)
+	ctx := context.WithValue(request.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"})
+	ctx = context.WithValue(ctx, trustedProxyContextKey{}, config.TrustedProxyConfig{Additional: []string{"192.0.2.10"}, ClientIPHeader: "X-Forwarded-For"})
+	request = request.WithContext(ctx)
+	request.RemoteAddr = "192.0.2.10:443"
+	request.Header.Set("X-Forwarded-For", "203.0.113.8, 192.0.2.10")
+	actorID, clientIP := adminBackupAuditContext(request)
+	if actorID != "42" || clientIP != "203.0.113.8" {
+		t.Fatalf("backup audit context = actor %q, client IP %q; want actor 42 and resolved client IP 203.0.113.8", actorID, clientIP)
+	}
 }

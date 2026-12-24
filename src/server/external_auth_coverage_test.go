@@ -52,7 +52,7 @@ func TestExternalAuthExchangeReportsUnavailableTransactionStore(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusServiceUnavailable, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"error":"External sign-in is unavailable"`) {
+	if !strings.Contains(response.Body.String(), localizedHTTPMessage(request, response.Code)) {
 		t.Fatalf("error response = %s, want unavailable-store error", response.Body.String())
 	}
 }

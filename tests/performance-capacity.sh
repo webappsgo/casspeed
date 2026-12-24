@@ -70,10 +70,9 @@ server:
 EOF
 chmod 0600 "$RUN_DIR/config/server.yml"
 chown 899:899 "$RUN_DIR/config" "$RUN_DIR/config/server.yml"
-SUFFIX="$(openssl rand -hex 4)"
-RESOURCE_PREFIX="${PROJECT_NAME}-capacity-${SUFFIX}"
-CAPACITY_NETWORK="$RESOURCE_PREFIX-net"
-CAPACITY_SERVER_NAME="$RESOURCE_PREFIX-server"
+__random_suffix() { head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+CAPACITY_NETWORK="${PROJECT_NAME}-$(__random_suffix)"
+CAPACITY_SERVER_NAME="${PROJECT_NAME}-$(__random_suffix)"
 CAPACITY_IMAGE="${CASPEED_CAPACITY_IMAGE:-ghcr.io/casapps/casspeed:latest}"
 CAPACITY_CONNECTIONS="${CASPEED_CAPACITY_CONNECTIONS:-500000}"
 CAPACITY_RUN_TIMEOUT="${CASPEED_CAPACITY_RUN_TIMEOUT:-3600}"
@@ -117,7 +116,7 @@ fi
 
 docker network create --driver bridge "$CAPACITY_NETWORK" >/dev/null
 CAPACITY_NETWORK_CREATED=1
-docker run -d --network "$CAPACITY_NETWORK" --cpus=8 --memory=16g --ulimit nofile=524288:524288 \
+docker run -d --rm --no-healthcheck --network "$CAPACITY_NETWORK" --cpus=8 --memory=16g --cpu-shares=256 --ulimit nofile=524288:524288 \
   --name "$CAPACITY_SERVER_NAME" --network-alias casspeed-capacity-server \
   -v "$RUN_DIR/config:/config/casspeed" \
   -e LISTEN=0.0.0.0 -e PORT=80 "$CAPACITY_IMAGE" >/dev/null
@@ -134,8 +133,8 @@ for _ in $(seq 1 180); do
     echo "ERROR: server container stopped before health became available" >&2
     exit 1
   fi
-  if timeout 15 docker run --rm --network "$CAPACITY_NETWORK" \
-    --name "$RESOURCE_PREFIX-check" casjaysdev/go:latest \
+  if timeout 15 docker run --rm --no-healthcheck --memory=256m --cpus=1 --cpu-shares=256 --network "$CAPACITY_NETWORK" \
+    --name "${PROJECT_NAME}-$(__random_suffix)" casjaysdev/go:latest \
     curl -q -fsS --max-time 3 "$CAPACITY_URL" >/dev/null 2>&1; then
     CAPACITY_READY=1
     break
@@ -152,9 +151,9 @@ for ((shard = 0; shard < CAPACITY_SHARDS; shard++)); do
   shard_connections=$CAPACITY_SHARD_SIZE
   remaining=$((CAPACITY_CONNECTIONS - shard * CAPACITY_SHARD_SIZE))
   if [ "$remaining" -lt "$CAPACITY_SHARD_SIZE" ]; then shard_connections=$remaining; fi
-  worker="$RESOURCE_PREFIX-client-$shard"
+  worker="${PROJECT_NAME}-$(__random_suffix)"
   CAPACITY_WORKERS+=("$worker")
-  docker run -d --network "$CAPACITY_NETWORK" --cpus=1 --memory=1g \
+  docker run -d --no-healthcheck --network "$CAPACITY_NETWORK" --cpus=1 --memory=1g --cpu-shares=256 \
     --ulimit nofile=524288:524288 --name "$worker" \
     -v "$PROJECT_ROOT:/app" -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app \
     -e CGO_ENABLED=0 -e GOMODCACHE="$PROJECT_TMP_DIR/go/mod" \
@@ -176,7 +175,7 @@ while :; do
     if [ -f "$RUN_DIR/READY.$shard" ]; then
       ready_count=$((ready_count + 1))
     else
-      worker="$RESOURCE_PREFIX-client-$shard"
+      worker="${PROJECT_NAME}-$(__random_suffix)"
       if ! docker inspect -f '{{.State.Running}}' "$worker" 2>/dev/null | grep -qx -- true; then
         docker logs "$worker" >&2
         echo "ERROR: capacity client $shard exited before reaching the start barrier" >&2

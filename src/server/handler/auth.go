@@ -33,8 +33,10 @@ type AuthHandler struct {
 	passwordValidator      func(string) error
 	passwordChangeRequired func(*model.User) bool
 	passwordHistoryCount   func() int
+	passwordResetTTL       time.Duration
 	allowlistCheck         func(*http.Request) bool
 	lockoutPolicy          *config.AccountLockoutConfig
+	failedLoginCallback    func(*http.Request, string)
 }
 
 func handlerCatalog(r *http.Request) *i18n.Catalog {
@@ -95,18 +97,19 @@ func localizedHTTPError(w http.ResponseWriter, r *http.Request, status int, key 
 
 type standaloneAuthPage struct {
 	Lang, Dir, BasePath                                                    string
-	Title, Lead, Message, Skip                                             string
+	Title, Lead, Message, Skip, Loading                                    string
 	FormAction, Token, CSRFToken, FieldLabel, FieldName, FieldType, Submit string
 	Link, LinkText                                                         string
 }
 
-var standaloneAuthPageTemplate = template.Must(template.New("standalone-auth-page").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"><script src="{{.BasePath}}/static/js/app.js" defer></script></head><body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1>{{if .Lead}}<p class="page-lead">{{.Lead}}</p>{{end}}</header><section class="section-card" aria-labelledby="auth-content-heading"><h2 id="auth-content-heading" class="visually-hidden">{{.Title}}</h2>{{if .Message}}<p>{{.Message}}</p>{{end}}{{if .FormAction}}<form class="stack" method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .Token}}<input type="hidden" name="token" value="{{.Token}}">{{end}}{{if .FieldName}}<label for="field">{{.FieldLabel}}</label><input id="field" name="{{.FieldName}}" type="{{.FieldType}}" {{if eq .FieldType "password"}}minlength="8" autocomplete="new-password"{{else}}autocomplete="email"{{end}} required>{{end}}<button class="btn" type="submit">{{.Submit}}</button></form>{{end}}{{if .Link}}<p><a href="{{.Link}}">{{.LinkText}}</a></p>{{end}}</section></main></body></html>`))
+var standaloneAuthPageTemplate = template.Must(template.New("standalone-auth-page").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"><script src="{{.BasePath}}/static/js/app.js" defer></script></head><body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1>{{if .Lead}}<p class="page-lead">{{.Lead}}</p>{{end}}</header><section class="section-card" aria-labelledby="auth-content-heading"><h2 id="auth-content-heading" class="visually-hidden">{{.Title}}</h2>{{if .Message}}<p>{{.Message}}</p>{{end}}{{if .FormAction}}<form class="stack" method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .Token}}<input type="hidden" name="token" value="{{.Token}}">{{end}}{{if .FieldName}}<label for="field">{{.FieldLabel}}</label><input id="field" name="{{.FieldName}}" type="{{.FieldType}}" {{if eq .FieldType "password"}}minlength="8" autocomplete="new-password"{{else}}autocomplete="email"{{end}} required>{{end}}<button class="btn" type="submit" data-loading-text="{{.Loading}}">{{.Submit}}</button></form>{{end}}{{if .Link}}<p><a href="{{.Link}}">{{.LinkText}}</a></p>{{end}}</section></main></body></html>`))
 
 func (h *AuthHandler) renderStandaloneAuthPage(w http.ResponseWriter, r *http.Request, status int, data standaloneAuthPage) {
 	catalog := handlerCatalog(r)
 	data.Lang, data.Dir = catalog.Meta.Language, catalog.Meta.Direction
 	data.BasePath = handlerPathPrefix(r, h.buildURL)
 	data.Skip = catalog.T("nav.skip_to_content", nil)
+	data.Loading = catalog.T("common.loading", nil)
 	if data.FormAction != "" {
 		raw := make([]byte, 32)
 		if _, err := rand.Read(raw); err == nil {
@@ -127,6 +130,11 @@ func NewAuthHandler(st store.Store) *AuthHandler {
 
 func (h *AuthHandler) SetPasswordResetSender(send func(recipient, resetURL string) error) {
 	h.passwordResetSend = send
+}
+
+// SetPasswordResetTTL applies the configured lifetime to newly issued links.
+func (h *AuthHandler) SetPasswordResetTTL(ttl time.Duration) {
+	h.passwordResetTTL = ttl
 }
 
 func (h *AuthHandler) SetUsernameReminderSender(send func(recipient, username string) error) {
@@ -159,6 +167,17 @@ func (h *AuthHandler) SetPasswordChangeRequired(check func(*model.User) bool) {
 // SetPasswordHistoryCount installs the active account history limit.
 func (h *AuthHandler) SetPasswordHistoryCount(count func() int) {
 	h.passwordHistoryCount = count
+}
+
+// SetFailedLoginCallback records unsuccessful credentials without retaining the submitted identifier.
+func (h *AuthHandler) SetFailedLoginCallback(callback func(*http.Request, string)) {
+	h.failedLoginCallback = callback
+}
+
+func (h *AuthHandler) recordFailedLogin(r *http.Request, identifier string) {
+	if h.failedLoginCallback != nil {
+		h.failedLoginCallback(r, identifier)
+	}
 }
 
 // Login handles user login
@@ -195,10 +214,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		user, err = h.store.GetUserByUsername(r.Context(), identifier)
 	}
 	if err != nil || user == nil {
+		h.recordFailedLogin(r, identifier)
 		localizedHTTPError(w, r, http.StatusUnauthorized, "auth.pages.invalid_credentials")
 		return
 	}
 	if user.Disabled || !user.Approved || !user.EmailVerified {
+		h.recordFailedLogin(r, identifier)
 		if activity, ok := h.store.(store.UserActivityStore); ok {
 			_ = activity.RecordUserLoginActivity(r.Context(), model.UserIDString(user.ID), "failure", time.Now().UTC())
 		}
@@ -222,6 +243,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	// Verify password
 	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
+		h.recordFailedLogin(r, identifier)
 		if activity, ok := h.store.(store.UserActivityStore); ok {
 			_ = activity.RecordUserLoginActivity(r.Context(), userID, "failure", time.Now().UTC())
 		}
@@ -498,7 +520,8 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	var req struct {
-		Email string `json:"email"`
+		Email    string `json:"email"`
+		Username string `json:"username"`
 	}
 	isForm := !strings.Contains(r.Header.Get("Content-Type"), "application/json")
 	if isForm {
@@ -515,17 +538,37 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		req.Email = r.FormValue("email")
-	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
-		return
+	} else {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req); err != nil {
+			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
+			return
+		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
+			return
+		}
+		if (strings.TrimSpace(req.Email) == "") == (strings.TrimSpace(req.Username) == "") {
+			localizedHTTPError(w, r, http.StatusBadRequest, "auth.pages.invalid_request")
+			return
+		}
 	}
 
 	if h.passwordResetSend != nil && h.buildURL != nil {
 		backgroundRequest := r.Clone(context.Background())
 		email := strings.TrimSpace(req.Email)
+		username := strings.TrimSpace(req.Username)
 		go func() {
-			user, err := h.store.GetUserByEmail(backgroundRequest.Context(), email)
-			if err != nil || user == nil {
+			var user *model.User
+			var err error
+			if email != "" {
+				user, err = h.store.GetUserByEmail(backgroundRequest.Context(), email)
+			} else {
+				user, err = h.store.GetUserByUsername(backgroundRequest.Context(), username)
+			}
+			if err != nil || user == nil || !user.EmailVerified || !user.Approved || user.Disabled {
 				return
 			}
 			secret := make([]byte, 32)
@@ -534,7 +577,11 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 			}
 			token := hex.EncodeToString(secret)
 			hash := sha256.Sum256([]byte(token))
-			expires := time.Now().UTC().Add(time.Hour)
+			ttl := h.passwordResetTTL
+			if ttl <= 0 {
+				ttl = time.Hour
+			}
+			expires := time.Now().UTC().Add(ttl)
 			if err := h.store.CreatePasswordResetToken(backgroundRequest.Context(), model.UserIDString(user.ID), hex.EncodeToString(hash[:]), expires); err != nil {
 				return
 			}
@@ -546,13 +593,12 @@ func (h *AuthHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Reques
 	// The response is identical for unknown accounts and delivery failures.
 	catalog := handlerCatalog(r)
 	if isForm {
-		h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
-			Title: catalog.T("auth.pages.password_recovery_title", nil), Message: catalog.T("auth.pages.password_recovery_message", nil),
-			Link: handlerPrefixPath(handlerPathPrefix(r, h.buildURL), "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
-		})
+		prefix := handlerPathPrefix(r, h.buildURL)
+		http.Redirect(w, r, handlerPrefixPath(prefix, "/server/auth/password/forgot?submitted=1"), http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"ok": true,
 		"data": map[string]string{
@@ -598,6 +644,13 @@ func (h *AuthHandler) PasswordForgotPage(w http.ResponseWriter, r *http.Request)
 	}
 	catalog := handlerCatalog(r)
 	prefix := handlerPathPrefix(r, h.buildURL)
+	if r.URL.Query().Get("submitted") == "1" {
+		h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
+			Title: catalog.T("auth.pages.password_recovery_title", nil), Message: catalog.T("auth.pages.password_recovery_message", nil),
+			Link: handlerPrefixPath(prefix, "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
+		})
+		return
+	}
 	h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
 		Title:      catalog.T("auth.pages.password_forgot_title", nil),
 		Lead:       catalog.T("auth.pages.password_recovery_message", nil),
@@ -615,6 +668,13 @@ func (h *AuthHandler) UsernameForgotPage(w http.ResponseWriter, r *http.Request)
 	}
 	catalog := handlerCatalog(r)
 	prefix := handlerPathPrefix(r, h.buildURL)
+	if r.URL.Query().Get("submitted") == "1" {
+		h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
+			Title: catalog.T("auth.pages.username_forgot_title", nil), Message: catalog.T("auth.pages.username_reminder_message", nil),
+			Link: handlerPrefixPath(prefix, "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
+		})
+		return
+	}
 	h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
 		Title:      catalog.T("auth.pages.username_forgot_title", nil),
 		Lead:       catalog.T("auth.pages.username_forgot_lead", nil),
@@ -672,10 +732,8 @@ func (h *AuthHandler) UsernameReminderRequest(w http.ResponseWriter, r *http.Req
 	catalog := handlerCatalog(r)
 	message := catalog.T("auth.pages.username_reminder_message", nil)
 	if isForm {
-		h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
-			Title: catalog.T("auth.pages.username_forgot_title", nil), Message: message,
-			Link: handlerPrefixPath(handlerPathPrefix(r, h.buildURL), "/server/auth/login"), LinkText: catalog.T("auth.pages.return_login", nil),
-		})
+		prefix := handlerPathPrefix(r, h.buildURL)
+		http.Redirect(w, r, handlerPrefixPath(prefix, "/server/auth/username/forgot?submitted=1"), http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -774,10 +832,7 @@ func (h *AuthHandler) PasswordResetComplete(w http.ResponseWriter, r *http.Reque
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"message": handlerCatalog(r).T("auth.pages.password_updated_title", nil)}})
 		return
 	}
-	catalog := handlerCatalog(r)
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	prefix := handlerPathPrefix(r, h.buildURL)
-	h.renderStandaloneAuthPage(w, r, http.StatusOK, standaloneAuthPage{
-		Title: catalog.T("auth.pages.password_updated_title", nil), Message: catalog.T("auth.pages.password_updated_message", nil),
-		Link: handlerPrefixPath(prefix, "/server/auth/login"), LinkText: catalog.T("auth.pages.sign_in_new_password", nil),
-	})
+	http.Redirect(w, r, handlerPrefixPath(prefix, "/server/auth/login?password_reset=complete"), http.StatusSeeOther)
 }

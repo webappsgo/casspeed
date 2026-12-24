@@ -19,7 +19,7 @@ import (
 func TestPasskeyRevocationRequiresNativeConfirmationPopover(t *testing.T) {
 	content := executeTemplate(passkeyPageTemplate, map[string]any{
 		"Heading": "Passkeys", "RegisterNoJS": "JavaScript is required to register.", "TwoFactorLabel": "Two-factor authentication", "LoginNoJS": "Use standard sign-in.", "StandardLogin": "Standard sign-in", "SetupURL": "/users/security/passkeys/registration/start", "RegisterURL": "/users/security/passkeys/registration/complete", "AckURL": "/users/security/recovery-keys/ack", "RevokeBase": "/users/security/passkeys", "CSRF": "csrf-token",
-		"RevokeLabel": "Revoke", "ConfirmLabel": "Confirm", "CancelLabel": "Cancel",
+		"RevokeLabel": "Revoke", "ConfirmLabel": "Confirm", "CancelLabel": "Cancel", "Loading": "Loading…",
 		"Passkeys": []map[string]any{{"ID": "credential-123", "Name": "Laptop", "Active": true}},
 	})
 	for _, required := range []string{
@@ -27,7 +27,7 @@ func TestPasskeyRevocationRequiresNativeConfirmationPopover(t *testing.T) {
 		`type="button" popovertarget="revoke-passkey-credential-123"`,
 		`id="revoke-passkey-credential-123" popover`,
 		`popovertargetaction="hide">Cancel</button>`,
-		`class="btn btn-danger" type="submit">Confirm</button>`,
+		`class="btn btn-danger" type="submit" data-loading-text="Loading…">Confirm</button>`,
 		`method="post" id="passkey-register"`, `JavaScript is required to register.`,
 		`<form hidden class="stack" method="post" id="passkey-register"`,
 		`href="/users/security/2fa">Two-factor authentication</a>`,

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -19,6 +20,63 @@ type EncryptionKeyRotationStore interface {
 	ReencryptEncryptionKeyRows(ctx context.Context, transform func(table, id, field string, value []byte) ([]byte, error)) error
 	ReencryptEncryptionKeyValue(ctx context.Context, table, field string, previousValue, currentValue []byte) (int64, error)
 	CleanupEncryptionKeyRotation(ctx context.Context, now time.Time) (bool, error)
+}
+
+type EncryptionKeyRotationAuditIntent struct {
+	Actor     string    `json:"actor"`
+	Reason    string    `json:"reason"`
+	SourceIP  string    `json:"source_ip"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+type EncryptionKeyRotationAuditStore interface {
+	BeginEncryptionKeyRotationAuditIntent(context.Context, EncryptionKeyRotationAuditIntent) error
+	GetEncryptionKeyRotationAuditIntent(context.Context) (EncryptionKeyRotationAuditIntent, bool, error)
+	ClearEncryptionKeyRotationAuditIntent(context.Context) error
+}
+
+func (s *SQLiteStore) BeginEncryptionKeyRotationAuditIntent(ctx context.Context, intent EncryptionKeyRotationAuditIntent) error {
+	if strings.TrimSpace(intent.Actor) == "" || strings.TrimSpace(intent.Reason) == "" || strings.TrimSpace(intent.SourceIP) == "" || intent.StartedAt.IsZero() {
+		return errors.New("encryption-key rotation audit intent is invalid")
+	}
+	encoded, err := json.Marshal(intent)
+	if err != nil {
+		return fmt.Errorf("encode encryption-key rotation audit intent: %w", err)
+	}
+	updatedAt := intent.StartedAt.UTC().Format(time.RFC3339Nano)
+	return writeStoreTransaction(ctx, s.server(), func(tx sqlTransaction) error {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name='encryption_key_rotation_audit'`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 0 {
+			return errors.New("encryption-key rotation audit intent already exists")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,version,updated_at) VALUES('encryption_key_rotation_audit',?,1,?)`, string(encoded), updatedAt)
+		return err
+	})
+}
+
+func (s *SQLiteStore) GetEncryptionKeyRotationAuditIntent(ctx context.Context) (EncryptionKeyRotationAuditIntent, bool, error) {
+	var encoded string
+	err := s.server().QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name='encryption_key_rotation_audit'`).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EncryptionKeyRotationAuditIntent{}, false, nil
+	}
+	if err != nil {
+		return EncryptionKeyRotationAuditIntent{}, false, err
+	}
+	var intent EncryptionKeyRotationAuditIntent
+	if err := json.Unmarshal([]byte(encoded), &intent); err != nil || strings.TrimSpace(intent.Actor) == "" || strings.TrimSpace(intent.Reason) == "" || strings.TrimSpace(intent.SourceIP) == "" || intent.StartedAt.IsZero() {
+		return EncryptionKeyRotationAuditIntent{}, false, errors.New("encryption-key rotation audit intent is invalid")
+	}
+	intent.StartedAt = intent.StartedAt.UTC()
+	return intent, true, nil
+}
+
+func (s *SQLiteStore) ClearEncryptionKeyRotationAuditIntent(ctx context.Context) error {
+	_, err := s.server().ExecContext(ctx, `DELETE FROM app_secrets WHERE name='encryption_key_rotation_audit'`)
+	return err
 }
 
 // ClusterEncryptionKeyRotation is the encrypted cluster publication for one

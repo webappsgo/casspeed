@@ -187,6 +187,13 @@ func TestUserConsentsAPIIssuesCSRFAndSavesConsent(t *testing.T) {
 	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), `"consents"`) {
 		t.Fatalf("consent API GET = %d body=%s cookies=%v", getResponse.Code, getResponse.Body.String(), getResponse.Result().Cookies())
 	}
+	var consentResponse model.UserConsentHistoryEnvelope
+	if err := json.Unmarshal(getResponse.Body.Bytes(), &consentResponse); err != nil {
+		t.Fatalf("decode typed consent API response: %v", err)
+	}
+	if !consentResponse.OK || !consentResponse.Data.Consents["essential"] || consentResponse.Data.Consents["preferences"] || consentResponse.Data.Consents["analytics"] {
+		t.Fatalf("initial typed consent response = %#v", consentResponse)
+	}
 	body := `{"consents":{"preferences":true,"analytics":false}}`
 	patchRequest := httptest.NewRequest(http.MethodPatch, "http://example.test/api/v1/users/consents", strings.NewReader(body))
 	patchRequest.Header.Set("Content-Type", "application/json")

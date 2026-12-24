@@ -110,4 +110,4 @@ jobs:
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}-aio
           REQUIRE_OVERLAY: ${{ vars.REQUIRE_OVERLAY || '0' }}
-        run: tests/docker-image-contract.sh "$IMAGE"
+        run: tests/docker-aio-contract.sh "$IMAGE"

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/graphql"
@@ -99,16 +102,6 @@ func TestProjectAPIRoutesMatchRouterAndOpenAPI(t *testing.T) {
 		t.Fatal("IDEA.md must contain a ### API routes subsection; route drift test cannot pass vacuously")
 	}
 	s := newRouteDriftServer(t)
-	enabledAuth := *s.Config
-	enabledAuth.Server.Auth.OIDC.Enabled = true
-	enabledAuth.Server.Auth.OIDC.Providers = []config.OIDCProviderConfig{{Name: "oidc", Enabled: true, BackchannelLogout: true}}
-	enabledAuth.Server.Auth.LDAP.Enabled = true
-	enabledAuth.Server.Auth.LDAP.Providers = []config.LDAPProviderConfig{{Name: "ldap", Enabled: true}}
-	enabledAuth.Server.Auth.SAML.Enabled = true
-	enabledAuth.Server.Auth.SAML.Providers = []config.SAMLProviderConfig{{Name: "saml", Enabled: true}}
-	if _, err := s.ApplyConfigReload(&enabledAuth); err != nil {
-		t.Fatalf("enable external auth routes for route contract check: %v", err)
-	}
 	routerRoutes := make(map[string]routeContract)
 	pageRouterRoutes := make(map[string]routeContract)
 	internalRouterRoutes := make(map[string]routeContract)
@@ -725,7 +718,14 @@ func newRouteDriftServer(t *testing.T) *Server {
 	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte(secret), 0600); err != nil {
 		t.Fatal(err)
 	}
-	server, err := New(config.Default(), &mode.State{Mode: mode.AppModeProduction}, configDir, dataDir, logDir, "1.2.3", "abcdef0", "2026-01-01")
+	cfg := config.Default()
+	cfg.Server.Auth.OIDC.Enabled = true
+	cfg.Server.Auth.OIDC.Providers = []config.OIDCProviderConfig{{Name: "oidc", Enabled: true, BackchannelLogout: true}}
+	cfg.Server.Auth.LDAP.Enabled = true
+	cfg.Server.Auth.LDAP.Providers = []config.LDAPProviderConfig{{Name: "ldap", Enabled: true}}
+	cfg.Server.Auth.SAML.Enabled = true
+	cfg.Server.Auth.SAML.Providers = []config.SAMLProviderConfig{{Name: "saml", Enabled: true, IDPMetadataXML: routeDriftSAMLMetadata(t), SPEntityID: "https://sp.example.test/entity", ACSURL: "https://sp.example.test/acs", AutoGenerateCert: true}}
+	server, err := New(cfg, &mode.State{Mode: mode.AppModeProduction}, configDir, dataDir, logDir, "1.2.3", "abcdef0", "2026-01-01")
 	if err != nil {
 		t.Fatalf("create route drift test server: %v", err)
 	}
@@ -736,6 +736,24 @@ func newRouteDriftServer(t *testing.T) *Server {
 		}
 	})
 	return server
+}
+
+func routeDriftSAMLMetadata(t *testing.T) string {
+	t.Helper()
+	certificatePEM, _, err := generateExternalSAMLKeypair(time.Now().UTC(), 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certificatePEM)
+	if block == nil {
+		t.Fatal("generated SAML test certificate is not PEM encoded")
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(certificate.Raw)
+	return `<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="https://idp.example.test/entity"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` + encoded + `</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.test/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>`
 }
 
 func parseTemplateAPIRoutes(markdown string) (map[string]routeContract, map[string]routeContract) {

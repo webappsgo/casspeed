@@ -73,10 +73,10 @@ func (s *Server) submitIdempotencyMiddleware(next http.Handler) http.Handler {
 		if err != nil {
 			var sizeError *http.MaxBytesError
 			if errors.As(err, &sizeError) {
-				respondError(w, http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge))
+				respondError(w, r, http.StatusRequestEntityTooLarge)
 				return
 			}
-			http.Error(w, "unable to read request body", http.StatusBadRequest)
+			writeLocalizedHTTPError(w, r, http.StatusBadRequest)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -118,7 +118,7 @@ func (s *Server) submitIdempotencyMiddleware(next http.Handler) http.Handler {
 		s.submitMu.Unlock()
 		select {
 		case <-r.Context().Done():
-			http.Error(w, "request canceled", http.StatusRequestTimeout)
+			writeLocalizedHTTPError(w, r, http.StatusRequestTimeout)
 			return
 		case <-done:
 			s.submitMu.Lock()

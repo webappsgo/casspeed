@@ -12,8 +12,9 @@ import (
 func TestAdminNotificationPreferencesFollowEventAndTemplateKeys(t *testing.T) {
 	for _, event := range []string{
 		"agent_connected", "agent_disconnected",
-		"login_alert", "password_changed", "2fa_enabled", "2fa_disabled", "token_regenerated",
+		"login_alert", "security_alert", "password_changed", "2fa_enabled", "2fa_disabled", "token_regenerated",
 		"ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "update_available", "disk_low",
+		"update_installed", "update_failed", "update_staged",
 		"database_error", "geoip_outdated", "backup_complete", "backup_failed", "scheduler_error",
 		"scheduler_manual_run", "admin_login", "admin_logout",
 	} {
@@ -45,6 +46,27 @@ func TestAdminNotificationPreferencesFollowEventAndTemplateKeys(t *testing.T) {
 	}
 	if preferences["geoip_outdated"].Email || preferences["admin_login"].Email {
 		t.Errorf("WebUI-only events must not expose email preferences: %#v, %#v", preferences["geoip_outdated"], preferences["admin_login"])
+	}
+}
+
+func TestAdminNotificationEmailPreferenceUsesServerPolicyAsDefault(t *testing.T) {
+	policies := map[string]bool{"backup_failed": false, "two_factor_changed": false}
+	for _, test := range []struct {
+		name   string
+		event  string
+		stored model.AdminNotificationPreferences
+		want   bool
+	}{
+		{name: "server policy default", event: "backup_failed", want: false},
+		{name: "admin preference overrides server default", event: "backup_failed", stored: model.AdminNotificationPreferences{"backup_failed": {Email: true}}, want: true},
+		{name: "required two factor event remains on", event: "2fa_enabled", want: true},
+		{name: "required security event remains on", event: "recovery_key_used", stored: model.AdminNotificationPreferences{"recovery_key_used": {}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := adminNotificationEmailPreferenceEnabled(test.event, test.stored, policies); got != test.want {
+				t.Errorf("admin email preference for %q = %t, want %t", test.event, got, test.want)
+			}
+		})
 	}
 }
 

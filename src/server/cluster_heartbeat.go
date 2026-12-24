@@ -39,13 +39,17 @@ func (s *Server) sendClusterHeartbeat(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("cluster secret version metadata is unavailable")
 	}
-	secretVersions := make(map[string]int, 3)
+	currentVersions := make(map[string]int, 3)
 	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
 		version, err := metadata.AppSecretVersion(ctx, name)
 		if err != nil {
 			return fmt.Errorf("read %s version: %w", name, err)
 		}
-		secretVersions[name] = version
+		currentVersions[name] = version
+	}
+	secretVersions := make(map[string]int, len(currentVersions))
+	for name := range currentVersions {
+		secretVersions[name] = s.appSecretVersions[name]
 	}
 	encryptionVersion := 0
 	secretsPath := s.SecretsPath
@@ -92,13 +96,31 @@ func (s *Server) sendClusterHeartbeat(ctx context.Context) error {
 		nodeID = s.Config.Server.Cluster.NodeID
 	}
 	info := s.clusterHeartbeatInfo(ctx)
+	status := "healthy"
+	driftSince := s.clusterSecretDriftStart(existing, secretVersions, currentVersions, time.Now().UTC())
+	secretVersionDrift := false
+	for _, since := range driftSince {
+		if time.Since(since) >= 7*24*time.Hour {
+			secretVersionDrift = true
+			break
+		}
+	}
+	if len(driftSince) > 0 {
+		encodedSince := make(map[string]string, len(driftSince))
+		for name, since := range driftSince {
+			encodedSince[name] = since.Format(time.RFC3339Nano)
+		}
+		info["secret_version_drift_since"] = encodedSince
+	}
+	if secretVersionDrift {
+		status = "degraded"
+		info["health_reason"] = "secret_version_drift"
+	} else {
+		delete(info, "health_reason")
+	}
 	encodedInfo, err := json.Marshal(info)
 	if err != nil {
 		return fmt.Errorf("encode cluster system information: %w", err)
-	}
-	status := "healthy"
-	if secretVersions["installation_secret"] == 0 || secretVersions["cookie_signing_key"] == 0 || secretVersions["csrf_token_secret"] == 0 {
-		status = "degraded"
 	}
 	if health := s.cachedHealthResponse(); health.Status != "healthy" {
 		status = "degraded"
@@ -138,8 +160,50 @@ func (s *Server) persistClusterHeartbeat(ctx context.Context, updater clusterNod
 	return nil
 }
 
+func (s *Server) clusterSecretDriftStart(existing *store.ClusterNode, local, current map[string]int, now time.Time) map[string]time.Time {
+	previous := make(map[string]time.Time)
+	if existing != nil {
+		var info map[string]any
+		if json.Unmarshal([]byte(existing.SystemInfo), &info) == nil {
+			if values, ok := info["secret_version_drift_since"].(map[string]any); ok {
+				for name, value := range values {
+					if encoded, ok := value.(string); ok {
+						if since, err := time.Parse(time.RFC3339Nano, encoded); err == nil {
+							previous[name] = since
+						}
+					}
+				}
+			}
+		}
+	}
+	s.clusterSecretsMu.Lock()
+	defer s.clusterSecretsMu.Unlock()
+	if s.clusterSecretDriftSince == nil {
+		s.clusterSecretDriftSince = make(map[string]time.Time)
+	}
+	for name, version := range current {
+		if local[name] >= version {
+			delete(s.clusterSecretDriftSince, name)
+			continue
+		}
+		if _, ok := s.clusterSecretDriftSince[name]; ok {
+			continue
+		}
+		if since, ok := previous[name]; ok {
+			s.clusterSecretDriftSince[name] = since
+		} else {
+			s.clusterSecretDriftSince[name] = now
+		}
+	}
+	result := make(map[string]time.Time, len(s.clusterSecretDriftSince))
+	for name, since := range s.clusterSecretDriftSince {
+		result[name] = since
+	}
+	return result
+}
+
 func (s *Server) clusterHeartbeatInfo(ctx context.Context) map[string]any {
-	info := make(map[string]any)
+	metricsInfo := make(map[string]float64)
 	metrics.CollectSystemMetrics(s.DataDir)
 	if body, err := metrics.ExportPrometheus(); err == nil {
 		parser := expfmt.NewTextParser(model.UTF8Validation)
@@ -156,17 +220,22 @@ func (s *Server) clusterHeartbeatInfo(ctx context.Context) map[string]any {
 				if family == nil || len(family.Metric) == 0 || family.Metric[0].Gauge == nil {
 					continue
 				}
-				info[destination] = family.Metric[0].Gauge.GetValue()
+				metricsInfo[destination] = family.Metric[0].Gauge.GetValue()
 			}
 		}
 	}
+	info := clusterHeartbeatSystemInfo(metricsInfo)
 	if pinger, ok := s.Store.(interface{ Ping(context.Context) error }); ok {
 		started := time.Now()
 		databaseStatus := "healthy"
 		if err := pinger.Ping(ctx); err != nil {
 			databaseStatus = "unavailable"
 		}
-		info["database"] = map[string]any{"status": databaseStatus, "latency_ms": time.Since(started).Milliseconds()}
+		var latency any = time.Since(started).Milliseconds()
+		if databaseStatus != "healthy" {
+			latency = nil
+		}
+		info["database"] = map[string]any{"status": databaseStatus, "latency_ms": latency}
 	} else {
 		info["database"] = map[string]any{"status": "unavailable", "latency_ms": nil}
 	}
@@ -183,6 +252,34 @@ func (s *Server) clusterHeartbeatInfo(ctx context.Context) map[string]any {
 		}
 	}
 	info["tor"] = map[string]any{"status": torStatus, "onion_address": onionAddress}
+	return info
+}
+
+func clusterHeartbeatSystemInfo(values map[string]float64) map[string]any {
+	info := map[string]any{}
+	if value, ok := values["cpu_percent"]; ok {
+		info["cpu"] = map[string]any{"usage_percent": value}
+	}
+	memory := map[string]any{}
+	if value, ok := values["memory_used_bytes"]; ok {
+		memory["used_bytes"] = value
+	}
+	if value, ok := values["memory_total_bytes"]; ok {
+		memory["total_bytes"] = value
+	}
+	if len(memory) > 0 {
+		info["memory"] = memory
+	}
+	disk := map[string]any{}
+	if value, ok := values["disk_used_bytes"]; ok {
+		disk["used_bytes"] = value
+	}
+	if value, ok := values["disk_total_bytes"]; ok {
+		disk["total_bytes"] = value
+	}
+	if len(disk) > 0 {
+		info["disk"] = disk
+	}
 	return info
 }
 

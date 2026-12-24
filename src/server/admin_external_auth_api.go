@@ -33,12 +33,12 @@ func (s *Server) handleAdminExternalAuthAPI(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if i < 0 {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	kind := parts[i+1]
 	if kind != "oidc" && kind != "ldap" && kind != "saml" {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	remaining := parts[i+3:]
@@ -55,14 +55,14 @@ func (s *Server) handleAdminExternalAuthAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if len(remaining) > 1 || len(remaining) == 1 && (remaining[0] == "test" || remaining[0] == "metadata" || remaining[0] == "certificate") {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	switch {
 	case len(remaining) == 0 && r.Method == http.MethodGet:
 		providers, err := s.externalAuthProviders(kind)
 		if err != nil {
-			writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read providers"})
+			writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 			return
 		}
 		writeUserJSON(w, 200, map[string]any{"ok": true, "data": providers})
@@ -71,11 +71,11 @@ func (s *Server) handleAdminExternalAuthAPI(w http.ResponseWriter, r *http.Reque
 	case len(remaining) == 1 && r.Method == http.MethodGet:
 		provider, err := s.externalAuthProvider(kind, remaining[0])
 		if err != nil {
-			writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read provider"})
+			writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 			return
 		}
 		if provider == nil {
-			writeUserJSON(w, 404, map[string]any{"ok": false, "error": "provider not found"})
+			writeUserJSON(w, 404, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 404)})
 			return
 		}
 		writeUserJSON(w, 200, map[string]any{"ok": true, "data": provider})
@@ -84,7 +84,7 @@ func (s *Server) handleAdminExternalAuthAPI(w http.ResponseWriter, r *http.Reque
 	case len(remaining) == 1 && r.Method == http.MethodDelete:
 		s.deleteExternalAuthProvider(w, r, kind, remaining[0])
 	default:
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -122,7 +122,7 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 		err = validateExternalProvider(kind, provider)
 	}
 	if err != nil {
-		writeUserJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		writeUserJSON(w, 400, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 400)})
 		return
 	}
 	s.configMu.Lock()
@@ -131,7 +131,7 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 	name := providerName(kind, provider)
 	for _, current := range providers {
 		if providerName(kind, current) == name {
-			writeUserJSON(w, 409, map[string]any{"ok": false, "error": "provider name already exists"})
+			writeUserJSON(w, 409, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 409)})
 			return
 		}
 	}
@@ -139,14 +139,14 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 	if kind == "saml" {
 		samlProvider, ok := provider.(*config.SAMLProviderConfig)
 		if !ok {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid provider request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var generatedSecret string
 		var prepareErr error
 		generatedCertificatePath, generatedSecret, prepareErr = s.prepareSAMLProviderKeypair(samlProvider)
 		if prepareErr != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to prepare SAML service-provider keypair"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if generatedSecret != "" {
@@ -156,7 +156,7 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 	oldSecret, err := config.ReadExternalAuthSecretsWithFallback(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), s.previousEncryptionKeyForRead(), kind, name, providerSecretField(kind))
 	if err != nil {
 		removeSAMLManagedCertificate(generatedCertificatePath)
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read provider secret"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	providers = append(providers, provider)
@@ -167,7 +167,7 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 			providers = providers[:len(providers)-1]
 			setProviderValues(s.Config, kind, providers)
 			removeSAMLManagedCertificate(generatedCertificatePath)
-			writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to save provider secret"})
+			writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 			return
 		}
 	}
@@ -176,7 +176,7 @@ func (s *Server) createExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 		setProviderValues(s.Config, kind, providers)
 		_ = config.UpdateExternalAuthSecrets(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), kind, name, providerSecretField(kind), oldSecret)
 		removeSAMLManagedCertificate(generatedCertificatePath)
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to save provider"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	if kind == "saml" {
@@ -218,7 +218,7 @@ func (s *Server) prepareSAMLProviderKeypair(provider *config.SAMLProviderConfig)
 func (s *Server) handleAdminSAMLProviderMetadata(w http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if !externalProviderNamePattern.MatchString(name) {
@@ -227,12 +227,12 @@ func (s *Server) handleAdminSAMLProviderMetadata(w http.ResponseWriter, r *http.
 	}
 	value, err := s.savedExternalAuthProvider("saml", name)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SAML provider configuration is unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	provider, ok := value.(config.SAMLProviderConfig)
 	if !ok {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "SAML provider not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	s.writeSAMLProviderMetadata(w, r, provider)
@@ -241,7 +241,7 @@ func (s *Server) handleAdminSAMLProviderMetadata(w http.ResponseWriter, r *http.
 func (s *Server) handlePublicSAMLProviderMetadata(w http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	s.configMu.RLock()
@@ -265,7 +265,7 @@ func (s *Server) handlePublicSAMLProviderMetadata(w http.ResponseWriter, r *http
 		return
 	}
 	if err := s.hydrateExternalProviderSecret("saml", provider); err != nil {
-		http.Error(w, "SAML provider metadata is unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	s.writeSAMLProviderMetadata(w, r, *provider)
@@ -274,12 +274,12 @@ func (s *Server) handlePublicSAMLProviderMetadata(w http.ResponseWriter, r *http
 func (s *Server) writeSAMLProviderMetadata(w http.ResponseWriter, r *http.Request, provider config.SAMLProviderConfig) {
 	serviceProvider, err := s.newSAMLServiceProvider(r.Context(), provider)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SAML service-provider metadata is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	metadata, err := serviceProvider.metadataXML()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to render SAML metadata"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	w.Header().Set("Content-Type", "application/samlmetadata+xml; charset=utf-8")
@@ -298,7 +298,7 @@ type samlProviderCertificateRequest struct {
 func (s *Server) handleAdminSAMLProviderCertificate(w http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if !externalProviderNamePattern.MatchString(name) {
@@ -309,7 +309,7 @@ func (s *Server) handleAdminSAMLProviderCertificate(w http.ResponseWriter, r *ht
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SAML certificate operation"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	var certificatePEM, privateKeyPEM []byte
@@ -318,39 +318,39 @@ func (s *Server) handleAdminSAMLProviderCertificate(w http.ResponseWriter, r *ht
 	case "regenerate":
 		value, err := s.savedExternalAuthProvider("saml", name)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SAML provider configuration is unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		provider, ok := value.(config.SAMLProviderConfig)
 		if !ok || !provider.AutoGenerateCert {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "automatic SAML certificate rotation is disabled"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		certificatePEM, privateKeyPEM, err = generateExternalSAMLKeypair(time.Now().UTC(), samlCertificateValidity(provider.CertExpiryDays))
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to generate SAML service-provider keypair"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		autoGenerated = true
 	case "upload":
 		if len(input.CertificatePEM) == 0 || len(input.CertificatePEM) > 1<<20 || len(input.PrivateKeyPEM) == 0 || len(input.PrivateKeyPEM) > 1<<20 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "certificate and private key PEM are required and must be bounded"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		certificatePEM = []byte(input.CertificatePEM)
 		privateKeyPEM = []byte(input.PrivateKeyPEM)
 	default:
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "action must be regenerate or upload"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	provider, err := s.persistSAMLProviderKeypair(r.Context(), name, certificatePEM, privateKeyPEM, autoGenerated)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "SAML certificate or private key is invalid, or could not be persisted"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	certificate, _, err := loadExternalSAMLKeypair(*provider, certificatePEM)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to read saved SAML certificate"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	action := "security.saml_certificate_uploaded"
@@ -522,12 +522,12 @@ func (s *Server) patchExternalAuthProvider(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if index < 0 {
-		writeUserJSON(w, 404, map[string]any{"ok": false, "error": "provider not found"})
+		writeUserJSON(w, 404, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 404)})
 		return
 	}
 	current := providers[index]
 	if err := s.hydrateExternalProviderSecret(kind, current); err != nil {
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read provider secret"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	updated, secret, err := patchExternalProvider(r, kind, current)
@@ -535,25 +535,25 @@ func (s *Server) patchExternalAuthProvider(w http.ResponseWriter, r *http.Reques
 		err = validateExternalProvider(kind, updated)
 	}
 	if err != nil {
-		writeUserJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		writeUserJSON(w, 400, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 400)})
 		return
 	}
 	if providerName(kind, updated) != name {
-		writeUserJSON(w, 400, map[string]any{"ok": false, "error": "provider name cannot be changed"})
+		writeUserJSON(w, 400, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 400)})
 		return
 	}
 	generatedCertificatePath := ""
 	if kind == "saml" {
 		samlProvider, ok := updated.(*config.SAMLProviderConfig)
 		if !ok {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid provider request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var generatedSecret string
 		var prepareErr error
 		generatedCertificatePath, generatedSecret, prepareErr = s.prepareSAMLProviderKeypair(samlProvider)
 		if prepareErr != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to prepare SAML service-provider keypair"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if generatedSecret != "" {
@@ -564,7 +564,7 @@ func (s *Server) patchExternalAuthProvider(w http.ResponseWriter, r *http.Reques
 	oldSecret, err := config.ReadExternalAuthSecretsWithFallback(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), s.previousEncryptionKeyForRead(), kind, name, field)
 	if err != nil {
 		removeSAMLManagedCertificate(generatedCertificatePath)
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read provider secret"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	providers[index] = updated
@@ -574,7 +574,7 @@ func (s *Server) patchExternalAuthProvider(w http.ResponseWriter, r *http.Reques
 			providers[index] = current
 			setProviderValues(s.Config, kind, providers)
 			removeSAMLManagedCertificate(generatedCertificatePath)
-			writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to save provider secret"})
+			writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 			return
 		}
 	}
@@ -585,7 +585,7 @@ func (s *Server) patchExternalAuthProvider(w http.ResponseWriter, r *http.Reques
 			_ = config.UpdateExternalAuthSecrets(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), kind, name, field, oldSecret)
 		}
 		removeSAMLManagedCertificate(generatedCertificatePath)
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to save provider"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	if kind == "saml" {
@@ -607,20 +607,20 @@ func (s *Server) deleteExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if index < 0 {
-		writeUserJSON(w, 404, map[string]any{"ok": false, "error": "provider not found"})
+		writeUserJSON(w, 404, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 404)})
 		return
 	}
 	field := providerSecretField(kind)
 	oldSecret, err := config.ReadExternalAuthSecretsWithFallback(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), s.previousEncryptionKeyForRead(), kind, name, field)
 	if err != nil {
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to read provider secret"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	oldStagedSecret := ""
 	if kind == "saml" {
 		oldStagedSecret, err = config.ReadExternalAuthSecretsWithFallback(config.ExternalAuthSecretsPath(s.ConfigPath), s.currentEncryptionKey(), s.previousEncryptionKeyForRead(), kind, name, "sp_private_key_pem_next")
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to read staged SAML provider secret"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	}
@@ -639,14 +639,14 @@ func (s *Server) deleteExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 			managedCertificatePath = provider.SPCertPath
 			managedCertificate, err = os.ReadFile(managedCertificatePath)
 			if err != nil && !os.IsNotExist(err) {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to read managed SAML certificate"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			if os.IsNotExist(err) {
 				managedCertificate = nil
 			}
 			if err := os.Remove(managedCertificatePath); err != nil && !os.IsNotExist(err) {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to remove managed SAML certificate"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 		}
@@ -659,7 +659,7 @@ func (s *Server) deleteExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 		if len(managedCertificate) > 0 {
 			_ = writeSAMLManagedCertificate(managedCertificatePath, managedCertificate)
 		}
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to remove provider secret"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	if kind == "saml" {
@@ -675,7 +675,7 @@ func (s *Server) deleteExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 			if len(managedCertificate) > 0 {
 				_ = writeSAMLManagedCertificate(managedCertificatePath, managedCertificate)
 			}
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to remove staged SAML provider secret"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	}
@@ -691,7 +691,7 @@ func (s *Server) deleteExternalAuthProvider(w http.ResponseWriter, r *http.Reque
 		if len(managedCertificate) > 0 {
 			_ = writeSAMLManagedCertificate(managedCertificatePath, managedCertificate)
 		}
-		writeUserJSON(w, 500, map[string]any{"ok": false, "error": "unable to save provider removal"})
+		writeUserJSON(w, 500, map[string]any{"ok": false, "error": localizedHTTPMessage(r, 500)})
 		return
 	}
 	if kind == "ldap" && s.ldapPools != nil {

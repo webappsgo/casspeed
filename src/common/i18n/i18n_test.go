@@ -3,12 +3,22 @@ package i18n
 import (
 	"encoding/json"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestHTTPErrorMessageMapsConflictStatus(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	got := HTTPErrorMessage(request, http.StatusConflict)
+	if got != "This request conflicts with the current resource state." {
+		t.Fatalf("HTTPErrorMessage(409) = %q", got)
+	}
+}
 
 func TestLocalesFS(t *testing.T) {
 	files, err := fs.Glob(localeFS, "locales/*.json")

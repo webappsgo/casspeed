@@ -47,6 +47,12 @@
         }
       }
     });
+
+    container.querySelectorAll('button, input[type="submit"]').forEach(function (submitter) {
+      if (submitter.type === 'submit' && !submitter.dataset.loadingText) {
+        submitter.dataset.loadingText = container.dataset.loadingLabel || 'Loading…';
+      }
+    });
   }
 
   var observer = new MutationObserver(improveAccessibility);

@@ -142,8 +142,6 @@
     --speed-gauge-height: 10.25rem;
     --speed-gauge-width-compact: 15rem;
     --speed-gauge-height-compact: 8.75rem;
-    --speed-action-size: 10rem;
-    --speed-action-size-wide: 11rem;
     --empty-content-max-width: 22.5rem;
     --menu-panel-width: 20rem;
     --border-width: 1px;
@@ -156,7 +154,6 @@
     --container-xl: 87.5rem;
     --drawer-width: 17.5rem;
     --duration-drawer: 300ms;
-    --duration-pulse: 2.8s;
     --print-bg: #ffffff;
     --print-text: #000000;
     --size-sm: 2rem;

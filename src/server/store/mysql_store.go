@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -87,13 +91,39 @@ func MySQLDSNFromConfig(database config.Database) (string, error) {
 			connection.Passwd, _ = parsed.User.Password()
 		}
 		query := parsed.Query()
+		for _, entry := range []struct {
+			parameter string
+			target    *string
+		}{{"ssl_ca", &database.SSLCA}, {"ssl_cert", &database.SSLCert}, {"ssl_key", &database.SSLKey}} {
+			if values, ok := query[entry.parameter]; ok {
+				if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+					return "", fmt.Errorf("MySQL URL parameter %q must have one non-empty value", entry.parameter)
+				}
+				if *entry.target != "" && *entry.target != values[0] {
+					return "", fmt.Errorf("MySQL URL parameter %q conflicts with configured certificate path", entry.parameter)
+				}
+				*entry.target = values[0]
+				delete(query, entry.parameter)
+			}
+		}
 		tls := query.Get("tls")
 		if tls == "" {
 			tls = query.Get("sslmode")
 		}
+		if tls == "" {
+			tls = query.Get("ssl")
+		}
+		if tls == "" && strings.TrimSpace(database.SSLCA) != "" {
+			tls = "verify-full"
+		} else if tls == "" && strings.TrimSpace(database.SSLCert) != "" {
+			tls = "require"
+		}
 		connection.TLSConfig = mysqlTLSMode(tls)
 		if connection.TLSConfig == "unsupported" {
 			return "", fmt.Errorf("unsupported MySQL URL TLS mode %q", tls)
+		}
+		if err := configureMySQLTLS(connection, tls, database, parsed.Hostname()); err != nil {
+			return "", err
 		}
 		if parseTime := query.Get("parseTime"); parseTime != "" {
 			connection.ParseTime, err = config.ParseBool(parseTime, false)
@@ -102,7 +132,7 @@ func MySQLDSNFromConfig(database config.Database) (string, error) {
 			}
 		}
 		for key, values := range query {
-			if key == "tls" || key == "sslmode" || key == "parseTime" {
+			if key == "tls" || key == "sslmode" || key == "ssl" || key == "parseTime" {
 				continue
 			}
 			if len(values) != 1 {
@@ -140,20 +170,92 @@ func MySQLDSNFromConfig(database config.Database) (string, error) {
 		connection.Net = "tcp"
 		connection.Addr = net.JoinHostPort(host, strconv.Itoa(database.Port))
 		connection.DBName = database.Name
-		connection.TLSConfig = mysqlTLSMode(database.SSLMode)
+		mode := database.SSLMode
+		if strings.TrimSpace(mode) == "" && strings.TrimSpace(database.SSLCA) != "" {
+			mode = "verify-full"
+		} else if strings.TrimSpace(mode) == "" && strings.TrimSpace(database.SSLCert) != "" {
+			mode = "require"
+		}
+		connection.TLSConfig = mysqlTLSMode(mode)
 		if connection.TLSConfig == "unsupported" {
 			return "", fmt.Errorf("unsupported MySQL TLS mode %q", database.SSLMode)
+		}
+		if err := configureMySQLTLS(connection, mode, database, host); err != nil {
+			return "", err
 		}
 	}
 	return connection.FormatDSN(), nil
 }
 
+func configureMySQLTLS(connection *mysql.Config, mode string, database config.Database, host string) error {
+	ca, cert, key := strings.TrimSpace(database.SSLCA), strings.TrimSpace(database.SSLCert), strings.TrimSpace(database.SSLKey)
+	if (cert == "") != (key == "") {
+		return errors.New("MySQL client certificate and key must be configured together")
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "require"
+	}
+	if (ca != "" || cert != "") && (mode == "disable" || mode == "false") {
+		return errors.New("MySQL TLS files cannot be used when TLS is disabled")
+	}
+	if ca == "" && cert == "" && mode != "verify-ca" && mode != "verify-full" {
+		return nil
+	}
+	configuration := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+	if ca != "" {
+		pem, err := os.ReadFile(ca)
+		if err != nil {
+			return errors.New("read MySQL CA certificate")
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return errors.New("MySQL CA certificate contains no valid certificates")
+		}
+		configuration.RootCAs = roots
+	}
+	if cert != "" {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return errors.New("load MySQL client certificate and key")
+		}
+		configuration.Certificates = []tls.Certificate{pair}
+	}
+	if mode == "skip-verify" || mode == "require" || mode == "true" {
+		configuration.InsecureSkipVerify = true
+	}
+	if mode == "verify-ca" {
+		configuration.InsecureSkipVerify = true
+		configuration.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("MySQL server supplied no certificate")
+			}
+			intermediates := x509.NewCertPool()
+			for _, certificate := range state.PeerCertificates[1:] {
+				intermediates.AddCert(certificate)
+			}
+			_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: configuration.RootCAs, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+			return err
+		}
+	}
+	name := fmt.Sprintf("casspeed-%x", sha256.Sum256([]byte(host+"\x00"+ca+"\x00"+cert+"\x00"+key+"\x00"+mode)))
+	if err := mysql.RegisterTLSConfig(name, configuration); err != nil {
+		return fmt.Errorf("register MySQL TLS configuration: %w", err)
+	}
+	connection.TLSConfig = name
+	return nil
+}
+
 func mysqlTLSMode(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", "true", "require", "verify-ca", "verify-full":
-		return "true"
-	case "false", "disable":
+	case "", "false", "disable", "disabled":
 		return "false"
+	case "true", "require", "required":
+		return "true"
+	case "verify-ca", "verify-full":
+		return strings.ToLower(strings.TrimSpace(value))
+	case "prefer", "preferred", "optional":
+		return "preferred"
 	case "skip-verify":
 		return "skip-verify"
 	default:

@@ -46,11 +46,12 @@ type registerPageData struct {
 	Error                                                       string
 	Lang, Dir, BasePath                                         string
 	Title, Lead, Skip, Username, Email, Password, Submit, Login string
+	Loading                                                     string
 }
 
 var registerPageTemplate = template.Must(template.New("register").Parse(`<!doctype html>
 <html lang="{{.Lang}}" dir="{{.Dir}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}} — CasSpeed</title><link rel="stylesheet" href="{{.BasePath}}/static/css/common.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/runtime.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/components.css"><link rel="stylesheet" href="{{.BasePath}}/static/css/public.css"><script src="{{.BasePath}}/static/js/app.js" defer></script></head>
-<body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><section class="section-card">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.BasePath}}/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><div class="form-group"><label for="username">{{.Username}}</label><input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="email">{{.Email}}</label><input id="email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="password">{{.Password}}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button class="btn" type="submit">{{.Submit}}</button></form><p><a href="{{.BasePath}}/server/auth/login">{{.Login}}</a></p></section></main></body></html>`))
+<body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><section class="section-card">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.BasePath}}/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><div class="form-group"><label for="username">{{.Username}}</label><input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="email">{{.Email}}</label><input id="email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="password">{{.Password}}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button class="btn" type="submit" data-loading-text="{{.Loading}}">{{.Submit}}</button></form><p><a href="{{.BasePath}}/server/auth/login">{{.Login}}</a></p></section></main></body></html>`))
 
 func NewUserHandler(st store.Store) *UserHandler {
 	return &UserHandler{store: st, defaultRole: "user"}
@@ -434,6 +435,7 @@ func (h *UserHandler) renderRegisterPage(w http.ResponseWriter, r *http.Request,
 		Skip: catalog.T("nav.skip_to_content", nil), Username: catalog.T("auth.pages.username", nil),
 		Email: catalog.T("auth.pages.email", nil), Password: catalog.T("auth.password", nil),
 		Submit: catalog.T("auth.pages.create_account", nil), Login: catalog.T("auth.pages.already_account", nil),
+		Loading: catalog.T("common.loading", nil),
 	})
 }
 

@@ -36,15 +36,20 @@ func TestDebugHandlersReturnSanitizedDiagnostics(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			test.handler(recorder, httptest.NewRequest(http.MethodGet, "/debug/"+test.name, nil))
+			request := httptest.NewRequest(http.MethodGet, "/debug/"+test.name, nil)
+			test.handler(recorder, request)
 			if recorder.Code != test.status {
 				t.Fatalf("status = %d, want %d: %s", recorder.Code, test.status, recorder.Body.String())
 			}
 			if got := recorder.Header().Get("Content-Type"); got != test.contentType {
 				t.Errorf("Content-Type = %q, want %q", got, test.contentType)
 			}
-			if !strings.Contains(recorder.Body.String(), test.contains) {
-				t.Errorf("response does not contain %q: %s", test.contains, recorder.Body.String())
+			wantContains := test.contains
+			if test.name == "scheduler" {
+				wantContains = localizedHTTPMessage(request, test.status)
+			}
+			if !strings.Contains(recorder.Body.String(), wantContains) {
+				t.Errorf("response does not contain %q: %s", wantContains, recorder.Body.String())
 			}
 			if strings.HasSuffix(test.contentType, "json") && !json.Valid(recorder.Body.Bytes()) {
 				t.Errorf("response is not valid JSON: %s", recorder.Body.String())

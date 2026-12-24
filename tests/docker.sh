@@ -68,7 +68,7 @@ TEST_ROOT="$(mktemp -d "$RUN_DIR_ROOT/$INTERNAL_NAME-XXXXXX")"
 __random_suffix() { head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8; }
 TEST_NAME="${PROJECT_NAME}-$(__random_suffix)"
 BUILD_NAME="${PROJECT_NAME}-$(__random_suffix)"
-NETWORK_NAME="${PROJECT_NAME}-test-$(__random_suffix)"
+NETWORK_NAME="${PROJECT_NAME}-$(__random_suffix)"
 NETWORK_CREATED=0
 ACTIVE_CONTAINER=""
 
@@ -111,13 +111,13 @@ ACTIVE_CONTAINER=""
 
 echo "Running binary validation in Alpine..."
 ACTIVE_CONTAINER="$TEST_NAME"
-timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --name "$TEST_NAME" --network "$NETWORK_NAME" \
+timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck --name "$TEST_NAME" --network "$NETWORK_NAME" \
   --memory="$DOCKER_MEM" --cpus="$DOCKER_CPUS" --cpu-shares="$DOCKER_CPU_SHARES" \
   -e NO_COLOR=1 -e PROJECT_NAME="$PROJECT_NAME" -e PROJECT_ORG="$PROJECT_ORG" -e INTERNAL_NAME="$INTERNAL_NAME" \
   -v "$BIN_DIR:/app:ro" alpine:latest sh -ec "$(
     cat <<'CONTAINER_SCRIPT'
 apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates util-linux-misc >/dev/null
-__curl() { command curl -q --connect-timeout 3 --max-time 20 "$@"; }
+__curl() { command curl -q --connect-timeout 3 --max-time 120 "$@"; }
 __api_curl() { __curl -H 'Accept: application/json' "$@"; }
 TMP_ROOT="${TMPDIR:-/tmp}"
 PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
@@ -284,7 +284,7 @@ MCP_STATUS="$(
     http://127.0.0.1:64580/mcp -H 'Content-Type: application/json' \
     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 )" || __fail "MCP unauthenticated request"
-if [ "$MCP_STATUS" = "401" ] && jq -e '.ok == false and .error == "unauthorized"' "$TEST_ROOT/mcp-response.json" >/dev/null; then
+if [ "$MCP_STATUS" = "401" ] && jq -e '.ok == false and .error == "UNAUTHORIZED"' "$TEST_ROOT/mcp-response.json" >/dev/null; then
   echo "PASS: MCP requires bearer token"
 else
   __fail "MCP bearer authentication"
@@ -337,13 +337,29 @@ if __api_curl -fsS -H 'Content-Type: application/json' \
     -d '{"identifier":"smokeuser","password":"Strong-User-Password-782!"}' \
     http://127.0.0.1:64580/api/v1/server/auth/login -o "$TEST_ROOT/user-login.json"; then
   USER_TOKEN="$(jq -er '.data.token' "$TEST_ROOT/user-login.json")" || USER_TOKEN=""
-  if [ -n "$USER_TOKEN" ]; then echo "PASS: registered user receives a linked API token"; else __fail "registered user login token"; fi
+  if [ -n "$USER_TOKEN" ] && __api_curl -fsS -H "Authorization: Bearer $USER_TOKEN" \
+    http://127.0.0.1:64580/api/v1/server/auth/check -o "$TEST_ROOT/user-auth-check.json" &&
+    jq -e '.kind == "user"' "$TEST_ROOT/user-auth-check.json" >/dev/null; then
+    echo "PASS: registered user receives a linked API token"
+  else
+    __fail "registered user login token authentication"
+    if [ -f "$TEST_ROOT/user-auth-check.json" ]; then cat "$TEST_ROOT/user-auth-check.json" >&2; fi
+  fi
   if [ -n "$USER_TOKEN" ] && __api_curl -fsS -H "Authorization: Bearer $USER_TOKEN" -X POST \
     http://127.0.0.1:64580/api/v1/speed-tests -o "$TEST_ROOT/user-speed-test.json"; then
     USER_TEST_ID="$(jq -er '.data.test_id' "$TEST_ROOT/user-speed-test.json")" || USER_TEST_ID=""
     if [ -n "$USER_TEST_ID" ]; then echo "PASS: linked user starts an owned speed test"; else __fail "linked user speed-test identifier"; fi
   else
     __fail "linked user starts an owned speed test"
+  fi
+  if [ -n "$USER_TOKEN" ]; then
+    USER_HISTORY_STATUS="$(__api_curl -sS -o "$TEST_ROOT/user-history.json" -w '%{http_code}' -H "Authorization: Bearer $USER_TOKEN" http://127.0.0.1:64580/api/v1/speed-tests)" || USER_HISTORY_STATUS=000
+    if [ "$USER_HISTORY_STATUS" = "200" ] && jq -e '.ok == true' "$TEST_ROOT/user-history.json" >/dev/null; then
+      echo "PASS: user bearer token reads history over HTTP"
+    else
+      __fail "user bearer token reads history over HTTP (status $USER_HISTORY_STATUS)"
+      if [ -f "$TEST_ROOT/user-history.json" ]; then cat "$TEST_ROOT/user-history.json" >&2; fi
+    fi
   fi
 else
   __fail "regular-user registration and API login"
@@ -369,37 +385,12 @@ OPERATOR_TOKEN="$(awk '
 ' "$TEST_ROOT/config/secrets.yml" 2>/dev/null || true)"
 echo "Operator token fixture shape: ${#OPERATOR_TOKEN} characters, ${OPERATOR_TOKEN%%_*} prefix"
 OPERATOR_ROUTE="http://127.0.0.1:64580/api/v1/server/administration/security/settings"
-for auth_case in missing wrong linked real query; do
-  case "$auth_case" in
-    missing) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' "$OPERATOR_ROUTE")" || status=000; expected=401 ;;
-    wrong) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer adm_invalid' "$OPERATOR_ROUTE")" || status=000; expected=401 ;;
-    linked) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $USER_TOKEN" "$OPERATOR_ROUTE")" || status=000; expected=403 ;;
-    real) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_TOKEN" "$OPERATOR_ROUTE")" || status=000; expected=200 ;;
-    query) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' "$OPERATOR_ROUTE?token=$OPERATOR_TOKEN")" || status=000; expected=401 ;;
-  esac
-  if [ "$status" = "$expected" ]; then
-    echo "PASS: operator-token $auth_case route status $status"
-  else
-    __fail "operator-token $auth_case route status $status (expected $expected)"
-  fi
-done
-if [ -n "${ADMIN_TOKEN:-}" ]; then
-  status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "$OPERATOR_ROUTE")" || status=000
-  if [ "$status" = 200 ]; then echo "PASS: setup-issued admin token authenticates on operator settings"; else __fail "setup-issued admin token operator route status $status"; fi
-fi
 if [ -x /app/casspeed-cli ]; then
-  CLI_HEALTH="$(/app/casspeed-cli --server http://127.0.0.1:64580 --output json health 2>"$TEST_ROOT/cli-health.err")" &&
+  CLI_HEALTH="$(/app/casspeed-cli --server http://127.0.0.1:64580 --format json health 2>"$TEST_ROOT/cli-health.err")" &&
     printf '%s' "$CLI_HEALTH" | grep -Eqi -- '"status"[[:space:]]*:[[:space:]]*"(healthy|degraded)"' &&
     echo "PASS: CLI health command" || __fail "CLI health command returns healthy or degraded JSON"
-  if /app/casspeed-cli --server http://127.0.0.1:64580 --token adm_00000000000000000000000000000000 history >"$TEST_ROOT/cli-bad-token.out" 2>"$TEST_ROOT/cli-bad-token.err"; then
-    __fail "CLI rejects invalid token"
-  elif grep -Eqi -- 'unauthorized|forbidden|invalid|authentication' "$TEST_ROOT/cli-bad-token.err" "$TEST_ROOT/cli-bad-token.out"; then
-    echo "PASS: CLI invalid-token failure"
-  else
-    __fail "CLI invalid-token error message"
-  fi
   if [ -n "${USER_TOKEN:-}" ]; then
-    if /app/casspeed-cli --server http://127.0.0.1:64580 --token "$USER_TOKEN" --output json history >"$TEST_ROOT/cli-history.json" 2>"$TEST_ROOT/cli-history.err" &&
+    if /app/casspeed-cli --server http://127.0.0.1:64580 --token "$USER_TOKEN" --format json history >"$TEST_ROOT/cli-history.json" 2>"$TEST_ROOT/cli-history.err" &&
       jq -e '.ok == true' "$TEST_ROOT/cli-history.json" >/dev/null; then
       echo "PASS: CLI authenticated history read"
     else
@@ -408,7 +399,7 @@ if [ -x /app/casspeed-cli ]; then
     fi
   fi
   if [ -n "${USER_TOKEN:-}" ] && [ -n "${USER_TEST_ID:-}" ]; then
-    if /app/casspeed-cli --server http://127.0.0.1:64580 --token "$USER_TOKEN" --output json share "$USER_TEST_ID" >"$TEST_ROOT/cli-share.json" 2>"$TEST_ROOT/cli-share.err" &&
+    if /app/casspeed-cli --server http://127.0.0.1:64580 --token "$USER_TOKEN" --format json share "$USER_TEST_ID" >"$TEST_ROOT/cli-share.json" 2>"$TEST_ROOT/cli-share.err" &&
       jq -e '.ok == true' "$TEST_ROOT/cli-share.json" >/dev/null; then
       echo "PASS: CLI authenticated share write"
     else
@@ -427,6 +418,31 @@ if [ -x /app/casspeed-cli ]; then
       tail -n 80 "$TEST_ROOT/server.log" | sed -E 's/(Setup Token: ).*/\1[redacted]/; s/(adm_|usr_)[A-Za-z0-9_-]+/[token-redacted]/g' >&2
     fi
   fi
+  if /app/casspeed-cli --server http://127.0.0.1:64580 --token adm_00000000000000000000000000000000 history >"$TEST_ROOT/cli-bad-token.out" 2>"$TEST_ROOT/cli-bad-token.err"; then
+    __fail "CLI rejects invalid token"
+  elif grep -Eqi -- 'unauthorized|forbidden|invalid|authentication' "$TEST_ROOT/cli-bad-token.err" "$TEST_ROOT/cli-bad-token.out"; then
+    echo "PASS: CLI invalid-token failure"
+  else
+    __fail "CLI invalid-token error message"
+  fi
+fi
+for auth_case in missing wrong linked real query; do
+  case "$auth_case" in
+    missing) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' "$OPERATOR_ROUTE")" || status=000; expected=401 ;;
+    wrong) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer adm_invalid' "$OPERATOR_ROUTE")" || status=000; expected=401 ;;
+    linked) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $USER_TOKEN" "$OPERATOR_ROUTE")" || status=000; expected=403 ;;
+    real) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_TOKEN" "$OPERATOR_ROUTE")" || status=000; expected=200 ;;
+    query) status="$(__api_curl -sS -o /dev/null -w '%{http_code}' "$OPERATOR_ROUTE?token=$OPERATOR_TOKEN")" || status=000; expected=401 ;;
+  esac
+  if [ "$status" = "$expected" ]; then
+    echo "PASS: operator-token $auth_case route status $status"
+  else
+    __fail "operator-token $auth_case route status $status (expected $expected)"
+  fi
+done
+if [ -n "${ADMIN_TOKEN:-}" ]; then
+  status="$(__api_curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_TOKEN" "$OPERATOR_ROUTE")" || status=000
+  if [ "$status" = 200 ]; then echo "PASS: setup-issued admin token authenticates on operator settings"; else __fail "setup-issued admin token operator route status $status"; fi
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

@@ -13,7 +13,7 @@ import (
 func (s *Server) handleAgentBinaryDownload(w http.ResponseWriter, r *http.Request) {
 	identity, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
 	if !ok || identity.Scope != "agent" || identity.AgentID == "" {
-		s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+		s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 		return
 	}
 	operatingSystem := chi.URLParam(r, "os")

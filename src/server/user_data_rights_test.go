@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -26,14 +27,14 @@ func TestUserDataExportRequiresDeleteConfirmation(t *testing.T) {
 	var page bytes.Buffer
 	data := map[string]any{
 		"Lead": "Export your data.", "DeleteTitle": "Delete your account", "DeleteWarning": "This cannot be undone.",
-		"CSRF": "csrf", "UsernameLabel": "Username", "PasswordLabel": "Password", "DeleteButton": "Delete account",
+		"CSRF": "csrf", "UsernameLabel": "Username", "PasswordLabel": "Password", "DeleteButton": "Delete account", "Loading": "Loading",
 		"Cancel": "Cancel", "RequireTOTP": true, "CodeLabel": "Authenticator code",
 	}
 	if err := userDataExportPage.Execute(&page, data); err != nil {
 		t.Fatalf("render user data page: %v", err)
 	}
 	content := page.String()
-	for _, required := range []string{`type="button" popovertarget="delete-account-confirm"`, `id="delete-account-confirm" popover`, `type="submit">Delete account</button>`, `name="confirm_username"`, `name="current_password"`, `name="code"`} {
+	for _, required := range []string{`type="button" popovertarget="delete-account-confirm"`, `id="delete-account-confirm" popover`, `type="submit" data-loading-text="Loading">Delete account</button>`, `name="confirm_username"`, `name="current_password"`, `name="code"`} {
 		if !strings.Contains(content, required) {
 			t.Errorf("account deletion page missing %q: %s", required, content)
 		}
@@ -201,12 +202,70 @@ func TestUserDataExportIsPrivateDownloadableAndPurged(t *testing.T) {
 	if len(document.ConsentHistory) != 1 || document.ConsentHistory[0].Category != consentRecord.Category || document.ConsentHistory[0].Granted != consentRecord.Granted {
 		t.Fatalf("export omitted consent history: %#v", document.ConsentHistory)
 	}
+	if len(document.OwnedResources["user_consents"]) != 1 || document.OwnedResources["user_consents"][0]["category"] != consentRecord.Category || len(document.OwnedResources["user_api_daily_activity"]) != 1 {
+		t.Fatalf("registry-owned resources are missing from export: %#v", document.OwnedResources)
+	}
+	for _, resource := range document.OwnedResources["tokens"] {
+		if _, exists := resource["token_hash"]; exists {
+			t.Fatalf("export includes a token hash: %#v", resource)
+		}
+	}
 	s.purgeUserDataExports(model.UserIDString(owner.ID))
 	request = withExportRouteID(httptest.NewRequest(http.MethodGet, "/api/v1/users/data/export/"+id, nil), id)
 	response = httptest.NewRecorder()
 	s.downloadUserDataExport(response, request, owner)
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("purged export download status = %d, want 404", response.Code)
+	}
+}
+
+func TestUserDataDeletionCleanupOutboxRemovesAvatarFiles(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	user := &model.User{Username: "outbox-avatar", Email: "outbox-avatar@example.test", AvatarType: "upload", CreatedAt: time.Now().UTC()}
+	if err := database.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	user.AvatarURL = fmt.Sprintf("/uploads/avatars/user_%s_256.png", model.UserIDString(user.ID))
+	if err := database.UpdateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	avatarDir := filepath.Join(t.TempDir(), "uploads", "avatars")
+	if err := os.MkdirAll(avatarDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []string{"original", "256", "128", "64", "32"} {
+		name := fmt.Sprintf("user_%s_%s.png", model.UserIDString(user.ID), size)
+		if err := os.WriteFile(filepath.Join(avatarDir, name), []byte(size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requestStore := store.UserDataRequestStore(database)
+	now := time.Now().UTC()
+	dueAt := now.Add(-time.Second)
+	request := &model.UserDataRequest{ID: "avatar-outbox-request", UserID: model.UserIDString(user.ID), Kind: "deletion", Status: "queued", CreatedAt: now, UpdatedAt: now, DueAt: &dueAt}
+	if err := requestStore.CreateUserDataRequest(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	server := minimalServer()
+	server.Store = database
+	server.DataDir = filepath.Dir(filepath.Dir(avatarDir))
+	server.encryptionKey = bytes.Repeat([]byte{7}, 32)
+	if err := server.processDueUserDataDeletions(context.Background()); err != nil {
+		t.Fatalf("complete deletion and cleanup avatar files: %v", err)
+	}
+	requestRecord, err := requestStore.GetUserDataRequestByID(context.Background(), request.ID)
+	if err != nil || requestRecord.Status != "completed" {
+		t.Fatalf("request after successful cleanup = %#v, %v", requestRecord, err)
+	}
+	for _, size := range []string{"original", "256", "128", "64", "32"} {
+		name := fmt.Sprintf("user_%s_%s.png", model.UserIDString(user.ID), size)
+		if _, err := os.Stat(filepath.Join(avatarDir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("avatar variant %s remains after cleanup, stat error = %v", name, err)
+		}
 	}
 }
 

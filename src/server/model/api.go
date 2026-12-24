@@ -158,6 +158,24 @@ type UserPrivacySettingsPatchRequest struct {
 	ShowEmail  *bool   `json:"show_email,omitempty"`
 }
 
+type UserConsentHistoryEnvelope struct {
+	OK   bool                   `json:"ok"`
+	Data UserConsentHistoryData `json:"data"`
+}
+
+type UserConsentHistoryData struct {
+	Consents map[string]bool            `json:"consents"`
+	History  []UserConsentHistoryRecord `json:"history"`
+}
+
+type UserConsentHistoryRecord struct {
+	Category      string `json:"category"`
+	Granted       bool   `json:"granted"`
+	PolicyVersion string `json:"policy_version"`
+	Source        string `json:"source"`
+	OccurredAt    string `json:"occurred_at"`
+}
+
 type UserAppearanceSettingsEnvelope struct {
 	OK   bool                   `json:"ok"`
 	Data UserAppearanceSettings `json:"data"`

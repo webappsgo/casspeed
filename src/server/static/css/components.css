@@ -511,7 +511,7 @@ margin-top: var(--space-2);
 
 .gauge__fill {
   fill: none;
-  stroke: url(#gaugeGrad);
+  stroke: var(--color-primary);
   stroke-width: 16;
   stroke-linecap: round;
   stroke-dasharray: 220;
@@ -574,69 +574,6 @@ font-size: var(--font-size-sm);
   letter-spacing: 0.12em;
   color: var(--color-muted);
 margin-top: var(--space-2);
-}
-
-/* ── START button ────────────────────────────────────────────────── */
-.start-btn {
-  position: relative;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-border: none;
-border-radius: var(--radius-full);
-  width: 140px;
-  height: 140px;
-  min-width: 140px;
-  min-height: 140px;
-font-size: var(--font-size-xl);
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-  box-shadow: 0 0 0 0 var(--color-primary-bg), var(--shadow-base);
-transition: transform var(--transition-base) cubic-bezier(0.34, 1.56, 0.64, 1),
-              box-shadow var(--transition-base) ease,
-              opacity var(--transition-fast) ease;
-  overflow: hidden;
-}
-
-.start-btn::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-border-radius: var(--radius-full);
-  background: linear-gradient(135deg, var(--color-primary-bg) 0%, transparent 60%);
-  pointer-events: none;
-}
-
-.start-btn:hover:not(:disabled) {
-  transform: scale(1.07) translateY(-2px);
-  box-shadow: 0 0 0 12px var(--color-primary-bg), var(--shadow-lg);
-}
-
-.start-btn:active:not(:disabled) {
-  transform: scale(0.95);
-  box-shadow: 0 0 0 4px var(--color-primary-bg), var(--shadow-base);
-}
-
-.start-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* Pulse ring animation when idle */
-.start-btn--idle {
-animation: startPulse var(--duration-pulse) ease-in-out infinite;
-}
-
-@keyframes startPulse {
-  0%, 100% { box-shadow: 0 0 0 0 var(--color-primary-bg), var(--shadow-base); }
-  50%       { box-shadow: 0 0 0 18px transparent, var(--shadow-base); }
-}
-
-/* Running state */
-.start-btn--running {
-animation: none;
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 /* ── Progress bar ────────────────────────────────────────────────── */
@@ -1204,14 +1141,6 @@ font-size: var(--font-size-display);
 font-size: var(--font-size-display-xl);
   }
 
-  .start-btn {
-    width: var(--speed-action-size);
-    height: var(--speed-action-size);
-    min-width: var(--speed-action-size);
-    min-height: var(--speed-action-size);
-font-size: var(--font-size-2xl);
-  }
-
   .result-card__value {
 font-size: var(--font-size-display-sm);
   }
@@ -1248,12 +1177,6 @@ font-size: var(--font-size-display-lg);
     height: var(--speed-gauge-height);
   }
 
-  .start-btn {
-    width: var(--speed-action-size-wide);
-    height: var(--speed-action-size-wide);
-    min-width: var(--speed-action-size-wide);
-    min-height: 176px;
-  }
 }
 
 /* ── Wide breakpoint (min-width: 1440px) ────────────────────────── */

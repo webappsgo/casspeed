@@ -52,7 +52,7 @@ type passkeyOwner struct {
 
 func (o *passkeyOwner) WebAuthnID() []byte {
 	if o.user != nil {
-		return []byte("user:" + strconv.FormatInt(o.user.ID, 10))
+		return []byte("user:" + model.UserIDString(o.user.ID))
 	}
 	return []byte("admin:" + o.userID)
 }
@@ -86,9 +86,9 @@ type passkeyListItem struct {
 	Active    bool       `json:"active"`
 }
 
-var passkeyPageTemplate = template.Must(template.New("passkey-page").Parse(`<section class="section-card" aria-labelledby="passkey-management-heading"><h2 id="passkey-management-heading">{{.Heading}}</h2><noscript><p class="alert alert-warning" role="note">{{.RegisterNoJS}} <a href="/users/security/2fa">{{.TwoFactorLabel}}</a></p></noscript>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Message}}<p role="status">{{.Message}}</p>{{end}}<form hidden class="stack" method="post" id="passkey-register" data-setup="{{.SetupURL}}" data-register="{{.RegisterURL}}" data-ack="{{.AckURL}}" data-unsupported="{{.Unsupported}}" data-waiting="{{.Waiting}}" data-save-keys="{{.SaveKeys}}" data-failed="{{.Failed}}" data-activation-failed="{{.ActivationFailed}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="passkey-password">{{.PasswordLabel}}</label><input class="input" id="passkey-password" name="current_password" type="password" autocomplete="current-password" required><label for="passkey-name">{{.NameLabel}}</label><input class="input" id="passkey-name" name="name" maxlength="64" required><button class="btn btn-primary" type="submit">{{.RegisterLabel}}</button><p id="passkey-status" role="status" aria-live="polite"></p></form><section id="passkey-recovery" hidden aria-labelledby="passkey-recovery-heading"><h3 id="passkey-recovery-heading">{{.RecoveryHeading}}</h3><p>{{.RecoveryWarning}}</p><ul id="passkey-recovery-list"></ul><label><input id="passkey-recovery-saved" type="checkbox"> {{.SavedLabel}}</label><button class="btn btn-primary" id="passkey-activate" type="button" disabled>{{.ActivateLabel}}</button></section>{{if .Passkeys}}<ul>{{range .Passkeys}}<li>{{.Name}} {{if not .Active}}<strong>{{$.PendingLabel}}</strong>{{end}} <form class="stack" method="post" action="{{$.RevokeBase}}/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-passkey-{{.ID}}">{{$.RevokeLabel}}</button><div id="revoke-passkey-{{.ID}}" popover aria-labelledby="revoke-passkey-title-{{.ID}}"><h3 id="revoke-passkey-title-{{.ID}}">{{$.RevokeLabel}}</h3><p>{{$.RevokeLabel}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-passkey-{{.ID}}" popovertargetaction="hide">{{$.CancelLabel}}</button><button class="btn btn-danger" type="submit">{{$.ConfirmLabel}}</button></div></form></li>{{end}}</ul>{{else}}<p class="empty-state">{{.EmptyLabel}}</p>{{end}}</section>`))
+var passkeyPageTemplate = template.Must(template.New("passkey-page").Parse(`<section class="section-card" aria-labelledby="passkey-management-heading"><h2 id="passkey-management-heading">{{.Heading}}</h2><noscript><p class="alert alert-warning" role="note">{{.RegisterNoJS}} <a href="/users/security/2fa">{{.TwoFactorLabel}}</a></p></noscript>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Message}}<p role="status">{{.Message}}</p>{{end}}<form hidden class="stack" method="post" id="passkey-register" data-setup="{{.SetupURL}}" data-register="{{.RegisterURL}}" data-ack="{{.AckURL}}" data-unsupported="{{.Unsupported}}" data-waiting="{{.Waiting}}" data-save-keys="{{.SaveKeys}}" data-failed="{{.Failed}}" data-activation-failed="{{.ActivationFailed}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="passkey-password">{{.PasswordLabel}}</label><input class="input" id="passkey-password" name="current_password" type="password" autocomplete="current-password" required><label for="passkey-name">{{.NameLabel}}</label><input class="input" id="passkey-name" name="name" maxlength="64" required><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.RegisterLabel}}</button><p id="passkey-status" role="status" aria-live="polite"></p></form><section id="passkey-recovery" hidden aria-labelledby="passkey-recovery-heading"><h3 id="passkey-recovery-heading">{{.RecoveryHeading}}</h3><p>{{.RecoveryWarning}}</p><ul id="passkey-recovery-list"></ul><label><input id="passkey-recovery-saved" type="checkbox"> {{.SavedLabel}}</label><button class="btn btn-primary" id="passkey-activate" type="button" disabled>{{.ActivateLabel}}</button></section>{{if .Passkeys}}<ul>{{range .Passkeys}}<li>{{.Name}} {{if not .Active}}<strong>{{$.PendingLabel}}</strong>{{end}} <form class="stack" method="post" action="{{$.RevokeBase}}/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-passkey-{{.ID}}">{{$.RevokeLabel}}</button><div id="revoke-passkey-{{.ID}}" popover aria-labelledby="revoke-passkey-title-{{.ID}}"><h3 id="revoke-passkey-title-{{.ID}}">{{$.RevokeLabel}}</h3><p>{{$.RevokeLabel}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-passkey-{{.ID}}" popovertargetaction="hide">{{$.CancelLabel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.ConfirmLabel}}</button></div></form></li>{{end}}</ul>{{else}}<p class="empty-state">{{.EmptyLabel}}</p>{{end}}</section>`))
 
-var passkeyLoginTemplate = template.Must(template.New("passkey-login").Parse(`<noscript><p class="alert alert-warning" role="note">{{.LoginNoJS}} <a href="/server/auth/login">{{.StandardLogin}}</a></p></noscript><form class="stack" method="post" id="passkey-login" action="/server/auth/passkey/challenge" data-verify="/server/auth/passkey/verify" data-unsupported="{{.Unsupported}}" data-waiting="{{.Waiting}}" data-failed="{{.Failed}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="passkey-username">{{.Username}}</label><input class="input" id="passkey-username" name="username" autocomplete="username" {{if .RequireUsername}}required{{end}}><button class="btn btn-primary" type="submit">{{.SignIn}}</button><p id="passkey-status" role="status" aria-live="polite"></p></form>`))
+var passkeyLoginTemplate = template.Must(template.New("passkey-login").Parse(`<noscript><p class="alert alert-warning" role="note">{{.LoginNoJS}} <a href="/server/auth/login">{{.StandardLogin}}</a></p></noscript><form class="stack" method="post" id="passkey-login" action="/server/auth/passkey/challenge" data-verify="/server/auth/passkey/verify" data-unsupported="{{.Unsupported}}" data-waiting="{{.Waiting}}" data-failed="{{.Failed}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="passkey-username">{{.Username}}</label><input class="input" id="passkey-username" name="username" autocomplete="username" {{if .RequireUsername}}required{{end}}><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.SignIn}}</button><p id="passkey-status" role="status" aria-live="polite"></p></form>`))
 
 func (s *Server) passkeyStore() (store.PasskeyStore, bool) {
 	st, ok := s.Store.(store.PasskeyStore)
@@ -338,16 +338,16 @@ func decodePasskeyRequest(w http.ResponseWriter, r *http.Request, target *passke
 func (s *Server) handlePasskeyLoginChallenge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	var req passkeyRequest
 	if err := decodePasskeyRequest(w, r, &req); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if !validPreferenceCSRFValue(r, req.CSRFToken) || !sameOriginPageRequest(r) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Invalid passkey request"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	var owner *passkeyOwner
@@ -375,22 +375,22 @@ func (s *Server) handlePasskeyLoginChallenge(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if owner == nil || len(owner.creds) == 0 || passkeyAccountLocked(owner, time.Now().UTC()) {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	wa, err := s.webAuthnForRequest(r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Passkeys require a valid secure origin"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	options, session, err := wa.BeginLogin(owner)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to begin passkey authentication"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	token, err := s.saveWebAuthnChallenge(r, owner, session)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkey authentication unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"challenge_id": token, "publicKey": options.Response}})
@@ -419,61 +419,61 @@ func (s *Server) consumeWebAuthnChallenge(r *http.Request, token string) (*model
 func (s *Server) handlePasskeyLoginVerify(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey response"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	var req passkeyRequest
 	if err := json.Unmarshal(body, &req); err != nil || len(req.Credential) == 0 {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey response"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if !validPreferenceCSRFValue(r, req.CSRFToken) || !sameOriginPageRequest(r) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Invalid passkey response"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	challenge, session, err := s.consumeWebAuthnChallenge(r, req.ChallengeID)
 	if err != nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	owner, err := s.loadPasskeyOwner(r.Context(), challenge.UserType, challenge.UserID)
 	if err != nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	wa, err := s.webAuthnForRequest(r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey origin"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(req.Credential))
 	credential, err := wa.FinishLogin(owner, *session, r)
 	if err != nil {
 		s.recordPasskeyFailure(r, owner)
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	st, _ := s.passkeyStore()
 	stored, err := st.GetPasskey(r.Context(), base64.RawURLEncoding.EncodeToString(credential.ID))
 	if err != nil || stored == nil || stored.UserType != owner.userType || stored.UserID != owner.userID {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	credentialJSON, err := json.Marshal(credential)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update passkey"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	stored.CredentialJSON, stored.SignCount = string(credentialJSON), credential.Authenticator.SignCount
 	now := time.Now().UTC()
 	stored.LastUsed = &now
 	if err := st.UpdatePasskey(r.Context(), stored); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update passkey"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	resetPasskeyFailure(owner)
@@ -486,12 +486,12 @@ func (s *Server) handlePasskeyLoginVerify(w http.ResponseWriter, r *http.Request
 	if partialToken != "" {
 		partial, valid := s.loadPartialUser(r, partialToken)
 		if !valid || partial.UserType != owner.userType || partial.UserID != owner.userID {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		consumed, consumeErr := s.consumePartial(r, partialToken)
 		if consumeErr != nil || consumed == nil {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		if browser {
@@ -501,7 +501,7 @@ func (s *Server) handlePasskeyLoginVerify(w http.ResponseWriter, r *http.Request
 		if consumed.UserType == "admin" {
 			id, _ := strconv.Atoi(consumed.UserID)
 			if err := s.Store.UpdateAdminLastLogin(r.Context(), id); err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			s.issueAdminLoginToken(w, r, id, nil)
@@ -519,7 +519,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		if mfa, ok := s.Store.(store.UserTOTPStore); ok {
 			secret, err := mfa.GetUserTOTP(r.Context(), owner.userID)
 			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account security"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			if secret != nil && secret.Enabled {
@@ -535,7 +535,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		ss.ExpiresAt, _ = s.sessionExpiry(false, ss.CreatedAt)
 		user, err := s.Store.GetUser(r.Context(), owner.userID)
 		if err != nil || user == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to load account password policy"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		maxAgeDays := 0
@@ -544,18 +544,18 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		}
 		changeRequired := user.MustChangePassword || passwordExpired(user.PasswordChangedAt, maxAgeDays, ss.CreatedAt)
 		if err := s.Store.CreateSession(r.Context(), &model.Session{ID: ss.ID, UserID: ss.UserID, MustChangePassword: changeRequired, ExpiresAt: ss.ExpiresAt, CreatedAt: ss.CreatedAt}); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.Store.UpdateUserLastLogin(r.Context(), owner.userID, time.Now().UTC()); err != nil {
 			_ = s.Store.DeleteSession(r.Context(), ss.ID)
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if activityStore, ok := s.Store.(store.UserActivityStore); ok {
 			if err := activityStore.RecordUserLoginActivity(r.Context(), owner.userID, "success", time.Now().UTC()); err != nil {
 				_ = s.Store.DeleteSession(r.Context(), ss.ID)
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to record account login"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 		}
@@ -565,7 +565,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 			id, _ := strconv.Atoi(owner.userID)
 			secret, err := mfa.GetAdminTOTP(r.Context(), id)
 			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account security"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			if secret != nil && secret.Enabled {
@@ -576,7 +576,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		id, _ := strconv.Atoi(owner.userID)
 		if !browser {
 			if err := s.Store.UpdateAdminLastLogin(r.Context(), id); err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			s.issueAdminLoginToken(w, r, id, nil)
@@ -584,7 +584,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		}
 		sid := make([]byte, 32)
 		if _, err := rand.Read(sid); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		token := base64.RawURLEncoding.EncodeToString(sid)
@@ -592,12 +592,12 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		expiry, _ := s.sessionExpiry(true, now)
 		accountStore, ok := s.Store.(store.AdminPasswordLifecycleStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password policy is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		account, err := accountStore.GetAdminByID(r.Context(), id)
 		if err != nil || account == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to load account password policy"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		maxAgeDays := 0
@@ -606,11 +606,11 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 		}
 		changeRequired := account.MustChangePassword || passwordExpired(account.PasswordChangedAt, maxAgeDays, now)
 		if err := s.Store.CreateAdminSession(r.Context(), &model.AdminSession{ID: token, AdminID: id, MustChangePassword: changeRequired, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expiry}); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.Store.UpdateAdminLastLogin(r.Context(), id); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.setSessionCookie(w, r, true, token, expiry)
@@ -621,7 +621,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, ow
 func (s *Server) writePartialPasskeyLogin(w http.ResponseWriter, r *http.Request, owner *passkeyOwner, remember bool) {
 	token, err := s.createPartialAuthentication(r.Context(), owner.userID, owner.userType, remember)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to start two-factor verification"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "partial_session", Value: token, Path: "/server/auth", MaxAge: 300, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
@@ -633,13 +633,13 @@ func (s *Server) issuePasskeyBrowserSession(w http.ResponseWriter, r *http.Reque
 	if partial.UserType == "user" {
 		user, err := s.Store.GetUser(r.Context(), partial.UserID)
 		if err != nil || user == nil || user.Disabled || !user.Approved || !user.EmailVerified {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		expires, _ := s.sessionExpiry(false, now)
 		raw := make([]byte, 32)
 		if _, err := rand.Read(raw); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		id := base64.RawURLEncoding.EncodeToString(raw)
@@ -649,18 +649,18 @@ func (s *Server) issuePasskeyBrowserSession(w http.ResponseWriter, r *http.Reque
 		}
 		changeRequired := user.MustChangePassword || passwordExpired(user.PasswordChangedAt, maxAgeDays, now)
 		if err := s.Store.CreateSession(r.Context(), &model.Session{ID: id, UserID: partial.UserID, MustChangePassword: changeRequired, ExpiresAt: expires, CreatedAt: now}); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.Store.UpdateUserLastLogin(r.Context(), partial.UserID, now); err != nil {
 			_ = s.Store.DeleteSession(r.Context(), id)
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if activityStore, ok := s.Store.(store.UserActivityStore); ok {
 			if err := activityStore.RecordUserLoginActivity(r.Context(), partial.UserID, "success", now); err != nil {
 				_ = s.Store.DeleteSession(r.Context(), id)
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to record account login"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 		}
@@ -668,24 +668,24 @@ func (s *Server) issuePasskeyBrowserSession(w http.ResponseWriter, r *http.Reque
 	} else {
 		id, err := strconv.Atoi(partial.UserID)
 		if err != nil {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		expires, _ := s.sessionExpiry(true, now)
 		raw := make([]byte, 32)
 		if _, err := rand.Read(raw); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		sid := base64.RawURLEncoding.EncodeToString(raw)
 		accountStore, ok := s.Store.(store.AdminPasswordLifecycleStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password policy is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		account, err := accountStore.GetAdminByID(r.Context(), id)
 		if err != nil || account == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to load account password policy"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		maxAgeDays := 0
@@ -694,11 +694,11 @@ func (s *Server) issuePasskeyBrowserSession(w http.ResponseWriter, r *http.Reque
 		}
 		changeRequired := account.MustChangePassword || passwordExpired(account.PasswordChangedAt, maxAgeDays, now)
 		if err := s.Store.CreateAdminSession(r.Context(), &model.AdminSession{ID: sid, AdminID: id, MustChangePassword: changeRequired, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expires}); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create session"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.Store.UpdateAdminLastLogin(r.Context(), id); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update account login"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.setSessionCookie(w, r, true, sid, expires)
@@ -735,12 +735,12 @@ func (s *Server) handleUserPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	user, authenticated := s.passkeyAPIUser(r)
 	if r.Method == http.MethodGet {
 		if !authenticated {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		rows, err := s.passkeyRows(r, "user", model.UserIDString(user.ID))
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load passkeys"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": rows})
@@ -748,23 +748,23 @@ func (s *Server) handleUserPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if !authenticated {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		userID := model.UserIDString(user.ID)
 		if !s.passkeyMutationAllowed(r, userID) {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		st, ok := s.passkeyStore()
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkeys unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		passkeyID := r.PathValue("passkey_id")
 		rows, err := st.GetPasskeys(r.Context(), "user", userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load passkeys"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		found := false
@@ -775,11 +775,11 @@ func (s *Server) handleUserPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Passkey not found"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 			return
 		}
 		if err := st.DeletePasskey(r.Context(), "user", userID, passkeyID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke passkey"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -787,16 +787,16 @@ func (s *Server) handleUserPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST, DELETE")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if !authenticated {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	userID := model.UserIDString(user.ID)
 	if !s.passkeyMutationAllowed(r, userID) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	owner := &passkeyOwner{userType: "user", userID: userID, username: user.Username, user: user}
@@ -807,14 +807,14 @@ func (s *Server) handleUserPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.passkeyAdminIdentity(r)
 	if !ok {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	account := &passkeyOwner{userType: "admin", userID: strconv.Itoa(owner.ID), username: owner.Username, admin: owner}
 	if r.Method == http.MethodGet {
 		rows, err := s.passkeyRows(r, "admin", account.userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load passkeys"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": rows})
@@ -822,12 +822,12 @@ func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if !s.passkeyAdminMutationAllowed(r, owner.ID) {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		st, ok := s.passkeyStore()
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkeys unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		passkeyID := r.PathValue("id")
@@ -835,7 +835,7 @@ func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 			passkeyID = r.PathValue("passkey_id")
 		}
 		if err := st.DeletePasskey(r.Context(), "admin", account.userID, passkeyID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke passkey"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -843,7 +843,7 @@ func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPatch {
 		if !s.passkeyAdminMutationAllowed(r, owner.ID) {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		var request struct {
@@ -852,18 +852,18 @@ func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&request) != nil || strings.TrimSpace(request.Name) == "" || len([]rune(strings.TrimSpace(request.Name))) > 64 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "A passkey name of 1 to 64 characters is required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		st, ok := s.passkeyStore()
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkeys unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		passkeyID := r.PathValue("id")
 		rows, err := st.GetPasskeys(r.Context(), "admin", account.userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load passkeys"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		for _, row := range rows {
@@ -872,22 +872,22 @@ func (s *Server) handleAdminPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			row.Name = strings.TrimSpace(request.Name)
 			if err := st.UpdatePasskey(r.Context(), row); err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to rename passkey"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"id": row.ID, "name": row.Name}})
 			return
 		}
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Passkey not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST, PATCH, DELETE")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if !s.passkeyAdminMutationAllowed(r, owner.ID) {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	s.handlePasskeyRegistrationAPI(w, r, account, true)
@@ -912,19 +912,19 @@ func (s *Server) passkeyRows(r *http.Request, userType, userID string) ([]passke
 func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Request, owner *passkeyOwner, requirePassword bool) {
 	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if readErr != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	var req passkeyRequest
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		if err := json.Unmarshal(body, &req); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 	} else {
 		vals, err := url.ParseQuery(string(body))
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		req.Action, req.ChallengeID, req.CurrentPassword, req.Name = vals.Get("action"), vals.Get("challenge_id"), vals.Get("current_password"), vals.Get("name")
@@ -939,63 +939,63 @@ func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Req
 	setup := strings.HasSuffix(r.URL.Path, "/setup") || strings.HasSuffix(r.URL.Path, "/registration/start") || req.Action == "setup"
 	if setup {
 		if requirePassword && !verifyPasskeySetupPassword(owner, currentPassword) {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Current password is invalid"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		actualOwner, err := s.loadPasskeyOwner(r.Context(), owner.userType, owner.userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkeys unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		wa, err := s.webAuthnForRequest(r)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Passkeys require a valid secure origin"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		options, session, err := wa.BeginRegistration(actualOwner, webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{ResidentKey: protocol.ResidentKeyRequirementPreferred, UserVerification: protocol.VerificationPreferred}))
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to begin passkey registration"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		token, err := s.saveWebAuthnChallenge(r, actualOwner, session)
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Passkey registration unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"challenge_id": token, "publicKey": options.Response}})
 		return
 	}
 	if len([]rune(strings.TrimSpace(req.Name))) > 64 || strings.TrimSpace(req.Name) == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "A passkey name of 1 to 64 characters is required"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if requirePassword && !verifyPasskeySetupPassword(owner, currentPassword) {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Current password is invalid"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	if req.ChallengeID == "" || len(req.Credential) == 0 || req.Name == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey registration"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	challenge, session, err := s.consumeWebAuthnChallenge(r, req.ChallengeID)
 	if err != nil || challenge.UserType != owner.userType || challenge.UserID != owner.userID {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid or expired registration"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	wa, err := s.webAuthnForRequest(r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid passkey origin"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(req.Credential))
 	credential, err := wa.FinishRegistration(owner, *session, r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Passkey registration failed"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	serialized, err := json.Marshal(credential)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save passkey"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	transports, _ := json.Marshal(credential.Transport)
@@ -1004,7 +1004,7 @@ func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Req
 	st, _ := s.passkeyStore()
 	existing, err := st.GetPasskeys(r.Context(), owner.userType, owner.userID)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load passkeys"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	pending := false
@@ -1014,7 +1014,7 @@ func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Req
 		}
 		if time.Since(item.CreatedAt) > 15*time.Minute {
 			if deleteErr := st.DeletePasskey(r.Context(), owner.userType, owner.userID, item.ID); deleteErr != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to discard expired passkey"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			continue
@@ -1022,12 +1022,12 @@ func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Req
 		pending = true
 	}
 	if pending {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Confirm or revoke the pending passkey before registering another"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	recoveryCodes, err := auth.NewRecoveryCodes()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create recovery keys"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	acknowledgementID := uuid.NewString()
@@ -1035,11 +1035,11 @@ func (s *Server) handlePasskeyRegistrationAPI(w http.ResponseWriter, r *http.Req
 	passkey := &model.Passkey{ID: id, UserType: owner.userType, UserID: owner.userID, Name: strings.TrimSpace(req.Name), CredentialJSON: string(serialized), SignCount: credential.Authenticator.SignCount, Transports: string(transports), AAGUID: aaguid, CreatedAt: time.Now().UTC(), Active: false, AcknowledgementIDHash: acknowledgementHash}
 	pendingStore, ok := st.(store.PendingPasskeyStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Atomic passkey enrollment is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if err := pendingStore.SavePendingPasskey(r.Context(), passkey, hashRecoveryCodes(recoveryCodes)); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save passkey and recovery keys"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	data := map[string]any{"id": id, "name": strings.TrimSpace(req.Name), "active": false}
@@ -1068,9 +1068,9 @@ func (s *Server) handlePasskeyManagement(w http.ResponseWriter, r *http.Request,
 		language, _ := requestLanguage(r)
 		catalog, _ := i18n.Resolve(language)
 		data := struct {
-			Heading, Error, Message, SetupURL, RegisterURL, AckURL, RevokeBase, CSRF, PasswordLabel, NameLabel, RegisterLabel, RevokeLabel, ConfirmLabel, CancelLabel, EmptyLabel, RecoveryHeading, RecoveryWarning, SavedLabel, ActivateLabel, PendingLabel, Unsupported, Waiting, SaveKeys, Failed, ActivationFailed, RegisterNoJS, LoginNoJS, StandardLogin, TwoFactorLabel string
-			Passkeys                                                                                                                                                                                                                                                                                                                                                           []passkeyListItem
-		}{Heading: catalog.T("auth.passkey_register", nil), SetupURL: setupPath, RegisterURL: registerPath, AckURL: ackPath, RevokeBase: "/users/security/passkeys", CSRF: csrf, PasswordLabel: catalog.T("auth.current_password", nil), NameLabel: catalog.T("auth.passkey_name", nil), RegisterLabel: catalog.T("auth.passkey_register", nil), RevokeLabel: catalog.T("auth.passkey_revoke", nil), ConfirmLabel: catalog.T("common.confirm", nil), CancelLabel: catalog.T("common.cancel", nil), EmptyLabel: catalog.T("auth.passkey_empty", nil), RecoveryHeading: catalog.T("auth.recovery_keys", nil), RecoveryWarning: catalog.T("auth.recovery_keys_save_now", nil), SavedLabel: catalog.T("auth.recovery_saved_confirm", nil), ActivateLabel: catalog.T("auth.passkey_activate", nil), PendingLabel: catalog.T("auth.passkey_pending", nil), Unsupported: catalog.T("auth.passkey_unsupported", nil), Waiting: catalog.T("auth.passkey_waiting", nil), SaveKeys: catalog.T("auth.passkey_save_keys", nil), Failed: catalog.T("auth.passkey_failed", nil), ActivationFailed: catalog.T("auth.passkey_activation_failed", nil), RegisterNoJS: catalog.T("auth.passkey_register_nojs", nil), LoginNoJS: catalog.T("auth.passkey_login_nojs", nil), StandardLogin: catalog.T("auth.passkey_standard_login", nil), TwoFactorLabel: catalog.T("auth.two_factor", nil), Passkeys: rows}
+			Heading, Error, Message, SetupURL, RegisterURL, AckURL, RevokeBase, CSRF, PasswordLabel, NameLabel, RegisterLabel, RevokeLabel, ConfirmLabel, CancelLabel, EmptyLabel, RecoveryHeading, RecoveryWarning, SavedLabel, ActivateLabel, PendingLabel, Unsupported, Waiting, SaveKeys, Failed, ActivationFailed, RegisterNoJS, LoginNoJS, StandardLogin, TwoFactorLabel, Loading string
+			Passkeys                                                                                                                                                                                                                                                                                                                                                                    []passkeyListItem
+		}{Heading: catalog.T("auth.passkey_register", nil), SetupURL: setupPath, RegisterURL: registerPath, AckURL: ackPath, RevokeBase: "/users/security/passkeys", CSRF: csrf, PasswordLabel: catalog.T("auth.current_password", nil), NameLabel: catalog.T("auth.passkey_name", nil), RegisterLabel: catalog.T("auth.passkey_register", nil), RevokeLabel: catalog.T("auth.passkey_revoke", nil), ConfirmLabel: catalog.T("common.confirm", nil), CancelLabel: catalog.T("common.cancel", nil), EmptyLabel: catalog.T("auth.passkey_empty", nil), RecoveryHeading: catalog.T("auth.recovery_keys", nil), RecoveryWarning: catalog.T("auth.recovery_keys_save_now", nil), SavedLabel: catalog.T("auth.recovery_saved_confirm", nil), ActivateLabel: catalog.T("auth.passkey_activate", nil), PendingLabel: catalog.T("auth.passkey_pending", nil), Unsupported: catalog.T("auth.passkey_unsupported", nil), Waiting: catalog.T("auth.passkey_waiting", nil), SaveKeys: catalog.T("auth.passkey_save_keys", nil), Failed: catalog.T("auth.passkey_failed", nil), ActivationFailed: catalog.T("auth.passkey_activation_failed", nil), RegisterNoJS: catalog.T("auth.passkey_register_nojs", nil), LoginNoJS: catalog.T("auth.passkey_login_nojs", nil), StandardLogin: catalog.T("auth.passkey_standard_login", nil), TwoFactorLabel: catalog.T("auth.two_factor", nil), Loading: catalog.T("common.loading", nil), Passkeys: rows}
 		if owner.userType == "admin" {
 			data.RevokeBase = r.URL.Path
 		}
@@ -1127,7 +1127,7 @@ func (s *Server) handlePasskeyLoginPage(w http.ResponseWriter, r *http.Request) 
 	title := catalog.T("auth.passkey_sign_in", nil)
 	_, partialErr := r.Cookie("partial_session")
 	csrf := s.issuePreferenceCSRF(w, r)
-	content := executeTemplate(passkeyLoginTemplate, map[string]any{"Username": catalog.T("auth.username", nil), "SignIn": title, "RequireUsername": partialErr != nil, "Unsupported": catalog.T("auth.passkey_unsupported", nil), "Waiting": catalog.T("auth.passkey_waiting", nil), "Failed": catalog.T("auth.passkey_failed", nil), "LoginNoJS": catalog.T("auth.passkey_login_nojs", nil), "StandardLogin": catalog.T("auth.passkey_standard_login", nil), "CSRF": csrf})
+	content := executeTemplate(passkeyLoginTemplate, map[string]any{"Loading": catalog.T("common.loading", nil), "Username": catalog.T("auth.username", nil), "SignIn": title, "RequireUsername": partialErr != nil, "Unsupported": catalog.T("auth.passkey_unsupported", nil), "Waiting": catalog.T("auth.passkey_waiting", nil), "Failed": catalog.T("auth.passkey_failed", nil), "LoginNoJS": catalog.T("auth.passkey_login_nojs", nil), "StandardLogin": catalog.T("auth.passkey_standard_login", nil), "CSRF": csrf})
 	page := publicPageTemplateData{Title: title, Lead: catalog.T("auth.two_factor_lead", nil), NoIndex: true, Sections: []renderedPageSection{{ID: "passkey-login", Title: title, Content: template.HTML(content)}}}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
 		s.renderPrivatePageError(w, r, http.StatusInternalServerError)

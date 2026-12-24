@@ -18,11 +18,7 @@ func (sharedClusterSecretsTestStore) IsSharedClusterStore() bool { return true }
 
 func TestClusterSecretsSeedLocalChangesAndApplyConflictWinner(t *testing.T) {
 	ctx := context.Background()
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	shared := sharedClusterSecretsTestStore{SQLiteStore: database}
 	secretsPath := filepath.Join(t.TempDir(), "secrets.yml")
 	initial := "# keep this comment\nserver:\n  security:\n    encryption_key: node-local\n  mail:\n    password: initial\n"
@@ -86,11 +82,7 @@ func TestClusterSecretsSeedLocalChangesAndApplyConflictWinner(t *testing.T) {
 }
 
 func TestReencryptClusterSecretRowsIsIdempotentAcrossCurrentAndPreviousKeys(t *testing.T) {
-	database, err := store.NewSQLiteStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	previousKey := []byte("0123456789abcdef0123456789abcdef")
 	currentKey := []byte("abcdef0123456789abcdef0123456789")
 	oldValue, err := config.EncryptClusterSecret(previousKey, "unchanged\n")

@@ -326,7 +326,7 @@ func (s *Server) serveTorBackend(listener net.Listener) error {
 			manager := s.torManager
 			s.overlayMu.RUnlock()
 			if manager == nil || !sameOverlayHost(r.Host, manager.OnionAddress()) {
-				http.Error(w, "Misdirected request", http.StatusMisdirectedRequest)
+				writeLocalizedHTTPError(w, r, http.StatusMisdirectedRequest)
 				return
 			}
 			ctx := context.WithValue(r.Context(), overlayRequestKey{}, "tor")

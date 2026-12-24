@@ -51,9 +51,8 @@ var geoIPValidationCache = struct {
 }{entries: make(map[string]geoIPValidationResult)}
 
 type geoIPValidationResult struct {
-	modTime time.Time
-	size    int64
-	valid   bool
+	fileInfo os.FileInfo
+	valid    bool
 }
 
 // GeoIPService caches validated readers and reloads a database after atomic replacement.
@@ -64,8 +63,8 @@ type GeoIPService struct {
 }
 
 type geoIPReader struct {
-	reader  *maxminddb.Reader
-	modTime time.Time
+	reader   *maxminddb.Reader
+	fileInfo os.FileInfo
 }
 
 type geoIPCountryRecord struct {
@@ -217,7 +216,7 @@ func (service *GeoIPService) reader(id string) (*maxminddb.Reader, bool) {
 	}
 	service.mu.RLock()
 	cached := service.readers[id]
-	if cached != nil && cached.modTime.Equal(info.ModTime()) {
+	if cached != nil && geoIPFileInfoMatches(cached.fileInfo, info) {
 		reader := cached.reader
 		service.mu.RUnlock()
 		return reader, true
@@ -225,7 +224,7 @@ func (service *GeoIPService) reader(id string) (*maxminddb.Reader, bool) {
 	service.mu.RUnlock()
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if cached = service.readers[id]; cached != nil && cached.modTime.Equal(info.ModTime()) {
+	if cached = service.readers[id]; cached != nil && geoIPFileInfoMatches(cached.fileInfo, info) {
 		return cached.reader, true
 	}
 	reader, err := maxminddb.Open(path)
@@ -235,11 +234,15 @@ func (service *GeoIPService) reader(id string) (*maxminddb.Reader, bool) {
 		}
 		return nil, false
 	}
-	service.readers[id] = &geoIPReader{reader: reader, modTime: info.ModTime()}
+	service.readers[id] = &geoIPReader{reader: reader, fileInfo: info}
 	if cached != nil {
 		_ = cached.reader.Close()
 	}
 	return reader, true
+}
+
+func geoIPFileInfoMatches(previous, current os.FileInfo) bool {
+	return previous != nil && current != nil && previous.Size() == current.Size() && previous.ModTime().Equal(current.ModTime()) && os.SameFile(previous, current)
 }
 
 // GeoIPDatabaseIDs returns the independent database IDs used by storage and health.
@@ -338,14 +341,14 @@ func cachedGeoIPDatabaseValid(path string, source geoIPSource, now time.Time) bo
 	}
 	geoIPValidationCache.RLock()
 	cached, found := geoIPValidationCache.entries[path]
-	if found && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
+	if found && geoIPFileInfoMatches(cached.fileInfo, info) {
 		geoIPValidationCache.RUnlock()
 		return cached.valid
 	}
 	geoIPValidationCache.RUnlock()
 	valid := validateGeoIPDatabase(path, source, now) == nil
 	geoIPValidationCache.Lock()
-	geoIPValidationCache.entries[path] = geoIPValidationResult{modTime: info.ModTime(), size: info.Size(), valid: valid}
+	geoIPValidationCache.entries[path] = geoIPValidationResult{fileInfo: info, valid: valid}
 	geoIPValidationCache.Unlock()
 	return valid
 }

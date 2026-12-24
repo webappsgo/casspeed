@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -118,6 +119,45 @@ func TestContactChooserAndTypeForms(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestContactAcceptedSubmissionUsesPostRedirectGet(t *testing.T) {
+	handler := newTestContactHandler(t)
+	post := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/contact", nil)
+	response := httptest.NewRecorder()
+	handler.writeAccepted(response, post, false)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("accepted contact POST status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	location := response.Header().Get("Location")
+	if !strings.HasPrefix(location, "/server/contact?") || !strings.Contains(location, "submitted=1") {
+		t.Fatalf("accepted contact redirect = %q", location)
+	}
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, httptest.NewRequest(http.MethodGet, "https://casspeed.test"+location, nil))
+	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), html.EscapeString(handler.config.Server.Pages.Contact.SuccessMessage)) {
+		t.Fatalf("contact success GET status=%d body=%s", result.Code, result.Body.String())
+	}
+}
+
+func TestContactSecuritySuccessRedirectPreservesSafeTrackingNotice(t *testing.T) {
+	handler := newTestContactHandler(t)
+	trackingID := "sec_0123456789abcdef"
+	post := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/contact", nil)
+	response := httptest.NewRecorder()
+	handler.redirectAccepted(response, post, trackingID, true)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("accepted security report POST status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	location := response.Header().Get("Location")
+	if strings.Contains(location, "token=") || !strings.Contains(location, "tracking_id="+trackingID) || !strings.Contains(location, "acknowledged=1") {
+		t.Fatalf("security report redirect exposed an unexpected value: %q", location)
+	}
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, httptest.NewRequest(http.MethodGet, "https://casspeed.test"+location, nil))
+	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), trackingID) || !strings.Contains(result.Body.String(), contactText(httptest.NewRequest(http.MethodGet, "/server/contact", nil), "confirmation_email_sent")) {
+		t.Fatalf("security success GET status=%d body=%s", result.Code, result.Body.String())
 	}
 }
 

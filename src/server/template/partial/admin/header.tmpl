@@ -14,7 +14,7 @@
         <form class="admin-search" role="search" action="{{.Root}}users" method="get">
           <label class="visually-hidden" for="admin-user-search">{{.Labels.search}}</label>
           <input id="admin-user-search" type="search" name="q">
-          <button type="submit">{{.Labels.search_button}}</button>
+          <button type="submit" data-loading-text="{{.Labels.loading}}">{{.Labels.search_button}}</button>
         </form>
         <a class="admin-notification-link" href="{{.Root}}{{.AdminUsername}}/notifications">
           <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -31,11 +31,11 @@
         <form method="post" action="{{.BasePath}}/server/preferences" class="theme-toggle-form">
           <input type="hidden" name="csrf_token" value="{{.PreferenceCSRF}}">
           <input type="hidden" name="theme" value="{{.NextTheme}}">
-          <button class="theme-toggle__btn theme-button" type="submit" aria-label="{{.ThemeButtonLabel}}" title="{{.ThemeButtonLabel}}">{{.ThemeIcon}}</button>
+          <button class="theme-toggle__btn theme-button" type="submit" aria-label="{{.ThemeButtonLabel}}" title="{{.ThemeButtonLabel}}" data-loading-text="{{.Labels.loading}}">{{.ThemeIcon}}</button>
         </form>
         <form class="admin-logout" action="{{.LogoutPath}}" method="post">
           <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-          <button type="submit">{{.Labels.sign_out}}</button>
+          <button type="submit" data-loading-text="{{.Labels.loading}}">{{.Labels.sign_out}}</button>
         </form>
       {{end}}
     </div>

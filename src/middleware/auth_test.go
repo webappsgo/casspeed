@@ -61,8 +61,8 @@ func TestAuthMiddlewareRejectsMissingAndExpiredSessions(t *testing.T) {
 		cookieValue string
 		wantBody    string
 	}{
-		{name: "missing cookie", wantBody: "Unauthorized"},
-		{name: "expired session", cookieValue: "expired-token", wantBody: "Session expired"},
+		{name: "missing cookie", wantBody: "Sign in to continue."},
+		{name: "expired session", cookieValue: "expired-token", wantBody: "Sign in to continue."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/private", nil)

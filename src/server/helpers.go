@@ -15,6 +15,6 @@ func respondJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // respondError writes a JSON error response.
-func respondError(w http.ResponseWriter, status int, message string) {
-	respondJSON(w, status, map[string]string{"error": message})
+func respondError(w http.ResponseWriter, r *http.Request, status int) {
+	respondJSON(w, status, map[string]string{"error": localizedHTTPMessage(r, status)})
 }

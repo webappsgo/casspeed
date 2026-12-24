@@ -22,7 +22,7 @@ func (s *Server) handleAPILogin(authHandler *handler.AuthHandler) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid login request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var request struct {
@@ -31,7 +31,7 @@ func (s *Server) handleAPILogin(authHandler *handler.AuthHandler) http.HandlerFu
 			Password   string `json:"password"`
 		}
 		if err := json.Unmarshal(body, &request); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid login request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		identifier := strings.TrimSpace(request.Identifier)
@@ -74,14 +74,14 @@ func (s *Server) loginAdminAPI(w http.ResponseWriter, r *http.Request, account *
 			}
 		}
 		s.recordFailedAuthentication(r)
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid credentials"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	totpEnabled := false
 	if totpStore, ok := s.Store.(store.AdminTOTPStore); ok {
 		totp, err := totpStore.GetAdminTOTP(r.Context(), account.ID)
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Two-factor authentication is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		totpEnabled = totp != nil && totp.Enabled
@@ -89,7 +89,7 @@ func (s *Server) loginAdminAPI(w http.ResponseWriter, r *http.Request, account *
 	if totpEnabled || s.hasActivePasskey(r.Context(), "admin", strconv.Itoa(account.ID)) {
 		partialToken, err := s.createPartialAuthentication(r.Context(), strconv.Itoa(account.ID), "admin", false)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create two-factor challenge"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"requires_2fa": true, "partial_token": partialToken}})
@@ -101,26 +101,26 @@ func (s *Server) loginAdminAPI(w http.ResponseWriter, r *http.Request, account *
 func (s *Server) issueAdminAPIToken(w http.ResponseWriter, r *http.Request, adminID int, remaining *int) {
 	tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Administrator token storage is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	suffix, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create login token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	secret := "adm_" + suffix
 	digest := sha256.Sum256([]byte(secret))
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create login token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	expires := time.Now().UTC().Add(24 * time.Hour)
 	tokenID := hex.EncodeToString(id)
 	token := &model.APIToken{ID: tokenID, OwnerType: "admin", OwnerID: strconv.Itoa(adminID), UserID: strconv.Itoa(adminID), Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: "login", Scope: "global", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
 	if err := tokenStore.CreateLoginAPIToken(r.Context(), token); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to store login token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	data := map[string]any{"token": secret}
@@ -133,26 +133,26 @@ func (s *Server) issueAdminAPIToken(w http.ResponseWriter, r *http.Request, admi
 func (s *Server) handleAPILogout(w http.ResponseWriter, r *http.Request) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	token, identity, valid := s.validateBearerToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")))
 	if !valid || token == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	if identity.Admin {
 		adminTokens, ok := s.Store.(store.AdminAPITokenStore)
 		if !ok || token.ID == "operator" || strings.HasPrefix(token.ID, "admin-") {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This administrator token cannot be revoked here"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		if err := adminTokens.DeleteAdminAPIToken(r.Context(), token.ID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	} else if err := s.Store.DeleteAPIToken(r.Context(), token.ID); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	ownerID := identity.UserID

@@ -21,20 +21,22 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags "-s -w -X 'm
 
 FROM debian:latest
 RUN apt-get update && apt-get install -y --no-install-recommends \
-	bash ca-certificates curl openssl postgresql postgresql-contrib python3 \
+	bash ca-certificates curl openssl postgresql postgresql-contrib \
 	supervisor tini tor i2pd tzdata valkey \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& ln -s "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" /usr/local/lib/postgresql-bin
 RUN if getent passwd 899 >/dev/null || getent group 899 >/dev/null; then \
 	echo 'ERROR: AIO requires service account ID 899 to remain available' >&2; exit 1; \
-	fi
+	fi \
+	&& groupadd --system --gid 899 casspeed \
+	&& useradd --system --uid 899 --gid 899 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin casspeed
 RUN mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres /data/log/valkey /run/postgresql /run/valkey \
 	&& chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql \
 	&& chown -R valkey:valkey /data/db/valkey /data/log/valkey /run/valkey
 COPY docker/rootfs/ /
 COPY docker/rootfs-aio/ /
 COPY --from=builder /app/binary/casspeed /usr/local/bin/casspeed
-RUN chmod 0755 /usr/local/bin/casspeed /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/casspeed /usr/local/bin/entrypoint.sh /usr/local/bin/aio-app-start.sh
 ENV PORT=80 TZ=America/New_York PGDATA=/data/db/postgres DB_NAME=casspeed DB_USER=casspeed CACHE_URL=unix:///run/valkey/valkey.sock
 EXPOSE 80
 STOPSIGNAL SIGRTMIN+3

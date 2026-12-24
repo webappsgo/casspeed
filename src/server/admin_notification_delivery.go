@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
@@ -74,7 +75,7 @@ func (s *Server) notifyOtherAdmins(ctx context.Context, actorID int, event admin
 			}
 			s.publishAdminNotification(notification)
 		}
-		if mergeAdminNotificationPreferences(preferences)[event.Key].Email && s.EmailService != nil && s.EmailService.Available() {
+		if adminNotificationEmailPreferenceEnabled(event.Key, preferences, s.notificationEmailEventPolicies()) && s.EmailService != nil && s.EmailService.Available() {
 			if accounts, ok := s.Store.(interface {
 				GetAdminByID(context.Context, int) (*model.Admin, error)
 			}); ok {
@@ -102,6 +103,39 @@ func (s *Server) notifyOtherAdmins(ctx context.Context, actorID int, event admin
 		}
 	}
 	return webhookErr
+}
+
+func (s *Server) notificationEmailEventPolicies() map[string]bool {
+	s.configMu.RLock()
+	configured := s.Config.Server.Notifications.Email.Events
+	policies := make(map[string]bool, len(config.DefaultEmailEventPolicies()))
+	for event, enabled := range config.DefaultEmailEventPolicies() {
+		policies[event] = enabled
+	}
+	for event, enabled := range configured {
+		if _, supported := policies[event]; supported {
+			policies[event] = enabled
+		}
+	}
+	s.configMu.RUnlock()
+	return policies
+}
+
+func adminNotificationEmailPreferenceEnabled(event string, stored model.AdminNotificationPreferences, policies map[string]bool) bool {
+	if isRequiredAdminNotification(event) {
+		return true
+	}
+	if preference, configured := stored[event]; configured {
+		return preference.Email
+	}
+	policyEvent := event
+	if event == "2fa_enabled" || event == "2fa_disabled" {
+		policyEvent = "two_factor_changed"
+	}
+	if enabled, configured := policies[policyEvent]; configured {
+		return enabled
+	}
+	return adminNotificationPreferenceDefaults[event].Email
 }
 
 func isAdminSecurityEmail(event string) bool {
@@ -143,7 +177,7 @@ func (s *Server) notifyAdminAccountSecurityEvent(ctx context.Context, adminID in
 		}
 		s.publishAdminNotification(item)
 	}
-	if !preference.Email || s.EmailService == nil || !s.EmailService.Available() {
+	if !adminNotificationEmailPreferenceEnabled(key, preferences, s.notificationEmailEventPolicies()) || s.EmailService == nil || !s.EmailService.Available() {
 		return nil
 	}
 	account, err := accounts.GetAdminByID(ctx, adminID)

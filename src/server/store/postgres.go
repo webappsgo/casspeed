@@ -129,9 +129,18 @@ func PostgresDSNFromConfig(database config.Database) (string, error) {
 			}
 		}
 		if query.Get("sslmode") == "" {
-			query.Set("sslmode", "disable")
-			connection.RawQuery = query.Encode()
+			if strings.TrimSpace(database.SSLCA) != "" || query.Get("sslrootcert") != "" {
+				query.Set("sslmode", "verify-full")
+			} else if strings.TrimSpace(database.SSLCert) != "" || strings.TrimSpace(database.SSLKey) != "" || query.Get("sslcert") != "" || query.Get("sslkey") != "" {
+				query.Set("sslmode", "require")
+			} else {
+				query.Set("sslmode", "disable")
+			}
 		}
+		if err := applyPostgresTLSFiles(query, database); err != nil {
+			return "", err
+		}
+		connection.RawQuery = query.Encode()
 		return connection.String(), nil
 	}
 	database.Host = strings.Trim(strings.TrimSpace(database.Host), "[]")
@@ -147,6 +156,8 @@ func PostgresDSNFromConfig(database config.Database) (string, error) {
 	if database.SSLMode == "" {
 		if strings.TrimSpace(database.SSLCA) != "" {
 			database.SSLMode = "verify-full"
+		} else if strings.TrimSpace(database.SSLCert) != "" || strings.TrimSpace(database.SSLKey) != "" {
+			database.SSLMode = "require"
 		} else {
 			database.SSLMode = "disable"
 		}
@@ -159,8 +170,44 @@ func PostgresDSNFromConfig(database config.Database) (string, error) {
 	}
 	query := connection.Query()
 	query.Set("sslmode", database.SSLMode)
+	if err := applyPostgresTLSFiles(query, database); err != nil {
+		return "", err
+	}
 	connection.RawQuery = query.Encode()
 	return connection.String(), nil
+}
+
+func applyPostgresTLSFiles(query url.Values, database config.Database) error {
+	ca, cert, key := strings.TrimSpace(database.SSLCA), strings.TrimSpace(database.SSLCert), strings.TrimSpace(database.SSLKey)
+	for _, entry := range []struct {
+		queryKey   string
+		configured *string
+	}{{"sslrootcert", &ca}, {"sslcert", &cert}, {"sslkey", &key}} {
+		fromURL := strings.TrimSpace(query.Get(entry.queryKey))
+		if fromURL != "" && *entry.configured != "" && fromURL != *entry.configured {
+			return fmt.Errorf("PostgreSQL URL %s conflicts with its configured certificate path", entry.queryKey)
+		}
+		if fromURL != "" {
+			*entry.configured = fromURL
+		}
+	}
+	if (cert == "") != (key == "") {
+		return errors.New("PostgreSQL client certificate and key must be configured together")
+	}
+	mode := strings.ToLower(strings.TrimSpace(query.Get("sslmode")))
+	if mode == "disable" && (ca != "" || cert != "") {
+		return errors.New("PostgreSQL sslmode=disable cannot be used with ssl_ca, ssl_cert or ssl_key")
+	}
+	for _, entry := range []struct{ key, value string }{{"sslrootcert", ca}, {"sslcert", cert}, {"sslkey", key}} {
+		if entry.value == "" {
+			continue
+		}
+		if existing := query.Get(entry.key); existing != "" && existing != entry.value {
+			return fmt.Errorf("PostgreSQL URL %s conflicts with its configured certificate path", entry.key)
+		}
+		query.Set(entry.key, entry.value)
+	}
+	return nil
 }
 
 // IsSharedClusterStore marks this store as shared across server nodes.
@@ -175,18 +222,14 @@ func (s *SQLiteStore) migratePostgres(schema string) error {
 	if err := migratePostgresTableNames(tx); err != nil {
 		return err
 	}
-	statements := strings.Split(schema, ";")
-	for _, statement := range statements {
-		statement = strings.TrimSpace(statement)
-		if statement == "" {
-			continue
-		}
-		if strings.Contains(strings.ToUpper(statement), "CREATE TRIGGER") {
-			continue
-		}
+	tables, indexes, other := postgresSchemaStatementsByPhase(schema)
+	for _, statement := range tables {
 		if _, err := tx.Exec(postgresSchemaStatement(statement)); err != nil {
 			return fmt.Errorf("apply PostgreSQL base schema: %w", err)
 		}
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		return fmt.Errorf("create PostgreSQL schema migration table: %w", err)
 	}
 	if err := migratePostgresAdditiveColumns(tx); err != nil {
 		return err
@@ -206,6 +249,24 @@ func (s *SQLiteStore) migratePostgres(schema string) error {
 	if _, err := tx.Exec(`ALTER TABLE users ALTER COLUMN role_id SET NOT NULL`); err != nil {
 		return fmt.Errorf("require PostgreSQL user role identifiers: %w", err)
 	}
+	for _, statement := range indexes {
+		if _, err := tx.Exec(postgresSchemaStatement(statement)); err != nil {
+			return fmt.Errorf("apply PostgreSQL schema index: %w", err)
+		}
+	}
+	for _, statement := range postgresAdditiveIndexes {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("apply PostgreSQL additive schema index: %w", err)
+		}
+	}
+	for _, statement := range other {
+		if strings.Contains(strings.ToUpper(statement), "CREATE TRIGGER") {
+			continue
+		}
+		if _, err := tx.Exec(postgresSchemaStatement(statement)); err != nil {
+			return fmt.Errorf("apply PostgreSQL schema statement: %w", err)
+		}
+	}
 	for _, table := range []string{"server_roles", "users", "user_login_failures", "user_activity", "user_preferences", "admins", "invites", "tokens"} {
 		var sequence int64
 		remoteTable := postgresRemoteTableName(table)
@@ -218,6 +279,31 @@ func (s *SQLiteStore) migratePostgres(schema string) error {
 		return fmt.Errorf("commit PostgreSQL schema migration: %w", err)
 	}
 	return nil
+}
+
+var postgresAdditiveIndexes = []string{
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_source_external_id ON users(source, external_id) WHERE source <> 'local' AND external_id IS NOT NULL AND external_id <> ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_source_external_id ON admins(source, external_id) WHERE source <> 'local' AND external_id IS NOT NULL AND external_id <> ''`,
+}
+
+func postgresSchemaStatementsByPhase(schema string) (tables, indexes, other []string) {
+	for _, statement := range strings.Split(schema, ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		upper := strings.ToUpper(statement)
+		switch {
+		case strings.HasPrefix(upper, "CREATE TABLE"):
+			tables = append(tables, statement)
+		case strings.HasPrefix(upper, "CREATE INDEX"), strings.HasPrefix(upper, "CREATE UNIQUE INDEX"):
+			indexes = append(indexes, statement)
+		default:
+			other = append(other, statement)
+		}
+	}
+	return tables, indexes, other
 }
 
 func postgresRemoteTableName(table string) string {

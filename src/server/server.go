@@ -293,6 +293,7 @@ type Server struct {
 	fallbackRates                  map[string][]time.Time
 	rateFlushMu                    sync.Mutex
 	breachNotificationWorkerMu     sync.Mutex
+	securityBreaches               securityBreachDetector
 	rateFlushCancel                context.CancelFunc
 	rateFlushDone                  chan struct{}
 	ipMutex                        sync.RWMutex
@@ -363,8 +364,10 @@ type Server struct {
 	clusterSecretsMu               sync.Mutex
 	clusterSecretsInitialized      bool
 	clusterSecretsVersion          int64
+	clusterSecretDriftSince        map[string]time.Time
 	clusterSecretValues            map[string]string
 	clusterSecretVersions          map[string]int64
+	appSecretVersions              map[string]int
 	maintenanceOnly                bool
 	startupReadOnlyFallback        bool
 	startupSharedConfig            map[string]string
@@ -519,10 +522,19 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	}
 	if err != nil {
 		if logger.Error != nil {
-			logger.Error.Printf("database initialization failed; serving cached public content read-only")
+			logger.Error.Printf("database initialization failed; serving cached public content read-only: %s", safeDatabaseInitializationError(err, cfg.Server.Database))
 		}
 		fallback := newStartupReadOnlyServer(cfg, appMode, configDir, dataDir, logDir, version, commitID, buildDate, logger)
 		fallback.startupRecovery = fallback.recoverStartupDatabase
+		if errors.Is(err, store.ErrDatabaseSchemaAnomaly) {
+			fallback.maintenanceSince = time.Now().UTC()
+			fallback.maintenanceReason = "database_anomaly"
+			logger.AuditLog("security.breach_detected", map[string]any{"detection_type": "database_anomaly", "severity": "critical", "signal": "post_migration_schema_check_failed"})
+			logger.AuditLog("security.anomaly_detected", map[string]any{"anomaly_type": "database_schema_integrity", "score": 100, "signal": "post_migration_schema_check_failed"})
+			logger.AuditLog("security.breach_auto_action", map[string]any{"action": "reject_write_and_enter_maintenance", "reason": "database_anomaly"})
+			logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "database_anomaly", "target": "active_database"})
+			fallback.notifyMaintenance("Database integrity anomaly detected", "A required database table or column is missing. The application is serving in read-only maintenance mode.")
+		}
 		return fallback, nil
 	}
 	if err := syncClusterConfigurationAtStartup(context.Background(), runtimeStore, cfg, configDir, dataDir); err != nil {
@@ -599,7 +611,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 			_ = dbStore.Close()
 			return nil, fmt.Errorf("synchronizing shared encryption-key rotation: %w", err)
 		}
-		previousEncryptionKey, previousEncryptionKeyUntil, err = recoverEncryptionKeyRotation(context.Background(), secretsPath, dataDir, rotationStore)
+		previousEncryptionKey, previousEncryptionKeyUntil, err = recoverEncryptionKeyRotation(context.Background(), secretsPath, dataDir, rotationStore, logger)
 		if err != nil {
 			_ = dbStore.Close()
 			return nil, fmt.Errorf("recovering encryption-key rotation: %w", err)
@@ -682,6 +694,20 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	csrfSecret, err := dbStore.GetOrCreateCSRFSecret(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("loading CSRF secret: %w", err)
+	}
+	appSecretMetadata, ok := any(dbStore).(store.ClusterMetadataStore)
+	if !ok {
+		_ = dbStore.Close()
+		return nil, errors.New("database does not support application secret version tracking")
+	}
+	appSecretVersions := make(map[string]int, 3)
+	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
+		version, versionErr := appSecretMetadata.AppSecretVersion(context.Background(), name)
+		if versionErr != nil {
+			_ = dbStore.Close()
+			return nil, fmt.Errorf("read loaded application secret version %s: %w", name, versionErr)
+		}
+		appSecretVersions[name] = version
 	}
 	securityReports, err := NewSecurityReportService(dbStore, installationSecret, secrets.EncryptionKey, cfg.Server.Security.Reports.RetentionDays)
 	if err != nil {
@@ -815,6 +841,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 		commitID:                   commitID,
 		buildDate:                  buildDate,
 		clusterSecretsInitialized:  clusterSecretSnapshot != nil,
+		appSecretVersions:          appSecretVersions,
 		operatorTokenHash:          sha256.Sum256([]byte(secrets.ServerToken)),
 		operatorTokenInvalid:       secrets.ServerTokenInvalid || secrets.SecretsUnreadable,
 		nvdAPIKey:                  nvdAPIKey,
@@ -832,10 +859,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	}
 	if observer, ok := s.Store.(criticalWriteFailureObserver); ok {
 		observer.SetWriteFailureHandler(func(err error) {
-			if logger.Error != nil {
-				logger.Error.Printf("critical database write failure detected: %v", err)
-			}
-			s.observeMaintenance("database_connection")
+			s.enterDatabaseAnomaly("engine_integrity_failure")
 		})
 	}
 	logger.SetAuditMirror(func(entry logging.AuditRecord) error {
@@ -992,6 +1016,30 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	s.refreshHealthSnapshot()
 
 	return s, nil
+}
+
+func safeDatabaseInitializationError(err error, database config.Database) string {
+	if err == nil {
+		return "unknown database initialization error"
+	}
+	message := err.Error()
+	secrets := []string{database.URL, database.Password, database.Token}
+	if parsed, parseErr := url.Parse(database.URL); parseErr == nil {
+		if password, ok := parsed.User.Password(); ok {
+			secrets = append(secrets, password, url.QueryEscape(password), url.PathEscape(password))
+		}
+		for _, key := range []string{"password", "token", "auth_token", "api_key"} {
+			if value := parsed.Query().Get(key); value != "" {
+				secrets = append(secrets, value, url.QueryEscape(value), url.PathEscape(value))
+			}
+		}
+	}
+	for _, secret := range secrets {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[redacted]")
+		}
+	}
+	return message
 }
 
 func (s *Server) setupMiddleware() {
@@ -1180,7 +1228,7 @@ func (s *Server) startupUnavailableRoute(w http.ResponseWriter, r *http.Request)
 	maintenance := s.observeMaintenance("database_connection")
 	s.setMaintenanceHeaders(w, maintenance)
 	writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{
-		"ok": false, "error": "DATABASE_UNAVAILABLE", "message": "This route requires the unavailable shared database",
+		"ok": false, "error": "DATABASE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),
 	})
 }
 
@@ -1273,18 +1321,25 @@ func (s *Server) apiTokenMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if !strings.HasPrefix(header, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")) == "" {
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		tokenValue := strings.TrimPrefix(header, "Bearer ")
 		_, identity, valid := s.validateBearerToken(r.Context(), tokenValue)
 		if !valid {
 			s.recordFailedAuthentication(r)
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		if s.apiTokenOwnerRequiresPasswordChange(r.Context(), identity) {
-			s.writeBearerError(w, http.StatusForbidden, "password_change_required")
+			s.writeBearerError(w, r, http.StatusForbidden, "password_change_required")
+			return
+		}
+		if s.requireAPITokenStepUp(w, r, identity) {
+			return
+		}
+		if s.observeAPITokenSession(r, identity) {
+			s.writeBearerError(w, r, http.StatusUnauthorized, "session_anomaly")
 			return
 		}
 		adminPath := apiPrefix + "/server/" + s.Config.Server.AdminPath
@@ -1292,15 +1347,16 @@ func (s *Server) apiTokenMiddleware(next http.Handler) http.Handler {
 			adminPath = apiPrefix + "/server/administration"
 		}
 		if (r.URL.Path == adminPath || strings.HasPrefix(r.URL.Path, adminPath+"/")) && !identity.Admin {
-			s.writeBearerError(w, http.StatusForbidden, "insufficient_scope")
+			s.recordPrivilegeEscalation(r, identity)
+			s.writeBearerError(w, r, http.StatusForbidden, "insufficient_scope")
 			return
 		}
 		if identity.Scope == "agent" && !s.agentTokenRouteAllowed(identity, r.URL.Path) {
-			s.writeBearerError(w, http.StatusForbidden, "insufficient_scope")
+			s.writeBearerError(w, r, http.StatusForbidden, "insufficient_scope")
 			return
 		}
 		if identity.Scope == "read" && r.Method != http.MethodGet && r.Method != http.MethodHead || identity.Scope == "read-write" && r.Method == http.MethodDelete {
-			s.writeBearerError(w, http.StatusForbidden, "insufficient_scope")
+			s.writeBearerError(w, r, http.StatusForbidden, "insufficient_scope")
 			return
 		}
 		ctx := context.WithValue(r.Context(), apiTokenContextKey{}, identity)
@@ -1453,28 +1509,29 @@ func (s *Server) validOperatorToken(token string) bool {
 	return subtle.ConstantTimeCompare(got[:], s.operatorTokenHash[:]) == 1
 }
 
-func (s *Server) writeBearerError(w http.ResponseWriter, status int, code string) {
+func (s *Server) writeBearerError(w http.ResponseWriter, r *http.Request, status int, code string) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="casspeed", error="`+code+`"`)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	message := "The bearer token is invalid or missing"
-	if code == "insufficient_scope" {
-		message = "The bearer token does not have permission for this operation"
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code, "message": message, "details": map[string]any{}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code, "message": localizedHTTPMessage(r, status), "details": map[string]any{}})
 }
 
 func (s *Server) requireOperatorAPI(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		_, identity, valid := s.validateBearerToken(r.Context(), strings.TrimPrefix(header, "Bearer "))
-		if !valid || !identity.Admin {
+		if valid && !identity.Admin {
+			s.recordPrivilegeEscalation(r, identity)
+			s.writeBearerError(w, r, http.StatusForbidden, "insufficient_scope")
+			return
+		}
+		if !valid {
 			s.recordFailedAuthentication(r)
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), apiTokenContextKey{}, identity))
@@ -1486,7 +1543,7 @@ func (s *Server) requireOperatorDebug(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") || !s.validOperatorToken(strings.TrimPrefix(header, "Bearer ")) {
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -1516,7 +1573,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			if !allowed {
-				http.Error(w, "CORS origin is not allowed", http.StatusForbidden)
+				writeLocalizedHTTPError(w, r, http.StatusForbidden)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -1612,6 +1669,8 @@ func (s *Server) setupRoutes() {
 	}
 	authHandler := handler.NewAuthHandler(s.Store)
 	authHandler.SetURLBuilder(BuildURL)
+	authHandler.SetFailedLoginCallback(s.recordFailedLogin)
+	authHandler.SetPasswordResetTTL(parseUserPasswordResetTTL(s.Config.Server.Users.PasswordResetTTL))
 	authHandler.SetPasswordValidator(s.validateUserPassword)
 	authHandler.SetPasswordChangeRequired(func(user *model.User) bool {
 		return user != nil && (user.MustChangePassword || passwordExpired(user.PasswordChangedAt, s.Config.Server.Security.Password.MaxAgeDays, time.Now().UTC()))
@@ -1621,7 +1680,7 @@ func (s *Server) setupRoutes() {
 	authHandler.SetAccountLockoutPolicy(s.Config.Server.Security.AccountLockout)
 	if s.EmailService != nil {
 		authHandler.SetPasswordResetSender(func(recipient, resetURL string) error {
-			body := fmt.Sprintf("Use this one-time link to reset your CasSpeed password:\n\n%s\n\nThe link expires in one hour.", resetURL)
+			body := fmt.Sprintf("Use this one-time link to reset your CasSpeed password:\n\n%s\n\nThe link expires in %s.", resetURL, passwordResetExpiryLabel(s.userPasswordResetTTL()))
 			return s.EmailService.SendMessage(recipient, "", "CasSpeed password reset", body)
 		})
 		authHandler.SetUsernameReminderSender(func(recipient, username string) error {
@@ -2505,6 +2564,7 @@ func (s *Server) setupRoutes() {
 		s.Router.Post("/server/auth/ldap/{provider}", s.handleLDAPLoginPage)
 	}
 	if configuredExternalProviderEnabled(s.Config, "saml", "") {
+		s.Router.Get("/server/auth/saml", s.handleSAMLLoginChooser)
 		s.Router.Get("/server/auth/saml/{provider}", func(w http.ResponseWriter, req *http.Request) {
 			s.handleSAMLLoginStart(w, req, chi.URLParam(req, "provider"), false)
 		})
@@ -2644,7 +2704,7 @@ func optionalString(value any) *string {
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeUserJSON(w, http.StatusNotFound, map[string]any{
-			"ok": false, "error": "NOT_FOUND", "message": "The requested API route was not found.", "details": map[string]any{},
+			"ok": false, "error": "NOT_FOUND", "message": localizedHTTPMessage(r, http.StatusNotFound), "details": map[string]any{},
 		})
 		return
 	}
@@ -3036,6 +3096,9 @@ func (s *Server) cachedHealthResponse() healthResponse {
 func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	s.maintenanceMu.Lock()
 	defer s.maintenanceMu.Unlock()
+	if reason != "database_anomaly" && s.maintenanceReason == "database_anomaly" && !s.maintenanceSince.IsZero() {
+		return &healthMaintenance{Reason: s.maintenanceReason, Message: "Database integrity check failed", Since: s.maintenanceSince.Format(time.RFC3339Nano), SelfHealing: healthSelfHealingStatus{Enabled: false, Exhausted: true}}
+	}
 	if reason == "" {
 		if !s.maintenanceSince.IsZero() {
 			reason := s.maintenanceReason
@@ -3150,6 +3213,26 @@ func (s *Server) maintenanceRetryInterval() time.Duration {
 
 func (s *Server) maintenanceWriteMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.maintenanceMu.Lock()
+		databaseAnomaly := s.maintenanceReason == "database_anomaly" && !s.maintenanceSince.IsZero()
+		s.maintenanceMu.Unlock()
+		if databaseAnomaly {
+			path := r.URL.Path
+			apiPrefix := "/api/v1"
+			if s.Config != nil {
+				apiPrefix = s.Config.APIBasePath()
+			}
+			maintenancePath := "/server/" + configuredAdminPath(s.Config) + "/maintenance"
+			allowed := path == "/server/healthz" || path == "/server/healthz.json" || path == "/server/healthz.txt" || path == "/api/healthz" || path == apiPrefix+"/server/healthz" || path == apiPrefix+"/server/healthz.json" || path == apiPrefix+"/server/healthz.txt" || path == "/healthz" || path == "/healthz.json" || path == "/healthz.txt" || strings.HasPrefix(path, "/static/") || path == maintenancePath
+			if !allowed {
+				maintenance := s.observeMaintenance("database_anomaly")
+				s.setMaintenanceHeaders(w, maintenance)
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "MAINTENANCE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable), "details": map[string]any{"reason": "database_anomaly"}})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if s.clusterJoinPending.Load() {
 			apiPrefix := "/api/v1"
 			if s.Config != nil {
@@ -3160,7 +3243,7 @@ func (s *Server) maintenanceWriteMiddleware(next http.Handler) http.Handler {
 			if !allowed {
 				maintenance := s.observeMaintenance("cluster_join")
 				s.setMaintenanceHeaders(w, maintenance)
-				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "MAINTENANCE", "message": "Server is waiting to join its cluster", "details": map[string]any{"reason": "cluster_join"}})
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "MAINTENANCE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable), "details": map[string]any{"reason": "cluster_join"}})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -3168,6 +3251,25 @@ func (s *Server) maintenanceWriteMiddleware(next http.Handler) http.Handler {
 		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			if s.startupReadOnlyFallback {
+				next.ServeHTTP(w, r)
+				return
+			}
+			path := r.URL.Path
+			s.maintenanceMu.Lock()
+			databaseUnavailable := s.maintenanceReason == "database_connection" && !s.maintenanceSince.IsZero()
+			s.maintenanceMu.Unlock()
+			maintenancePath := "/server/" + configuredAdminPath(s.Config) + "/maintenance"
+			maintenancePage := path == maintenancePath
+			if databaseUnavailable && path != "/server/healthz" && path != "/server/healthz.json" && path != "/server/healthz.txt" && path != "/api/healthz" && path != "/healthz" && path != "/healthz.json" && path != "/healthz.txt" && !strings.HasPrefix(path, "/static/") && !maintenancePage {
+				maintenance := s.observeMaintenance("database_connection")
+				s.setMaintenanceHeaders(w, maintenance)
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{
+					"ok": false, "error": "MAINTENANCE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),
+					"details": map[string]any{"reason": maintenance.Reason, "self_healing": maintenance.SelfHealing.Enabled},
+				})
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -3195,7 +3297,7 @@ func (s *Server) maintenanceWriteMiddleware(next http.Handler) http.Handler {
 		maintenance := s.observeMaintenance(reason)
 		s.setMaintenanceHeaders(w, maintenance)
 		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "error": "MAINTENANCE", "message": "Server is in read-only maintenance mode",
+			"ok": false, "error": "MAINTENANCE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),
 			"details": map[string]any{"reason": maintenance.Reason, "self_healing": maintenance.SelfHealing.Enabled},
 		})
 	})
@@ -3525,7 +3627,7 @@ func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := xml.Marshal(set)
 	if err != nil {
-		http.Error(w, "Unable to generate sitemap", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	writeCachedXML(w, r, append([]byte(xml.Header), body...), "application/xml; charset=utf-8", s.startTime)
@@ -3564,7 +3666,7 @@ func (s *Server) handleAtomFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := xml.Marshal(atomFeed{ID: base, Title: "CasSpeed", Updated: updated.UTC().Format(time.RFC3339), Link: atomLink{Href: base, Rel: "alternate"}})
 	if err != nil {
-		http.Error(w, "Unable to generate feed", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	writeCachedXML(w, r, append([]byte(xml.Header), body...), "application/atom+xml; charset=utf-8", updated)
@@ -3574,7 +3676,7 @@ func (s *Server) handleRSSFeed(w http.ResponseWriter, r *http.Request) {
 	base := BuildURL(r, "/")
 	body, err := xml.Marshal(rssFeed{Version: "2.0", Channel: rssChannel{Title: "CasSpeed", Link: base, Description: "Public CasSpeed updates"}})
 	if err != nil {
-		http.Error(w, "Unable to generate feed", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	writeCachedXML(w, r, append([]byte(xml.Header), body...), "application/rss+xml; charset=utf-8", s.startTime)
@@ -4206,7 +4308,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			w.Header().Set("Retry-After", "60")
-			http.Error(w, "This node was removed from its cluster and must be rejoined", http.StatusServiceUnavailable)
+			writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		if isStrictTokenAction(r) && s.UserHandler != nil {
@@ -4218,11 +4320,31 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			s.recordAPIRateAbuse(r)
+			if retry := s.apiThreatThrottleRetry(peerIP(r.RemoteAddr), time.Now().UTC()); retry > 0 {
+				s.writeRateLimited(w, r, retry)
+				return
+			}
+		}
+		if r.Method == http.MethodPost && isLoginAttemptPath(r.URL.Path) {
+			if retry := s.loginThreatThrottleRetry(peerIP(r.RemoteAddr), time.Now().UTC()); retry > 0 {
+				s.recordFailedLogin(r, loginAttemptIdentifier(r))
+				s.writeRateLimited(w, r, retry)
+				return
+			}
+		}
 		if locked, retry := s.authFailureLockedOut(r); locked {
+			if r.Method == http.MethodPost && isLoginAttemptPath(r.URL.Path) {
+				s.recordFailedLogin(r, loginAttemptIdentifier(r))
+			}
 			s.writeRateLimited(w, r, retry)
 			return
 		}
 		if allowed, retryAfter := s.allowConfiguredRequest(r); !allowed {
+			if r.Method == http.MethodPost && isLoginAttemptPath(r.URL.Path) {
+				s.recordFailedLogin(r, loginAttemptIdentifier(r))
+			}
 			s.writeRateLimited(w, r, retryAfter)
 			return
 		}
@@ -4250,7 +4372,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 					if count > 1 {
 						s.recordIPOffense(r, "speed test interval exceeded")
 						w.Header().Set("Retry-After", fmt.Sprintf("%d", s.Config.Test.MinInterval))
-						http.Error(w, "Test interval too short", http.StatusTooManyRequests)
+						writeLocalizedHTTPError(w, r, http.StatusTooManyRequests)
 						return
 					}
 				}
@@ -4270,7 +4392,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 						}
 						cleanupCancel()
 						w.Header().Set("Retry-After", "60")
-						http.Error(w, "Too many concurrent tests", http.StatusTooManyRequests)
+						writeLocalizedHTTPError(w, r, http.StatusTooManyRequests)
 						return
 					}
 					defer func() {
@@ -4307,7 +4429,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			s.ipMutex.Unlock()
 			s.recordIPOffense(r, "too many concurrent speed tests")
 			w.Header().Set("Retry-After", "60")
-			http.Error(w, "Too many concurrent tests", http.StatusTooManyRequests)
+			writeLocalizedHTTPError(w, r, http.StatusTooManyRequests)
 			return
 		}
 
@@ -4317,7 +4439,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			s.ipMutex.Unlock()
 			s.recordIPOffense(r, "speed test interval exceeded")
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
-			http.Error(w, "Test interval too short", http.StatusTooManyRequests)
+			writeLocalizedHTTPError(w, r, http.StatusTooManyRequests)
 			return
 		}
 
@@ -4342,14 +4464,14 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func writeRateLimited(w http.ResponseWriter, retryAfter int) {
+func writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter int) {
 	if retryAfter < 1 {
 		retryAfter = 1
 	}
 	w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = w.Write([]byte(`{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}`))
+	writeUserJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "RATE_LIMITED", "message": localizedHTTPMessage(r, http.StatusTooManyRequests)})
 }
 
 func (s *Server) allowConfiguredRequest(r *http.Request) (bool, int) {

@@ -45,6 +45,8 @@ type SQLiteStore struct {
 	hotSessionUses                 map[string]time.Time
 }
 
+var ErrDatabaseSchemaAnomaly = errors.New("required database schema is missing")
+
 type pendingTokenUse struct {
 	ownerType string
 	column    string
@@ -297,9 +299,10 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_casefold ON users(username COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_casefold ON users(email COLLATE NOCASE);
 
-CREATE TABLE IF NOT EXISTS user_audit_subjects (
-	user_id INTEGER PRIMARY KEY,
-	subject_id TEXT NOT NULL UNIQUE
+CREATE TABLE IF NOT EXISTS privacy_subjects (
+	subject_ref TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL UNIQUE,
+	created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_login_failures (
@@ -530,30 +533,47 @@ CREATE TABLE IF NOT EXISTS user_notifications (
 	 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS user_data_requests (
-	 id TEXT PRIMARY KEY,
-	 user_id INTEGER,
-	 subject_id TEXT NOT NULL DEFAULT '',
-	 kind TEXT NOT NULL CHECK(kind IN ('export', 'deletion')),
-	 status TEXT NOT NULL CHECK(status IN ('queued', 'processing', 'ready', 'failed', 'completed', 'cancelled', 'expired')),
-	 error_code TEXT NOT NULL DEFAULT '',
-	 created_at TIMESTAMP NOT NULL,
-	 due_at TIMESTAMP,
-	 updated_at TIMESTAMP NOT NULL,
-	 file_size INTEGER NOT NULL DEFAULT 0,
-	 expires_at TIMESTAMP,
-	 claimed_at TIMESTAMP,
-	 claimed_by TEXT NOT NULL DEFAULT '',
-	 attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0)
+CREATE TABLE IF NOT EXISTS privacy_requests (
+	id TEXT PRIMARY KEY,
+	kind TEXT NOT NULL CHECK(kind IN ('export', 'delete')),
+	user_id INTEGER,
+	subject_ref TEXT NOT NULL,
+	status TEXT NOT NULL CHECK(status IN ('queued', 'processing', 'ready', 'completed', 'failed', 'cancelled', 'expired')),
+	active_key TEXT NOT NULL UNIQUE,
+	attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+	claimed_at INTEGER,
+	claimed_by TEXT,
+	error_code TEXT,
+	file_path TEXT,
+	file_size INTEGER,
+	run_after INTEGER NOT NULL,
+	status_hash TEXT,
+	status_expires_at INTEGER,
+	status_used_at INTEGER,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	finished_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_user_data_requests_due ON user_data_requests(kind, status, due_at);
+CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after);
 
-CREATE TABLE IF NOT EXISTS user_data_status_capabilities (
-	request_id TEXT PRIMARY KEY,
-	token_hash TEXT NOT NULL,
-	expires_at TIMESTAMP NOT NULL,
-	consumed_at TIMESTAMP
+CREATE TABLE IF NOT EXISTS privacy_cleanup_outbox (
+	id TEXT PRIMARY KEY,
+	request_id TEXT NOT NULL,
+	subject_ref TEXT NOT NULL,
+	target_kind TEXT NOT NULL CHECK(target_kind IN ('database', 'file', 'provider')),
+	target TEXT NOT NULL,
+	action TEXT NOT NULL,
+	reference_enc TEXT NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+	next_attempt_at INTEGER NOT NULL,
+	last_error_code TEXT,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_outbox_due ON privacy_cleanup_outbox(next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_outbox_request ON privacy_cleanup_outbox(request_id);
 
 CREATE TABLE IF NOT EXISTS breach_notifications (
 	breach_id TEXT NOT NULL,
@@ -741,38 +761,6 @@ CREATE TABLE IF NOT EXISTS app_secret_revocations (
 	PRIMARY KEY(name, version, node_id)
 );
 
-CREATE TABLE IF NOT EXISTS cluster_nodes (
-	id TEXT PRIMARY KEY,
-	hostname TEXT NOT NULL UNIQUE,
-	ip_address TEXT NOT NULL DEFAULT '',
-	public_url TEXT NOT NULL DEFAULT '',
-	display_name TEXT NOT NULL DEFAULT '',
-	version TEXT NOT NULL DEFAULT '',
-	commit_hash TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL DEFAULT 'healthy',
-	last_heartbeat TIMESTAMP NOT NULL,
-	joined_at TIMESTAMP NOT NULL,
-	system_info TEXT NOT NULL DEFAULT '{}',
-	installation_secret_version INTEGER NOT NULL DEFAULT 0,
-	server_security_encryption_key_version INTEGER NOT NULL DEFAULT 0,
-	cookie_signing_key_version INTEGER NOT NULL DEFAULT 0,
-	csrf_token_secret_version INTEGER NOT NULL DEFAULT 0,
-	learned_origins_version TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS cluster_join_tokens (
-	id TEXT PRIMARY KEY,
-	token_hash TEXT NOT NULL UNIQUE,
-	created_by TEXT NOT NULL,
-	hostname TEXT NOT NULL DEFAULT '',
-	label TEXT NOT NULL DEFAULT '',
-	created_at TIMESTAMP NOT NULL,
-	expires_at TIMESTAMP NOT NULL,
-	used_at TIMESTAMP,
-	used_by TEXT,
-	lockout_until TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_cluster_join_tokens_expiry ON cluster_join_tokens(expires_at);
-
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
 	user_id INTEGER PRIMARY KEY,
 	token_hash TEXT NOT NULL UNIQUE,
@@ -862,7 +850,10 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 		if err := s.migrateManagedAgents(); err != nil {
 			return err
 		}
-		return s.migrateRemoteConfigSchema("postgres")
+		if err := s.migrateRemoteConfigSchema("postgres"); err != nil {
+			return err
+		}
+		return s.checkRequiredSchema(context.Background(), schema)
 	}
 	if _, mysql := s.dialect.(mysqlQueryDialect); mysql {
 		if err := s.migrateMySQL(schema); err != nil {
@@ -874,7 +865,10 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 		if err := s.migrateManagedAgents(); err != nil {
 			return err
 		}
-		return s.migrateRemoteConfigSchema("mysql")
+		if err := s.migrateRemoteConfigSchema("mysql"); err != nil {
+			return err
+		}
+		return s.checkRequiredSchema(context.Background(), schema)
 	}
 	if _, mssql := s.dialect.(mssqlQueryDialect); mssql {
 		if err := s.migrateMSSQL(schema); err != nil {
@@ -886,7 +880,15 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 		if err := s.migrateManagedAgents(); err != nil {
 			return err
 		}
-		return s.migrateRemoteConfigSchema("mssql")
+		if err := s.migrateRemoteConfigSchema("mssql"); err != nil {
+			return err
+		}
+		return s.checkRequiredSchema(context.Background(), schema)
+	}
+	var err error
+	schema, err = sqliteSchemaForStoredUserKey(s.db, schema)
+	if err != nil {
+		return fmt.Errorf("adapt SQLite reference columns to stored user key type: %w", err)
 	}
 	s.deferSchemaIndexes = true
 	defer func() { s.deferSchemaIndexes = false }()
@@ -980,6 +982,12 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 	if err := s.migrateUserPrimaryKey(); err != nil {
 		return err
 	}
+	if err := s.addSQLiteCanonicalColumns(); err != nil {
+		return fmt.Errorf("restoring canonical SQLite columns after user ID conversion: %w", err)
+	}
+	if err := s.migratePasskeys(); err != nil {
+		return fmt.Errorf("migrating passkeys after user ID conversion: %w", err)
+	}
 	if err := s.migrateTOTPStorage(); err != nil {
 		return err
 	}
@@ -998,19 +1006,10 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 	if err := s.migrateExternalIdentity(); err != nil {
 		return err
 	}
-	if err := ensureSQLiteColumns(s.server(), "cluster_join_tokens", []struct{ name, definition string }{{"hostname", "TEXT NOT NULL DEFAULT ''"}, {"label", "TEXT NOT NULL DEFAULT ''"}}); err != nil {
-		return err
-	}
-	if err := s.createSchemaIndex(s.server(), `CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`); err != nil {
-		return fmt.Errorf("create pending cluster join hostname constraint: %w", err)
-	}
 	if err := ensureSQLiteColumns(s.db, "admin_sessions", []struct{ name, definition string }{{"auth_method", "TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))"}}); err != nil {
 		return err
 	}
 	if err := ensureSQLiteColumns(s.db, "partial_sessions", []struct{ name, definition string }{{"auth_method", "TEXT NOT NULL DEFAULT 'password'"}}); err != nil {
-		return err
-	}
-	if err := ensureSQLiteColumns(s.db, "user_data_requests", []struct{ name, definition string }{{"file_size", "INTEGER NOT NULL DEFAULT 0"}, {"expires_at", "TIMESTAMP"}, {"claimed_at", "TIMESTAMP"}, {"claimed_by", "TEXT NOT NULL DEFAULT ''"}, {"attempts", "INTEGER NOT NULL DEFAULT 0"}}); err != nil {
 		return err
 	}
 	if err := ensureSQLiteColumns(s.db, "users", []struct{ name, definition string }{{"password_changed_at", "TIMESTAMP"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}}); err != nil {
@@ -1086,7 +1085,157 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 			return fmt.Errorf("creating user-role constraint: %w", err)
 		}
 	}
+	return s.checkRequiredSchema(context.Background(), schema)
+}
+
+func (s *SQLiteStore) checkRequiredSchema(ctx context.Context, schema string) error {
+	expected := schemaExpectedColumns(schema)
+	for table, expectedColumns := range expected {
+		lookupTable := table
+		if s.dialect != nil {
+			lookupTable = postgresRemoteTableName(table)
+		}
+		database := s.db
+		if s.ownsServerDatabase {
+			if _, serverOwned := serverOwnedSQLiteTables[table]; serverOwned {
+				database = s.server()
+			}
+		}
+		if database == nil {
+			return fmt.Errorf("required database schema table %s is unavailable", table)
+		}
+		columns := make(map[string]struct{})
+		var rows *sql.Rows
+		var err error
+		if database.dialect == nil {
+			quoted := `"` + strings.ReplaceAll(lookupTable, `"`, `""`) + `"`
+			rows, err = database.QueryContext(ctx, `PRAGMA table_info(`+quoted+`)`)
+		} else if _, postgres := database.dialect.(postgresQueryDialect); postgres {
+			rows, err = database.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?`, lookupTable)
+		} else if _, mysql := database.dialect.(mysqlQueryDialect); mysql {
+			rows, err = database.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?`, lookupTable)
+		} else {
+			rows, err = database.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema=SCHEMA_NAME() AND table_name=?`, lookupTable)
+		}
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if database.dialect == nil {
+				var ordinal int
+				var kind string
+				var notNull, primaryKey int
+				var defaultValue any
+				if err := rows.Scan(&ordinal, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+					_ = rows.Close()
+					return err
+				}
+			} else if err := rows.Scan(&name); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			columns[strings.ToLower(name)] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, column := range expectedColumns {
+			if _, exists := columns[strings.ToLower(column)]; !exists {
+				return fmt.Errorf("%w: %s.%s", ErrDatabaseSchemaAnomaly, table, column)
+			}
+		}
+	}
 	return nil
+}
+
+func schemaExpectedColumns(schema string) map[string][]string {
+	result := make(map[string][]string)
+	for _, statement := range strings.Split(schema, ";") {
+		upper := strings.ToUpper(strings.TrimSpace(statement))
+		if !strings.HasPrefix(upper, "CREATE TABLE IF NOT EXISTS") {
+			continue
+		}
+		table := schemaStatementTable(statement)
+		start := strings.Index(statement, "(")
+		if table == "" || start < 0 {
+			continue
+		}
+		depth, quote, end := 0, byte(0), -1
+		for index := start; index < len(statement); index++ {
+			char := statement[index]
+			if quote != 0 {
+				if char == quote && (index+1 >= len(statement) || statement[index+1] != quote) {
+					quote = 0
+				} else if char == quote && index+1 < len(statement) {
+					index++
+				}
+				continue
+			}
+			if char == '\'' || char == '"' || char == '`' {
+				quote = char
+				continue
+			}
+			if char == '(' {
+				depth++
+			} else if char == ')' {
+				depth--
+				if depth == 0 {
+					end = index
+					break
+				}
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		for _, definition := range splitSchemaColumns(statement[start+1 : end]) {
+			fields := strings.Fields(strings.TrimSpace(definition))
+			if len(fields) == 0 {
+				continue
+			}
+			name := strings.Trim(fields[0], "`\"[]")
+			upperName := strings.ToUpper(name)
+			if strings.HasPrefix(upperName, "CONSTRAINT") || strings.HasPrefix(upperName, "PRIMARY") || strings.HasPrefix(upperName, "UNIQUE") || strings.HasPrefix(upperName, "CHECK") || strings.HasPrefix(upperName, "FOREIGN") {
+				continue
+			}
+			result[table] = append(result[table], name)
+		}
+	}
+	return result
+}
+
+func splitSchemaColumns(definition string) []string {
+	parts := make([]string, 0)
+	start, depth, quote := 0, 0, byte(0)
+	for index := 0; index < len(definition); index++ {
+		char := definition[index]
+		if quote != 0 {
+			if char == quote {
+				if index+1 < len(definition) && definition[index+1] == quote {
+					index++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		if char == '\'' || char == '"' || char == '`' {
+			quote = char
+		} else if char == '(' {
+			depth++
+		} else if char == ')' {
+			depth--
+		} else if char == ',' && depth == 0 {
+			parts = append(parts, definition[start:index])
+			start = index + 1
+		}
+	}
+	return append(parts, definition[start:])
 }
 
 func (s *SQLiteStore) addSQLiteCanonicalColumns() error {
@@ -1115,7 +1264,6 @@ func (s *SQLiteStore) addSQLiteCanonicalColumns() error {
 		},
 		"sessions":            {{"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"saml_provider", "TEXT"}, {"saml_name_id", "TEXT"}, {"saml_session_index", "TEXT"}, {"source", "TEXT NOT NULL DEFAULT 'local'"}, {"idp_sid", "TEXT"}, {"idp_sub", "TEXT"}},
 		"partial_sessions":    {{"auth_method", "TEXT NOT NULL DEFAULT 'password'"}},
-		"user_data_requests":  {{"file_size", "INTEGER NOT NULL DEFAULT 0"}, {"expires_at", "TIMESTAMP"}, {"claimed_at", "TIMESTAMP"}, {"claimed_by", "TEXT NOT NULL DEFAULT ''"}, {"attempts", "INTEGER NOT NULL DEFAULT 0"}},
 		"passkeys":            {{"active", "INTEGER NOT NULL DEFAULT 1"}, {"state", "TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack','active'))"}, {"pending_expires_at", "INTEGER"}},
 		"tokens":              {{"token_last4", "TEXT NOT NULL DEFAULT ''"}},
 		"email_verifications": {{"user_type", "TEXT NOT NULL DEFAULT 'user'"}, {"purpose", "TEXT NOT NULL DEFAULT 'registration'"}, {"email", "TEXT"}, {"pending_email", "TEXT"}},
@@ -1124,7 +1272,6 @@ func (s *SQLiteStore) addSQLiteCanonicalColumns() error {
 	if !s.ownsServerDatabase {
 		userColumns["admin_sessions"] = []struct{ name, definition string }{{"auth_method", "TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"saml_provider", "TEXT"}, {"saml_name_id", "TEXT"}, {"saml_session_index", "TEXT"}, {"source", "TEXT NOT NULL DEFAULT 'local'"}, {"idp_sid", "TEXT"}, {"idp_sub", "TEXT"}}
 		userColumns["security_thanks"] = []struct{ name, definition string }{{"handle", "TEXT"}, {"visible", "BOOLEAN NOT NULL DEFAULT TRUE"}}
-		userColumns["cluster_join_tokens"] = []struct{ name, definition string }{{"hostname", "TEXT NOT NULL DEFAULT ''"}, {"label", "TEXT NOT NULL DEFAULT ''"}}
 		userColumns["app_secrets"] = []struct{ name, definition string }{{"version", "INTEGER NOT NULL DEFAULT 1"}}
 	}
 	for table, columns := range userColumns {
@@ -1141,10 +1288,9 @@ func (s *SQLiteStore) addSQLiteCanonicalColumns() error {
 	}
 	if s.ownsServerDatabase {
 		for table, columns := range map[string][]struct{ name, definition string }{
-			"admin_sessions":      {{"auth_method", "TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"saml_provider", "TEXT"}, {"saml_name_id", "TEXT"}, {"saml_session_index", "TEXT"}, {"source", "TEXT NOT NULL DEFAULT 'local'"}, {"idp_sid", "TEXT"}, {"idp_sub", "TEXT"}},
-			"security_thanks":     {{"handle", "TEXT"}, {"visible", "BOOLEAN NOT NULL DEFAULT TRUE"}},
-			"cluster_join_tokens": {{"hostname", "TEXT NOT NULL DEFAULT ''"}, {"label", "TEXT NOT NULL DEFAULT ''"}},
-			"app_secrets":         {{"version", "INTEGER NOT NULL DEFAULT 1"}},
+			"admin_sessions":  {{"auth_method", "TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"saml_provider", "TEXT"}, {"saml_name_id", "TEXT"}, {"saml_session_index", "TEXT"}, {"source", "TEXT NOT NULL DEFAULT 'local'"}, {"idp_sid", "TEXT"}, {"idp_sub", "TEXT"}},
+			"security_thanks": {{"handle", "TEXT"}, {"visible", "BOOLEAN NOT NULL DEFAULT TRUE"}},
+			"app_secrets":     {{"version", "INTEGER NOT NULL DEFAULT 1"}},
 		} {
 			exists, err := s.sqliteTableExistsIn(s.server(), table)
 			if err != nil {
@@ -1192,8 +1338,6 @@ var serverOwnedSQLiteTables = map[string]struct{}{
 	"system_settings":                {},
 	"app_secrets":                    {},
 	"app_secret_revocations":         {},
-	"cluster_nodes":                  {},
-	"cluster_join_tokens":            {},
 	"security_reports":               {},
 	"captcha_challenges":             {},
 	"security_thanks":                {},
@@ -1212,7 +1356,7 @@ func executeServerSchema(database *instrumentedDB, schema string) error {
 		}
 		statement = sqliteCrossDatabaseForeignKey.ReplaceAllString(statement, "")
 		if _, err := writeStoreExecWithTimeout(context.Background(), database, 5*time.Minute, statement); err != nil {
-			return fmt.Errorf("creating server table schema for %s: %w", table, err)
+			return fmt.Errorf("creating server table schema for %s with statement %q: %w", table, statement, err)
 		}
 	}
 	return nil
@@ -1232,7 +1376,7 @@ func executeSQLiteSchemaTables(database *instrumentedDB, schema string, selected
 		}
 		statement = sqliteCrossDatabaseForeignKey.ReplaceAllString(statement, "")
 		if _, err := writeStoreExecWithTimeout(context.Background(), database, 5*time.Minute, statement); err != nil {
-			return fmt.Errorf("creating table schema for %s: %w", table, err)
+			return fmt.Errorf("creating table schema for %s with statement %q: %w", table, statement, err)
 		}
 	}
 	return nil
@@ -1252,7 +1396,7 @@ func executeSQLiteSchemaIndexes(database *instrumentedDB, schema string, selecte
 			}
 		}
 		if _, err := writeStoreExecWithTimeout(context.Background(), database, 5*time.Minute, statement); err != nil {
-			return fmt.Errorf("creating schema index on %s: %w", table, err)
+			return fmt.Errorf("creating schema index on %s with statement %q: %w", table, statement, err)
 		}
 	}
 	return nil
@@ -1391,7 +1535,9 @@ func containsAllColumns(available, requested []string) bool {
 	return true
 }
 
-func sqliteTableColumns(tx sqlTransaction, database, table string) ([]string, error) {
+func sqliteTableColumns(tx interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, database, table string) ([]string, error) {
 	if database != "main" && database != "server" {
 		return nil, fmt.Errorf("invalid database alias %q", database)
 	}
@@ -1414,81 +1560,7 @@ func sqliteTableColumns(tx sqlTransaction, database, table string) ([]string, er
 }
 
 func (s *SQLiteStore) migrateUserDataAuditSubjects() error {
-	if err := ensureSQLiteColumns(s.db, "user_data_requests", []struct{ name, definition string }{{"subject_id", "TEXT NOT NULL DEFAULT ''"}, {"claimed_at", "TIMESTAMP"}, {"claimed_by", "TEXT NOT NULL DEFAULT ''"}, {"attempts", "INTEGER NOT NULL DEFAULT 0"}}); err != nil {
-		return err
-	}
-	rows, err := s.db.Query(`PRAGMA table_info(user_data_requests)`)
-	if err != nil {
-		return err
-	}
-	userIDNotNull := false
-	for rows.Next() {
-		var index, notNull, primaryKey int
-		var name, dataType string
-		var defaultValue any
-		if err := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		if name == "user_id" {
-			userIDNotNull = notNull == 1
-		}
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if userIDNotNull {
-		if err := s.snapshotTableBeforeRebuild("user_data_requests"); err != nil {
-			return fmt.Errorf("snapshot before rebuilding user_data_requests: %w", err)
-		}
-		err := writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
-			statements := []string{
-				`ALTER TABLE user_data_requests RENAME TO user_data_requests_legacy`,
-				`CREATE TABLE user_data_requests (id TEXT PRIMARY KEY, user_id INTEGER, subject_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL CHECK(kind IN ('export','deletion')), status TEXT NOT NULL CHECK(status IN ('queued','processing','ready','failed','completed','cancelled','expired')), error_code TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, due_at TIMESTAMP, updated_at TIMESTAMP NOT NULL, file_size INTEGER NOT NULL DEFAULT 0, expires_at TIMESTAMP, claimed_at TIMESTAMP, claimed_by TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0))`,
-				`INSERT INTO user_data_requests(id,user_id,subject_id,kind,status,error_code,created_at,due_at,updated_at,file_size,expires_at,claimed_at,claimed_by,attempts) SELECT id,user_id,subject_id,kind,status,error_code,created_at,due_at,updated_at,file_size,expires_at,claimed_at,claimed_by,attempts FROM user_data_requests_legacy`,
-				`DROP TABLE user_data_requests_legacy`,
-			}
-			for _, statement := range statements {
-				if _, err := tx.Exec(statement); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `UPDATE user_data_requests SET claimed_at=COALESCE(claimed_at,updated_at,created_at),attempts=CASE WHEN attempts=0 THEN 1 ELSE attempts END WHERE status='processing'`); err != nil {
-		return err
-	}
-	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `UPDATE user_data_requests SET status='failed',error_code='duplicate_active_request',updated_at=CURRENT_TIMESTAMP WHERE user_id IS NOT NULL AND status IN ('queued','processing') AND id<>(SELECT active.id FROM user_data_requests AS active WHERE active.user_id=user_data_requests.user_id AND active.kind=user_data_requests.kind AND active.status IN ('queued','processing') ORDER BY active.created_at,active.id LIMIT 1)`); err != nil {
-		return err
-	}
-	if err := s.createSchemaIndex(s.db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_user_data_requests_active ON user_data_requests(user_id,kind) WHERE user_id IS NOT NULL AND status IN ('queued','processing')`); err != nil {
-		return err
-	}
-	userRows, err := s.db.Query(`SELECT id FROM users ORDER BY id`)
-	if err != nil {
-		return err
-	}
-	var userIDs []string
-	for userRows.Next() {
-		var userID string
-		if err := userRows.Scan(&userID); err != nil {
-			return errors.Join(err, userRows.Close())
-		}
-		userIDs = append(userIDs, userID)
-	}
-	if err := userRows.Close(); err != nil {
-		return err
-	}
-	for _, userID := range userIDs {
-		if _, err := s.GetOrCreateUserDataSubjectID(context.Background(), userID); err != nil {
-			return err
-		}
-	}
-	_, err = writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `UPDATE user_data_requests SET subject_id=(SELECT subject_id FROM user_audit_subjects WHERE user_id=user_data_requests.user_id) WHERE subject_id='' AND user_id IS NOT NULL`)
-	return err
+	return s.migratePrivacyRequestStorage()
 }
 
 func (s *SQLiteStore) migrateAppSecrets(database *instrumentedDB) error {
@@ -1649,7 +1721,7 @@ func (s *SQLiteStore) migrateExternalIdentity() error {
 }
 
 func ensureSQLiteColumns(db *instrumentedDB, table string, definitions []struct{ name, definition string }) error {
-	if table != "users" && table != "admins" && table != "sessions" && table != "admin_sessions" && table != "partial_sessions" && table != "user_data_requests" && table != "security_thanks" && table != "webauthn_challenges" && table != "tokens" && table != "cluster_join_tokens" && table != "speed_tests" && table != "user_preferences" && table != "passkeys" && table != "api_tokens" && table != "app_secrets" && table != "email_verifications" && table != "user_totp_secrets" && table != "admin_totp_secrets" {
+	if table != "users" && table != "admins" && table != "sessions" && table != "admin_sessions" && table != "partial_sessions" && table != "privacy_requests" && table != "security_thanks" && table != "webauthn_challenges" && table != "tokens" && table != "cluster_join_tokens" && table != "speed_tests" && table != "user_preferences" && table != "passkeys" && table != "api_tokens" && table != "app_secrets" && table != "email_verifications" && table != "user_totp_secrets" && table != "admin_totp_secrets" {
 		return fmt.Errorf("unsupported SQLite migration table")
 	}
 	ctx := context.Background()
@@ -1675,7 +1747,7 @@ func ensureSQLiteColumns(db *instrumentedDB, table string, definitions []struct{
 			statement := `ALTER TABLE ` + table + ` ADD COLUMN ` + column.name + ` ` + column.definition
 			_, err := writeStoreExecWithTimeout(ctx, db, 5*time.Minute, statement)
 			if err != nil {
-				return err
+				return fmt.Errorf("migrating table %s with statement %q: %w", table, statement, err)
 			}
 		}
 	}
@@ -1686,167 +1758,39 @@ func (s *SQLiteStore) migrateUserPrimaryKey() error {
 	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
 		return err
 	}
+	var idType string
+	if err := s.db.QueryRow(`SELECT type FROM pragma_table_info('users') WHERE name='id'`).Scan(&idType); err != nil {
+		return fmt.Errorf("inspect stored users.id key type: %w", err)
+	}
 	var applied int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='integer_user_ids'`).Scan(&applied); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='preserve_user_key_type'`).Scan(&applied); err != nil {
 		return err
 	}
 	if applied != 0 {
 		return nil
 	}
-	var idType string
-	rows, err := s.db.Query(`PRAGMA table_info(users)`)
-	if err != nil {
-		return err
+	if strings.TrimSpace(idType) == "" {
+		return errors.New("users.id has no stored key type")
 	}
-	for rows.Next() {
-		var index, notNull, primary int
-		var name, dataType string
-		var defaultValue any
-		if err := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primary); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		if name == "id" {
-			idType = strings.ToUpper(dataType)
-		}
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if idType == "INTEGER" {
-		_, err = writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `INSERT INTO schema_migrations(name) VALUES('integer_user_ids')`)
-		return err
-	}
-	if err := s.snapshotTableBeforeRebuild("users"); err != nil {
-		return fmt.Errorf("snapshot before rebuilding users: %w", err)
-	}
-	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
-		return err
-	}
-	defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON`) }()
-	err = writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
-		if _, err := tx.Exec(`CREATE TABLE users_integer (
-		id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, email TEXT UNIQUE NOT NULL,
-		display_name TEXT, bio TEXT, location TEXT, website TEXT, avatar_url TEXT, avatar_type TEXT NOT NULL DEFAULT 'gravatar',
-		email_verified INTEGER NOT NULL DEFAULT 1, notification_email TEXT, notification_email_verified INTEGER NOT NULL DEFAULT 1,
-		timezone TEXT, language TEXT NOT NULL DEFAULT 'en', visibility TEXT NOT NULL DEFAULT 'public',
-		org_visibility INTEGER NOT NULL DEFAULT 1, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
-		source TEXT NOT NULL DEFAULT 'local', external_id TEXT, groups TEXT NOT NULL DEFAULT '[]', last_sync TIMESTAMP,
-		approved INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, totp_secret TEXT NOT NULL DEFAULT '',
-		totp_enabled INTEGER NOT NULL DEFAULT 0, share_show_username INTEGER DEFAULT 0,
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login TIMESTAMP)`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO users_integer(username,email,display_name,bio,location,website,avatar_url,avatar_type,email_verified,notification_email,notification_email_verified,timezone,language,visibility,org_visibility,password_hash,role,source,external_id,groups,last_sync,approved,disabled,totp_secret,totp_enabled,share_show_username,created_at,updated_at,last_login)
-		SELECT username,email,display_name,bio,location,website,avatar_url,avatar_type,email_verified,notification_email,notification_email_verified,timezone,language,visibility,org_visibility,password_hash,role,source,external_id,groups,last_sync,approved,disabled,totp_secret,totp_enabled,share_show_username,created_at,updated_at,last_login FROM users ORDER BY rowid`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`CREATE TEMP TABLE user_id_map(old_id TEXT PRIMARY KEY,new_id INTEGER NOT NULL)`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO user_id_map(old_id,new_id) SELECT CAST(old.id AS TEXT), replacement.id FROM users old JOIN users_integer replacement ON replacement.username=old.username`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE partial_sessions SET user_id=CAST((SELECT new_id FROM user_id_map WHERE old_id=CAST(partial_sessions.user_id AS TEXT)) AS TEXT) WHERE user_type='user' AND EXISTS(SELECT 1 FROM user_id_map WHERE old_id=CAST(partial_sessions.user_id AS TEXT))`); err != nil {
-			return fmt.Errorf("migrate partial user sessions: %w", err)
-		}
-		for _, table := range []struct{ name, predicate string }{{"devices", "1=1"}, {"speed_tests", "user_id IS NOT NULL"}, {"api_tokens", "1=1"}, {"sessions", "1=1"}, {"user_totp_secrets", "1=1"}, {"user_reauthentication_proofs", "1=1"}, {"reauth_proofs", "1=1"}, {"user_notifications", "1=1"}, {"user_preferences", "1=1"}, {"password_reset_tokens", "1=1"}, {"email_verifications", "1=1"}, {"user_login_failures", "1=1"}, {"user_account_lockouts", "1=1"}, {"passkeys", "user_type='user'"}, {"webauthn_challenges", "user_type='user'"}} {
-			var tableExists int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table.name).Scan(&tableExists); err != nil {
-				return err
-			}
-			if tableExists == 0 {
-				continue
-			}
-			query := `UPDATE ` + table.name + ` SET user_id=(SELECT new_id FROM user_id_map WHERE old_id=CAST(` + table.name + `.user_id AS TEXT)) WHERE ` + table.predicate + ` AND EXISTS(SELECT 1 FROM user_id_map WHERE old_id=CAST(` + table.name + `.user_id AS TEXT))`
-			if _, err := tx.Exec(query); err != nil {
-				return fmt.Errorf("migrate %s user references: %w", table.name, err)
-			}
-		}
-		if _, err := tx.Exec(`UPDATE recovery_keys SET user_id=(SELECT new_id FROM user_id_map WHERE old_id=CAST(recovery_keys.user_id AS TEXT)) WHERE user_type='user' AND EXISTS(SELECT 1 FROM user_id_map WHERE old_id=CAST(recovery_keys.user_id AS TEXT))`); err != nil {
-			return fmt.Errorf("migrate recovery key owner IDs: %w", err)
-		}
-		if legacyRecoveryTable, err := sqliteTableExists(tx, "main", "passkey_recovery_codes"); err != nil {
-			return err
-		} else if legacyRecoveryTable {
-			if _, err := tx.Exec(`UPDATE passkey_recovery_codes SET owner_id=(SELECT new_id FROM user_id_map WHERE old_id=CAST(passkey_recovery_codes.owner_id AS TEXT)) WHERE owner_type='user' AND EXISTS(SELECT 1 FROM user_id_map WHERE old_id=CAST(passkey_recovery_codes.owner_id AS TEXT))`); err != nil {
-				return fmt.Errorf("migrate legacy passkey recovery owner IDs: %w", err)
-			}
-		}
-		if err := rebuildUserReferenceTables(tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DROP TABLE users`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`ALTER TABLE users_integer RENAME TO users`); err != nil {
-			return err
-		}
-		s.queueSchemaIndex(s.db, `CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)`)
-		fkRows, err := tx.Query(`PRAGMA foreign_key_check`)
-		if err != nil {
-			return err
-		}
-		if fkRows.Next() {
-			var table string
-			var rowID any
-			var parent string
-			var foreignKey int
-			if err := fkRows.Scan(&table, &rowID, &parent, &foreignKey); err != nil {
-				return errors.Join(err, fkRows.Close())
-			}
-			return errors.Join(fmt.Errorf("user ID migration found an invalid reference in %s row %v to %s", table, rowID, parent), fkRows.Close())
-		}
-		if err := fkRows.Err(); err != nil {
-			return errors.Join(err, fkRows.Close())
-		}
-		if err := fkRows.Close(); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations(name) VALUES('integer_user_ids')`); err != nil {
-			return err
-		}
-		return nil
-	})
+	_, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `INSERT INTO schema_migrations(name) VALUES('preserve_user_key_type')`)
 	return err
 }
 
-func rebuildUserReferenceTables(tx sqlTransaction) error {
-	tables := []struct{ name, create, columns string }{
-		{"devices", `CREATE TABLE devices_integer(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,name TEXT NOT NULL,last_seen TIMESTAMP,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,name,last_seen,created_at`},
-		{"speed_tests", `CREATE TABLE speed_tests_integer(id TEXT PRIMARY KEY,user_id INTEGER,device_id TEXT,timestamp TIMESTAMP NOT NULL,download_mbps REAL NOT NULL,upload_mbps REAL NOT NULL,ping_ms REAL NOT NULL,jitter_ms REAL NOT NULL,packet_loss REAL NOT NULL,client_ip_hash TEXT NOT NULL,user_agent TEXT,server_id TEXT,share_code TEXT UNIQUE,share_views INTEGER DEFAULT 0,owner_token_hash TEXT,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL,FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE SET NULL)`, `id,user_id,device_id,timestamp,download_mbps,upload_mbps,ping_ms,jitter_ms,packet_loss,client_ip_hash,user_agent,server_id,share_code,share_views,owner_token_hash,created_at`},
-		{"api_tokens", `CREATE TABLE api_tokens_integer(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,token_hash TEXT UNIQUE NOT NULL,token_prefix TEXT NOT NULL,name TEXT,scope TEXT NOT NULL DEFAULT 'global',expires_at TIMESTAMP,last_used TIMESTAMP,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,token_hash,token_prefix,name,scope,expires_at,last_used,created_at`},
-		{"sessions", `CREATE TABLE sessions_integer(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,data TEXT NOT NULL,expires_at TIMESTAMP NOT NULL,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,data,expires_at,created_at`},
-		{"user_totp_secrets", `CREATE TABLE user_totp_secrets_integer(user_id INTEGER PRIMARY KEY,encrypted_secret TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,recovery_code_hashes TEXT NOT NULL DEFAULT '[]',acknowledgement_id TEXT NOT NULL DEFAULT '',created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `user_id,encrypted_secret,enabled,recovery_code_hashes,acknowledgement_id,created_at,updated_at`},
-		{"user_notifications", `CREATE TABLE user_notifications_integer(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,link TEXT NOT NULL,read_at TIMESTAMP,created_at TIMESTAMP NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,type,title,message,link,read_at,created_at`},
-		{"user_preferences", `CREATE TABLE user_preferences_integer(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL UNIQUE,show_email INTEGER NOT NULL DEFAULT 0,show_activity INTEGER NOT NULL DEFAULT 1,show_orgs INTEGER NOT NULL DEFAULT 1,searchable INTEGER NOT NULL DEFAULT 1,email_security INTEGER NOT NULL DEFAULT 1,email_session INTEGER NOT NULL DEFAULT 1,email_mentions INTEGER NOT NULL DEFAULT 1,email_updates INTEGER NOT NULL DEFAULT 1,email_newsletter INTEGER NOT NULL DEFAULT 0,email_digest TEXT NOT NULL DEFAULT 'weekly',push_enabled INTEGER NOT NULL DEFAULT 0,push_mentions INTEGER NOT NULL DEFAULT 1,theme TEXT NOT NULL DEFAULT 'dark',font_size TEXT NOT NULL DEFAULT 'medium',reduce_motion INTEGER NOT NULL DEFAULT 0,date_format TEXT NOT NULL DEFAULT 'auto',time_format TEXT NOT NULL DEFAULT 'auto',created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,show_email,show_activity,show_orgs,searchable,email_security,email_session,email_mentions,email_updates,email_newsletter,email_digest,push_enabled,push_mentions,theme,font_size,reduce_motion,date_format,time_format,created_at,updated_at`},
-		{"password_reset_tokens", `CREATE TABLE password_reset_tokens_integer(user_id INTEGER PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,expires_at TIMESTAMP NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `user_id,token_hash,expires_at,created_at`},
-		{"user_login_failures", `CREATE TABLE user_login_failures_integer(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,failed_at TIMESTAMP NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `id,user_id,failed_at`},
-		{"user_account_lockouts", `CREATE TABLE user_account_lockouts_integer(user_id INTEGER PRIMARY KEY,lock_type TEXT NOT NULL,locked_at TIMESTAMP NOT NULL,locked_until TIMESTAMP,failed_attempts INTEGER NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`, `user_id,lock_type,locked_at,locked_until,failed_attempts`},
-		{"passkeys", `CREATE TABLE passkeys_integer(id TEXT PRIMARY KEY,user_type TEXT NOT NULL CHECK(user_type IN ('admin','user')),user_id INTEGER NOT NULL,name TEXT NOT NULL,public_key TEXT NOT NULL,sign_count INTEGER NOT NULL DEFAULT 0,transports TEXT NOT NULL DEFAULT '[]',aaguid TEXT,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,last_used TIMESTAMP,active INTEGER NOT NULL DEFAULT 1)`, `id,user_type,user_id,name,public_key,sign_count,transports,aaguid,created_at,last_used,active`},
-		{"webauthn_challenges", `CREATE TABLE webauthn_challenges_integer(id TEXT PRIMARY KEY,user_type TEXT NOT NULL CHECK(user_type IN ('admin','user')),user_id INTEGER NOT NULL,session_data TEXT NOT NULL,expires_at TIMESTAMP NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`, `id,user_type,user_id,session_data,expires_at,created_at`},
+func sqliteSchemaForStoredUserKey(database *instrumentedDB, schema string) (string, error) {
+	var storedType string
+	err := database.QueryRow(`SELECT type FROM pragma_table_info('users') WHERE name='id'`).Scan(&storedType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return schema, nil
 	}
-	for _, table := range tables {
-		var tableExists int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table.name).Scan(&tableExists); err != nil {
-			return err
-		}
-		if tableExists == 0 {
-			continue
-		}
-		if _, err := tx.Exec(table.create); err != nil {
-			return fmt.Errorf("create integer %s table: %w", table.name, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO ` + table.name + `_integer(` + table.columns + `) SELECT ` + table.columns + ` FROM ` + table.name); err != nil {
-			return fmt.Errorf("copy integer %s table: %w", table.name, err)
-		}
-		if _, err := tx.Exec(`DROP TABLE ` + table.name); err != nil {
-			return fmt.Errorf("drop legacy %s table: %w", table.name, err)
-		}
-		if _, err := tx.Exec(`ALTER TABLE ` + table.name + `_integer RENAME TO ` + table.name); err != nil {
-			return fmt.Errorf("rename integer %s table: %w", table.name, err)
-		}
+	if err != nil {
+		return "", err
 	}
-	return nil
+	storedType = strings.TrimSpace(storedType)
+	if storedType == "" || strings.EqualFold(storedType, "INTEGER") {
+		return schema, nil
+	}
+	pattern := regexp.MustCompile(`(?i)\b(user_id|owner_id)\s+INTEGER\b`)
+	return pattern.ReplaceAllString(schema, "$1 "+storedType), nil
 }
 
 func (s *SQLiteStore) migrateUserSettings() error {
@@ -1926,6 +1870,7 @@ func (s *SQLiteStore) migrateUserSettings() error {
 
 func (s *SQLiteStore) migrateEmailVerifications() error {
 	columns := map[string]bool{}
+	userIDType := "INTEGER"
 	rows, err := s.db.Query(`PRAGMA table_info(email_verifications)`)
 	if err != nil {
 		return err
@@ -1938,6 +1883,9 @@ func (s *SQLiteStore) migrateEmailVerifications() error {
 			return errors.Join(err, rows.Close())
 		}
 		columns[name] = true
+		if name == "user_id" && strings.TrimSpace(typ) != "" {
+			userIDType = typ
+		}
 	}
 	if err := rows.Close(); err != nil {
 		return err
@@ -1968,7 +1916,7 @@ func (s *SQLiteStore) migrateEmailVerifications() error {
 			if _, err := tx.Exec(`ALTER TABLE email_verifications RENAME TO email_verifications_legacy`); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`CREATE TABLE email_verifications (token_hash TEXT PRIMARY KEY,user_type TEXT NOT NULL DEFAULT 'user',user_id INTEGER NOT NULL,purpose TEXT NOT NULL DEFAULT 'registration',email TEXT,pending_email TEXT,expires_at TIMESTAMP NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+			if _, err := tx.Exec(`CREATE TABLE email_verifications (token_hash TEXT PRIMARY KEY,user_type TEXT NOT NULL DEFAULT 'user',user_id ` + userIDType + ` NOT NULL,purpose TEXT NOT NULL DEFAULT 'registration',email TEXT,pending_email TEXT,expires_at TIMESTAMP NOT NULL,created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
 				return err
 			}
 			pendingExpr := `NULL`
@@ -2109,8 +2057,7 @@ func (s *SQLiteStore) migrateAPITokenStorage() error {
 	if err := s.snapshotTableBeforeRebuild("api_tokens"); err != nil {
 		return fmt.Errorf("snapshot before rebuilding api_tokens: %w", err)
 	}
-	err = writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
-		if _, err := tx.Exec(`CREATE TABLE api_tokens_migrated (
+	apiTokenSchema, err := sqliteSchemaForStoredUserKey(s.db, `CREATE TABLE api_tokens_migrated (
 		id INTEGER PRIMARY KEY,
 		user_id INTEGER NOT NULL,
 		token_hash TEXT UNIQUE NOT NULL,
@@ -2121,7 +2068,12 @@ func (s *SQLiteStore) migrateAPITokenStorage() error {
 		last_used TIMESTAMP,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-		)`); err != nil {
+		)`)
+	if err != nil {
+		return fmt.Errorf("adapt api_tokens user ID type: %w", err)
+	}
+	err = writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
+		if _, err := tx.Exec(apiTokenSchema); err != nil {
 			return err
 		}
 		for _, token := range tokens {
@@ -2201,7 +2153,7 @@ func (s *SQLiteStore) sqliteTableExistsIn(database *instrumentedDB, name string)
 
 // migrateUnifiedTokenStore moves legacy user/admin tokens into the canonical owner-scoped table.
 func (s *SQLiteStore) migrateUnifiedTokenStore() error {
-	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `CREATE TABLE IF NOT EXISTS tokens (
+	tokenSchema, err := sqliteSchemaForStoredUserKey(s.db, `CREATE TABLE IF NOT EXISTS tokens (
 		id INTEGER PRIMARY KEY,
 		owner_type TEXT NOT NULL CHECK(owner_type IN ('admin', 'user', 'org')),
 		owner_id INTEGER NOT NULL,
@@ -2215,7 +2167,11 @@ func (s *SQLiteStore) migrateUnifiedTokenStore() error {
 		last_used_at TIMESTAMP,
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		UNIQUE(owner_type, owner_id, name)
-	)`); err != nil {
+	)`)
+	if err != nil {
+		return err
+	}
+	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, tokenSchema); err != nil {
 		return err
 	}
 	if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
@@ -2234,8 +2190,8 @@ func (s *SQLiteStore) migrateUnifiedTokenStore() error {
 	}
 	if userTokens {
 		if _, err := writeStoreExecWithTimeout(context.Background(), s.db, 5*time.Minute, `INSERT OR IGNORE INTO tokens(owner_type, owner_id, name, token_hash, token_prefix, scope, expires_at, last_used_at, created_at)
-			SELECT 'user', CAST(a.user_id AS INTEGER),
-				CASE WHEN EXISTS(SELECT 1 FROM tokens t WHERE t.owner_type='user' AND t.owner_id=CAST(a.user_id AS INTEGER) AND t.name=COALESCE(NULLIF(a.name, ''), 'default'))
+			SELECT 'user', a.user_id,
+				CASE WHEN EXISTS(SELECT 1 FROM tokens t WHERE t.owner_type='user' AND t.owner_id=a.user_id AND t.name=COALESCE(NULLIF(a.name, ''), 'default'))
 				THEN COALESCE(NULLIF(a.name, ''), 'legacy') || ' (legacy-' || a.id || ')' ELSE COALESCE(NULLIF(a.name, ''), 'default') END,
 				a.token_hash, a.token_prefix, COALESCE(NULLIF(a.scope, ''), 'global'), a.expires_at, a.last_used, COALESCE(a.created_at, CURRENT_TIMESTAMP) FROM api_tokens a`); err != nil {
 			return fmt.Errorf("migrating user API tokens: %w", err)
@@ -2293,6 +2249,179 @@ func (s *SQLiteStore) ProbeWrite(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// CheckDatabaseIntegrity runs the active engine's scheduled integrity signals.
+func (s *SQLiteStore) CheckDatabaseIntegrity(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("database integrity check is unavailable")
+	}
+	if s.dialect == nil {
+		databases := []*instrumentedDB{s.db}
+		if s.ownsServerDatabase && s.server() != nil {
+			databases = append(databases, s.server())
+		}
+		for _, database := range databases {
+			if err := checkSQLiteIntegrity(ctx, database); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if _, postgres := s.dialect.(postgresQueryDialect); postgres {
+		return nil
+	}
+	if _, mysql := s.dialect.(mysqlQueryDialect); mysql {
+		return checkMySQLIntegrity(ctx, s.db)
+	}
+	if _, mssql := s.dialect.(mssqlQueryDialect); mssql {
+		return checkMSSQLIntegrity(ctx, s.db)
+	}
+	return nil
+}
+
+func checkSQLiteIntegrity(ctx context.Context, database *instrumentedDB) error {
+	rows, err := database.QueryContext(ctx, `PRAGMA integrity_check`)
+	if err != nil {
+		return err
+	}
+	valid := false
+	for rows.Next() {
+		var result string
+		if err := rows.Scan(&result); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if result == "ok" {
+			valid = true
+		} else {
+			_ = rows.Close()
+			return errors.New("SQLite integrity check returned a non-ok result")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !valid {
+		return errors.New("SQLite integrity check returned no result")
+	}
+	fkRows, err := database.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	if fkRows.Next() {
+		_ = fkRows.Close()
+		return errors.New("SQLite foreign-key check returned a violation")
+	}
+	if err := fkRows.Err(); err != nil {
+		_ = fkRows.Close()
+		return err
+	}
+	return fkRows.Close()
+}
+
+func checkMySQLIntegrity(ctx context.Context, database *instrumentedDB) error {
+	rows, err := database.QueryContext(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name`)
+	if err != nil {
+		return err
+	}
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		tables = append(tables, table)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, table := range tables {
+		quoted := "`" + strings.ReplaceAll(table, "`", "``") + "`"
+		checkRows, err := database.QueryContext(ctx, `CHECK TABLE `+quoted)
+		if err != nil {
+			return err
+		}
+		for checkRows.Next() {
+			var name, operation, kind, status string
+			if err := checkRows.Scan(&name, &operation, &kind, &status); err != nil {
+				_ = checkRows.Close()
+				return err
+			}
+			if !strings.EqualFold(kind, "status") || !strings.EqualFold(status, "OK") {
+				_ = checkRows.Close()
+				return errors.New("MySQL table integrity check returned a non-ok structured status")
+			}
+		}
+		if err := checkRows.Err(); err != nil {
+			_ = checkRows.Close()
+			return err
+		}
+		if err := checkRows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkMSSQLIntegrity(ctx context.Context, database *instrumentedDB) error {
+	rows, err := database.QueryContext(ctx, `DBCC CHECKDB WITH TABLERESULTS, NO_INFOMSGS`)
+	if err != nil {
+		return err
+	}
+	columns, err := rows.Columns()
+	if err != nil {
+		_ = rows.Close()
+		return err
+	}
+	errorColumn := -1
+	for index, column := range columns {
+		if strings.EqualFold(column, "Error") {
+			errorColumn = index
+			break
+		}
+	}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		destinations := make([]any, len(columns))
+		for index := range values {
+			destinations[index] = &values[index]
+		}
+		if err := rows.Scan(destinations...); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if errorColumn >= 0 {
+			value := values[errorColumn]
+			var code int64
+			switch typed := value.(type) {
+			case int64:
+				code = typed
+			case []byte:
+				code, _ = strconv.ParseInt(string(typed), 10, 64)
+			case string:
+				code, _ = strconv.ParseInt(typed, 10, 64)
+			}
+			if code != 0 {
+				_ = rows.Close()
+				return errors.New("SQL Server integrity check returned a structured error row")
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	return rows.Close()
 }
 
 // SetWriteFailureHandler observes critical failures from direct SQL writes.
@@ -2748,15 +2877,20 @@ const userSelectColumns = `id,username,email,display_name,bio,location,website,a
 
 func scanUser(row rowScanner) (*model.User, error) {
 	user := &model.User{}
+	var storedID any
 	var displayName, bio, location, website, avatarURL, avatarType, notificationEmail, timezone sql.NullString
 	var externalID, samlNameID, samlSessionIndex, groups sql.NullString
 	var lastSync, lastLogin, passwordChangedAt sql.NullTime
-	err := row.Scan(&user.ID, &user.Username, &user.Email, &displayName, &bio, &location, &website, &avatarURL, &avatarType,
+	err := row.Scan(&storedID, &user.Username, &user.Email, &displayName, &bio, &location, &website, &avatarURL, &avatarType,
 		&user.EmailVerified, &notificationEmail, &user.NotificationEmailVerified, &timezone, &user.Language, &user.Visibility,
 		&user.PasswordHash, &passwordChangedAt, &user.MustChangePassword, &user.Role, &user.RoleID, &user.Source, &externalID, &samlNameID, &samlSessionIndex, &groups, &lastSync, &user.Approved, &user.Disabled, &user.TOTPSecret, &user.TOTPEnabled,
 		&user.ShareShowUsername, &user.CreatedAt, &user.UpdatedAt, &lastLogin)
 	if err != nil {
 		return nil, err
+	}
+	user.ID = storedID
+	if id, ok := storedID.([]byte); ok {
+		user.ID = string(id)
 	}
 	user.DisplayName, user.Bio, user.Location = displayName.String, bio.String, location.String
 	user.Website, user.AvatarURL, user.AvatarType, user.NotificationEmail, user.Timezone = website.String, avatarURL.String, avatarType.String, notificationEmail.String, timezone.String
@@ -2793,14 +2927,30 @@ func (s *SQLiteStore) GetUser(ctx context.Context, id string) (*model.User, erro
 }
 
 func (s *SQLiteStore) CreateUserNotification(ctx context.Context, notification *model.Notification) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO user_notifications (id, user_id, type, title, message, link, read_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		notification.ID, notification.UserID, notification.Type, notification.Title, notification.Message, notification.Link, notification.ReadAt, notification.CreatedAt)
-	return err
+	if notification == nil || notification.ID == "" || notification.UserID == "" || notification.Type == "" || notification.Title == "" || notification.Message == "" {
+		return fmt.Errorf("invalid user notification")
+	}
+	createdAt := notification.CreatedAt.UTC()
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	retentionCutoff := createdAt.Add(-time.Duration(s.adminNotificationRetentionDaysValue()) * 24 * time.Hour)
+	if err := deleteSQLiteRowsInBatches(ctx, s.db, "user_notifications", `user_id = ? AND created_at < ?`, notification.UserID, retentionCutoff); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO user_notifications (id, user_id, type, title, message, link, read_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		notification.ID, notification.UserID, notification.Type, notification.Title, notification.Message, notification.Link, notification.ReadAt, createdAt); err != nil {
+		return err
+	}
+	return deleteSQLiteRowsInBatches(ctx, s.db, "user_notifications", `user_id = ? AND id NOT IN (SELECT id FROM user_notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 100)`, notification.UserID, notification.UserID)
 }
 
 func (s *SQLiteStore) GetUserNotifications(ctx context.Context, userID string, limit int) ([]*model.Notification, error) {
 	if limit < 1 || limit > 100 {
 		limit = 50
+	}
+	if err := deleteSQLiteRowsInBatches(ctx, s.db, "user_notifications", `user_id = ? AND created_at < ?`, userID, time.Now().UTC().Add(-time.Duration(s.adminNotificationRetentionDaysValue())*24*time.Hour)); err != nil {
+		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, type, title, message, link, read_at, created_at FROM user_notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, userID, limit)
 	if err != nil {
@@ -3537,10 +3687,11 @@ func (s *SQLiteStore) DeleteUser(ctx context.Context, id string) error {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_audit_subjects WHERE user_id=?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM privacy_subjects WHERE user_id=?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE user_data_requests SET user_id=NULL,status=CASE WHEN kind='export' THEN 'expired' ELSE 'completed' END,updated_at=? WHERE user_id=?`, time.Now().UTC(), id); err != nil {
+		updatedAt := time.Now().UTC().Unix()
+		if _, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET user_id=NULL,status=CASE WHEN kind='export' THEN 'expired' ELSE status END,active_key=subject_ref||':'||kind||CASE WHEN (CASE WHEN kind='export' THEN 'expired' ELSE status END) IN ('queued','processing') THEN '' ELSE ':'||id END,updated_at=?,finished_at=CASE WHEN kind='export' THEN ? ELSE finished_at END WHERE user_id=?`, updatedAt, updatedAt, id); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)

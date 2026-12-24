@@ -157,28 +157,24 @@ func (s *SchedulerSQLiteStore) migrate() error {
 	if s.db.dialect == nil {
 		return s.migrateSQLite()
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("beginning scheduler schema migration: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if s.db.isPostgres() {
-		if err := migratePostgresTableNames(tx); err != nil {
-			return err
+	return writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
+		if s.db.isPostgres() {
+			if err := migratePostgresTableNames(tx); err != nil {
+				return err
+			}
 		}
-	}
-	statements := []string{
-		`CREATE TABLE IF NOT EXISTS app_secrets (
+		statements := []string{
+			`CREATE TABLE IF NOT EXISTS app_secrets (
 			name TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
 			version INTEGER NOT NULL DEFAULT 1,
 			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
-		`CREATE TABLE IF NOT EXISTS maintenance_probe (
+			`CREATE TABLE IF NOT EXISTS maintenance_probe (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			nonce TEXT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS audit_log (
+			`CREATE TABLE IF NOT EXISTS audit_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 			level TEXT NOT NULL DEFAULT 'info',
@@ -192,10 +188,10 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			details TEXT,
 			success INTEGER NOT NULL DEFAULT 1
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor_type, actor_id)`,
-		`CREATE TABLE IF NOT EXISTS backups (
+			`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor_type, actor_id)`,
+			`CREATE TABLE IF NOT EXISTS backups (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			filename TEXT NOT NULL UNIQUE,
 			filepath TEXT NOT NULL,
@@ -205,8 +201,8 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			checksum TEXT,
 			notes TEXT
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at)`,
-		`CREATE TABLE IF NOT EXISTS scheduler_tasks (
+			`CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at)`,
+			`CREATE TABLE IF NOT EXISTS scheduler_tasks (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			task_type TEXT NOT NULL DEFAULT 'global',
@@ -223,7 +219,7 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			locked_by TEXT,
 			locked_at INTEGER
 		)`,
-		`CREATE TABLE IF NOT EXISTS scheduler_history (
+			`CREATE TABLE IF NOT EXISTS scheduler_history (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			task_id TEXT NOT NULL,
 			started_at INTEGER NOT NULL,
@@ -232,21 +228,22 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			error TEXT,
 			duration_ms INTEGER
 		)`,
-		`CREATE TABLE IF NOT EXISTS update_check_state (
+			`CREATE TABLE IF NOT EXISTS update_check_state (
 			id TEXT PRIMARY KEY,
 			channel TEXT NOT NULL,
 			current_version TEXT NOT NULL,
 			latest_version TEXT NOT NULL,
 			available INTEGER NOT NULL,
-			checked_at INTEGER NOT NULL
+			checked_at INTEGER NOT NULL,
+			notified_version TEXT NOT NULL DEFAULT ''
 		)`,
-		`CREATE TABLE IF NOT EXISTS ssl_certificate_reminders (
+			`CREATE TABLE IF NOT EXISTS ssl_certificate_reminders (
 			certificate_fingerprint TEXT NOT NULL,
 			rung_days INTEGER NOT NULL CHECK (rung_days IN (30,14,7,3,1)),
 			notified_at INTEGER NOT NULL,
 			PRIMARY KEY (certificate_fingerprint, rung_days)
 		)`,
-		`CREATE TABLE IF NOT EXISTS webhook_outbox (
+			`CREATE TABLE IF NOT EXISTS webhook_outbox (
 			id TEXT PRIMARY KEY,
 			role TEXT NOT NULL CHECK (role IN ('admin','security','abuse','general')),
 			transport TEXT NOT NULL,
@@ -260,97 +257,86 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			updated_at INTEGER NOT NULL,
 			locked_until INTEGER
 		)`,
-	}
-	if _, mssql := s.db.dialect.(mssqlQueryDialect); mssql {
-		if err := migrateMSSQLScheduler(tx, statements); err != nil {
-			return err
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("committing SQL Server scheduler schema migration: %w", err)
+		if _, mssql := s.db.dialect.(mssqlQueryDialect); mssql {
+			if err := migrateMSSQLScheduler(tx, statements); err != nil {
+				return err
+			}
+			return nil
+		}
+		if _, mysql := s.db.dialect.(mysqlQueryDialect); mysql {
+			if err := migrateMySQLScheduler(tx, statements); err != nil {
+				return err
+			}
+			return nil
+		}
+		for _, statement := range statements {
+			if _, err := tx.Exec(statement); err != nil {
+				return fmt.Errorf("creating scheduler table: %w", err)
+			}
+		}
+		if s.db.isPostgres() {
+			if err := migratePostgresScheduler(tx); err != nil {
+				return err
+			}
+			return nil
+		}
+		for _, rename := range []struct {
+			table string
+			old   string
+			new   string
+		}{
+			{table: "scheduler_tasks", old: "task_id", new: "id"},
+			{table: "scheduler_tasks", old: "task_name", new: "name"},
+			{table: "scheduler_history", old: "ran_at", new: "started_at"},
+		} {
+			if err := renameSchedulerColumn(tx, rename.table, rename.old, rename.new); err != nil {
+				return err
+			}
+		}
+		for _, column := range []struct {
+			table string
+			name  string
+			type_ string
+		}{
+			{"scheduler_tasks", "id", "TEXT"},
+			{"scheduler_tasks", "name", "TEXT NOT NULL DEFAULT ''"},
+			{"scheduler_tasks", "task_type", "TEXT NOT NULL DEFAULT 'global'"},
+			{"scheduler_tasks", "enabled", "INTEGER NOT NULL DEFAULT 1"},
+			{"scheduler_tasks", "schedule", "TEXT NOT NULL DEFAULT ''"},
+			{"scheduler_tasks", "last_run", "INTEGER"},
+			{"scheduler_tasks", "next_run", "INTEGER"},
+			{"scheduler_tasks", "last_status", "TEXT"},
+			{"scheduler_tasks", "last_error", "TEXT"},
+			{"scheduler_tasks", "run_count", "INTEGER NOT NULL DEFAULT 0"},
+			{"scheduler_tasks", "fail_count", "INTEGER NOT NULL DEFAULT 0"},
+			{"scheduler_tasks", "retry_on_fail", "INTEGER NOT NULL DEFAULT 0"},
+			{"scheduler_tasks", "retry_delay", "TEXT NOT NULL DEFAULT ''"},
+			{"scheduler_tasks", "locked_by", "TEXT"},
+			{"scheduler_tasks", "locked_at", "INTEGER"},
+			{"scheduler_history", "id", "INTEGER"},
+			{"scheduler_history", "task_id", "TEXT NOT NULL DEFAULT ''"},
+			{"scheduler_history", "started_at", "INTEGER NOT NULL DEFAULT 0"},
+			{"scheduler_history", "finished_at", "INTEGER"},
+			{"scheduler_history", "status", "TEXT NOT NULL DEFAULT 'interrupted'"},
+			{"scheduler_history", "error", "TEXT"},
+			{"scheduler_history", "duration_ms", "INTEGER"},
+		} {
+			if err := ensureSchedulerColumn(tx, column.table, column.name, column.type_); err != nil {
+				return err
+			}
+		}
+		for _, statement := range []string{
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_tasks_id ON scheduler_tasks(id)`,
+			`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
+		} {
+			if _, err := tx.Exec(statement); err != nil {
+				return fmt.Errorf("creating scheduler index: %w", err)
+			}
 		}
 		return nil
-	}
-	if _, mysql := s.db.dialect.(mysqlQueryDialect); mysql {
-		if err := migrateMySQLScheduler(tx, statements); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("committing MySQL scheduler schema migration: %w", err)
-		}
-		return nil
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(statement); err != nil {
-			return fmt.Errorf("creating scheduler table: %w", err)
-		}
-	}
-	if s.db.isPostgres() {
-		if err := migratePostgresScheduler(tx); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("committing PostgreSQL scheduler schema migration: %w", err)
-		}
-		return nil
-	}
-	for _, rename := range []struct {
-		table string
-		old   string
-		new   string
-	}{
-		{table: "scheduler_tasks", old: "task_id", new: "id"},
-		{table: "scheduler_tasks", old: "task_name", new: "name"},
-		{table: "scheduler_history", old: "ran_at", new: "started_at"},
-	} {
-		if err := renameSchedulerColumn(tx, rename.table, rename.old, rename.new); err != nil {
-			return err
-		}
-	}
-	for _, column := range []struct {
-		table string
-		name  string
-		type_ string
-	}{
-		{"scheduler_tasks", "id", "TEXT"},
-		{"scheduler_tasks", "name", "TEXT NOT NULL DEFAULT ''"},
-		{"scheduler_tasks", "task_type", "TEXT NOT NULL DEFAULT 'global'"},
-		{"scheduler_tasks", "enabled", "INTEGER NOT NULL DEFAULT 1"},
-		{"scheduler_tasks", "schedule", "TEXT NOT NULL DEFAULT ''"},
-		{"scheduler_tasks", "last_run", "INTEGER"},
-		{"scheduler_tasks", "next_run", "INTEGER"},
-		{"scheduler_tasks", "last_status", "TEXT"},
-		{"scheduler_tasks", "last_error", "TEXT"},
-		{"scheduler_tasks", "run_count", "INTEGER NOT NULL DEFAULT 0"},
-		{"scheduler_tasks", "fail_count", "INTEGER NOT NULL DEFAULT 0"},
-		{"scheduler_tasks", "retry_on_fail", "INTEGER NOT NULL DEFAULT 0"},
-		{"scheduler_tasks", "retry_delay", "TEXT NOT NULL DEFAULT ''"},
-		{"scheduler_tasks", "locked_by", "TEXT"},
-		{"scheduler_tasks", "locked_at", "INTEGER"},
-		{"scheduler_history", "id", "INTEGER"},
-		{"scheduler_history", "task_id", "TEXT NOT NULL DEFAULT ''"},
-		{"scheduler_history", "started_at", "INTEGER NOT NULL DEFAULT 0"},
-		{"scheduler_history", "finished_at", "INTEGER"},
-		{"scheduler_history", "status", "TEXT NOT NULL DEFAULT 'interrupted'"},
-		{"scheduler_history", "error", "TEXT"},
-		{"scheduler_history", "duration_ms", "INTEGER"},
-	} {
-		if err := ensureSchedulerColumn(tx, column.table, column.name, column.type_); err != nil {
-			return err
-		}
-	}
-	for _, statement := range []string{
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_tasks_id ON scheduler_tasks(id)`,
-		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
-	} {
-		if _, err := tx.Exec(statement); err != nil {
-			return fmt.Errorf("creating scheduler index: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing scheduler schema migration: %w", err)
-	}
-	return nil
+	})
 }
 
 func (s *SchedulerSQLiteStore) migrateSQLite() error {
@@ -365,7 +351,7 @@ func (s *SchedulerSQLiteStore) migrateSQLite() error {
 		`CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at)`,
 		`CREATE TABLE IF NOT EXISTS scheduler_tasks (id TEXT PRIMARY KEY,name TEXT NOT NULL,task_type TEXT NOT NULL DEFAULT 'global',enabled INTEGER NOT NULL DEFAULT 1,schedule TEXT NOT NULL,last_run INTEGER,next_run INTEGER,last_status TEXT,last_error TEXT,run_count INTEGER NOT NULL DEFAULT 0,fail_count INTEGER NOT NULL DEFAULT 0,retry_on_fail INTEGER NOT NULL DEFAULT 0,retry_delay TEXT NOT NULL DEFAULT '',locked_by TEXT,locked_at INTEGER)`,
 		`CREATE TABLE IF NOT EXISTS scheduler_history (id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,status TEXT NOT NULL,error TEXT,duration_ms INTEGER)`,
-		`CREATE TABLE IF NOT EXISTS update_check_state (id TEXT PRIMARY KEY,channel TEXT NOT NULL,current_version TEXT NOT NULL,latest_version TEXT NOT NULL,available INTEGER NOT NULL,checked_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS update_check_state (id TEXT PRIMARY KEY,channel TEXT NOT NULL,current_version TEXT NOT NULL,latest_version TEXT NOT NULL,available INTEGER NOT NULL,checked_at INTEGER NOT NULL,notified_version TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE IF NOT EXISTS ssl_certificate_reminders (certificate_fingerprint TEXT NOT NULL,rung_days INTEGER NOT NULL CHECK (rung_days IN (30,14,7,3,1)),notified_at INTEGER NOT NULL,PRIMARY KEY (certificate_fingerprint, rung_days))`,
 		`CREATE TABLE IF NOT EXISTS webhook_outbox (id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK (role IN ('admin','security','abuse','general')),transport TEXT NOT NULL,event TEXT NOT NULL,payload TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,status TEXT NOT NULL CHECK (status IN ('pending','delivered','failed')),last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,locked_until INTEGER)`,
 	}
@@ -410,6 +396,7 @@ func (s *SchedulerSQLiteStore) migrateSQLite() error {
 			{"scheduler_tasks", "retry_on_fail", "INTEGER NOT NULL DEFAULT 0"}, {"scheduler_tasks", "retry_delay", "TEXT NOT NULL DEFAULT ''"}, {"scheduler_tasks", "locked_by", "TEXT"}, {"scheduler_tasks", "locked_at", "INTEGER"},
 			{"scheduler_history", "id", "INTEGER"}, {"scheduler_history", "task_id", "TEXT NOT NULL DEFAULT ''"}, {"scheduler_history", "started_at", "INTEGER NOT NULL DEFAULT 0"}, {"scheduler_history", "finished_at", "INTEGER"},
 			{"scheduler_history", "status", "TEXT NOT NULL DEFAULT 'interrupted'"}, {"scheduler_history", "error", "TEXT"}, {"scheduler_history", "duration_ms", "INTEGER"},
+			{"update_check_state", "notified_version", "TEXT NOT NULL DEFAULT ''"},
 		} {
 			if err := ensureSchedulerColumn(tx, column.table, column.name, column.type_); err != nil {
 				return err
@@ -435,12 +422,13 @@ func (s *SchedulerSQLiteStore) migrateSQLite() error {
 
 // UpdateCheckState is the last successfully persisted release-channel check.
 type UpdateCheckState struct {
-	ID             string
-	Channel        string
-	CurrentVersion string
-	LatestVersion  string
-	Available      bool
-	CheckedAt      time.Time
+	ID              string
+	Channel         string
+	CurrentVersion  string
+	LatestVersion   string
+	Available       bool
+	CheckedAt       time.Time
+	NotifiedVersion string
 }
 
 // SaveUpdateCheckState atomically replaces the singleton successful check.
@@ -457,8 +445,8 @@ func (s *SchedulerSQLiteStore) SaveUpdateCheckState(ctx context.Context, state U
 	if state.CheckedAt.IsZero() {
 		return fmt.Errorf("update check state requires a successful check time")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO update_check_state(id,channel,current_version,latest_version,available,checked_at)
-		VALUES(?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO update_check_state(id,channel,current_version,latest_version,available,checked_at,notified_version)
+		VALUES(?,?,?,?,?,?,'')
 		ON CONFLICT(id) DO UPDATE SET channel=excluded.channel,current_version=excluded.current_version,latest_version=excluded.latest_version,available=excluded.available,checked_at=excluded.checked_at`,
 		state.ID, state.Channel, state.CurrentVersion, state.LatestVersion, boolInt(state.Available), state.CheckedAt.UTC().Unix())
 	if err != nil {
@@ -472,14 +460,27 @@ func (s *SchedulerSQLiteStore) GetUpdateCheckState(ctx context.Context) (*Update
 	var state UpdateCheckState
 	var available int
 	var checkedAt int64
-	err := s.db.QueryRowContext(ctx, `SELECT id,channel,current_version,latest_version,available,checked_at FROM update_check_state WHERE id=?`, "server").Scan(
-		&state.ID, &state.Channel, &state.CurrentVersion, &state.LatestVersion, &available, &checkedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,channel,current_version,latest_version,available,checked_at,notified_version FROM update_check_state WHERE id=?`, "server").Scan(
+		&state.ID, &state.Channel, &state.CurrentVersion, &state.LatestVersion, &available, &checkedAt, &state.NotifiedVersion)
 	if err != nil {
 		return nil, err
 	}
 	state.Available = available != 0
 	state.CheckedAt = time.Unix(checkedAt, 0).UTC()
 	return &state, nil
+}
+
+func (s *SchedulerSQLiteStore) SetUpdateNotifiedVersion(ctx context.Context, version string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE update_check_state SET notified_version=? WHERE id='server'`, version)
+	if err != nil {
+		return fmt.Errorf("persisting update notification state: %w", err)
+	}
+	if rows, err := result.RowsAffected(); err != nil {
+		return err
+	} else if rows != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func renameSchedulerColumn(tx sqlTransaction, table, old, current string) error {

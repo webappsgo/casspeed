@@ -23,22 +23,26 @@ type mockStore struct {
 	tokens      map[string]*model.APIToken
 
 	// Inject controllable errors.
-	errGetUserByUsername error
-	errGetUser           error
-	errGetUserByEmail    error
-	errCreateSession     error
-	errDeleteSession     error
-	errGetSpeedTest      error
-	errGetByShareCode    error
-	errGetHistory        error
-	errCreateUser        error
-	errGetUserDevices    error
-	errCreateDevice      error
-	errDeleteDevice      error
-	errGetUserAPITokens  error
-	errCreateAPIToken    error
-	errDeleteAPIToken    error
-	passwordResetChecks  int
+	errGetUserByUsername  error
+	errGetUser            error
+	errGetUserByEmail     error
+	errCreateSession      error
+	errDeleteSession      error
+	errGetSpeedTest       error
+	errGetByShareCode     error
+	errGetHistory         error
+	errCreateUser         error
+	errGetUserDevices     error
+	errCreateDevice       error
+	errDeleteDevice       error
+	errGetUserAPITokens   error
+	errCreateAPIToken     error
+	errDeleteAPIToken     error
+	passwordResetChecks   int
+	passwordResetUserID   string
+	passwordResetHash     string
+	passwordResetExpiry   time.Time
+	passwordResetComplete bool
 }
 
 func newMockStore() *mockStore {
@@ -61,7 +65,7 @@ func (m *mockStore) CreateUser(_ context.Context, u *model.User) error {
 	if u.ID == 0 {
 		u.ID = int64(len(m.users) + 1)
 	}
-	m.users[strconv.FormatInt(u.ID, 10)] = u
+	m.users[model.UserIDString(u.ID)] = u
 	return nil
 }
 
@@ -283,7 +287,11 @@ func (m *mockStore) DeleteAPIToken(_ context.Context, id string) error {
 	return nil
 }
 func (m *mockStore) DeleteExpiredAPITokens(_ context.Context, _ time.Time) error { return nil }
-func (m *mockStore) CreatePasswordResetToken(_ context.Context, _, _ string, _ time.Time) error {
+
+func (m *mockStore) CreatePasswordResetToken(_ context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	m.passwordResetUserID = userID
+	m.passwordResetHash = tokenHash
+	m.passwordResetExpiry = expiresAt
 	return nil
 }
 func (m *mockStore) PasswordResetTokenValid(_ context.Context, _ string, _ time.Time) (bool, error) {
@@ -291,7 +299,7 @@ func (m *mockStore) PasswordResetTokenValid(_ context.Context, _ string, _ time.
 	return true, nil
 }
 func (m *mockStore) CompletePasswordReset(_ context.Context, _ string, _ time.Time, _ string) (bool, error) {
-	return false, nil
+	return m.passwordResetComplete, nil
 }
 func (m *mockStore) DeleteExpiredPasswordResetTokens(_ context.Context, _ time.Time) error {
 	return nil

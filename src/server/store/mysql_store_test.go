@@ -15,7 +15,7 @@ func TestMySQLDSNFromConfigSupportsConnectionURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"app:secret@tcp(db.example.test:3307)/casspeed", "parseTime=true", "tls=true"} {
+	for _, expected := range []string{"app:secret@tcp(db.example.test:3307)/casspeed", "parseTime=true", "tls=casspeed-"} {
 		if !strings.Contains(dsn, expected) {
 			t.Errorf("DSN does not contain %q", expected)
 		}
@@ -57,5 +57,21 @@ func TestMySQLDSNFromConfigUsesSharedBooleanParser(t *testing.T) {
 		URL:    "mysql://db.example.test/casspeed?parseTime=none",
 	}); err == nil {
 		t.Fatal("expected unsupported boolean value to be rejected")
+	}
+}
+
+func TestMySQLDSNFromConfigRejectsIncompleteTLSCertificatePair(t *testing.T) {
+	if _, err := MySQLDSNFromConfig(config.Database{Driver: "mysql", Host: "db.example.test", Name: "casspeed", Username: "app", SSLCert: "client.pem"}); err == nil {
+		t.Fatal("expected incomplete client certificate configuration to be rejected")
+	}
+}
+
+func TestMySQLDSNFromConfigDoesNotEnableTLSWithoutRequest(t *testing.T) {
+	dsn, err := MySQLDSNFromConfig(config.Database{Driver: "mysql", Host: "db.example.test", Name: "casspeed", Username: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "tls=false") {
+		t.Fatalf("DSN = %q, want TLS disabled when no mode is configured", dsn)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
@@ -20,27 +21,27 @@ func AuthMiddleware(store store.Store) func(http.Handler) http.Handler {
 			// Get session cookie
 			cookie, err := r.Cookie("session")
 			if err != nil {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				http.Error(w, i18n.HTTPErrorMessage(r, http.StatusUnauthorized), http.StatusUnauthorized)
 				return
 			}
 
 			// Get session from database
 			session, err := store.GetSession(r.Context(), cookie.Value)
 			if err != nil || session == nil {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				http.Error(w, i18n.HTTPErrorMessage(r, http.StatusUnauthorized), http.StatusUnauthorized)
 				return
 			}
 
 			// Check if expired
 			if session.ExpiresAt.Before(time.Now()) {
-				http.Error(w, "Session expired", http.StatusUnauthorized)
+				http.Error(w, i18n.HTTPErrorMessage(r, http.StatusUnauthorized), http.StatusUnauthorized)
 				return
 			}
 
 			// Get user
 			user, err := store.GetUser(r.Context(), session.UserID)
 			if err != nil || user == nil {
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				http.Error(w, i18n.HTTPErrorMessage(r, http.StatusUnauthorized), http.StatusUnauthorized)
 				return
 			}
 

@@ -4,11 +4,94 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/store"
 )
+
+type sharedSAMLRotationTestStore struct {
+	store.Store
+	store.SharedClusterNodeStore
+	store.ClusterStateStore
+	mu    sync.Mutex
+	state string
+}
+
+func (*sharedSAMLRotationTestStore) IsSharedClusterStore() bool { return true }
+
+func (s *sharedSAMLRotationTestStore) GetClusterState(_ context.Context, key string) (string, error) {
+	if key != samlCertificateRotationLeaseKey {
+		return "", nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state, nil
+}
+
+func (s *sharedSAMLRotationTestStore) SetClusterState(_ context.Context, key, value string, _ *string) error {
+	if key != samlCertificateRotationLeaseKey {
+		return nil
+	}
+	s.mu.Lock()
+	s.state = value
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *sharedSAMLRotationTestStore) CompareAndSwapClusterState(_ context.Context, key, expected, value string, _ *string) (bool, error) {
+	if key != samlCertificateRotationLeaseKey {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != expected {
+		return false, nil
+	}
+	s.state = value
+	return true, nil
+}
+
+func TestSAMLRotationLeaseSerializesConcurrentClusterRecovery(t *testing.T) {
+	shared := &sharedSAMLRotationTestStore{}
+	nodeOne := &Server{Store: shared, Config: &config.Config{Server: config.ServerConfig{Cluster: config.ClusterIdentityConfig{NodeID: "node-one"}}}}
+	nodeTwo := &Server{Store: shared, Config: &config.Config{Server: config.ServerConfig{Cluster: config.ClusterIdentityConfig{NodeID: "node-two"}}}}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan error, 1)
+	var operations atomic.Int32
+	go func() {
+		_, err := nodeOne.withSAMLRotationLease(context.Background(), func() error {
+			operations.Add(1)
+			close(started)
+			<-release
+			return nil
+		})
+		finished <- err
+	}()
+	<-started
+	acquired, err := nodeTwo.withSAMLRotationLease(context.Background(), func() error {
+		operations.Add(1)
+		return nil
+	})
+	if err != nil || acquired || operations.Load() != 1 {
+		t.Fatalf("second node lease = acquired %t, operations %d, error %v; want no acquisition while first node is recovering", acquired, operations.Load(), err)
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatalf("first node recovery lease: %v", err)
+	}
+	acquired, err = nodeTwo.withSAMLRotationLease(context.Background(), func() error {
+		operations.Add(1)
+		return nil
+	})
+	if err != nil || !acquired || operations.Load() != 2 {
+		t.Fatalf("second node lease after release = acquired %t, operations %d, error %v; want successful recovery", acquired, operations.Load(), err)
+	}
+}
 
 func TestSAMLRotationThresholdBoundary(t *testing.T) {
 	now := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
@@ -26,6 +109,33 @@ func TestSAMLRotationThresholdBoundary(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := samlCertificateNeedsRotation(test.notAfter, now, threshold); got != test.want {
 				t.Errorf("samlCertificateNeedsRotation(%s) = %t, want %t", test.notAfter.Sub(now), got, test.want)
+			}
+		})
+	}
+}
+
+func TestSchedulerRegistersSAMLRotationOnlyForEnabledProviders(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		saml     config.SAMLAuthConfig
+		wantTask bool
+	}{
+		{name: "SAML disabled", saml: config.SAMLAuthConfig{}},
+		{name: "no providers", saml: config.SAMLAuthConfig{Enabled: true}},
+		{name: "provider disabled", saml: config.SAMLAuthConfig{Enabled: true, Providers: []config.SAMLProviderConfig{{Name: "idp"}}}},
+		{name: "provider enabled", saml: config.SAMLAuthConfig{Enabled: true, Providers: []config.SAMLProviderConfig{{Name: "idp", Enabled: true}}}, wantTask: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Server.Auth.SAML = test.saml
+			server := &Server{Config: cfg}
+			if err := server.initializeScheduler("UTC"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(server.Scheduler.Stop)
+			_, err := server.Scheduler.GetTask("saml_cert_rotation")
+			if got := err == nil; got != test.wantTask {
+				t.Fatalf("SAML rotation task registered = %t, want %t (error=%v)", got, test.wantTask, err)
 			}
 		})
 	}

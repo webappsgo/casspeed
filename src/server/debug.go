@@ -75,7 +75,7 @@ func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := chi.Walk(s.currentRouter(), walkFunc); err != nil {
-		respondError(w, http.StatusInternalServerError, "Failed to walk routes")
+		respondError(w, r, http.StatusInternalServerError)
 		return
 	}
 
@@ -144,7 +144,7 @@ func (s *Server) handleDebugDB(w http.ResponseWriter, r *http.Request) {
 // handleDebugScheduler returns registered scheduler task state.
 func (s *Server) handleDebugScheduler(w http.ResponseWriter, r *http.Request) {
 	if s.Scheduler == nil {
-		respondError(w, http.StatusServiceUnavailable, "Scheduler is unavailable")
+		respondError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	respondJSON(w, http.StatusOK, s.Scheduler.GetStatus())

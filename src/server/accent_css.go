@@ -9,7 +9,7 @@ import (
 func (s *Server) handleAccentCSS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	s.configMu.RLock()

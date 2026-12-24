@@ -127,11 +127,11 @@ func geoIPCountryBlocked(geoConfig config.GeoIPConfig, country string, found boo
 
 func isGeoIPInternalIP(address net.IP) bool {
 	if address == nil {
-		return true
+		return false
 	}
 	parsed, err := netip.ParseAddr(address.String())
 	if err != nil {
-		return true
+		return false
 	}
 	return parsed.IsLoopback() || parsed.IsPrivate() || parsed.IsLinkLocalUnicast() || parsed.IsLinkLocalMulticast() || parsed.IsUnspecified() || parsed.IsMulticast()
 }

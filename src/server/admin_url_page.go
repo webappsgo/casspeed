@@ -34,7 +34,7 @@ var adminURLDetectionPageTemplate = template.Must(template.New("admin-url-detect
 <label><input type="checkbox" name="log_changes" value="true" {{if .LogChanges}}checked{{end}}> {{.LogChangesLabel}}</label>
 <label><input type="checkbox" name="live_reload" value="true" {{if .LiveReload}}checked{{end}}> {{.LiveReloadLabel}}</label>
 </section>
-<button class="btn btn-primary" type="submit">{{.SaveLabel}}</button>
+<button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.SaveLabel}}</button>
 </form>
 <section class="section-card" aria-labelledby="url-detection-observed-heading">
 <h2 id="url-detection-observed-heading">{{.ObservedHeading}}</h2>
@@ -59,6 +59,7 @@ type adminURLDetectionPageData struct {
 	LogChangesLabel   string
 	LiveReloadLabel   string
 	SaveLabel         string
+	Loading           string
 	ObservedHeading   string
 	NoDomains         string
 	WildcardLabel     string
@@ -130,7 +131,7 @@ func (s *Server) adminURLDetectionPageData(w http.ResponseWriter, r *http.Reques
 		OriginLabel: labels["origin_label"], OriginHelp: labels["origin_help"], LearningHeading: labels["learning_heading"],
 		LearningLabel: labels["learning"], MinSamplesLabel: labels["min_samples"], SampleWindowLabel: labels["sample_window"],
 		SampleWindowHelp: labels["sample_window_help"], LogChangesLabel: labels["log_changes"], LiveReloadLabel: labels["live_reload"],
-		SaveLabel: labels["save"], ObservedHeading: labels["observed_heading"], NoDomains: labels["no_domains"],
+		SaveLabel: labels["save"], Loading: serverAdminCatalog(r).T("common.loading", nil), ObservedHeading: labels["observed_heading"], NoDomains: labels["no_domains"],
 		WildcardLabel: labels["wildcard"], NoWildcard: labels["no_wildcard"], HTTPNotice: labels["http_notice"],
 		SavedText: labels["saved"], InvalidOriginText: labels["invalid_origin"], Path: prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/url"),
 		CSRF: s.issuePreferenceCSRF(w, r),

@@ -2,17 +2,12 @@ package store
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestDeleteClusterNodeRecordsSecretRevocationsAtomically(t *testing.T) {
-	database, err := NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newTestStore(t)
 	ctx := context.Background()
 	if _, err := database.GetOrCreateAppSecret(ctx, "installation_secret"); err != nil {
 		t.Fatal(err)
@@ -41,11 +36,7 @@ func TestDeleteClusterNodeRecordsSecretRevocationsAtomically(t *testing.T) {
 }
 
 func TestPruneClusterNodeRechecksHeartbeatDuringAtomicDelete(t *testing.T) {
-	database, err := NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	if err := database.UpsertClusterNode(ctx, ClusterNode{ID: "active", Hostname: "active.example.test", JoinedAt: now.Add(-2 * time.Hour), LastHeartbeat: now}); err != nil {

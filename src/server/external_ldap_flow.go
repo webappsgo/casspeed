@@ -20,16 +20,17 @@ import (
 
 const externalLDAPCSRFCookie = "external_ldap_csrf"
 
-var externalLDAPChooserTemplate = template.Must(template.New("external-ldap-chooser").Parse(`<ul class="hub-list">{{range .Providers}}<li class="hub-item"><a class="hub-link" href="{{$.BasePath}}/server/auth/ldap/{{.Name}}"><span class="hub-title">{{.DisplayName}}</span></a></li>{{end}}</ul>`))
-var externalLDAPLoginTemplate = template.Must(template.New("external-ldap-login").Parse(`{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="username">{{.Username}}</label><input class="input" id="username" name="username" autocomplete="username" required></div><div class="form-group"><label for="password">{{.Password}}</label><input class="input" id="password" name="password" type="password" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit">{{.Submit}}</button></form>`))
+var externalLDAPChooserTemplate = template.Must(template.New("external-auth-chooser").Parse(`<ul class="hub-list">{{range .Providers}}<li class="hub-item"><a class="hub-link" href="{{$.BasePath}}{{$.ProviderPath}}/{{.Name}}"><span class="hub-title">{{.DisplayName}}</span></a></li>{{end}}</ul>`))
+var externalLDAPLoginTemplate = template.Must(template.New("external-ldap-login").Parse(`{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="username">{{.Username}}</label><input class="input" id="username" name="username" autocomplete="username" required></div><div class="form-group"><label for="password">{{.Password}}</label><input class="input" id="password" name="password" type="password" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Submit}}</button></form>`))
 
 type externalLDAPChooserData struct {
-	BasePath  string
-	Providers []publicExternalAuthProvider
+	BasePath     string
+	ProviderPath string
+	Providers    []publicExternalAuthProvider
 }
 
 type externalLDAPLoginData struct {
-	Action, Username, Password, Submit, CSRF, Error string
+	Action, Username, Password, Submit, CSRF, Error, Loading string
 }
 
 func (s *Server) ldapProvider(name string) (config.LDAPProviderConfig, bool) {
@@ -63,10 +64,33 @@ func (s *Server) handleLDAPLoginChooser(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	content := executeTemplate(externalLDAPChooserTemplate, externalLDAPChooserData{
-		BasePath: requestPathPrefix(r), Providers: providers,
+		BasePath: requestPathPrefix(r), ProviderPath: "/server/auth/ldap", Providers: providers,
 	})
 	title := catalog.T("auth.sign_in", nil)
 	s.renderExternalAuthPage(w, r, http.StatusOK, title, catalog.T("auth.login_lead", nil), "external-ldap-providers", title, template.HTML(content))
+}
+
+func (s *Server) handleSAMLLoginChooser(w http.ResponseWriter, r *http.Request) {
+	catalog := serverAdminCatalog(r)
+	providers := make([]publicExternalAuthProvider, 0)
+	s.configMu.RLock()
+	if s.Config != nil && s.Config.Server.Auth.SAML.Enabled {
+		for _, provider := range s.Config.Server.Auth.SAML.Providers {
+			if provider.Enabled {
+				providers = append(providers, publicExternalAuthProvider{Name: provider.Name, DisplayName: externalProviderDisplayName(provider.Name, provider.DisplayName)})
+			}
+		}
+	}
+	s.configMu.RUnlock()
+	if len(providers) == 0 {
+		s.renderPrivatePageError(w, r, http.StatusNotFound)
+		return
+	}
+	content := executeTemplate(externalLDAPChooserTemplate, externalLDAPChooserData{
+		BasePath: requestPathPrefix(r), ProviderPath: "/server/auth/saml", Providers: providers,
+	})
+	title := catalog.T("auth.sign_in", nil)
+	s.renderExternalAuthPage(w, r, http.StatusOK, title, catalog.T("auth.login_lead", nil), "external-saml-providers", title, template.HTML(content))
 }
 
 func (s *Server) handleLDAPLoginPage(w http.ResponseWriter, r *http.Request) {
@@ -122,12 +146,12 @@ func (s *Server) handleLDAPLoginPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLDAPLoginAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	provider, ok := s.ldapProvider(chi.URLParam(r, "provider"))
 	if !ok {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Provider not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	var request struct {
@@ -135,23 +159,23 @@ func (s *Server) handleLDAPLoginAPI(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&request); err != nil || request.Username == "" || request.Password == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		return
 	}
 	identity, err := s.authenticateExternalLDAP(r.Context(), provider, request.Username, request.Password)
 	if err != nil {
 		s.recordFailedAuthentication(r)
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "INVALID_CREDENTIALS"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "INVALID_CREDENTIALS", "message": localizedHTTPMessage(r, http.StatusUnauthorized),})
 		return
 	}
 	result, preauth, err := s.resolveExternalLDAPIdentity(r, provider, identity)
 	if err != nil {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "ACCOUNT_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "ACCOUNT_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusForbidden),})
 		return
 	}
 	if preauth != nil {
 		if err := s.persistExternalPreAuth(r, preauth); err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "External sign-in is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": "username_required", "request_id": preauth.RequestID, "suggested_username": preauth.Username})
@@ -269,7 +293,7 @@ func (s *Server) issueExternalAPILoginResult(w http.ResponseWriter, r *http.Requ
 		if s.hasActivePasskey(r.Context(), "admin", strconv.Itoa(result.AdminID)) {
 			partial, err := s.createPartialAuthentication(r.Context(), strconv.Itoa(result.AdminID), "admin", false)
 			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create two-factor challenge"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"requires_2fa": true, "partial_token": partial}})
@@ -281,7 +305,7 @@ func (s *Server) issueExternalAPILoginResult(w http.ResponseWriter, r *http.Requ
 	if s.hasActivePasskey(r.Context(), "user", result.UserID) {
 		partial, err := s.createPartialAuthentication(r.Context(), result.UserID, "user", false)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create two-factor challenge"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"requires_2fa": true, "partial_token": partial}})
@@ -316,7 +340,7 @@ func (s *Server) renderLDAPLoginPage(w http.ResponseWriter, r *http.Request, pro
 	content := executeTemplate(externalLDAPLoginTemplate, externalLDAPLoginData{
 		Action:   requestPathPrefix(r) + "/server/auth/ldap/" + providerName,
 		Username: catalog.T("auth.username", nil), Password: catalog.T("auth.password", nil),
-		Submit: catalog.T("auth.sign_in", nil), CSRF: csrfToken, Error: message,
+		Submit: catalog.T("auth.sign_in", nil), CSRF: csrfToken, Error: message, Loading: catalog.T("common.loading", nil),
 	})
 	title := catalog.T("auth.sign_in", nil)
 	s.renderExternalAuthPage(w, r, status, title, catalog.T("auth.login_lead", nil), "external-ldap-login", title, template.HTML(content))

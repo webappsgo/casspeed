@@ -22,12 +22,12 @@ import (
 func (s *Server) handleClusterIdentityAPI(w http.ResponseWriter, r *http.Request) {
 	state, ok := s.Store.(store.ClusterStateStore)
 	if !ok || s.Store == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster identity is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if !s.validClusterIdentityCredential(r.Context(), state, r.Header.Get("Authorization")) {
 		s.recordFailedAuthentication(r)
-		s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+		s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 		return
 	}
 
@@ -116,7 +116,7 @@ func (s *Server) clusterAPIKeyIdentity(ctx context.Context, key string) bool {
 func (s *Server) handleClusterAPIKey(w http.ResponseWriter, r *http.Request) {
 	state, ok := s.Store.(store.ClusterStateStore)
 	if !ok || state == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster state is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	switch r.Method {
@@ -125,13 +125,13 @@ func (s *Server) handleClusterAPIKey(w http.ResponseWriter, r *http.Request) {
 			Key string `json:"key"`
 		}
 		if err := decodeComplianceJSON(w, r, &input); err != nil || !validClusterAPIKeyFormat(input.Key) {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "key must contain 64 to 512 printable ASCII characters"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		hash := sha256.Sum256([]byte(input.Key))
 		encoded := hex.EncodeToString(hash[:])
 		if err := state.SetClusterState(r.Context(), "cluster.api_key_hash", encoded, nil); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to store cluster API key"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		_ = state.SetClusterState(r.Context(), "cluster.api_key_initialized", "1", nil)
@@ -141,7 +141,7 @@ func (s *Server) handleClusterAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case http.MethodDelete:
 		if err := state.SetClusterState(r.Context(), "cluster.api_key_hash", "", nil); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to remove cluster API key"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		_ = state.SetClusterState(r.Context(), "cluster.api_key_initialized", "1", nil)
@@ -151,7 +151,7 @@ func (s *Server) handleClusterAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		w.Header().Set("Allow", "PUT, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -277,7 +277,8 @@ func (s *Server) clusterIdentity(ctx context.Context, state store.ClusterStateSt
 		return nodeID, "", "standalone", publicURL
 	}
 	role := "member"
-	primaryID, _ := state.GetClusterState(ctx, "cluster.primary_node_id")
+	_, primaryRecord, _ := readClusterPrimary(ctx, state)
+	primaryID := primaryRecord.NodeID
 	if primaryID == "" {
 		if nodes, err := shared.ListClusterNodes(ctx, time.Now().UTC()); err == nil && len(nodes) > 0 {
 			primaryID = nodes[0].ID

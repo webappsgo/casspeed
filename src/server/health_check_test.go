@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/cache"
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/mode"
 	"github.com/casapps/casspeed/src/server/model"
@@ -168,6 +170,7 @@ func TestMaintenanceWritesReturnCanonical503(t *testing.T) {
 	if err := server.Store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	server.observeMaintenance("database_connection")
 	called := false
 	handler := server.maintenanceWriteMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		called = true
@@ -192,6 +195,47 @@ func TestMaintenanceWritesReturnCanonical503(t *testing.T) {
 	}
 	if body.OK || body.Error != "MAINTENANCE" || body.Message == "" || body.Details["reason"] != "database_connection" {
 		t.Fatalf("maintenance error body = %#v", body)
+	}
+}
+
+func TestDatabaseOutageBlocksReadsOutsideHealthAndMaintenanceShell(t *testing.T) {
+	server := newRouteDriftServer(t)
+	if err := server.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.observeMaintenance("database_connection")
+	called := false
+	handler := server.maintenanceWriteMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	blocked := httptest.NewRecorder()
+	handler.ServeHTTP(blocked, httptest.NewRequest(http.MethodGet, "/speed-tests/example", nil))
+	if called || blocked.Code != http.StatusServiceUnavailable || blocked.Header().Get("X-Maintenance-Reason") != "database_connection" {
+		t.Fatalf("database outage read called downstream=%t status=%d headers=%v", called, blocked.Code, blocked.Header())
+	}
+	cacheClient, err := cache.New(config.CacheConfig{Type: "memory"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := cacheClient.Close(); err != nil {
+			t.Errorf("close cache client: %v", err)
+		}
+	})
+	server.Cache = cacheClient
+	called = false
+	withHealthyCache := httptest.NewRecorder()
+	handler.ServeHTTP(withHealthyCache, httptest.NewRequest(http.MethodGet, "/speed-tests/example", nil))
+	if called || withHealthyCache.Code != http.StatusServiceUnavailable {
+		t.Fatalf("healthy key-value cache incorrectly served database read: downstream=%t status=%d", called, withHealthyCache.Code)
+	}
+	for _, path := range []string{"/server/healthz", "/server/administration/maintenance", "/static/css/app.css"} {
+		called = false
+		allowed := httptest.NewRecorder()
+		handler.ServeHTTP(allowed, httptest.NewRequest(http.MethodGet, path, nil))
+		if !called {
+			t.Errorf("database outage blocked allowed maintenance route %q: status=%d", path, allowed.Code)
+		}
 	}
 }
 
@@ -283,6 +327,13 @@ func TestDatabaseStartupFailureServesMaintenanceHealthAndGuidance(t *testing.T) 
 	if !server.maintenanceOnly {
 		t.Fatal("server did not enter restricted startup maintenance mode")
 	}
+	startupLog, err := os.ReadFile(filepath.Join(logDir, "error.log"))
+	if err != nil {
+		t.Fatalf("read startup error log: %v", err)
+	}
+	if !strings.Contains(string(startupLog), "database initialization failed; serving cached public content read-only") || !strings.Contains(string(startupLog), filepath.Join(dataDir, "db")) {
+		t.Fatalf("startup log omitted the database failure detail: %s", startupLog)
+	}
 	healthRecorder := httptest.NewRecorder()
 	healthRequest := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	healthRequest.Header.Set("Accept", "application/json")
@@ -328,6 +379,22 @@ func TestDatabaseStartupFailureServesMaintenanceHealthAndGuidance(t *testing.T) 
 		}
 	}
 	_ = server.Shutdown()
+}
+
+func TestSafeDatabaseInitializationErrorRedactsConfiguredCredentials(t *testing.T) {
+	databaseURL := "postgres://dbuser:db-password@db.example.test/casspeed?token=url-token"
+	err := errors.New(`creating table schema for tokens with statement "CREATE TABLE tokens" failed for dbuser at ` + databaseURL)
+	got := safeDatabaseInitializationError(err, config.Database{URL: databaseURL, Password: "db-password", Token: "config-token"})
+	for _, secret := range []string{"db-password", "url-token", "config-token"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("database initialization log contains secret %q: %s", secret, got)
+		}
+	}
+	for _, detail := range []string{"tokens", "CREATE TABLE tokens", "dbuser", "[redacted]"} {
+		if !strings.Contains(got, detail) {
+			t.Errorf("database initialization log lost useful detail %q: %s", detail, got)
+		}
+	}
 }
 
 func TestServerStartsDegradedWhenSecretsFileIsUnreadable(t *testing.T) {

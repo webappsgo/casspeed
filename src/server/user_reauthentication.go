@@ -46,7 +46,7 @@ func (s *Server) userAuthenticationFingerprint(r *http.Request, userID string) (
 func (s *Server) handleUserReauthentication(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	identity, err := s.dataRightsIdentity(r)
@@ -109,12 +109,12 @@ func (s *Server) handleUserReauthentication(w http.ResponseWriter, r *http.Reque
 	}
 	proofStore, available := s.Store.(store.UserReauthenticationStore)
 	if !available {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "reauthentication unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	expires := time.Now().UTC().Add(15 * time.Minute)
 	if err := proofStore.SaveUserReauthenticationProof(r.Context(), &model.UserReauthenticationProof{UserID: userID, Fingerprint: fingerprint, ExpiresAt: expires}); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "reauthentication unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"verified": true, "expires_at": expires.Format(time.RFC3339)}})
@@ -123,7 +123,7 @@ func (s *Server) handleUserReauthentication(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleUserReauthenticationPasskeyChallenge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	identity, err := s.dataRightsIdentity(r)
@@ -144,37 +144,37 @@ func (s *Server) handleUserReauthenticationPasskeyChallenge(w http.ResponseWrite
 	}
 	wa, err := s.webAuthnForRequest(r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid secure origin"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	options, session, err := wa.BeginLogin(owner, webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to begin passkey authentication"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	st, available := s.passkeyStore()
 	if !available {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "passkey authentication unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	digest, token, err := passkeyChallengeKey()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "passkey authentication unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	serialized, err := json.Marshal(session)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "passkey authentication unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	origin := strings.TrimSuffix(BuildURL(r, "/"), "/")
 	parsedOrigin, err := url.Parse(origin)
 	if err != nil || parsedOrigin.Host == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid secure origin"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if err := st.CreateWebAuthnChallenge(r.Context(), &model.WebAuthnChallenge{ID: digest, UserType: "user", UserID: userID, SessionJSON: string(serialized), Purpose: "reauthentication", Fingerprint: fingerprint, Origin: origin, RPID: parsedOrigin.Hostname(), ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "passkey authentication unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"challenge_id": token, "publicKey": options.Response}})

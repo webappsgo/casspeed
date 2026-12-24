@@ -50,3 +50,23 @@ func TestSchedulerSchemaUpgradeAddsColumnsBeforeIndexes(t *testing.T) {
 		t.Fatalf("audit row changed across schema upgrade: %q/%q", actorType, actorID)
 	}
 }
+
+func TestSchedulerDialectSchemaMigrationUsesSharedWriteHelper(t *testing.T) {
+	state, err := NewSchedulerSQLiteStore(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatalf("open scheduler store: %v", err)
+	}
+	t.Cleanup(func() { _ = state.Close() })
+
+	state.db.dialect = sqliteQueryDialect{}
+	if err := state.migrate(); err != nil {
+		t.Fatalf("run dialect-backed scheduler migration: %v", err)
+	}
+	var found int
+	if err := state.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='scheduler_tasks'`).Scan(&found); err != nil {
+		t.Fatalf("check scheduler schema after migration: %v", err)
+	}
+	if found != 1 {
+		t.Fatalf("scheduler_tasks table count = %d, want 1", found)
+	}
+}

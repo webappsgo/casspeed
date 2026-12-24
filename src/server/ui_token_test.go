@@ -38,3 +38,28 @@ func TestComponentResponsiveAndTouchRulesUseCanonicalModes(t *testing.T) {
 		t.Fatal("interactive component targets must use the shared minimum touch-size token")
 	}
 }
+
+func TestSpeedTestControlUsesFlatThemeTokens(t *testing.T) {
+	css, err := os.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatalf("read component stylesheet: %v", err)
+	}
+	template, err := os.ReadFile("template/page/index.tmpl")
+	if err != nil {
+		t.Fatalf("read speed-test template: %v", err)
+	}
+	stylesheet := string(css)
+	markup := string(template)
+	if strings.Contains(stylesheet, "gradient(") || strings.Contains(markup, "<linearGradient") || strings.Contains(markup, "stop-color=") {
+		t.Fatal("speed-test controls must not use gradients or hardcoded SVG colors")
+	}
+	if strings.Contains(stylesheet, "url(#gaugeGrad)") || !strings.Contains(stylesheet, "stroke: var(--color-primary);") {
+		t.Fatal("speed gauge must use the shared theme color token")
+	}
+	if strings.Contains(stylesheet, ".start-btn") || strings.Contains(markup, "start-btn") {
+		t.Fatal("speed-test button must use only canonical button classes")
+	}
+	if !strings.Contains(markup, `class="btn btn-primary btn-xl"`) {
+		t.Fatal("speed-test start control must use the canonical XL button variant")
+	}
+}

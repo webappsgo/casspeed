@@ -77,6 +77,11 @@ type Store interface {
 	SetSetupComplete(ctx context.Context, complete bool) error
 }
 
+// DatabaseIntegrityChecker runs driver-specific scheduled integrity checks.
+type DatabaseIntegrityChecker interface {
+	CheckDatabaseIntegrity(context.Context) error
+}
+
 // UserRoleStore persists regular-user roles and stable role identifiers.
 type UserRoleStore interface {
 	InitializeUserRoles(context.Context, []model.ServerRole) error
@@ -120,6 +125,31 @@ type UserDataRequestStore interface {
 	ClaimDueUserDataDeletions(context.Context, time.Time, string) ([]*model.UserDataRequest, error)
 	CompleteUserDataDeletion(context.Context, string, string) (int, int, error)
 	FailUserDataDeletion(context.Context, string, string) error
+	GetUserDataRequestByID(context.Context, string) (*model.UserDataRequest, error)
+}
+
+// UserDataExportResourcesStore returns the safe resource columns declared by
+// the ownership registry for one authenticated account.
+type UserDataExportResourcesStore interface {
+	ListUserDataExportResources(context.Context, string) (map[string][]map[string]any, error)
+}
+
+type PrivacyCleanupOutboxEntry struct {
+	ID            string
+	RequestID     string
+	SubjectRef    string
+	RegistryEntry string
+	CleanupAction string
+	ReferenceEnc  string
+	Attempts      int
+}
+
+type UserDataCleanupStore interface {
+	CompleteUserDataDeletionWithCleanup(context.Context, string, string, func(string, string) (string, error)) (int, int, error)
+	ClaimDuePrivacyCleanup(context.Context, time.Time, string, int) ([]PrivacyCleanupOutboxEntry, error)
+	CompletePrivacyCleanup(context.Context, string) error
+	RetryPrivacyCleanup(context.Context, string, time.Time, string) error
+	DeleteRegisteredServerUserData(context.Context, string, string) error
 }
 
 // UserDataStatusCapabilityStore issues and consumes one-use deletion status credentials.

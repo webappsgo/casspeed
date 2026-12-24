@@ -9,43 +9,43 @@ import (
 	"github.com/casapps/casspeed/src/admin"
 )
 
-var adminEncryptionKeyTemplate = template.Must(template.New("admin-encryption-key").Parse(`<p>Rotating this key re-encrypts stored two-factor secrets, security reports, DNS provider credentials, and other encrypted settings. The previous key remains available for 30 days.</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Success}}<p role="status">{{.Success}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="rotate-password">Current administrator password</label><input class="input" id="rotate-password" name="current_password" type="password" autocomplete="current-password" required><label for="rotate-confirmation">Type ROTATE to confirm</label><input class="input" id="rotate-confirmation" name="confirmation" autocomplete="off" required><label for="rotate-reason">Reason (10–500 characters)</label><textarea class="input" id="rotate-reason" name="reason" minlength="10" maxlength="500" required></textarea><button class="btn btn-danger" type="submit">Rotate encryption key</button></form>`))
+var adminEncryptionKeyTemplate = template.Must(template.New("admin-encryption-key").Parse(`<p>Rotating this key re-encrypts stored two-factor secrets, security reports, DNS provider credentials, and other encrypted settings. The previous key remains available for 30 days.</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Success}}<p role="status">{{.Success}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="rotate-password">Current administrator password</label><input class="input" id="rotate-password" name="current_password" type="password" autocomplete="current-password" required><label for="rotate-confirmation">Type ROTATE to confirm</label><input class="input" id="rotate-confirmation" name="confirmation" autocomplete="off" required><label for="rotate-reason">Reason (10–500 characters)</label><textarea class="input" id="rotate-reason" name="reason" minlength="10" maxlength="500" required></textarea><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">Rotate encryption key</button></form>`))
 
 func (s *Server) handleAdminEncryptionKeyPage(w http.ResponseWriter, r *http.Request) {
 	if s.AdminHandler == nil || s.Store == nil {
-		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	adminID, ok := admin.AdminIDFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	cookie, err := r.Cookie("admin_session")
 	if err != nil || cookie.Value == "" {
-		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	session, err := s.Store.GetAdminSession(r.Context(), cookie.Value)
 	if err != nil || session == nil || session.AdminID != adminID {
-		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	usernameStore, ok := s.Store.(interface {
 		GetAdminUsername(context.Context, int) (string, error)
 	})
 	if !ok {
-		http.Error(w, "Service unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	username, err := usernameStore.GetAdminUsername(r.Context(), adminID)
 	if err != nil || username == "" {
-		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	account, err := s.Store.GetAdminByUsername(r.Context(), username)
 	if err != nil || account == nil || !account.Enabled || account.Role != "primary" {
-		http.Error(w, "Primary administrator required", http.StatusForbidden)
+		writeLocalizedHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -78,7 +78,7 @@ func (s *Server) handleAdminEncryptionKeyPage(w http.ResponseWriter, r *http.Req
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, HEAD, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	s.renderAdminEncryptionKeyPage(w, r, "", "")
@@ -89,6 +89,6 @@ func (s *Server) renderAdminEncryptionKeyPage(w http.ResponseWriter, r *http.Req
 	if cookie, err := r.Cookie("admin_session"); err == nil {
 		csrf = cookie.Value
 	}
-	content := executeTemplate(adminEncryptionKeyTemplate, map[string]string{"Path": r.URL.Path, "CSRF": csrf, "Error": message, "Success": success})
+	content := executeTemplate(adminEncryptionKeyTemplate, map[string]string{"Path": r.URL.Path, "CSRF": csrf, "Error": message, "Success": success, "Loading": serverAuthText(r, "common.loading")})
 	s.AdminHandler.RenderContentPage(w, r, "Encryption Key", "Rotate the server encryption key", content)
 }

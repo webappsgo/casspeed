@@ -15,8 +15,8 @@ import (
 	"github.com/casapps/casspeed/src/common/i18n"
 )
 
-var adminDatabasePageTemplate = template.Must(template.New("admin-database").Parse(`<section class="section-card" aria-labelledby="database-settings-title">
-<h2 id="database-settings-title">{{.Labels.title}}</h2>
+var adminDatabasePageTemplate = template.Must(template.New("admin-database").Parse(`<section class="section-card" aria-labelledby="database-connection-title">
+<h2 id="database-connection-title">{{.Labels.connection}}</h2>
 <p>{{.Labels.description}}</p>
 <p><strong>{{.Labels.current_driver}}</strong> {{.CurrentDriver}}</p>
 {{if .Status}}<p class="alert alert-success" role="status">{{.Status}}</p>{{end}}
@@ -40,7 +40,7 @@ var adminDatabasePageTemplate = template.Must(template.New("admin-database").Par
 <select class="input" id="database-sslmode" name="sslmode">
 {{range .SSLModes}}<option value="{{.Value}}" {{if eq $.SSLMode .Value}}selected{{end}}>{{.Label}}</option>{{end}}
 </select>
-<div class="button-row"><button class="btn btn-secondary" type="submit" formaction="{{.TestPath}}">{{.Labels.test}}</button><button class="btn btn-primary" type="submit">{{.Labels.save}}</button></div>
+<div class="button-row"><button class="btn btn-secondary" type="submit" formaction="{{.TestPath}}" data-loading-text="{{.Labels.loading}}">{{.Labels.test}}</button><button class="btn btn-primary" type="submit" data-loading-text="{{.Labels.loading}}">{{.Labels.save}}</button></div>
 </form></section>`))
 
 type adminDatabasePageOption struct {
@@ -164,11 +164,12 @@ func (s *Server) runAdminDatabasePageAction(original *http.Request, payload []by
 }
 
 func adminDatabasePageLabels(catalog *i18n.Catalog) map[string]string {
-	keys := []string{"title", "description", "current_driver", "driver", "url", "token", "clear_token", "host", "port", "name", "username", "password", "clear_password", "sslmode", "ssl_default", "test", "save", "saved", "test_succeeded", "test_failed", "invalid_request", "invalid", "failed"}
+	keys := []string{"title", "connection", "description", "current_driver", "driver", "url", "token", "clear_token", "host", "port", "name", "username", "password", "clear_password", "sslmode", "ssl_default", "test", "save", "saved", "test_succeeded", "test_failed", "invalid_request", "invalid", "failed"}
 	labels := make(map[string]string, len(keys))
 	for _, key := range keys {
 		labels[key] = catalog.T("admin.database_settings."+key, nil)
 	}
+	labels["loading"] = catalog.T("common.loading", nil)
 	return labels
 }
 

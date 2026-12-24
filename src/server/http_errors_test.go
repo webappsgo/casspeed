@@ -43,3 +43,16 @@ func TestMethodNotAllowedRendersHTMLRequestError(t *testing.T) {
 		t.Fatal("HTML method error body is empty")
 	}
 }
+
+func TestLocalizedHTTPErrorUsesSelectedLocaleAndKeepsStatus(t *testing.T) {
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/server/settings", nil)
+	request = request.WithContext(contextWithLanguage(request, "it"))
+	writeLocalizedHTTPError(response, request, http.StatusMethodNotAllowed)
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
+	if got := response.Body.String(); got != "Questo metodo di richiesta non è consentito.\n" {
+		t.Fatalf("localized error = %q", got)
+	}
+}

@@ -78,10 +78,10 @@ func (s *Server) agentAccountIdentity(r *http.Request) (agentRequestIdentity, bo
 	return agentRequestIdentity{}, false
 }
 
-func (s *Server) agentStore(w http.ResponseWriter) (store.AgentStore, bool) {
+func (s *Server) agentStore(w http.ResponseWriter, r *http.Request) (store.AgentStore, bool) {
 	v, ok := s.Store.(store.AgentStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": "Agent storage is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 	}
 	return v, ok
 }
@@ -89,10 +89,10 @@ func (s *Server) agentStore(w http.ResponseWriter) (store.AgentStore, bool) {
 func (s *Server) handleAgentCollectionAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := s.agentAccountIdentity(r)
 	if !ok {
-		s.writeBearerError(w, http.StatusForbidden, "insufficient_scope")
+		s.writeBearerError(w, r, http.StatusForbidden, "insufficient_scope")
 		return
 	}
-	st, ok := s.agentStore(w)
+	st, ok := s.agentStore(w, r)
 	if !ok {
 		return
 	}
@@ -100,7 +100,7 @@ func (s *Server) handleAgentCollectionAPI(w http.ResponseWriter, r *http.Request
 	case http.MethodGet:
 		items, err := st.ListManagedAgents(r.Context(), identity.scope, identity.ownerID, time.Now().UTC())
 		if err != nil {
-			writeAgentError(w, 500, "SERVER_ERROR", "Unable to list agents")
+			writeAgentError(w, r, 500, "SERVER_ERROR")
 			return
 		}
 		views := make([]agentResponse, 0, len(items))
@@ -115,48 +115,48 @@ func (s *Server) handleAgentCollectionAPI(w http.ResponseWriter, r *http.Request
 			RegistrationWindow string   `json:"registration_window"`
 		}
 		if err := decodeAgentJSON(w, r, &input, 16<<10); err != nil {
-			writeAgentError(w, 400, "INVALID_REQUEST", "Invalid agent request")
+			writeAgentError(w, r, 400, "INVALID_REQUEST")
 			return
 		}
 		name := strings.TrimSpace(input.Name)
 		if len(name) > 128 || strings.ContainsAny(name, "/\\\x00") {
-			writeAgentError(w, 422, "VALIDATION_ERROR", "Agent name is invalid")
+			writeAgentError(w, r, 422, "VALIDATION_ERROR")
 			return
 		}
 		tags, err := normalizeAgentTags(input.Tags)
 		if err != nil {
-			writeAgentError(w, 422, "VALIDATION_ERROR", "Agent tags are invalid")
+			writeAgentError(w, r, 422, "VALIDATION_ERROR")
 			return
 		}
 		window := map[string]time.Duration{"1h": time.Hour, "1 hour": time.Hour, "24h": 24 * time.Hour, "24 hours": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "7 days": 7 * 24 * time.Hour, "never": 0, "no limit": 0, "": 24 * time.Hour}[strings.ToLower(strings.TrimSpace(input.RegistrationWindow))]
 		if input.RegistrationWindow != "" {
 			if _, valid := map[string]bool{"1h": true, "1 hour": true, "24h": true, "24 hours": true, "7d": true, "7 days": true, "never": true, "no limit": true}[strings.ToLower(strings.TrimSpace(input.RegistrationWindow))]; !valid {
-				writeAgentError(w, 422, "VALIDATION_ERROR", "Registration window is invalid")
+				writeAgentError(w, r, 422, "VALIDATION_ERROR")
 				return
 			}
 		}
 		agentID, err := newAgentID()
 		if err != nil {
-			writeAgentError(w, 500, "SERVER_ERROR", "Unable to create agent")
+			writeAgentError(w, r, 500, "SERVER_ERROR")
 			return
 		}
 		if name == "" {
 			name = "pending-" + agentID[:8]
 		}
 		if existing, loadErr := st.ListManagedAgents(r.Context(), identity.scope, identity.ownerID, time.Now().UTC()); loadErr != nil {
-			writeAgentError(w, 503, "SERVICE_UNAVAILABLE", "Agent list is unavailable")
+			writeAgentError(w, r, 503, "SERVICE_UNAVAILABLE")
 			return
 		} else {
 			for _, item := range existing {
 				if strings.EqualFold(item.Name, name) {
-					writeAgentError(w, 409, "CONFLICT", "An agent with that name already exists")
+					writeAgentError(w, r, 409, "CONFLICT")
 					return
 				}
 			}
 		}
 		tokenValue, err := generateAgentToken(identity.scope)
 		if err != nil {
-			writeAgentError(w, 500, "SERVER_ERROR", "Unable to create agent token")
+			writeAgentError(w, r, 500, "SERVER_ERROR")
 			return
 		}
 		hash := sha256.Sum256([]byte(tokenValue))
@@ -169,33 +169,33 @@ func (s *Server) handleAgentCollectionAPI(w http.ResponseWriter, r *http.Request
 		token := &model.APIToken{ID: "pending", OwnerType: identity.scope, OwnerID: identity.ownerID, Name: "agent-" + agentID, Token: hex.EncodeToString(hash[:]), TokenPrefix: tokenValue[:8], TokenLast4: tokenValue[len(tokenValue)-4:], Scope: "agent", AgentID: agentID, ExpiresAt: expires, CreatedAt: now}
 		tokens, ok := s.Store.(store.UnifiedAPITokenStore)
 		if !ok {
-			writeAgentError(w, 503, "SERVICE_UNAVAILABLE", "Token storage is unavailable")
+			writeAgentError(w, r, 503, "SERVICE_UNAVAILABLE")
 			return
 		}
 		if err := tokens.CreateOwnedAPIToken(r.Context(), token); err != nil {
-			writeAgentError(w, 409, "CONFLICT", "Unable to create an agent with these details")
+			writeAgentError(w, r, 409, "CONFLICT")
 			return
 		}
 		a := store.ManagedAgent{ID: agentID, Name: name, Scope: identity.scope, OwnerID: identity.ownerID, TokenID: token.ID, Tags: encodeAgentTags(tags), Status: "pending", IntervalSeconds: 30, CreatedAt: now, UpdatedAt: now, RegistrationExpiresAt: expires}
 		if err := st.CreateManagedAgent(r.Context(), a); err != nil {
 			_, _ = tokens.DeleteOwnedAPIToken(r.Context(), identity.scope, identity.ownerID, token.ID)
-			writeAgentError(w, 409, "CONFLICT", "An agent with that name already exists")
+			writeAgentError(w, r, 409, "CONFLICT")
 			return
 		}
 		s.auditNetworkSecurity(r, "agent.created", map[string]any{"agent_id": agentID, "scope": identity.scope, "owner_id": identity.ownerID, "actor": s.agentAuditActor(identity)})
 		writeAgentJSON(w, http.StatusCreated, map[string]any{"id": agentID, "name": name, "scope": identity.scope, "tags": tags, "registration_expires_at": expires, "token": tokenValue, "status": "pending"})
 	default:
-		writeAgentError(w, 405, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeAgentError(w, r, 405, "METHOD_NOT_ALLOWED")
 	}
 }
 
 func (s *Server) handleAgentItemAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := s.agentAccountIdentity(r)
 	if !ok {
-		s.writeBearerError(w, 403, "insufficient_scope")
+		s.writeBearerError(w, r, 403, "insufficient_scope")
 		return
 	}
-	st, ok := s.agentStore(w)
+	st, ok := s.agentStore(w, r)
 	if !ok {
 		return
 	}
@@ -205,11 +205,11 @@ func (s *Server) handleAgentItemAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := st.GetManagedAgent(r.Context(), identity.scope, identity.ownerID, id, time.Now().UTC())
 	if err != nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to load agent")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	if a == nil {
-		writeAgentError(w, 404, "NOT_FOUND", "Agent not found")
+		writeAgentError(w, r, 404, "NOT_FOUND")
 		return
 	}
 	switch r.Method {
@@ -221,17 +221,17 @@ func (s *Server) handleAgentItemAPI(w http.ResponseWriter, r *http.Request) {
 			Tags *[]string `json:"tags"`
 		}
 		if err := decodeAgentJSON(w, r, &input, 16<<10); err != nil {
-			writeAgentError(w, 400, "INVALID_REQUEST", "Invalid agent update")
+			writeAgentError(w, r, 400, "INVALID_REQUEST")
 			return
 		}
 		if input.Name == nil && input.Tags == nil {
-			writeAgentError(w, 422, "VALIDATION_ERROR", "No agent fields were provided")
+			writeAgentError(w, r, 422, "VALIDATION_ERROR")
 			return
 		}
 		if input.Name != nil {
 			name := strings.TrimSpace(*input.Name)
 			if name == "" || len(name) > 128 || strings.ContainsAny(name, "/\\\x00") {
-				writeAgentError(w, 422, "VALIDATION_ERROR", "Agent name is invalid")
+				writeAgentError(w, r, 422, "VALIDATION_ERROR")
 				return
 			}
 			a.Name = name
@@ -239,13 +239,13 @@ func (s *Server) handleAgentItemAPI(w http.ResponseWriter, r *http.Request) {
 		if input.Tags != nil {
 			tags, err := normalizeAgentTags(*input.Tags)
 			if err != nil {
-				writeAgentError(w, 422, "VALIDATION_ERROR", "Agent tags are invalid")
+				writeAgentError(w, r, 422, "VALIDATION_ERROR")
 				return
 			}
 			a.Tags = encodeAgentTags(tags)
 		}
 		if err := st.UpdateManagedAgent(r.Context(), *a); err != nil {
-			writeAgentError(w, 409, "CONFLICT", "Unable to update agent")
+			writeAgentError(w, r, 409, "CONFLICT")
 			return
 		}
 		s.auditNetworkSecurity(r, "agent.updated", map[string]any{"agent_id": a.ID, "scope": identity.scope, "owner_id": identity.ownerID, "actor": s.agentAuditActor(identity)})
@@ -256,27 +256,27 @@ func (s *Server) handleAgentItemAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted, err := st.DeleteManagedAgent(r.Context(), identity.scope, identity.ownerID, a.ID)
 		if err != nil {
-			writeAgentError(w, 500, "SERVER_ERROR", "Unable to remove agent and revoke its token")
+			writeAgentError(w, r, 500, "SERVER_ERROR")
 			return
 		}
 		if !deleted {
-			writeAgentError(w, 404, "NOT_FOUND", "Agent not found")
+			writeAgentError(w, r, 404, "NOT_FOUND")
 			return
 		}
 		s.auditNetworkSecurity(r, "agent.removed", map[string]any{"agent_id": a.ID, "scope": identity.scope, "owner_id": identity.ownerID, "actor": s.agentAuditActor(identity)})
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		writeAgentError(w, 405, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeAgentError(w, r, 405, "METHOD_NOT_ALLOWED")
 	}
 }
 
 func (s *Server) handleAgentTokenAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := s.agentAccountIdentity(r)
 	if !ok {
-		s.writeBearerError(w, 403, "insufficient_scope")
+		s.writeBearerError(w, r, 403, "insufficient_scope")
 		return
 	}
-	st, ok := s.agentStore(w)
+	st, ok := s.agentStore(w, r)
 	if !ok {
 		return
 	}
@@ -286,29 +286,29 @@ func (s *Server) handleAgentTokenAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := st.GetManagedAgent(r.Context(), identity.scope, identity.ownerID, id, time.Now().UTC())
 	if err != nil || a == nil {
-		writeAgentError(w, 404, "NOT_FOUND", "Agent not found")
+		writeAgentError(w, r, 404, "NOT_FOUND")
 		return
 	}
 	tokenValue, err := generateAgentToken(identity.scope)
 	if err != nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to regenerate agent token")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	hash := sha256.Sum256([]byte(tokenValue))
 	now := time.Now().UTC()
 	tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 	if !ok {
-		writeAgentError(w, 503, "SERVICE_UNAVAILABLE", "Token storage is unavailable")
+		writeAgentError(w, r, 503, "SERVICE_UNAVAILABLE")
 		return
 	}
 	token, err := tokenStore.GetOwnedAPIToken(r.Context(), a.TokenID)
 	if err != nil || token == nil {
-		writeAgentError(w, 503, "SERVICE_UNAVAILABLE", "Agent token is unavailable")
+		writeAgentError(w, r, 503, "SERVICE_UNAVAILABLE")
 		return
 	}
 	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), identity.scope, identity.ownerID, token.ID, hex.EncodeToString(hash[:]), tokenValue[:8], tokenValue[len(tokenValue)-4:], now)
 	if err != nil || !updated {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to regenerate agent token")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	s.auditNetworkSecurity(r, "agent.token_regenerated", map[string]any{"agent_id": a.ID, "scope": identity.scope, "owner_id": identity.ownerID, "actor": s.agentAuditActor(identity)})
@@ -318,10 +318,10 @@ func (s *Server) handleAgentTokenAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAgentMetricsAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := s.agentAccountIdentity(r)
 	if !ok {
-		s.writeBearerError(w, 403, "insufficient_scope")
+		s.writeBearerError(w, r, 403, "insufficient_scope")
 		return
 	}
-	st, ok := s.agentStore(w)
+	st, ok := s.agentStore(w, r)
 	if !ok {
 		return
 	}
@@ -331,7 +331,7 @@ func (s *Server) handleAgentMetricsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := st.GetManagedAgent(r.Context(), identity.scope, identity.ownerID, id, time.Now().UTC())
 	if err != nil || a == nil {
-		writeAgentError(w, 404, "NOT_FOUND", "Agent not found")
+		writeAgentError(w, r, 404, "NOT_FOUND")
 		return
 	}
 	limit, offset := 100, 0
@@ -342,22 +342,22 @@ func (s *Server) handleAgentMetricsAPI(w http.ResponseWriter, r *http.Request) {
 		offset, _ = strconv.Atoi(value)
 	}
 	if limit < 1 || limit > 1000 || offset < 0 {
-		writeAgentError(w, 422, "VALIDATION_ERROR", "History pagination is invalid")
+		writeAgentError(w, r, 422, "VALIDATION_ERROR")
 		return
 	}
 	from, err := parseAgentTime(r.URL.Query().Get("from"))
 	if err != nil {
-		writeAgentError(w, 422, "VALIDATION_ERROR", "History date range is invalid")
+		writeAgentError(w, r, 422, "VALIDATION_ERROR")
 		return
 	}
 	to, err := parseAgentTime(r.URL.Query().Get("to"))
 	if err != nil || !from.IsZero() && !to.IsZero() && to.Before(from) {
-		writeAgentError(w, 422, "VALIDATION_ERROR", "History date range is invalid")
+		writeAgentError(w, r, 422, "VALIDATION_ERROR")
 		return
 	}
 	rows, total, err := st.ListAgentMetrics(r.Context(), identity.scope, identity.ownerID, a.ID, from, to, limit, offset)
 	if err != nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to load agent history")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	writeAgentJSON(w, 200, map[string]any{"items": rows, "count": total, "limit": limit, "offset": offset})
@@ -366,10 +366,10 @@ func (s *Server) handleAgentMetricsAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) agentProtocolIdentity(w http.ResponseWriter, r *http.Request) (apiTokenIdentity, store.AgentStore, bool) {
 	id, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
 	if !ok || id.Scope != "agent" || id.AgentID == "" {
-		s.writeBearerError(w, 401, "invalid_token")
+		s.writeBearerError(w, r, 401, "invalid_token")
 		return apiTokenIdentity{}, nil, false
 	}
-	st, ok := s.agentStore(w)
+	st, ok := s.agentStore(w, r)
 	return id, st, ok
 }
 
@@ -380,7 +380,7 @@ func (s *Server) handleAgentRegisterAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	scope, ownerID, valid := agentTokenOwner(id)
 	if !valid {
-		writeAgentError(w, 403, "FORBIDDEN", "Agent token owner is invalid")
+		writeAgentError(w, r, 403, "FORBIDDEN")
 		return
 	}
 	var input struct {
@@ -393,12 +393,12 @@ func (s *Server) handleAgentRegisterAPI(w http.ResponseWriter, r *http.Request) 
 		DisplayName     string   `json:"display_name"`
 	}
 	if err := decodeAgentJSON(w, r, &input, 32<<10); err != nil {
-		writeAgentError(w, 400, "INVALID_REQUEST", "Invalid registration request")
+		writeAgentError(w, r, 400, "INVALID_REQUEST")
 		return
 	}
 	tags, err := normalizeAgentTags(input.Tags)
 	if err != nil || !validAgentLabel(input.Hostname, 255) || !validAgentLabel(input.OS, 32) || !validAgentLabel(input.Arch, 32) || !validAgentLabel(input.Version, 64) || input.IntervalSeconds < 1 || input.IntervalSeconds > 3600 {
-		writeAgentError(w, 422, "VALIDATION_ERROR", "Agent registration fields are invalid")
+		writeAgentError(w, r, 422, "VALIDATION_ERROR")
 		return
 	}
 	name := strings.TrimSpace(input.DisplayName)
@@ -406,12 +406,12 @@ func (s *Server) handleAgentRegisterAPI(w http.ResponseWriter, r *http.Request) 
 		name = shortAgentHostname(input.Hostname)
 	}
 	if len(name) > 128 || name == "" {
-		writeAgentError(w, 422, "VALIDATION_ERROR", "Agent name is invalid")
+		writeAgentError(w, r, 422, "VALIDATION_ERROR")
 		return
 	}
 	a, err := st.GetManagedAgent(r.Context(), scope, ownerID, id.AgentID, time.Now().UTC())
 	if err != nil || a == nil {
-		writeAgentError(w, 404, "NOT_FOUND", "Agent enrollment not found")
+		writeAgentError(w, r, 404, "NOT_FOUND")
 		return
 	}
 	if a.Name != "pending-"+a.ID[:8] {
@@ -427,23 +427,23 @@ func (s *Server) handleAgentRegisterAPI(w http.ResponseWriter, r *http.Request) 
 	a.IPAddress = peerIP(r.RemoteAddr)
 	claimed, err := st.RegisterManagedAgent(r.Context(), *a, id.TokenID, time.Now().UTC())
 	if err != nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to register agent")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	if !claimed {
-		writeAgentError(w, 409, "CONFLICT", "Agent registration token has already been used or expired")
+		writeAgentError(w, r, 409, "CONFLICT")
 		return
 	}
 	if err := st.ActivateAgentCredential(r.Context(), id.TokenID, id.AgentID); err != nil {
 		if rollbackErr := st.RollbackManagedAgentRegistration(r.Context(), id.AgentID); rollbackErr != nil && s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("agent registration rollback failed for %s after credential activation error: %v", id.AgentID, rollbackErr)
 		}
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to activate the agent credential")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	registeredAgent, err := st.GetManagedAgent(r.Context(), scope, ownerID, id.AgentID, time.Now().UTC())
 	if err != nil || registeredAgent == nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Agent registered but its details could not be loaded")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	s.notifyAgentConnection(r, *registeredAgent, true)
@@ -463,18 +463,18 @@ func (s *Server) handleAgentHeartbeatAPI(w http.ResponseWriter, r *http.Request)
 		UpdateAvailable string `json:"update_available"`
 	}
 	if err := decodeAgentJSON(w, r, &input, 16<<10); err != nil || input.UptimeSeconds < 0 || input.IntervalSeconds < 1 || input.IntervalSeconds > 3600 || len(input.Version) > 64 || len(input.UpdateAvailable) > 64 {
-		writeAgentError(w, 400, "INVALID_REQUEST", "Invalid heartbeat")
+		writeAgentError(w, r, 400, "INVALID_REQUEST")
 		return
 	}
 	scope, _, _ := agentTokenOwner(id)
 	previous, _ := st.GetManagedAgent(r.Context(), scope, agentOwnerID(id), id.AgentID, time.Now().UTC())
 	updated, err := st.HeartbeatManagedAgent(r.Context(), scope, id.AgentID, time.Now().UTC(), peerIP(r.RemoteAddr), input.UptimeSeconds, input.IntervalSeconds, input.Version)
 	if err != nil {
-		writeAgentError(w, 500, "SERVER_ERROR", "Unable to store heartbeat")
+		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return
 	}
 	if !updated {
-		writeAgentError(w, 404, "NOT_FOUND", "Agent enrollment not found")
+		writeAgentError(w, r, 404, "NOT_FOUND")
 		return
 	}
 	if previous != nil && previous.Status == "offline" {
@@ -542,7 +542,7 @@ func (s *Server) handleAgentPolicyAPI(w http.ResponseWriter, r *http.Request) {
 	if afterSeq != "" {
 		sequence, err := strconv.ParseInt(afterSeq, 10, 64)
 		if err != nil || sequence < 0 {
-			writeAgentError(w, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Policy sequence is invalid")
+			writeAgentError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR")
 			return
 		}
 	}
@@ -558,14 +558,14 @@ func (s *Server) handleAgentReportAPI(w http.ResponseWriter, r *http.Request) {
 		Samples []json.RawMessage `json:"samples"`
 	}
 	if err := decodeAgentJSON(w, r, &input, agentMaxRequestBytes); err != nil || len(input.Samples) == 0 || len(input.Samples) > agentMaxSamples {
-		writeAgentError(w, 413, "PAYLOAD_TOO_LARGE", "Agent report is invalid or exceeds the sample limit")
+		writeAgentError(w, r, 413, "PAYLOAD_TOO_LARGE")
 		return
 	}
 	samples := make([]store.AgentMetricSample, 0, len(input.Samples))
 	for _, raw := range input.Samples {
 		sample, err := decodeAgentSample(raw)
 		if err != nil || len(samples) > 0 && sample.RecordedAt.Before(samples[len(samples)-1].RecordedAt) {
-			writeAgentError(w, 422, "VALIDATION_ERROR", "Agent samples must be valid and oldest first")
+			writeAgentError(w, r, 422, "VALIDATION_ERROR")
 			return
 		}
 		samples = append(samples, sample)
@@ -574,9 +574,9 @@ func (s *Server) handleAgentReportAPI(w http.ResponseWriter, r *http.Request) {
 	previous, _ := st.GetManagedAgent(r.Context(), scope, agentOwnerID(id), id.AgentID, time.Now().UTC())
 	if err := st.InsertAgentMetrics(r.Context(), scope, id.AgentID, samples); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			writeAgentError(w, 404, "NOT_FOUND", "Agent enrollment not found")
+			writeAgentError(w, r, 404, "NOT_FOUND")
 		} else {
-			writeAgentError(w, 500, "SERVER_ERROR", "Unable to store agent report")
+			writeAgentError(w, r, 500, "SERVER_ERROR")
 		}
 		return
 	}
@@ -669,8 +669,8 @@ func decodeAgentJSON(w http.ResponseWriter, r *http.Request, dst any, max int64)
 func writeAgentJSON(w http.ResponseWriter, status int, data any) {
 	writeUserJSON(w, status, map[string]any{"ok": true, "data": data})
 }
-func writeAgentError(w http.ResponseWriter, status int, code, message string) {
-	writeUserJSON(w, status, map[string]any{"ok": false, "error": code, "message": message, "details": map[string]any{}})
+func writeAgentError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	writeUserJSON(w, status, map[string]any{"ok": false, "error": code, "message": localizedHTTPMessage(r, status), "details": map[string]any{}})
 }
 func parseAgentTime(raw string) (time.Time, error) {
 	if strings.TrimSpace(raw) == "" {

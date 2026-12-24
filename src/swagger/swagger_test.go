@@ -53,6 +53,39 @@ func TestAdminProfileTokenOperationContract(t *testing.T) {
 	}
 }
 
+func TestUserConsentOperationsUseTypedResponseContract(t *testing.T) {
+	want := map[string]string{
+		"GET /users/consents":         "Consent history returned",
+		"PATCH /users/consents":       "Consent history updated",
+		"POST /users/consents/import": "Consent snapshot imported",
+	}
+	for _, operation := range OperationRegistry() {
+		key := operation.Method + " " + operation.Path
+		description, ok := want[key]
+		if !ok {
+			continue
+		}
+		response, ok := operation.Responses["200"].(map[string]any)
+		if reflect.TypeOf(operation.Response) != reflect.TypeOf(model.UserConsentHistoryEnvelope{}) || !ok || response["description"] != description {
+			t.Errorf("%s response contract = model:%T metadata:%#v", key, operation.Response, operation.Responses["200"])
+		}
+		if key == "GET /users/consents" {
+			unauthorized, _ := operation.Responses["401"].(map[string]any)
+			content, _ := unauthorized["content"].(map[string]any)
+			jsonContent, _ := content["application/json"].(map[string]any)
+			schema, _ := jsonContent["schema"].(map[string]any)
+			required, _ := schema["required"].([]string)
+			if !reflect.DeepEqual(required, []string{"ok", "error", "message"}) {
+				t.Errorf("consent error response schema = %#v", schema)
+			}
+		}
+		delete(want, key)
+	}
+	for key := range want {
+		t.Errorf("missing consent operation %s", key)
+	}
+}
+
 func TestOverlayOperationContracts(t *testing.T) {
 	want := map[string]struct {
 		operationID string

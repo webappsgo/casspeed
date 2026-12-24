@@ -1,17 +1,12 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestUpdateClusterNodeHeartbeatUpdatesOnlyExistingMembership(t *testing.T) {
-	database, err := NewSQLiteStore(filepath.Join(t.TempDir(), "cluster.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newTestStore(t)
 
 	now := time.Now().UTC()
 	node := ClusterNode{ID: "node-1", Hostname: "node-1.example.test", Status: "healthy", JoinedAt: now, LastHeartbeat: now, SystemInfo: "{}"}

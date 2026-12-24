@@ -23,7 +23,7 @@ func (s *Server) cliBinaryDirectory() string {
 func (s *Server) handleCLIBinaryDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	filename := chi.URLParam(r, "filename")
@@ -36,13 +36,13 @@ func (s *Server) handleCLIBinaryDownload(w http.ResponseWriter, r *http.Request)
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
 			s.cliDownloadAuthFailure(r, "")
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 		value := strings.TrimPrefix(header, "Bearer ")
 		if _, _, valid := s.validateBearerToken(r.Context(), value); !valid {
 			s.cliDownloadAuthFailure(r, value)
-			s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 			return
 		}
 	}

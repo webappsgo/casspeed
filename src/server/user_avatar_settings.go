@@ -33,7 +33,7 @@ func (s *Server) applyUserAvatarForm(r *http.Request, user *model.User) error {
 		if err := s.storeAvatar(user, decoded); err != nil {
 			return fmt.Errorf("store uploaded avatar: %w", err)
 		}
-		user.AvatarType, user.AvatarURL = "upload", fmt.Sprintf("/uploads/avatars/user_%d_256.png", user.ID)
+		user.AvatarType, user.AvatarURL = "upload", fmt.Sprintf("/uploads/avatars/user_%s_256.png", model.UserIDString(user.ID))
 	default:
 		return fmt.Errorf("choose Gravatar or upload")
 	}

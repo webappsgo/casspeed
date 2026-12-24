@@ -117,6 +117,7 @@ func (s *Server) initializeScheduler(timezone string) error {
 		s.configuredSchedulerTask("log_rotation", "Rotate and discard expired log files", "0 0 * * *", s.rotateLogs),
 		s.configuredSchedulerTask("ip_block_cleanup", "Expire network IP blocks", "@every 1m", s.cleanupExpiredIPBlocks),
 		s.configuredSchedulerTask("security_cleanup", "Security report and key cleanup", "30 3 * * *", s.cleanupSecurityData),
+		s.configuredSchedulerTask("database_integrity_check", "Check database integrity", "0 4 * * *", s.runScheduledDatabaseIntegrityCheck),
 		s.configuredSchedulerTask("keyserver_retry", "Retry project public-key publication", "@every 15m", s.retryKeyserverPublication),
 		s.configuredSchedulerTask("update_check", "Check for eligible server updates", "0 6 * * *", s.runScheduledUpdateCheck),
 		s.configuredSchedulerTask("backup_daily", "Create and verify daily backups", "0 2 * * *", s.runScheduledDailyBackup),
@@ -127,7 +128,14 @@ func (s *Server) initializeScheduler(timezone string) error {
 		s.configuredSchedulerTask("ssl_renewal", "Renew managed SSL certificate and notify on expiry", "0 3 * * *", s.runScheduledSSLRenewalAndReminders),
 		s.configuredSchedulerTask("health_probe", "Refresh cached health probes", "@every 30s", s.runScheduledHealthProbeRefresh),
 		s.configuredSchedulerTask("healthcheck_self", "Verify server health", "@every 5m", s.runScheduledHealthCheck),
-		s.configuredSchedulerTask("saml_cert_rotation", "Rotate expiring SAML service-provider certificates", "30 3 * * *", s.rotateExpiringSAMLProviderCertificates),
+	}
+	if s.Config != nil && s.Config.Server.Auth.SAML.Enabled {
+		for _, provider := range s.Config.Server.Auth.SAML.Providers {
+			if provider.Enabled {
+				tasks = append(tasks, s.configuredSchedulerTask("saml_cert_rotation", "Rotate expiring SAML service-provider certificates", "30 3 * * *", s.rotateExpiringSAMLProviderCertificates))
+				break
+			}
+		}
 	}
 	if agentComponentEnabled {
 		tasks = append(tasks, s.configuredSchedulerTask("agent_cleanup", "Remove agents whose credentials were revoked", "0 4 * * *", s.cleanupOrphanedAgents))
@@ -141,6 +149,7 @@ func (s *Server) initializeScheduler(timezone string) error {
 	}
 	if clusterMode {
 		tasks = append(tasks, s.configuredSchedulerTask("cluster_heartbeat", "Publish shared cluster node health", "@every 30s", s.sendClusterHeartbeat))
+		tasks = append(tasks, s.configuredSchedulerTask("cluster_secret_sync", "Reconcile shared cluster secrets", "@every 30s", s.runScheduledClusterSecretSync))
 		tasks = append(tasks, s.configuredSchedulerTask("cluster_prune", "Remove expired cluster nodes", "@every 1m", s.pruneClusterNodes))
 		tasks = append(tasks, s.configuredSchedulerTask("cluster_update_rollout", "Coordinate sequential cluster updates", "@every 30s", s.processClusterUpdateRollout))
 	}
@@ -159,6 +168,18 @@ func (s *Server) initializeScheduler(timezone string) error {
 			taskIDs = append(taskIDs, task.ID)
 		}
 		s.Logger.Scheduler.Printf("INFO: scheduler registered tasks: %s", strings.Join(taskIDs, ", "))
+	}
+	return nil
+}
+
+func (s *Server) runScheduledDatabaseIntegrityCheck(ctx context.Context) error {
+	checker, ok := s.Store.(store.DatabaseIntegrityChecker)
+	if !ok {
+		return nil
+	}
+	if err := checker.CheckDatabaseIntegrity(ctx); err != nil {
+		s.enterDatabaseAnomaly("scheduled_integrity_check_failed")
+		return errors.New("scheduled database integrity check failed")
 	}
 	return nil
 }
@@ -258,14 +279,24 @@ func (s *Server) runScheduledUpdateCheck(ctx context.Context) error {
 		return err
 	}
 	shouldNotify := false
-	if stateStore, ok := s.Store.(store.ClusterStateStore); ok {
+	sharedClusterState := false
+	if shared, ok := s.Store.(store.SharedClusterNodeStore); ok && shared.IsSharedClusterStore() {
+		stateStore, ok := s.Store.(store.ClusterStateStore)
+		if !ok {
+			return fmt.Errorf("shared database does not provide cluster state storage")
+		}
+		sharedClusterState = true
 		notifiedVersion, err := stateStore.GetClusterState(ctx, "update.notified_version")
 		if err != nil {
 			return fmt.Errorf("read update notification state: %w", err)
 		}
 		shouldNotify = updateNotificationsEnabled && available && notifiedVersion != latestVersion
 	} else {
-		shouldNotify = updateNotificationsEnabled && available && (previousErr != nil || !previous.Available || previous.LatestVersion != latestVersion || previous.CurrentVersion != s.version)
+		previousNotifiedVersion := ""
+		if previousErr == nil && previous != nil {
+			previousNotifiedVersion = previous.NotifiedVersion
+		}
+		shouldNotify = updateNotificationsEnabled && available && previousNotifiedVersion != latestVersion
 	}
 	link := "/server/" + configuredAdminPath(s.Config) + "/updates"
 	if shouldNotify {
@@ -280,10 +311,13 @@ func (s *Server) runScheduledUpdateCheck(ctx context.Context) error {
 		if err := notifyScheduledUpdateAvailable(s, ctx, message, link); err != nil {
 			return fmt.Errorf("notify administrators about update %s: %w", latestVersion, err)
 		}
-		if stateStore, ok := s.Store.(store.ClusterStateStore); ok {
+		if sharedClusterState {
+			stateStore := s.Store.(store.ClusterStateStore)
 			if err := stateStore.SetClusterState(ctx, "update.notified_version", latestVersion, nil); err != nil {
 				return fmt.Errorf("persist update notification state: %w", err)
 			}
+		} else if err := s.SchedulerStore.SetUpdateNotifiedVersion(ctx, latestVersion); err != nil {
+			return err
 		}
 	}
 	if available && autoInstall {
@@ -536,7 +570,7 @@ func (s *Server) shouldRunClusterWideSchedulerTask(ctx context.Context) (bool, s
 
 func schedulerTaskType(id string) string {
 	switch id {
-	case "backup_daily", "backup_hourly", "session_cleanup", "public_ip_refresh", "token_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_prune", "cluster_update_rollout":
+	case "backup_daily", "backup_hourly", "session_cleanup", "public_ip_refresh", "token_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_secret_sync", "cluster_prune", "cluster_update_rollout":
 		return "local"
 	default:
 		return "global"

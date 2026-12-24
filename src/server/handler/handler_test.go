@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -696,16 +697,53 @@ func TestPasswordResetRequest_AlwaysOK(t *testing.T) {
 	st := newMockStore()
 	h := NewAuthHandler(st)
 
-	for _, email := range []string{"exists@example.com", "nobody@example.com", ""} {
+	for _, email := range []string{"exists@example.com", "nobody@example.com"} {
 		body := `{"email":"` + email + `"}`
 		req := httptest.NewRequest(http.MethodPost, "/password-reset", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
 		h.PasswordResetRequest(rr, req)
 
-		if rr.Code != http.StatusOK {
-			t.Errorf("PasswordResetRequest(%q) status = %d, want 200", email, rr.Code)
+		if rr.Code != http.StatusAccepted {
+			t.Errorf("PasswordResetRequest(%q) status = %d, want 202", email, rr.Code)
 		}
+	}
+}
+
+func TestPasswordResetRequestUsesConfiguredTTL(t *testing.T) {
+	st := newMockStore()
+	st.users["1"] = &model.User{ID: 1, Username: "reset-user", Email: "exists@example.com", Approved: true, EmailVerified: true}
+	h := NewAuthHandler(st)
+	h.SetPasswordResetTTL(90 * time.Minute)
+	h.SetURLBuilder(func(_ *http.Request, path string) string { return "https://casspeed.test" + path })
+	delivered := make(chan string, 1)
+	h.SetPasswordResetSender(func(_, resetURL string) error {
+		delivered <- resetURL
+		return nil
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/password-reset", strings.NewReader(`{"email":"exists@example.com"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	startedAt := time.Now().UTC()
+	h.PasswordResetRequest(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("password reset status = %d, want %d", response.Code, http.StatusAccepted)
+	}
+
+	select {
+	case resetURL := <-delivered:
+		if !strings.HasPrefix(resetURL, "https://casspeed.test/server/auth/password/reset/") {
+			t.Fatalf("reset URL = %q", resetURL)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("password reset sender was not called")
+	}
+	if st.passwordResetUserID != "1" || len(st.passwordResetHash) != 64 {
+		t.Fatalf("stored reset token metadata = user %q hash %q", st.passwordResetUserID, st.passwordResetHash)
+	}
+	if st.passwordResetExpiry.Before(startedAt.Add(90*time.Minute)) || st.passwordResetExpiry.After(time.Now().UTC().Add(90*time.Minute)) {
+		t.Fatalf("reset token expiry = %s, want approximately 90 minutes after request", st.passwordResetExpiry)
 	}
 }
 
@@ -764,6 +802,71 @@ func TestPasswordResetRequest_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestPasswordResetRequestAcceptsUsernameAndRequiresVerifiedAccount(t *testing.T) {
+	st := newMockStore()
+	st.users["1"] = &model.User{ID: 1, Username: "reset-user", Email: "exists@example.com", Approved: true, EmailVerified: true}
+	st.users["2"] = &model.User{ID: 2, Username: "unverified-user", Email: "unverified@example.com", Approved: true}
+	h := NewAuthHandler(st)
+	h.SetURLBuilder(func(_ *http.Request, path string) string { return "https://casspeed.test" + path })
+	delivered := make(chan string, 2)
+	h.SetPasswordResetSender(func(recipient, _ string) error {
+		delivered <- recipient
+		return nil
+	})
+
+	for _, test := range []struct {
+		body      string
+		wantEmail string
+	}{
+		{body: `{"username":"reset-user"}`, wantEmail: "exists@example.com"},
+		{body: `{"email":"exists@example.com"}`, wantEmail: "exists@example.com"},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/password-reset", strings.NewReader(test.body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.PasswordResetRequest(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("request %s status = %d, want %d", test.body, response.Code, http.StatusAccepted)
+		}
+		select {
+		case got := <-delivered:
+			if got != test.wantEmail {
+				t.Fatalf("reset email recipient = %q, want %q", got, test.wantEmail)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("verified account reset email was not sent")
+		}
+	}
+	request := httptest.NewRequest(http.MethodPost, "/password-reset", strings.NewReader(`{"email":"unverified@example.com"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	h.PasswordResetRequest(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("unverified request status = %d, want %d", response.Code, http.StatusAccepted)
+	}
+	select {
+	case got := <-delivered:
+		t.Fatalf("unexpected reset email to %q", got)
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+func TestPasswordResetRequestRejectsInvalidIdentifierShapes(t *testing.T) {
+	h := NewAuthHandler(newMockStore())
+	for _, body := range []string{
+		`{}`, `{"email":"user@example.test","username":"user"}`, `{"email":"user@example.test","extra":true}`,
+		`{"email":"user@example.test"}{}`, `{"email":"user@example.test"} trailing`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/password-reset", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.PasswordResetRequest(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("body %q status = %d, want %d", body, response.Code, http.StatusBadRequest)
+		}
+	}
+}
+
 func TestPasswordRecoveryBrowserPages(t *testing.T) {
 	st := newMockStore()
 	h := NewAuthHandler(st)
@@ -806,6 +909,33 @@ func TestPasswordRecoveryBrowserPages(t *testing.T) {
 	}
 }
 
+func TestPasswordResetCompleteBrowserUsesPostRedirectGet(t *testing.T) {
+	st := newMockStore()
+	st.passwordResetComplete = true
+	h := NewAuthHandler(st)
+	h.SetPasswordValidator(func(string) error { return nil })
+	token := strings.Repeat("a", 64)
+	form := url.Values{"password": {"valid-password"}, "csrf_token": {"csrf-value"}}
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/auth/password/reset/"+token, strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Origin", "https://example.test")
+	request.AddCookie(&http.Cookie{Name: "casspeed_preferences_csrf", Value: "csrf-value"})
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("token", token)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+	response := httptest.NewRecorder()
+	h.PasswordResetComplete(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("password reset completion status = %d, want %d: %s", response.Code, http.StatusSeeOther, response.Body.String())
+	}
+	if response.Header().Get("Location") != "/server/auth/login?password_reset=complete" || strings.Contains(response.Header().Get("Location"), token) {
+		t.Fatalf("password reset completion location = %q", response.Header().Get("Location"))
+	}
+	if response.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("password reset completion referrer policy = %q", response.Header().Get("Referrer-Policy"))
+	}
+}
+
 func TestPasswordResetRequest_BrowserFormRequiresSameOrigin(t *testing.T) {
 	h := NewAuthHandler(newMockStore())
 	request := httptest.NewRequest(http.MethodPost, "http://example.test/password-reset", strings.NewReader("email=person%40example.test&csrf_token=csrf-value"))
@@ -814,8 +944,8 @@ func TestPasswordResetRequest_BrowserFormRequiresSameOrigin(t *testing.T) {
 	request.AddCookie(&http.Cookie{Name: "casspeed_preferences_csrf", Value: "csrf-value"})
 	recorder := httptest.NewRecorder()
 	h.PasswordResetRequest(recorder, request)
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "If an account with that email exists") {
-		t.Fatalf("same-origin form status = %d, body = %q", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/server/auth/password/forgot?submitted=1" {
+		t.Fatalf("same-origin form status = %d, location = %q", recorder.Code, recorder.Header().Get("Location"))
 	}
 	request = httptest.NewRequest(http.MethodPost, "http://example.test/password-reset", strings.NewReader("email=person%40example.test"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -823,6 +953,19 @@ func TestPasswordResetRequest_BrowserFormRequiresSameOrigin(t *testing.T) {
 	h.PasswordResetRequest(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("missing-origin form status = %d, want 403", recorder.Code)
+	}
+}
+
+func TestUsernameReminderBrowserFormUsesPostRedirectGet(t *testing.T) {
+	h := NewAuthHandler(newMockStore())
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/auth/username/forgot", strings.NewReader("email=person%40example.test&csrf_token=csrf-value"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Origin", "https://example.test")
+	request.AddCookie(&http.Cookie{Name: "casspeed_preferences_csrf", Value: "csrf-value"})
+	response := httptest.NewRecorder()
+	h.UsernameReminderRequest(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/auth/username/forgot?submitted=1" {
+		t.Fatalf("username reminder form status = %d, location = %q", response.Code, response.Header().Get("Location"))
 	}
 }
 

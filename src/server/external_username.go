@@ -34,12 +34,12 @@ var externalUsernameReserved = map[string]struct{}{
 	"root": {}, "administrator": {}, "moderator": {}, "admin": {}, "system": {}, "null": {}, "undefined": {},
 }
 
-var externalUsernamePageTemplate = template.Must(template.New("external-username").Parse(`{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="username">{{.UsernameLabel}}</label><input class="input" id="username" name="username" value="{{.Username}}" minlength="2" maxlength="39" autocomplete="username" required></div><button class="btn btn-primary" type="submit">{{.Continue}}</button></form>`))
+var externalUsernamePageTemplate = template.Must(template.New("external-username").Parse(`{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="username">{{.UsernameLabel}}</label><input class="input" id="username" name="username" value="{{.Username}}" minlength="2" maxlength="39" autocomplete="username" required></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Continue}}</button></form>`))
 var externalUsernameCompleteTemplate = template.Must(template.New("external-username-complete").Parse(`<p role="status">{{.Lead}}</p>`))
 
 type externalUsernamePageData struct {
-	CSRF, Username, Error, Action                   string
-	Lang, Dir, Title, Lead, UsernameLabel, Continue string
+	CSRF, Username, Error, Action                            string
+	Lang, Dir, Title, Lead, UsernameLabel, Continue, Loading string
 }
 
 func (s *Server) handleExternalUsernamePage(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +86,7 @@ func (s *Server) handleExternalUsernamePage(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleExternalUsernameAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var request struct {
@@ -94,17 +94,17 @@ func (s *Server) handleExternalUsernameAPI(w http.ResponseWriter, r *http.Reques
 		Username  string `json:"username"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil || !validOIDCSecret(request.RequestID) || request.Username == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		return
 	}
 	preauth, err := s.loadExternalOIDCPreAuthByRequestID(r, request.RequestID)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		return
 	}
 	result, err := s.completeExternalUsernameIdentity(r, preauth, request.Username)
 	if err != nil {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "USERNAME_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "USERNAME_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusConflict),})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})
@@ -248,7 +248,7 @@ func (s *Server) renderExternalUsernamePage(w http.ResponseWriter, r *http.Reque
 	content := executeTemplate(externalUsernamePageTemplate, externalUsernamePageData{
 		CSRF: csrf, Username: username, Error: message,
 		Title: catalog.T("auth.external_username.title", nil), Lead: catalog.T("auth.external_username.lead", nil),
-		UsernameLabel: catalog.T("auth.external_username.username", nil), Continue: catalog.T("auth.external_username.continue", nil),
+		UsernameLabel: catalog.T("auth.external_username.username", nil), Continue: catalog.T("auth.external_username.continue", nil), Loading: catalog.T("common.loading", nil),
 		Action: requestPathPrefix(r) + "/server/auth/external/username",
 	})
 	s.renderExternalAuthPage(w, r, status,

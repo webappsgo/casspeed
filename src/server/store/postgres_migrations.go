@@ -45,7 +45,7 @@ func migratePostgresTableNames(tx sqlTransaction) error {
 			return fmt.Errorf("rename legacy administrator token table: %w", err)
 		}
 	}
-	return migratePostgresHistorical(tx)
+	return nil
 }
 
 func postgresTableExists(tx sqlTransaction, table string) (bool, error) {
@@ -102,23 +102,10 @@ var postgresAdditiveColumns = []postgresColumnMigration{
 }
 
 func migratePostgresAdditiveColumns(database sqlTransaction) error {
-	if err := migratePostgresHistorical(database); err != nil {
-		return err
-	}
 	for _, migration := range postgresAdditiveColumns {
 		query := fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", migration.table, migration.name, migration.definition)
 		if _, err := database.Exec(query); err != nil {
 			return fmt.Errorf("add PostgreSQL column %s.%s: %w", migration.table, migration.name, err)
-		}
-	}
-	for _, statement := range []string{
-		`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_source_external_id ON users(source, external_id) WHERE source <> 'local' AND external_id IS NOT NULL AND external_id <> ''`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_source_external_id ON admins(source, external_id) WHERE source <> 'local' AND external_id IS NOT NULL AND external_id <> ''`,
-	} {
-		if _, err := database.Exec(statement); err != nil {
-			return fmt.Errorf("apply PostgreSQL additive migration: %w", err)
 		}
 	}
 	return migratePostgresHistorical(database)
@@ -188,58 +175,29 @@ type postgresSavedForeignKey struct {
 }
 
 func migratePostgresIntegerUserIDs(tx sqlTransaction) error {
-	exists, err := postgresTableExists(tx, postgresRemoteTableName("users"))
-	if err != nil || !exists {
+	return migratePostgresUserIDTypesWithoutChangingPrimaryKeys(tx)
+}
+
+func migratePostgresUserIDTypesWithoutChangingPrimaryKeys(tx sqlTransaction) (resultErr error) {
+	present, err := postgresTableExists(tx, postgresRemoteTableName("users"))
+	if err != nil || !present {
 		return err
 	}
-	dataType, err := postgresColumnType(tx, "users", "id")
-	if err != nil || dataType == "" {
+	userIDType, err := postgresColumnFormatType(tx, "users", "id")
+	if err != nil || userIDType == "" {
 		return err
-	}
-	integerUserIDs := dataType == "smallint" || dataType == "integer" || dataType == "bigint"
-	if integerUserIDs {
-		needsReferenceMigration := false
-		for _, reference := range postgresUserIDReferences {
-			if reference.keepText {
-				continue
-			}
-			tablePresent, err := postgresTableExists(tx, postgresRemoteTableName(reference.table))
-			if err != nil || !tablePresent {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			columnPresent, err := postgresColumnExists(tx, reference.table, reference.column)
-			if err != nil || !columnPresent {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			kind, err := postgresColumnType(tx, reference.table, reference.column)
-			if err != nil {
-				return err
-			}
-			if kind == "text" || kind == "character varying" {
-				needsReferenceMigration = true
-				break
-			}
-		}
-		if !needsReferenceMigration {
-			return ensurePostgresUserIDSequence(tx)
-		}
 	}
 	rows, err := tx.Query(`SELECT ns.nspname,rel.relname,con.conname,pg_get_constraintdef(con.oid) FROM pg_constraint con JOIN pg_class rel ON rel.oid=con.conrelid JOIN pg_namespace ns ON ns.oid=rel.relnamespace WHERE con.contype='f' AND con.confrelid=to_regclass(?) AND ns.nspname=current_schema()`, postgresRemoteTableName("users"))
 	if err != nil {
-		return fmt.Errorf("inspect user ID foreign keys: %w", err)
+		return fmt.Errorf("inspect foreign keys referencing stored user IDs: %w", err)
 	}
 	var keys []postgresSavedForeignKey
 	for rows.Next() {
 		var key postgresSavedForeignKey
 		if err := rows.Scan(&key.schema, &key.table, &key.name, &key.def); err != nil {
-			return fmt.Errorf("read user ID foreign key: %w", errorsJoin(err, rows.Close()))
+			return errorsJoin(err, rows.Close())
 		}
+		key.def = postgresRestrictiveForeignKeyDefinition(key.def)
 		keys = append(keys, key)
 	}
 	if err := rows.Err(); err != nil {
@@ -248,100 +206,81 @@ func migratePostgresIntegerUserIDs(tx sqlTransaction) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	var dropped []postgresSavedForeignKey
+	restored := false
+	defer func() {
+		if !restored {
+			resultErr = errorsJoin(resultErr, restorePostgresUserForeignKeys(tx, dropped))
+		}
+	}()
 	for _, key := range keys {
 		if _, err := tx.Exec(`ALTER TABLE ` + quotePostgresIdentifier(key.schema) + `.` + quotePostgresIdentifier(key.table) + ` DROP CONSTRAINT ` + quotePostgresIdentifier(key.name)); err != nil {
 			return fmt.Errorf("temporarily remove foreign key %s.%s: %w", key.table, key.name, err)
 		}
-	}
-	if _, err := tx.Exec(`CREATE TEMP TABLE casspeed_user_id_map(old_id TEXT PRIMARY KEY,new_id BIGINT NOT NULL UNIQUE) ON COMMIT DROP`); err != nil {
-		return fmt.Errorf("create user ID migration map: %w", err)
-	}
-	var nonNumeric int64
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id::text !~ '^-?[0-9]+$'`).Scan(&nonNumeric); err != nil {
-		return fmt.Errorf("inspect legacy user identifiers: %w", err)
-	}
-	if nonNumeric == 0 {
-		if _, err := tx.Exec(`INSERT INTO casspeed_user_id_map(old_id,new_id) SELECT id::text,id::text::bigint FROM users`); err != nil {
-			return fmt.Errorf("preserve numeric user identifiers: %w", err)
-		}
-	} else {
-		if _, err := tx.Exec(`INSERT INTO casspeed_user_id_map(old_id,new_id) SELECT id::text,row_number() OVER (ORDER BY id::text)::bigint FROM users`); err != nil {
-			return fmt.Errorf("assign integer user identifiers: %w", err)
-		}
+		dropped = append(dropped, key)
 	}
 	for _, reference := range postgresUserIDReferences {
-		tablePresent, err := postgresTableExists(tx, postgresRemoteTableName(reference.table))
-		if err != nil {
-			return err
-		}
-		if !tablePresent {
-			continue
-		}
-		columnPresent, err := postgresColumnExists(tx, reference.table, reference.column)
-		if err != nil || !columnPresent {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		ownerPresent := false
-		if reference.ownerColumn != "" {
-			ownerPresent, err = postgresColumnExists(tx, reference.table, reference.ownerColumn)
-			if err != nil {
-				return err
-			}
-		}
-		predicate := ""
-		if ownerPresent {
-			predicate = ` WHERE ` + reference.ownerColumn + `='user'`
-		}
-		orphanQuery := `SELECT COUNT(*) FROM ` + reference.table + ` r WHERE r.` + reference.column + ` IS NOT NULL AND NOT EXISTS(SELECT 1 FROM casspeed_user_id_map m WHERE m.old_id=r.` + reference.column + `::text)`
-		if ownerPresent {
-			orphanQuery += ` AND r.` + reference.ownerColumn + `='user'`
-		}
-		var orphaned int64
-		if err := tx.QueryRow(orphanQuery).Scan(&orphaned); err != nil {
-			return fmt.Errorf("check user references in %s.%s: %w", reference.table, reference.column, err)
-		}
-		if orphaned != 0 {
-			return fmt.Errorf("%d rows in %s.%s reference unknown legacy user IDs; preserving data and aborting migration", orphaned, reference.table, reference.column)
-		}
-		query := `UPDATE ` + reference.table + ` SET ` + reference.column + `=(SELECT new_id FROM casspeed_user_id_map WHERE old_id=` + reference.table + `.` + reference.column + `::text)` + predicate
-		if _, err := tx.Exec(query); err != nil {
-			return fmt.Errorf("map legacy user IDs in %s.%s: %w", reference.table, reference.column, err)
-		}
 		if reference.keepText {
 			continue
 		}
-		kind, err := postgresColumnType(tx, reference.table, reference.column)
-		if err != nil {
-			return err
-		}
-		if kind == "text" || kind == "character varying" {
-			if _, err := tx.Exec(`ALTER TABLE ` + reference.table + ` ALTER COLUMN ` + reference.column + ` TYPE BIGINT USING ` + reference.column + `::bigint`); err != nil {
-				return fmt.Errorf("convert user reference %s.%s to integer: %w", reference.table, reference.column, err)
+		table := postgresRemoteTableName(reference.table)
+		tableExists, err := postgresTableExists(tx, table)
+		if err != nil || !tableExists {
+			if err != nil {
+				return err
 			}
+			continue
+		}
+		columnType, err := postgresColumnFormatType(tx, reference.table, reference.column)
+		if err != nil || columnType == "" {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.EqualFold(columnType, userIDType) {
+			continue
+		}
+		if _, err := tx.Exec(postgresUserReferenceTypeSQL(table, reference.column, userIDType)); err != nil {
+			return fmt.Errorf("align %s.%s with stored users.id type %s: %w", table, reference.column, userIDType, err)
 		}
 	}
-	if _, err := tx.Exec(`UPDATE users SET id=(SELECT new_id FROM casspeed_user_id_map WHERE old_id=users.id::text)`); err != nil {
-		return fmt.Errorf("replace legacy user identifiers: %w", err)
-	}
-	if _, err := tx.Exec(`ALTER TABLE users ALTER COLUMN id TYPE BIGINT USING id::bigint`); err != nil {
-		return fmt.Errorf("convert users.id to BIGINT: %w", err)
-	}
-	if err := ensurePostgresUserIDSequence(tx); err != nil {
+	if err := restorePostgresUserForeignKeys(tx, dropped); err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if _, err := tx.Exec(`ALTER TABLE ` + quotePostgresIdentifier(key.schema) + `.` + quotePostgresIdentifier(key.table) + ` ADD CONSTRAINT ` + quotePostgresIdentifier(key.name) + ` ` + key.def); err != nil {
-			return fmt.Errorf("restore user ID foreign key %s.%s: %w", key.table, key.name, err)
-		}
-	}
+	restored = true
 	return nil
 }
 
-func ensurePostgresUserIDSequence(tx sqlTransaction) error {
-	return ensurePostgresIdentitySequence(tx, "users")
+func postgresUserReferenceTypeSQL(table, column, storedKeyType string) string {
+	quotedTable, quotedColumn := quotePostgresIdentifier(table), quotePostgresIdentifier(column)
+	return `ALTER TABLE ` + quotedTable + ` ALTER COLUMN ` + quotedColumn + ` TYPE ` + storedKeyType + ` USING ` + quotedColumn + `::` + storedKeyType
+}
+
+func postgresColumnFormatType(tx sqlTransaction, table, column string) (string, error) {
+	var dataType string
+	err := tx.QueryRow(`SELECT format_type(a.atttypid,a.atttypmod) FROM pg_attribute a WHERE a.attrelid=to_regclass(?) AND a.attname=? AND NOT a.attisdropped`, postgresRemoteTableName(table), column).Scan(&dataType)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return dataType, err
+}
+
+func postgresRestrictiveForeignKeyDefinition(definition string) string {
+	for _, action := range []string{"CASCADE", "SET NULL", "SET DEFAULT"} {
+		definition = strings.ReplaceAll(definition, "ON DELETE "+action, "ON DELETE NO ACTION")
+		definition = strings.ReplaceAll(definition, "ON UPDATE "+action, "ON UPDATE NO ACTION")
+	}
+	return definition
+}
+
+func restorePostgresUserForeignKeys(tx sqlTransaction, keys []postgresSavedForeignKey) error {
+	for _, key := range keys {
+		if _, err := tx.Exec(`ALTER TABLE ` + quotePostgresIdentifier(key.schema) + `.` + quotePostgresIdentifier(key.table) + ` ADD CONSTRAINT ` + quotePostgresIdentifier(key.name) + ` ` + key.def); err != nil {
+			return fmt.Errorf("restore foreign key %s.%s: %w", key.table, key.name, err)
+		}
+	}
+	return nil
 }
 
 func migratePostgresIdentitySequences(tx sqlTransaction) error {
@@ -365,6 +304,13 @@ func ensurePostgresIdentitySequence(tx sqlTransaction, table string) error {
 	if err != nil || !present {
 		return err
 	}
+	dataType, err := postgresColumnType(tx, table, "id")
+	if err != nil {
+		return err
+	}
+	if dataType != "smallint" && dataType != "integer" && dataType != "bigint" {
+		return nil
+	}
 	var sequence sql.NullString
 	if err := tx.QueryRow(`SELECT pg_get_serial_sequence(?, 'id')`, postgresRemoteTableName(table)).Scan(&sequence); err != nil {
 		return fmt.Errorf("inspect %s ID sequence: %w", table, err)
@@ -372,7 +318,7 @@ func ensurePostgresIdentitySequence(tx sqlTransaction, table string) error {
 	if sequence.Valid {
 		return nil
 	}
-	dataType, err := postgresColumnType(tx, table, "id")
+	dataType, err = postgresColumnType(tx, table, "id")
 	if err != nil {
 		return err
 	}

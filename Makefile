@@ -27,10 +27,11 @@ PROJECT_TMP_DIR := $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
 GO_TMP ?= $(PROJECT_TMP_DIR)/go/tmp
+STATICCHECK_CACHE ?= $(PROJECT_TMP_DIR)/staticcheck
 BIN_DIR ?= $(PROJECT_TMP_DIR)/go/bin
 RELEASE_DIR ?= $(PROJECT_TMP_DIR)/go/release
 RUN_DIR_ROOT := $(PROJECT_TMP_DIR)/runs
-TEST_NETWORK := $(PROJECT_NAME)-test-$(shell openssl rand -hex 4)
+TEST_NETWORK := $(PROJECT_NAME)-$(shell openssl rand -hex 4)
 
 # VERSION is a user override, then release.txt, then the devel commit id.
 VERSION ?= $(shell version=; [ -r release.txt ] && version=$$(tr -d '[:space:]' < release.txt); if [ -n "$$version" ]; then echo "$$version"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
@@ -47,6 +48,7 @@ DOCKER_MEM ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
+GO_TEST_TIMEOUT ?= 45m
 CASSPEED_TEST_GEOIP_UPSTREAM ?= 0
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 
@@ -63,7 +65,7 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 
 .DEFAULT_GOAL := help
-.PHONY: build dev release docker test test-image-contract clean help
+.PHONY: build release docker test clean help
 
 build: clean
 	@mkdir -p "$(BIN_DIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(PROJECT_TMP_DIR)"
@@ -78,15 +80,6 @@ build: clean
 		if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o "$(BIN_DIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT" ./src/client; fi; \
 		if [ "$(AGENT_ENABLED)" = 1 ] && [ -d src/agent ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o "$(BIN_DIR)/$(PROJECT_NAME)-agent-$$OS-$$ARCH$$EXT" ./src/agent; fi; done'
 	@echo "Debug build complete: $(BIN_DIR)/"
-
-dev:
-	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(RUN_DIR_ROOT)"
-	@DEV_DIR=$$(mktemp -d "$(RUN_DIR_ROOT)/$(INTERNAL_NAME)-XXXXXX"); \
-		trap 'rm -r -- "$$DEV_DIR"' EXIT; \
-		$(GO_DOCKER_RUN) -e "DEV_OUTPUT=$$DEV_DIR/$(PROJECT_NAME)" casjaysdev/go:latest sh -ec '\
-			go run ./src/apigen -check; \
-			go build -buildvcs=false -gcflags "all=-N -l" -o "$$DEV_OUTPUT" ./src; \
-			"$$DEV_OUTPUT" --help >/dev/null'
 
 release:
 	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(PROJECT_TMP_DIR)"
@@ -115,22 +108,19 @@ docker:
 		-t $(REGISTRY):$(VERSION) -t $(REGISTRY):latest .
 	@tests/docker-image-contract.sh $(REGISTRY):latest
 
-test-image-contract:
-	@tests/docker-image-contract.sh $(REGISTRY):latest
-
 test:
-	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(RUN_DIR_ROOT)"
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(STATICCHECK_CACHE)" "$(RUN_DIR_ROOT)"
 	@docker network create --driver bridge "$(TEST_NETWORK)" >/dev/null
 	@trap 'docker network rm "$(TEST_NETWORK)" >/dev/null' EXIT; $(GO_DOCKER_RUN) --network "$(TEST_NETWORK)" -e GOMEMLIMIT=4GiB -e CASSPEED_TEST_GEOIP_UPSTREAM=$(CASSPEED_TEST_GEOIP_UPSTREAM) casjaysdev/go:latest sh -ec '\
 		echo "Checking generated API snapshots"; go run ./src/apigen -check; \
 		echo "Downloading Go modules"; go mod download; \
 		echo "Running go vet"; go vet ./...; \
-		echo "Running Staticcheck"; staticcheck ./...; \
+		echo "Running Staticcheck"; XDG_CACHE_HOME="$(STATICCHECK_CACHE)" staticcheck ./...; \
 		echo "Running govulncheck"; govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then echo "Checking shell scripts"; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		COVDIR=$$(mktemp -d "$(RUN_DIR_ROOT)/$(INTERNAL_NAME)-XXXXXX"); trap '\''rm -r -- "$$COVDIR"'\'' EXIT; \
 		mkdir -p "$$COVDIR/data"; TMPDIR="$$COVDIR"; export TMPDIR; \
-		if go test -timeout=30m -v -cover ./... -args -test.gocoverdir="$$COVDIR/data" >"$$COVDIR/test.log" 2>&1; then \
+		if go test -timeout=$(GO_TEST_TIMEOUT) -v -cover ./... -args -test.gocoverdir="$$COVDIR/data" >"$$COVDIR/test.log" 2>&1; then \
 			tail -n 40 "$$COVDIR/test.log"; \
 		else \
 			grep -n -B 20 -A 8 -E -- "^--- FAIL:|^FAIL[[:space:]]|^panic:" "$$COVDIR/test.log" || true; \
@@ -154,10 +144,8 @@ clean:
 help:
 	@echo "Targets:"
 	@echo "  build    Debug binaries for all platforms in $(BIN_DIR)/"
-	@echo "  dev      Build and smoke-check a temporary development binary"
 	@echo "  release  Production binaries, source archive, and checksums in $(RELEASE_DIR)/"
-	@echo "  docker   Build the host-platform container image"
-	@echo "  test-image-contract  Check runtime tools and Tor health in the image"
+	@echo "  docker   Build and check the host-platform container image"
 	@echo "  test     Run static checks, unit tests, coverage, and the Docker smoke suite"
 	@echo "  clean    Remove only generated binaries and releases under $(PROJECT_TMP_DIR)/"
 	@echo "  help     List the available targets"

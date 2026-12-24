@@ -147,7 +147,7 @@
     if (!sessionExpiryDialog || typeof sessionExpiryDialog.showModal !== 'function') { return; }
     saveSessionDraft(true);
     if (sessionExpiryAction) {
-      var expiredLogin = document.body && document.body.getAttribute('data-session-expired') === 'true';
+      var expiredLogin = sessionExpiredPage();
       sessionExpiryAction.href = expiredLogin ? (sessionExpiryDialog.getAttribute('data-session-expired-url') || '#username') : sessionLoginURL();
     }
     if (sessionExpiryDialog.open && sessionExpiredPage()) { sessionExpiryDialog.close(); }
@@ -398,8 +398,6 @@
 
     /* UI: show progress, hide results */
     if (startBtn) {
-      startBtn.classList.remove('start-btn--idle');
-      startBtn.classList.add('start-btn--running');
       startBtn.disabled = true;
       startBtn.textContent = t('testing');
     }
@@ -692,7 +690,6 @@
 
     /* Reset button */
     if (startBtn) {
-      startBtn.classList.remove('start-btn--running');
       startBtn.hidden = true;
     }
     if (testAgainBtn) {
@@ -714,8 +711,6 @@
     }
 
     if (startBtn) {
-      startBtn.classList.remove('start-btn--running');
-      startBtn.classList.add('start-btn--idle');
       startBtn.disabled = false;
       startBtn.textContent = t('start');
     }
@@ -739,8 +734,6 @@
 
     if (startBtn) {
       startBtn.hidden = false;
-      startBtn.classList.add('start-btn--idle');
-      startBtn.classList.remove('start-btn--running');
       startBtn.disabled = false;
       startBtn.textContent = t('start');
     }
@@ -1564,6 +1557,7 @@
       next.name = "next";
       next.value = link;
       button.type = "submit";
+      button.dataset.loadingText = toastLabels.loadingText || "";
       icon.className = "notification-icon";
       icon.setAttribute("aria-hidden", "true");
       icon.textContent = item.type === "success" ? "✓" : item.type === "warning" ? "⚠" : item.type === "error" ? "✕" : item.type === "security" ? "🔒" : "ℹ";

@@ -91,6 +91,10 @@ func (s *Server) ReconcileSharedSecrets(ctx context.Context) error {
 	return s.applyClusterSecretsConfig(next)
 }
 
+func (s *Server) runScheduledClusterSecretSync(ctx context.Context) error {
+	return s.ReconcileSharedSecrets(ctx)
+}
+
 func (s *Server) reconcileClusterSecrets(ctx context.Context) (bool, error) {
 	cluster, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !cluster.IsSharedClusterStore() {
@@ -170,6 +174,12 @@ func (s *Server) reconcileClusterSecrets(ctx context.Context) (bool, error) {
 	snapshot, err := decryptClusterSecretEntries(entries, version, key)
 	if err != nil {
 		return false, err
+	}
+	for name, currentVersion := range snapshot.versions {
+		localVersion := s.clusterSecretVersions[name]
+		if currentVersion > localVersion && s.Logger != nil {
+			s.Logger.AuditLog("cluster.secret_version_drift", map[string]interface{}{"node_id": nodeID, "secret": name, "node_version": localVersion, "current_version": currentVersion, "version_delta": currentVersion - localVersion})
+		}
 	}
 	if conflicts && s.Logger != nil && s.Logger.Audit != nil {
 		s.Logger.AuditLog("config.secret_conflict_resolved", map[string]interface{}{"node_id": nodeID})

@@ -49,6 +49,33 @@ func (s *SQLiteStore) migrateMySQL(schema string) error {
 			return err
 		}
 	}
+	for _, role := range builtInUserRoles {
+		permissions, err := marshalRolePermissions(role.Permissions)
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`INSERT IGNORE INTO usr_server_roles(id,name,permissions_json,builtin) VALUES(?,?,?,1)`, role.ID, role.Name, permissions); err != nil {
+			return fmt.Errorf("seed MySQL built-in role %q: %w", role.Name, err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE usr_users SET role_id=(SELECT id FROM usr_server_roles WHERE name=usr_users.role) WHERE role_id IS NULL`); err != nil {
+		return fmt.Errorf("backfill MySQL user role identifiers: %w", err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE usr_users MODIFY COLUMN role_id INTEGER NOT NULL`); err != nil {
+		return fmt.Errorf("require MySQL user role identifiers: %w", err)
+	}
+	if err := migrateRemoteSessionTokenHashesAtomically(s.db); err != nil {
+		return fmt.Errorf("migrate MySQL session token identifiers: %w", err)
+	}
+	if err := migrateRemoteHistoricalCredentials(s.db, mysqlQueryDialect{}); err != nil {
+		return fmt.Errorf("migrate MySQL historical credentials: %w", err)
+	}
+	if err := migrateRemoteLegacyTokens(s.db, mysqlQueryDialect{}); err != nil {
+		return fmt.Errorf("migrate MySQL historical API tokens: %w", err)
+	}
+	if err := s.migrateMySQLRecoveryKeys(); err != nil {
+		return fmt.Errorf("migrate MySQL shared recovery keys: %w", err)
+	}
 	for _, statement := range indexStatements {
 		prepared := mysqlPrepareSchema(statement)
 		if err := ensureMySQLIndexColumns(s.db, prepared); err != nil {
@@ -73,27 +100,6 @@ func (s *SQLiteStore) migrateMySQL(schema string) error {
 		if _, err := s.db.Exec(prepared); err != nil {
 			return fmt.Errorf("apply MySQL schema statement %q: %w", mysqlStatementLabel(prepared), err)
 		}
-	}
-	for _, role := range builtInUserRoles {
-		permissions, err := marshalRolePermissions(role.Permissions)
-		if err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(`INSERT IGNORE INTO usr_server_roles(id,name,permissions_json,builtin) VALUES(?,?,?,1)`, role.ID, role.Name, permissions); err != nil {
-			return fmt.Errorf("seed MySQL built-in role %q: %w", role.Name, err)
-		}
-	}
-	if _, err := s.db.Exec(`UPDATE usr_users SET role_id=(SELECT id FROM usr_server_roles WHERE name=usr_users.role) WHERE role_id IS NULL`); err != nil {
-		return fmt.Errorf("backfill MySQL user role identifiers: %w", err)
-	}
-	if _, err := s.db.Exec(`ALTER TABLE usr_users MODIFY COLUMN role_id INTEGER NOT NULL`); err != nil {
-		return fmt.Errorf("require MySQL user role identifiers: %w", err)
-	}
-	if err := migrateRemoteSessionTokenHashesAtomically(s.db); err != nil {
-		return fmt.Errorf("migrate MySQL session token identifiers: %w", err)
-	}
-	if err := s.migrateMySQLRecoveryKeys(); err != nil {
-		return fmt.Errorf("migrate MySQL shared recovery keys: %w", err)
 	}
 	return nil
 }
@@ -305,7 +311,7 @@ func migrateMySQLTableNames(database mysqlMigrationExecutor) error {
 	return nil
 }
 
-func migrateMySQLScheduler(tx *instrumentedTx, statements []string) error {
+func migrateMySQLScheduler(tx mysqlMigrationExecutor, statements []string) error {
 	if err := migrateMySQLTableNames(tx); err != nil {
 		return err
 	}

@@ -20,7 +20,7 @@ func (s *Server) handleTorVanityAPI(w http.ResponseWriter, r *http.Request) {
 	vanity := s.torVanity
 	s.overlayMu.RUnlock()
 	if vanity == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Tor vanity manager is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	switch r.Method {
@@ -32,7 +32,7 @@ func (s *Server) handleTorVanityAPI(w http.ResponseWriter, r *http.Request) {
 			Workers int    `json:"workers"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := vanity.Start(context.Background(), input.Prefix, input.Workers); err != nil {
@@ -40,40 +40,40 @@ func (s *Server) handleTorVanityAPI(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(err.Error(), "already running") || strings.Contains(err.Error(), "still stopping") {
 				status = http.StatusConflict
 			}
-			writeUserJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, status, map[string]any{"ok": false, "error": localizedHTTPMessage(r, status)})
 			return
 		}
 		writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "data": vanity.Status()})
 	case http.MethodDelete:
 		if !vanity.Cancel() {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "No Tor vanity search is running"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "state": "stopping"})
 	default:
 		w.Header().Set("Allow", "GET, POST, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
 func (s *Server) handleTorVanityApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var input struct {
 		Address string `json:"address"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	s.overlayMu.RLock()
 	vanity, manager := s.torVanity, s.torManager
 	s.overlayMu.RUnlock()
 	if vanity == nil || manager == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Tor manager is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	go func() {
@@ -87,17 +87,17 @@ func (s *Server) handleTorVanityApply(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTorVanityImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	browserRequest := strings.HasPrefix(r.URL.Path, "/server/")
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if browserRequest && (!sameOriginPageRequest(r) || !validPreferenceCSRF(r)) {
-		http.Error(w, "Tor key import failed security validation", http.StatusForbidden)
+		writeLocalizedHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid key upload"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if r.MultipartForm != nil {
@@ -107,26 +107,26 @@ func (s *Server) handleTorVanityImport(w http.ResponseWriter, r *http.Request) {
 	vanity := s.torVanity
 	s.overlayMu.RUnlock()
 	if vanity == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Tor vanity manager is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	root := filepath.Join(s.DataDir, "tor", "vanity")
 	if err := os.MkdirAll(root, 0700); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to prepare private import storage"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if err := os.Chmod(root, 0700); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to secure private import storage"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	files, err := readTorKeyUpload(r)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid Tor key files"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	imported, err := vanity.ImportKeyFiles(files["hs_ed25519_secret_key"], files["hs_ed25519_public_key"], files["hostname"])
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Tor key files do not form a valid hidden-service identity"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if browserRequest {

@@ -16,7 +16,7 @@ func TestAdminComplianceStandardUpdatePersistsCanonicalSetting(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "server.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server.d", "privacy.yml"), []byte("server:\n  privacy:\n    hash_report_ips: true\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.d", "privacy.yml"), []byte("server:\n  privacy:\n    data:\n      sold: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, "server.yml")
@@ -41,7 +41,7 @@ func TestAdminComplianceStandardUpdatePersistsCanonicalSetting(t *testing.T) {
 		}
 	}
 	data, err = os.ReadFile(filepath.Join(dir, "server.d", "privacy.yml"))
-	if err != nil || !strings.Contains(string(data), "hash_report_ips: true") {
+	if err != nil || !strings.Contains(string(data), "sold: true") {
 		t.Fatalf("privacy drop-in changed unexpectedly: %s, %v", data, err)
 	}
 }

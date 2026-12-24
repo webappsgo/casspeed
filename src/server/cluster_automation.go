@@ -172,13 +172,6 @@ func (s *Server) currentClusterInstanceID() string {
 }
 
 func (s *Server) initializeClusterAutomationPrimary(ctx context.Context, key string) error {
-	state, ok := s.Store.(store.ClusterStateStore)
-	if !ok {
-		return fmt.Errorf("cluster state storage is unavailable")
-	}
-	if _, err := state.EnsureClusterID(ctx); err != nil {
-		return err
-	}
 	nodes, ok := s.Store.(store.ClusterNodeStore)
 	if !ok {
 		return fmt.Errorf("cluster node storage is unavailable")
@@ -188,16 +181,15 @@ func (s *Server) initializeClusterAutomationPrimary(ctx context.Context, key str
 	if err != nil {
 		return err
 	}
-	if err := state.SetClusterState(ctx, "cluster.primary_node_id", node.ID, nil); err != nil {
+	initializer, ok := s.Store.(store.ClusterInitializerStore)
+	if !ok {
+		return fmt.Errorf("shared database does not support atomic cluster initialization")
+	}
+	_, initialized, err := initializer.InitializeCluster(ctx, node.ID, clusterAPIKeyHash(key))
+	if err != nil {
 		return err
 	}
-	if err := state.SetClusterState(ctx, "cluster.api_key_hash", clusterAPIKeyHash(key), nil); err != nil {
-		return err
-	}
-	if err := state.SetClusterState(ctx, "cluster.api_key_initialized", "1", nil); err != nil {
-		return err
-	}
-	if s.Logger != nil {
+	if initialized && s.Logger != nil {
 		s.Logger.AuditLog("cluster.api_key_set", map[string]interface{}{"actor": "cluster_initialization"})
 	}
 	return nil

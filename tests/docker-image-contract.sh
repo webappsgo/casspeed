@@ -35,8 +35,8 @@ fi
 DOCKER_IMAGE_CONTRACT_IMAGE="$1"
 DOCKER_IMAGE_CONTRACT_TIMEOUT=180
 DOCKER_IMAGE_CONTRACT_REQUIRED="${REQUIRE_OVERLAY:-0}"
-DOCKER_IMAGE_CONTRACT_NAME="casspeed-contract-${BASHPID}-${RANDOM}"
-DOCKER_IMAGE_CONTRACT_PACKAGE_NAME="${DOCKER_IMAGE_CONTRACT_NAME}-packages"
+DOCKER_IMAGE_CONTRACT_NAME="casspeed-$(openssl rand -hex 4)"
+DOCKER_IMAGE_CONTRACT_PACKAGE_NAME="casspeed-$(openssl rand -hex 4)"
 
 if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
   echo "ERROR: docker, curl, and jq are required for the image contract check" >&2
@@ -51,7 +51,8 @@ fi
 if ! docker image inspect "$DOCKER_IMAGE_CONTRACT_IMAGE" >/dev/null 2>&1; then
   docker pull "$DOCKER_IMAGE_CONTRACT_IMAGE"
 fi
-docker run --rm --name "$DOCKER_IMAGE_CONTRACT_PACKAGE_NAME" \
+docker run --rm --no-healthcheck --name "$DOCKER_IMAGE_CONTRACT_PACKAGE_NAME" \
+  --memory=1g --cpus=1 --cpu-shares=256 \
   --entrypoint sh "$DOCKER_IMAGE_CONTRACT_IMAGE" \
   -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'
 __cleanup() {
@@ -62,7 +63,8 @@ __cleanup() {
 trap __cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-docker run -d --name "$DOCKER_IMAGE_CONTRACT_NAME" \
+docker run -d --no-healthcheck --name "$DOCKER_IMAGE_CONTRACT_NAME" \
+  --memory=2g --cpus=2 --cpu-shares=256 \
   -p 127.0.0.1::80 \
   -e LISTEN=0.0.0.0 \
   -e PORT=80 \

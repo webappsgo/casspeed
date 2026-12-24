@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1797,8 +1798,36 @@ func newConfigTestDir(t *testing.T) string {
 
 func TestDefault_UsersRegistrationIsOpen(t *testing.T) {
 	cfg := Default()
-	if !cfg.Server.Users.Enabled || cfg.Server.Users.Registration.Mode != "open" || !cfg.Server.Users.Registration.RequireEmailVerification || cfg.Server.Users.Roles.Default != "user" || !reflect.DeepEqual(cfg.Server.Users.Roles.Available, []string{"admin", "moderator", "user"}) || cfg.Server.Users.Auth.PasswordMinLength != 8 || !cfg.Server.Users.Auth.Allow2FA {
+	if !cfg.Server.Users.Enabled || cfg.Server.Users.PasswordResetTTL != "1h" || cfg.Server.Users.Registration.Mode != "open" || !cfg.Server.Users.Registration.RequireEmailVerification || cfg.Server.Users.Roles.Default != "user" || !reflect.DeepEqual(cfg.Server.Users.Roles.Available, []string{"admin", "moderator", "user"}) || cfg.Server.Users.Auth.PasswordMinLength != 8 || !cfg.Server.Users.Auth.Allow2FA {
 		t.Fatalf("users config = %#v, want enabled open registration, roles, password policy and email verification", cfg.Server.Users)
+	}
+}
+
+func TestValidatePasswordResetTTL(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		wantErr bool
+		want    string
+	}{
+		{name: "default", value: "", want: "1h"},
+		{name: "configured", value: "90m", want: "90m"},
+		{name: "invalid", value: "soon", wantErr: true},
+		{name: "zero", value: "0s", wantErr: true},
+		{name: "negative", value: "-1h", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Server.Users.PasswordResetTTL = test.value
+			err := cfg.Validate()
+			if (err != nil) != test.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, test.wantErr)
+			}
+			if !test.wantErr && cfg.Server.Users.PasswordResetTTL != test.want {
+				t.Fatalf("password reset TTL = %q, want %q", cfg.Server.Users.PasswordResetTTL, test.want)
+			}
+		})
 	}
 }
 
@@ -3136,5 +3165,44 @@ func TestNormalizeEmailEventPoliciesPreservesOverridesAndFillsDefaults(t *testin
 	invalid := map[string]bool{"not_an_event": true}
 	if err := normalizeEmailEventPolicies(&invalid); err == nil || !strings.Contains(err.Error(), "not a supported event") {
 		t.Fatalf("unknown email event error = %v", err)
+	}
+}
+
+func TestResolveDatabaseTLSFilesRestrictsPathsToConfigSSL(t *testing.T) {
+	configDir := t.TempDir()
+	sslDir := filepath.Join(configDir, "ssl")
+	if err := os.Mkdir(sslDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(sslDir, "ca.pem")
+	keyPath := filepath.Join(sslDir, "client.key")
+	if err := os.WriteFile(caPath, []byte("ca"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	database := &Database{Driver: "postgres", SSLCA: "ca.pem", SSLCert: "ca.pem", SSLKey: "client.key", URL: "postgresql://db.example.test/casspeed?sslrootcert=ca.pem"}
+	if err := resolveDatabaseTLSFiles(database, configDir); err != nil {
+		t.Fatalf("resolve in-directory database TLS files: %v", err)
+	}
+	parsedURL, err := url.Parse(database.URL)
+	if err != nil || database.SSLCA != caPath || database.SSLCert != caPath || database.SSLKey != keyPath || parsedURL.Query().Get("sslrootcert") != caPath {
+		t.Fatalf("resolved database TLS paths = %#v, want absolute files under config_dir/ssl", database)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveDatabaseTLSFiles(&Database{Driver: "postgres", SSLKey: "client.key"}, configDir); err == nil {
+		t.Fatal("accepted a client private key without mode 0600")
+	}
+	if err := resolveDatabaseTLSFiles(&Database{Driver: "mysql", SSLCA: "../outside.pem"}, configDir); err == nil {
+		t.Fatal("accepted a database TLS path outside config_dir/ssl")
+	}
+	if err := resolveDatabaseTLSFiles(&Database{Driver: "postgres"}, configDir); err != nil {
+		t.Fatalf("database without TLS files required an ssl directory: %v", err)
 	}
 }

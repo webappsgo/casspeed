@@ -14,7 +14,7 @@ import (
 	"github.com/casapps/casspeed/src/server/store"
 )
 
-var operatorTokenPageTemplate = template.Must(template.New("operator-token-page").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Rotated}}<p role="status">{{.OneTimeNotice}}</p><pre><code>{{.Rotated}}</code></pre>{{else}}<p>{{.Masked}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="fresh-auth">{{.FreshAuthLabel}}</label><input class="input" id="fresh-auth" name="{{.FreshAuthField}}" type="password" autocomplete="current-password" required></div><button class="btn btn-danger" type="submit">{{.Rotate}}</button></form><p><a href="{{.Path}}/encryption">Rotate the server encryption key</a></p>`))
+var operatorTokenPageTemplate = template.Must(template.New("operator-token-page").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Rotated}}<p role="status">{{.OneTimeNotice}}</p><pre><code>{{.Rotated}}</code></pre>{{else}}<p>{{.Masked}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="fresh-auth">{{.FreshAuthLabel}}</label><input class="input" id="fresh-auth" name="{{.FreshAuthField}}" type="password" autocomplete="current-password" required></div><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{.Rotate}}</button></form><p><a href="{{.Path}}/encryption">Rotate the server encryption key</a></p>`))
 
 func (s *Server) handleAdminOperatorTokenPage(w http.ResponseWriter, r *http.Request) {
 	catalog := serverAdminCatalog(r)
@@ -58,7 +58,8 @@ func (s *Server) handleAdminOperatorTokenPage(w http.ResponseWriter, r *http.Req
 			field, label = "server_token", catalog.T("auth.operator_token", nil)
 		}
 		values := map[string]string{
-			"Path": r.URL.Path, "CSRF": sessionCookie.Value, "FreshAuthField": field, "FreshAuthLabel": label,
+			"Loading": catalog.T("common.loading", nil),
+			"Path":    r.URL.Path, "CSRF": sessionCookie.Value, "FreshAuthField": field, "FreshAuthLabel": label,
 			"Rotate": catalog.T("admin.operator_token.rotate", nil), "Masked": catalog.T("admin.operator_token.masked", nil),
 			"OneTimeNotice": catalog.T("admin.operator_token.one_time_notice", nil), "Rotated": rotated,
 			"Error": errorKey,

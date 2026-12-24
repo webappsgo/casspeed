@@ -28,7 +28,7 @@ func (s *Server) handleAdminUpdatesAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		state, err := s.checkAdminUpdates(r.Context(), false)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "UPDATE_CHECK_FAILED"})
+			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "UPDATE_CHECK_FAILED", "message": localizedHTTPMessage(r, http.StatusBadGateway),})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"current": state.CurrentVersion, "latest": state.LatestVersion, "channel": state.Channel, "update_available": state.Available}})
@@ -55,7 +55,7 @@ func (s *Server) adminUpdateSettingsAPI(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodGet:
 		if s.Config == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_UNAVAILABLE"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 			return
 		}
 		s.configMu.RLock()
@@ -104,11 +104,11 @@ func (s *Server) adminUpdateSettingsAPI(w http.ResponseWriter, r *http.Request) 
 			AgentMinVersion *string `json:"agent_min_version"`
 		}
 		if decodeAdminPatch(w, r, &patch) != nil || patch.Branch == nil && patch.AutoInstall == nil && patch.DeferDays == nil && patch.CLIMinVersion == nil && patch.AgentMinVersion == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if s.Config == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_UNAVAILABLE"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 			return
 		}
 		s.configMu.Lock()
@@ -132,25 +132,25 @@ func (s *Server) adminUpdateSettingsAPI(w http.ResponseWriter, r *http.Request) 
 		if (settings.Branch != "stable" && settings.Branch != "beta" && settings.Branch != "devel") || settings.DeferDays < 0 || settings.DeferDays > 365 || len(settings.CLIMinVersion) > 64 || len(settings.AgentMinVersion) > 64 || update.ValidateMinimumVersion(settings.Branch, settings.CLIMinVersion) != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if update.ValidateAgentMinimumVersion(settings.Branch, settings.AgentMinVersion) != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 			return
 		}
 		if err := s.Config.Validate(); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_SAVE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "UPDATE_SETTINGS_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		updated := s.Config.Server.Update
@@ -201,7 +201,7 @@ func (s *Server) applyAdminUpdate(w http.ResponseWriter, r *http.Request, api bo
 			Confirm string `json:"confirm"`
 		}
 		if decodeAdminPatch(w, r, &body) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		confirm = body.Confirm
@@ -260,7 +260,7 @@ func (s *Server) dismissAdminUpdate(w http.ResponseWriter, r *http.Request, api 
 			Version string `json:"version"`
 		}
 		if decodeAdminPatch(w, r, &body) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		version = body.Version

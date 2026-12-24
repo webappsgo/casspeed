@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/casapps/casspeed/src/common/i18n"
 )
 
 // URLNormalizeMiddleware removes trailing slashes (except root "/") and redirects
@@ -74,7 +76,7 @@ func PathSecurityMiddleware(next http.Handler) http.Handler {
 		if strings.Contains(original, "..") ||
 			strings.Contains(rawPath, "..") ||
 			strings.Contains(strings.ToLower(rawPath), "%2e") {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
+			http.Error(w, i18n.HTTPErrorMessage(r, http.StatusBadRequest), http.StatusBadRequest)
 			return
 		}
 

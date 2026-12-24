@@ -93,7 +93,7 @@ func (s *Server) handleOIDCLoginStart(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	if err := s.hydrateExternalProviderSecret("oidc", &provider); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OIDC provider is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	redirectURI := strings.TrimSpace(provider.RedirectURI)
@@ -102,7 +102,7 @@ func (s *Server) handleOIDCLoginStart(w http.ResponseWriter, r *http.Request, pr
 	}
 	client, err := newExternalOIDCClient(r.Context(), provider, redirectURI)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OIDC provider is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	secrets, err := newExternalOIDCTransactionSecrets()
@@ -262,7 +262,7 @@ func (s *Server) handleOIDCLoginExchange(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleExternalAuthExchange(w http.ResponseWriter, r *http.Request, providerKind, providerName string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var request struct {
@@ -270,24 +270,24 @@ func (s *Server) handleExternalAuthExchange(w http.ResponseWriter, r *http.Reque
 		Code      string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil || !validOIDCSecret(request.RequestID) || request.Code != "" && !validOIDCSecret(request.Code) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		return
 	}
 	txStore, ok := s.oidcTransactionStore()
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "External sign-in is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	tx, consumed, err := txStore.ConsumeExternalAuthTransaction(r.Context(), request.RequestID, request.Code, time.Now().UTC())
 	if err != nil || tx == nil || tx.ProviderKind != providerKind || tx.ProviderName != providerName {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		return
 	}
 	if !consumed {
 		if tx.Status == model.ExternalAuthTransactionPending {
 			writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": "pending"})
 		} else {
-			writeUserJSON(w, http.StatusGone, map[string]any{"ok": false, "error": "EXPIRED"})
+			writeUserJSON(w, http.StatusGone, map[string]any{"ok": false, "error": "EXPIRED", "message": localizedHTTPMessage(r, http.StatusGone),})
 		}
 		return
 	}
@@ -297,7 +297,7 @@ func (s *Server) handleExternalAuthExchange(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if result.Status != "authenticated" {
-		writeUserJSON(w, http.StatusGone, map[string]any{"ok": false, "error": "EXPIRED"})
+		writeUserJSON(w, http.StatusGone, map[string]any{"ok": false, "error": "EXPIRED", "message": localizedHTTPMessage(r, http.StatusGone),})
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

@@ -20,7 +20,7 @@ import (
 
 const loginCSRFCookie = "casspeed_login_csrf"
 
-var sharedLoginFormTemplate = template.Must(template.New("shared-login-form").Parse(`{{if .Info}}<p class="alert alert-success" role="status">{{.Info}}</p>{{end}}<form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><input type="hidden" name="redirect" value="{{.Redirect}}">{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<div class="form-group"><label for="username">{{.Username}}</label><input class="input" id="username" name="username" autocomplete="username"></div><div class="form-group"><label for="password">{{.Password}}</label><input class="input" id="password" name="password" type="password" autocomplete="current-password"></div><div class="form-group"><label class="check"><input type="checkbox" name="remember"> {{.Remember}}</label></div><button class="btn btn-primary" type="submit">{{.SignIn}}</button></form><p class="separator">{{.Or}}</p><form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><label for="server-token">{{.OperatorToken}}</label><input class="input" id="server-token" name="server_token" type="password" autocomplete="current-password" spellcheck="false"><button class="btn btn-secondary" type="submit">{{.OperatorLogin}}</button></form><p><a href="/server/auth/passkey">{{.Passkey}}</a></p><p><a href="/server/auth/password/forgot">{{.Forgot}}</a></p><p><a href="/server/auth/username/forgot">{{.ForgotUsername}}</a></p>{{if .Register}}<p><a href="/server/auth/register">{{.Register}}</a></p>{{end}}`))
+var sharedLoginFormTemplate = template.Must(template.New("shared-login-form").Parse(`{{if .Info}}<p class="alert alert-success" role="status">{{.Info}}</p>{{end}}<form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><input type="hidden" name="redirect" value="{{.Redirect}}">{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<div class="form-group"><label for="username">{{.Username}}</label><input class="input" id="username" name="username" autocomplete="username"></div><div class="form-group"><label for="password">{{.Password}}</label><input class="input" id="password" name="password" type="password" autocomplete="current-password"></div><div class="form-group"><label class="check"><input type="checkbox" name="remember"> {{.Remember}}</label></div><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.SignIn}}</button></form><p class="separator">{{.Or}}</p><form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><label for="server-token">{{.OperatorToken}}</label><input class="input" id="server-token" name="server_token" type="password" autocomplete="current-password" spellcheck="false"><button class="btn btn-secondary" type="submit" data-loading-text="{{.Loading}}">{{.OperatorLogin}}</button></form><p><a href="/server/auth/passkey">{{.Passkey}}</a></p><p><a href="/server/auth/password/forgot">{{.Forgot}}</a></p><p><a href="/server/auth/username/forgot">{{.ForgotUsername}}</a></p>{{if .LDAPChooser}}<p><a href="/server/auth/ldap">{{.LDAPChooser}}</a></p>{{end}}{{if .SAMLChooser}}<p><a href="/server/auth/saml">{{.SAMLChooser}}</a></p>{{end}}{{if .Register}}<p><a href="/server/auth/register">{{.Register}}</a></p>{{end}}`))
 
 func serverAuthText(r *http.Request, key string) string {
 	language, _ := requestLanguage(r)
@@ -68,7 +68,7 @@ func (s *Server) handleSharedLogin(w http.ResponseWriter, r *http.Request) {
 		hasAccountCredentials := identifier != "" && password != ""
 		hasPartialAccountCredentials := (identifier == "") != (password == "")
 		if hasPartialAccountCredentials || (serverToken != "" && (identifier != "" || password != "")) || (serverToken == "" && !hasAccountCredentials) {
-			s.recordFailedAuthentication(r)
+			s.recordFailedLogin(r, identifier)
 			s.renderSharedLogin(w, r, http.StatusUnauthorized, serverAuthText(r, "auth.pages.invalid_credentials"))
 			return
 		}
@@ -78,7 +78,7 @@ func (s *Server) handleSharedLogin(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			s.recordFailedAuthentication(r)
+			s.recordFailedLogin(r, "server-token")
 			s.renderSharedLogin(w, r, http.StatusUnauthorized, serverAuthText(r, "auth.pages.invalid_credentials"))
 			return
 		}
@@ -88,7 +88,7 @@ func (s *Server) handleSharedLogin(w http.ResponseWriter, r *http.Request) {
 		if s.Config != nil && s.Config.Server.Users.Enabled && s.loginUser(w, r, identifier, password) {
 			return
 		}
-		s.recordFailedAuthentication(r)
+		s.recordFailedLogin(r, identifier)
 		s.renderSharedLogin(w, r, http.StatusUnauthorized, serverAuthText(r, "auth.pages.invalid_credentials"))
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -112,9 +112,24 @@ func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, statu
 		serverAuthError(w, r, http.StatusInternalServerError, "errors.http_500_message")
 		return
 	}
+	ldapChooser, samlChooser := "", ""
+	s.configMu.RLock()
+	if s.Config != nil {
+		if configuredExternalProviderEnabled(s.Config, "ldap", "") {
+			ldapChooser = "LDAP"
+		}
+		if configuredExternalProviderEnabled(s.Config, "saml", "") {
+			samlChooser = "SAML"
+		}
+	}
+	s.configMu.RUnlock()
 	content := executeTemplate(sharedLoginFormTemplate, map[string]string{
+		"Loading":        catalog.T("common.loading", nil),
 		"LoginCSRFToken": csrfToken, "Redirect": redirect, "Error": message,
 		"Info": func() string {
+			if r.URL.Query().Get("password_reset") == "complete" {
+				return catalog.T("auth.pages.password_updated_message", nil)
+			}
 			switch r.URL.Query().Get("registered") {
 			case "1":
 				if s.UserHandler != nil && s.UserHandler.RequiresEmailVerification() {
@@ -131,6 +146,7 @@ func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, statu
 		"Remember": catalog.T("auth.remember_me", nil), "SignIn": catalog.T("auth.sign_in", nil),
 		"Or": catalog.T("auth.or", nil), "OperatorToken": catalog.T("auth.operator_token", nil), "OperatorLogin": catalog.T("auth.operator_token_login", nil),
 		"Forgot": catalog.T("auth.forgot_password", nil), "ForgotUsername": catalog.T("auth.pages.username_forgot_title", nil), "Passkey": catalog.T("auth.passkey_sign_in", nil),
+		"LDAPChooser": ldapChooser, "SAMLChooser": samlChooser,
 		"Register": func() string {
 			if s.Config != nil && s.Config.Server.Users.Enabled && s.Config.Server.Users.Registration.Mode == "open" {
 				return catalog.T("auth.register", nil)

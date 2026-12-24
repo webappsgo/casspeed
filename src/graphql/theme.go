@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	commonTheme "github.com/casapps/casspeed/src/common/theme"
 	"github.com/casapps/casspeed/src/theme"
 )
@@ -43,7 +44,7 @@ func ThemeCSS() string {
 func ThemeCSSHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 		return
 	}
 	css := ThemeCSS()

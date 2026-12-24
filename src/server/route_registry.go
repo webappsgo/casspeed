@@ -300,6 +300,9 @@ func (registry *routeRegistry) OpenAPIRoutesWhen(enabled func(string) bool) []sw
 	registered := make(map[string]struct{})
 	routes := make([]swagger.Route, 0, len(registry.routes))
 	for _, route := range registry.routes {
+		if route.Internal || route.Kind == "internal" {
+			continue
+		}
 		if route.MountedWhen != "" && enabled != nil && !enabled(route.MountedWhen) {
 			continue
 		}

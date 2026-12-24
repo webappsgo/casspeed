@@ -40,6 +40,11 @@ func writeStoreTransactionWithTimeout(ctx context.Context, database *instrumente
 }
 
 func writeStoreExecWithTimeout(ctx context.Context, database *instrumentedDB, timeout time.Duration, query string, args ...any) (sql.Result, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var result sql.Result
 	err := writeStoreTransactionWithTimeout(ctx, database, timeout, func(tx sqlTransaction) error {
 		var err error

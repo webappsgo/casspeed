@@ -9,11 +9,7 @@ import (
 )
 
 func TestEncryptionKeyRotationStateIsAtomicAndExpiresTogether(t *testing.T) {
-	database, err := NewSQLiteStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := newTestStore(t)
 	ctx := context.Background()
 	until := time.Now().UTC().Add(time.Hour)
 	if err := database.BeginEncryptionKeyRotation(ctx, "enc:v1:wrapped-value", until); err != nil {
@@ -34,6 +30,32 @@ func TestEncryptionKeyRotationStateIsAtomicAndExpiresTogether(t *testing.T) {
 	}
 	if _, _, found, err := database.GetEncryptionKeyRotation(ctx); err != nil || found {
 		t.Fatalf("rotation rows remain after cleanup found=%t err=%v", found, err)
+	}
+}
+
+func TestEncryptionKeyRotationAuditIntentPersistsUntilCleared(t *testing.T) {
+	database, err := NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	ctx := context.Background()
+	want := EncryptionKeyRotationAuditIntent{Actor: "cli:root", Reason: "scheduled key lifecycle", SourceIP: "local", StartedAt: time.Now().UTC().Truncate(time.Nanosecond)}
+	if err := database.BeginEncryptionKeyRotationAuditIntent(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := database.GetEncryptionKeyRotationAuditIntent(ctx)
+	if err != nil || !found || got.Actor != want.Actor || got.Reason != want.Reason || got.SourceIP != want.SourceIP || !got.StartedAt.Equal(want.StartedAt) {
+		t.Fatalf("audit intent = %#v found=%t err=%v", got, found, err)
+	}
+	if err := database.BeginEncryptionKeyRotationAuditIntent(ctx, want); err == nil {
+		t.Fatal("second rotation audit intent replaced the in-flight intent")
+	}
+	if err := database.ClearEncryptionKeyRotationAuditIntent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := database.GetEncryptionKeyRotationAuditIntent(ctx); err != nil || found {
+		t.Fatalf("cleared audit intent found=%t err=%v", found, err)
 	}
 }
 
@@ -83,11 +105,7 @@ func TestEncryptionKeyRotationTransformsOutsideWriteTransaction(t *testing.T) {
 }
 
 func TestClusterEncryptionKeyRotationPublishesAtomicallyAndRequiresQuorum(t *testing.T) {
-	database, err := NewSQLiteStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	rotation := ClusterEncryptionKeyRotation{

@@ -47,6 +47,8 @@ func TestSchedulerBuiltinTaskTypesMatchClusterScope(t *testing.T) {
 
 func TestSchedulerRegistersEveryAlwaysOnBuiltinTaskWithHandler(t *testing.T) {
 	server := newRouteDriftServer(t)
+	server.Config.Server.Auth.SAML.Enabled = true
+	server.Config.Server.Auth.SAML.Providers = []config.SAMLProviderConfig{{Name: "test-saml", Enabled: true}}
 	if err := server.initializeScheduler("UTC"); err != nil {
 		t.Fatal(err)
 	}

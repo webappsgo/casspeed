@@ -123,28 +123,28 @@ func (h *userNotificationWSHub) publish(notification *model.Notification) {
 func (s *Server) handleUserNotificationWebSocket(w http.ResponseWriter, r *http.Request) {
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
-		http.Error(w, "User session required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	queryCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	user, err := s.Store.GetUser(queryCtx, userID)
 	cancel()
 	if err != nil || user == nil || user.Disabled || !user.Approved || !user.EmailVerified {
-		http.Error(w, "User session required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !s.ownOriginAllowed(origin) {
-			http.Error(w, "Cross-origin WebSocket request rejected", http.StatusForbidden)
+			writeLocalizedHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 	} else if !s.sameOwnOriginPageRequest(r) {
-		http.Error(w, "Cross-origin WebSocket request rejected", http.StatusForbidden)
+		writeLocalizedHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	notifications, ok := s.Store.(store.UserNotificationStore)
 	if !ok {
-		http.Error(w, "Notification storage is unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	upgrader := userNotificationWSUpgrader

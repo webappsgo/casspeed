@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+##@Version           :  202612230353-git
+# @@Author           :  Jason Hempstead
+# @@Contact          :  git-admin@casjaysdev.pro
+# @@License          :  MIT
+# @@ReadME           :  docs/development.md
+# @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
+# @@Created          :  Wednesday, December 23, 2026 03:52 EST
+# @@File             :  docker-aio-contract.sh
+# @@Description      :  Verify the all-in-one Docker image contract
+# @@Changelog        :  Add AIO service readiness and lifecycle checks
+# @@TODO             :  None
+# @@Other            :  REQUIRE_OVERLAY=1 requires Tor bootstrap to become healthy
+# @@Resource         :  Docker, curl, jq
+# @@Terminal App     :  no
+# @@sudo/root        :  no
+# @@Template         :  shell/bash
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+APPNAME="${0##*/}"
+VERSION="202612230353-git"
+RUN_USER="${USER:-$(id -un)}"
+SET_UID="${UID}"
+SCRIPT_SRC_DIR="${BASH_SOURCE%/*}"
+export APPNAME VERSION RUN_USER SET_UID SCRIPT_SRC_DIR
+set -eo pipefail
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo "Usage: $APPNAME IMAGE" >&2
+  exit 64
+fi
+if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+  echo 'ERROR: docker, curl, and jq are required for the AIO image contract' >&2
+  exit 69
+fi
+
+image="$1"
+name="casspeed-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+image_check_name="casspeed-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+required_overlay="${REQUIRE_OVERLAY:-0}"
+if [ "$required_overlay" != 0 ] && [ "$required_overlay" != 1 ]; then
+  echo 'ERROR: REQUIRE_OVERLAY must be 0 or 1' >&2
+  exit 64
+fi
+docker image inspect "$image" --format '{{json .Config.ExposedPorts}}' | jq -e 'keys == ["80/tcp"]' >/dev/null || {
+  echo 'ERROR: AIO image must expose only port 80/tcp' >&2
+  exit 1
+}
+__cleanup() {
+  if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f -- "$name" >/dev/null; fi
+}
+trap __cleanup EXIT INT TERM
+
+docker run --rm --no-healthcheck --name "$image_check_name" --memory=1g --cpus=1 --cpu-shares=256 --entrypoint sh "$image" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done' >/dev/null || {
+  echo 'ERROR: AIO image is missing a required runtime command' >&2
+  exit 1
+}
+docker run -d --no-healthcheck --name "$name" --memory=8g --cpus=2 --cpu-shares=256 -p 127.0.0.1::80 -e LISTEN=0.0.0.0 -e PORT=80 "$image" >/dev/null
+port="$(docker port "$name" 80/tcp | sed -E 's|.*:||')"
+
+deadline=$((SECONDS + 180))
+tor_ready=0
+tor_status=""
+database_ready=0
+cache_ready=0
+http_ready=0
+while ((SECONDS < deadline)); do
+  if ! docker inspect -f '{{.State.Running}}' "$name" | grep -qx -- true; then
+    docker logs "$name" >&2
+    echo 'ERROR: AIO container stopped during startup' >&2
+    exit 1
+  fi
+  docker exec "$name" /usr/local/lib/postgresql-bin/pg_isready -h /run/postgresql >/dev/null 2>&1 && database_ready=1
+  docker exec "$name" /usr/bin/valkey-cli -s /run/valkey/valkey.sock ping 2>/dev/null | grep -qx -- PONG && cache_ready=1
+  body="$(curl -q -fsS --max-time 3 -H 'Accept: application/json' "http://127.0.0.1:${port}/api/v1/server/healthz" 2>/dev/null || true)"
+  if [ -n "$body" ]; then
+    http_ready=1
+    tor_status="$(printf '%s' "$body" | jq -r '.features.tor.status // empty' 2>/dev/null || true)"
+    if [ "$tor_status" = healthy ]; then tor_ready=1; fi
+  fi
+  if [ "$database_ready" -eq 1 ] && [ "$cache_ready" -eq 1 ] && [ "$http_ready" -eq 1 ] && [ "$tor_ready" -eq 1 ]; then break; fi
+  sleep 1
+done
+
+if [ "$database_ready" -ne 1 ] || [ "$cache_ready" -ne 1 ] || [ "$http_ready" -ne 1 ]; then
+  docker logs "$name" >&2
+  echo 'ERROR: AIO database, cache, or HTTP readiness failed' >&2
+  exit 1
+fi
+if [ "$tor_ready" -ne 1 ]; then
+  if [ "$tor_status" = error ] || { [ "$tor_status" != starting ] && [ "$tor_status" != unavailable ]; }; then
+    docker logs "$name" >&2
+    echo "ERROR: unexpected Tor health status '$tor_status'" >&2
+    exit 1
+  fi
+  if [ "$required_overlay" = 1 ]; then
+    docker logs "$name" >&2
+    echo "ERROR: Tor did not become healthy within 180 seconds (status '$tor_status')" >&2
+    exit 1
+  fi
+  if docker exec "$name" curl -q -fsS --connect-timeout 5 --max-time 8 https://example.com/ >/dev/null 2>&1; then
+    docker logs "$name" >&2
+    echo "ERROR: outbound network is available but Tor did not become healthy (status '$tor_status')" >&2
+    exit 1
+  fi
+  echo 'SKIP: no outbound network' >&2
+fi
+
+docker exec "$name" bash -ec '
+test "$(id -u casspeed)" = 899
+test "$(stat -c %a /run/valkey)" = 2770
+test "$(stat -c %g /run/valkey)" = 899
+test "$(stat -c %a /data/db/postgres/app-password)" = 600
+test "$(/usr/bin/valkey-cli -s /run/valkey/valkey.sock ping)" = PONG
+test "$(supervisorctl -c /etc/supervisor/supervisord.conf status | grep -c -- RUNNING)" = 3
+app_pid=""
+for status in /proc/[0-9]*/status; do
+  pid="${status#/proc/}"
+  pid="${pid%/status}"
+  if tr "\\000" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "/usr/local/bin/casspeed"; then app_pid="$pid"; break; fi
+done
+test -n "$app_pid"
+test "$(awk "/^Uid:/ {print \\$2}" "/proc/$app_pid/status")" = 899
+envfile="/proc/$app_pid/environ"
+tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_TYPE=postgres
+tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_HOST=unix:///run/postgresql
+tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_NAME=casspeed
+tr "\\000" "\\n" < "$envfile" | grep -qx -- DB_USER=casspeed
+! tr "\\000" "\\n" < "$envfile" | grep -q -- "^DATABASE_URL="
+'
+
+docker stop -t 30 "$name" >/dev/null
+exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$name")"
+if [ "$exit_code" != 0 ]; then
+  docker logs "$name" >&2
+  echo "ERROR: AIO container did not shut down cleanly (exit $exit_code)" >&2
+  exit 1
+fi
+echo 'PASS: AIO services, socket permissions, service identity, and clean shutdown'
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# ex: ts=2 sw=2 et filetype=sh

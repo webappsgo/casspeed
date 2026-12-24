@@ -37,11 +37,11 @@ func (s *Server) handleAdminDatabaseSettingsAPI(w http.ResponseWriter, r *http.R
 		return
 	}
 	if s.Config == nil || strings.TrimSpace(s.ConfigPath) == "" {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DATABASE_SETTINGS_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DATABASE_SETTINGS_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 	if s.Logger == nil || s.Logger.Audit == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "AUDIT_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "AUDIT_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 
@@ -51,32 +51,32 @@ func (s *Server) handleAdminDatabaseSettingsAPI(w http.ResponseWriter, r *http.R
 	database, err := applyAdminDatabaseSettings(previous.Server.Database, input)
 	if err != nil {
 		s.configMu.Unlock()
-		writeAdminDatabaseValidationError(w, err)
+		writeAdminDatabaseValidationError(w, r, err)
 		return
 	}
 	candidate.Server.Database = database
 	if err := candidate.ValidateDatabase(); err != nil {
 		s.configMu.Unlock()
-		writeAdminDatabaseValidationError(w, err)
+		writeAdminDatabaseValidationError(w, r, err)
 		return
 	}
 	*s.Config = candidate
 	if err := config.Save(s.Config, s.ConfigPath); err != nil {
 		*s.Config = previous
 		s.configMu.Unlock()
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "CONFIG_SAVE_FAILED"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "CONFIG_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 		return
 	}
 	driver := s.Config.Server.Database.Driver
 	s.configMu.Unlock()
 	if s.Logger == nil || s.Logger.Audit == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "AUDIT_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "AUDIT_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 	if err := s.Logger.AuditLogError("config.updated", map[string]any{
 		"section": "server.database", "variables": adminDatabaseUpdatedKeys(input), "updated_by": s.adminNetworkActor(r),
 	}); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "AUDIT_WRITE_FAILED"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "AUDIT_WRITE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"saved": true, "restart_required": true, "driver": driver})
@@ -94,14 +94,14 @@ func (s *Server) handleAdminDatabaseConnectionTestAPI(w http.ResponseWriter, r *
 		return
 	}
 	if s.Config == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DATABASE_SETTINGS_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DATABASE_SETTINGS_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 	s.configMu.RLock()
 	database, err := applyAdminDatabaseSettings(s.Config.Server.Database, input)
 	s.configMu.RUnlock()
 	if err != nil {
-		writeAdminDatabaseValidationError(w, err)
+		writeAdminDatabaseValidationError(w, r, err)
 		return
 	}
 	if database.URL == "" && (database.Driver == "file" || database.Driver == "sqlite" || database.Driver == "sqlite2" || database.Driver == "sqlite3") {
@@ -114,11 +114,11 @@ func (s *Server) handleAdminDatabaseConnectionTestAPI(w http.ResponseWriter, r *
 	candidate := config.Default()
 	candidate.Server.Database = database
 	if err := candidate.ValidateDatabase(); err != nil {
-		writeAdminDatabaseValidationError(w, err)
+		writeAdminDatabaseValidationError(w, r, err)
 		return
 	}
 	if err := store.TestDatabaseConnection(r.Context(), candidate.Server.Database); err != nil {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": "server.database.connection"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": "server.database.connection"})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -127,7 +127,7 @@ func (s *Server) handleAdminDatabaseConnectionTestAPI(w http.ResponseWriter, r *
 func decodeAdminDatabaseSettings(w http.ResponseWriter, r *http.Request) (adminDatabaseSettingsInput, bool) {
 	var input adminDatabaseSettingsInput
 	if err := decodeSetupJSON(w, r, &input); err != nil {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": "server.database"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": "server.database"})
 		return input, false
 	}
 	for key, present := range map[string]bool{
@@ -136,7 +136,7 @@ func decodeAdminDatabaseSettings(w http.ResponseWriter, r *http.Request) (adminD
 		"sslmode": input.SSLMode != nil,
 	} {
 		if !present {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": "server.database." + key})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": "server.database." + key})
 			return input, false
 		}
 	}
@@ -181,7 +181,7 @@ func mergeAdminDatabaseSecret(current string, raw json.RawMessage) (string, erro
 	return value, nil
 }
 
-func writeAdminDatabaseValidationError(w http.ResponseWriter, err error) {
+func writeAdminDatabaseValidationError(w http.ResponseWriter, r *http.Request, err error) {
 	message := strings.ToLower(err.Error())
 	key := "server.database"
 	for _, field := range []string{"driver", "url", "host", "port", "name", "username", "password", "token", "sslmode"} {
@@ -190,7 +190,7 @@ func writeAdminDatabaseValidationError(w http.ResponseWriter, err error) {
 			break
 		}
 	}
-	writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": key})
+	writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": key})
 }
 
 func adminDatabaseUpdatedKeys(input adminDatabaseSettingsInput) []string {

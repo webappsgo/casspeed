@@ -103,6 +103,12 @@ func TestApplyConfigReloadGracefullyReplacesAdminAndAPIRoutes(t *testing.T) {
 
 func TestApplyConfigReloadMountsExternalAuthRoutesOnlyWhenEnabled(t *testing.T) {
 	server := newRouteDriftServer(t)
+	disabled := *server.Config
+	disabled.Server.Auth.OIDC.Enabled = false
+	disabled.Server.Auth.OIDC.Providers = nil
+	if _, err := server.ApplyConfigReload(&disabled); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := server.matchRegisteredRoute(http.MethodGet, "/server/auth/oidc/{provider}"); ok {
 		t.Fatal("OIDC route is registered while the provider family is disabled")
 	}

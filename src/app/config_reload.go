@@ -15,7 +15,7 @@ import (
 func serveWithConfigWatcher(ctx context.Context, srv *server.Server, configDir string, httpListener, httpsListener net.Listener, ready chan<- struct{}) error {
 	watcher, err := config.Watch(filepath.Join(configDir, "server.yml"), func(next *config.Config) {
 		if err := next.Validate(); err != nil {
-			log.Printf("WARN: configuration reload rejected; keeping active configuration: %v", err)
+			log.Printf("config.reload_rejected: configuration validation failed; keeping active configuration")
 			return
 		}
 		restartRequired, reloadErr := srv.ApplyWatchedConfig(next)

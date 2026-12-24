@@ -43,7 +43,7 @@ type adminSSLPageData struct {
 
 func (data adminSSLPageData) T(key string) string { return data.Labels[key] }
 
-var adminSSLTemplate = template.Must(template.New("admin-ssl").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.T "tls_certificate"}}</legend><label class="check"><input type="checkbox" name="enabled" {{if .SSL.Enabled}}checked{{end}}> {{.T "enable_https"}}</label><label for="ssl-cert">{{.T "certificate_path"}}</label><input class="input" id="ssl-cert" name="cert" value="{{.SSL.Cert}}"><label for="ssl-key">{{.T "private_key_path"}}</label><input class="input" id="ssl-key" name="key" value="{{.KeyValue}}" autocomplete="off"></fieldset><fieldset><legend>{{.T "letsencrypt"}}</legend><label class="check"><input type="checkbox" name="letsencrypt_enabled" {{if .SSL.LetsEncrypt.Enabled}}checked{{end}}> {{.T "enable_letsencrypt"}}</label><label for="le-email">{{.T "contact_email"}}</label><input class="input" id="le-email" name="email" type="email" value="{{.SSL.LetsEncrypt.Email}}"><label for="le-challenge">{{.T "challenge_type"}}</label><select class="input" id="le-challenge" name="challenge"><option value="http-01" {{if eq .SSL.LetsEncrypt.Challenge "http-01"}}selected{{end}}>HTTP-01</option><option value="tls-alpn-01" {{if eq .SSL.LetsEncrypt.Challenge "tls-alpn-01"}}selected{{end}}>TLS-ALPN-01</option><option value="dns-01" {{if eq .SSL.LetsEncrypt.Challenge "dns-01"}}selected{{end}}>DNS-01</option></select><label for="dns-provider">{{.T "dns_provider"}}</label><select class="input" id="dns-provider" name="dns_provider"><option value="">{{.T "select_provider"}}</option>{{range .DNSProviders}}<option value="{{.}}" {{if eq $.SSL.LetsEncrypt.DNSProvider .}}selected{{end}}>{{.}}</option>{{end}}</select><label class="check"><input type="checkbox" name="staging" {{if .SSL.LetsEncrypt.Staging}}checked{{end}}> {{.T "staging"}}</label><label for="ssl-domains">{{.T "domains"}}</label><textarea class="input" id="ssl-domains" name="domains" rows="5">{{.DomainsText}}</textarea><p>{{.T "domains_help"}}</p></fieldset><button class="btn btn-primary" type="submit">{{.T "save"}}</button></form><dl><dt>{{.T "certificate_source"}}</dt><dd>{{.CertificateSource}}</dd><dt>{{.T "expires_at"}}</dt><dd>{{.ExpiresAt}}</dd><dt>{{.T "last_attempt_at"}}</dt><dd>{{.LastAttemptAt}}</dd><dt>{{.T "last_error_code"}}</dt><dd>{{.LastErrorCode}}</dd></dl><section class="section-card" aria-labelledby="dns-credentials-heading"><h2 id="dns-credentials-heading">{{.T "dns_credentials"}}</h2><p>{{.T "dns_validated_at"}}: {{.DNSValidatedAt}}</p><form class="stack" method="post" action="{{.Path}}/dns-credentials"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.T "dns_credentials"}}</legend>{{range $i, $row := .DNSRows}}<div><label for="dns-name-{{$i}}">{{$.T "variable"}} ({{if $row.Set}}{{$.T "configured"}}{{else}}{{$.T "not_configured"}}{{end}})</label><input class="input" id="dns-name-{{$i}}" name="dns_name_{{$i}}" value="{{$row.Name}}"><label for="dns-value-{{$i}}">{{$.T "value"}}</label><input class="input" id="dns-value-{{$i}}" name="dns_value_{{$i}}" type="password" value="" autocomplete="new-password"></div>{{end}}</fieldset><label class="check"><input type="checkbox" name="clear"> {{.T "clear_credentials"}}</label><label for="dns-current-password">{{.T "current_password"}}</label><input class="input" id="dns-current-password" name="current_password" type="password" autocomplete="current-password" required><button class="btn btn-primary" type="submit">{{.T "credential_save"}}</button></form></section><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="renew" value="1">{{.T "renew_now"}}</button></form><p>{{.T "renewal_info"}}</p>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
+var adminSSLTemplate = template.Must(template.New("admin-ssl").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.T "tls_certificate"}}</legend><label class="check"><input type="checkbox" name="enabled" {{if .SSL.Enabled}}checked{{end}}> {{.T "enable_https"}}</label><label for="ssl-cert">{{.T "certificate_path"}}</label><input class="input" id="ssl-cert" name="cert" value="{{.SSL.Cert}}"><label for="ssl-key">{{.T "private_key_path"}}</label><input class="input" id="ssl-key" name="key" value="{{.KeyValue}}" autocomplete="off"></fieldset><fieldset><legend>{{.T "letsencrypt"}}</legend><label class="check"><input type="checkbox" name="letsencrypt_enabled" {{if .SSL.LetsEncrypt.Enabled}}checked{{end}}> {{.T "enable_letsencrypt"}}</label><label for="le-email">{{.T "contact_email"}}</label><input class="input" id="le-email" name="email" type="email" value="{{.SSL.LetsEncrypt.Email}}"><label for="le-challenge">{{.T "challenge_type"}}</label><select class="input" id="le-challenge" name="challenge"><option value="http-01" {{if eq .SSL.LetsEncrypt.Challenge "http-01"}}selected{{end}}>HTTP-01</option><option value="tls-alpn-01" {{if eq .SSL.LetsEncrypt.Challenge "tls-alpn-01"}}selected{{end}}>TLS-ALPN-01</option><option value="dns-01" {{if eq .SSL.LetsEncrypt.Challenge "dns-01"}}selected{{end}}>DNS-01</option></select><label for="dns-provider">{{.T "dns_provider"}}</label><select class="input" id="dns-provider" name="dns_provider"><option value="">{{.T "select_provider"}}</option>{{range .DNSProviders}}<option value="{{.}}" {{if eq $.SSL.LetsEncrypt.DNSProvider .}}selected{{end}}>{{.}}</option>{{end}}</select><label class="check"><input type="checkbox" name="staging" {{if .SSL.LetsEncrypt.Staging}}checked{{end}}> {{.T "staging"}}</label><label for="ssl-domains">{{.T "domains"}}</label><textarea class="input" id="ssl-domains" name="domains" rows="5">{{.DomainsText}}</textarea><p>{{.T "domains_help"}}</p></fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{.T "loading"}}">{{.T "save"}}</button></form><dl><dt>{{.T "certificate_source"}}</dt><dd>{{.CertificateSource}}</dd><dt>{{.T "expires_at"}}</dt><dd>{{.ExpiresAt}}</dd><dt>{{.T "last_attempt_at"}}</dt><dd>{{.LastAttemptAt}}</dd><dt>{{.T "last_error_code"}}</dt><dd>{{.LastErrorCode}}</dd></dl><section class="section-card" aria-labelledby="dns-credentials-heading"><h2 id="dns-credentials-heading">{{.T "dns_credentials"}}</h2><p>{{.T "dns_validated_at"}}: {{.DNSValidatedAt}}</p><form class="stack" method="post" action="{{.Path}}/dns-credentials"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.T "dns_credentials"}}</legend>{{range $i, $row := .DNSRows}}<div><label for="dns-name-{{$i}}">{{$.T "variable"}} ({{if $row.Set}}{{$.T "configured"}}{{else}}{{$.T "not_configured"}}{{end}})</label><input class="input" id="dns-name-{{$i}}" name="dns_name_{{$i}}" value="{{$row.Name}}"><label for="dns-value-{{$i}}">{{$.T "value"}}</label><input class="input" id="dns-value-{{$i}}" name="dns_value_{{$i}}" type="password" value="" autocomplete="new-password"></div>{{end}}</fieldset><label class="check"><input type="checkbox" name="clear"> {{.T "clear_credentials"}}</label><label for="dns-current-password">{{.T "current_password"}}</label><input class="input" id="dns-current-password" name="current_password" type="password" autocomplete="current-password" required><button class="btn btn-primary" type="submit" data-loading-text="{{.T "loading"}}">{{.T "credential_save"}}</button></form></section><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="renew" value="1" data-loading-text="{{.T "loading"}}">{{.T "renew_now"}}</button></form><p>{{.T "renewal_info"}}</p>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
 
 func validateSSLSettings(settings config.SSLConfig) error {
 	settings.MinVersion = strings.ReplaceAll(settings.MinVersion, " ", "")
@@ -104,14 +104,14 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		certificateStatus := s.sslCertificateStatus(r.Context(), settings)
 		source, _ := certificateStatus["certificate_source"].(string)
 		if source == "system" || source == "user" {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "CERTIFICATE_NOT_APP_MANAGED", "certificate_source": source})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "CERTIFICATE_NOT_APP_MANAGED", "message": localizedHTTPMessage(r, http.StatusConflict), "certificate_source": source})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
 		cert, err := s.runSSLRenewal(ctx, true)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "RENEWAL_FAILED", "error_code": classifyACMEError(err)})
+			writeUserJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "RENEWAL_FAILED", "message": localizedHTTPMessage(r, http.StatusBadGateway), "error_code": classifyACMEError(err)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "renewed": true, "expires_at": cert.NotAfter.UTC()})
@@ -131,17 +131,17 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		var patch map[string]json.RawMessage
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		if decoder.Decode(&patch) != nil || patch == nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SSL settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		for key := range patch {
 			if key != "enabled" && key != "letsencrypt" {
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SSL settings"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 		}
 		if err := validateSSLAPIPatchTypes(patch); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SSL settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.configMu.Lock()
@@ -154,18 +154,18 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 				var currentLE, patchLE map[string]json.RawMessage
 				if json.Unmarshal(merged[key], &currentLE) != nil || json.Unmarshal(value, &patchLE) != nil || patchLE == nil {
 					s.configMu.Unlock()
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SSL settings"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 					return
 				}
 				if _, included := patchLE["dns_credentials"]; included {
 					s.configMu.Unlock()
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "DNS credentials use the write-only dns-credentials resource"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 					return
 				}
 				for field, fieldValue := range patchLE {
 					if field != "enabled" && field != "email" && field != "challenge" && field != "dns_provider" && field != "domains" {
 						s.configMu.Unlock()
-						writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid SSL settings"})
+						writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 						return
 					}
 					currentLE[field] = fieldValue
@@ -180,7 +180,7 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		strict.DisallowUnknownFields()
 		if strict.Decode(&updated) != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid SSL settings"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		updated.Cert = previous.Cert
@@ -190,12 +190,12 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		updated.LetsEncrypt.Staging = previous.LetsEncrypt.Staging
 		if err := validateSSLSettings(updated); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if err := s.clearACMEDNSValidationIfChanged(r.Context(), previous.LetsEncrypt, updated.LetsEncrypt); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to update DNS validation status"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		updated.MinVersion = strings.ReplaceAll(updated.MinVersion, " ", "")
@@ -203,7 +203,7 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		if err := saveSSLSettingsConfig(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.SSL = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to save SSL settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -220,7 +220,7 @@ func (s *Server) handleAdminSSLAPI(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, status, map[string]any{"ok": true, "saved": true, "settings": response, "restart_required": restartRequired})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -290,7 +290,7 @@ func (s *Server) handleAdminSSLPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, HEAD, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	language, _ := requestLanguage(r)
@@ -446,6 +446,7 @@ func (s *Server) renderAdminSSLPage(w http.ResponseWriter, r *http.Request, stat
 		labels[key] = catalog.T("admin.ssl_page."+key, nil)
 	}
 	labels["current_password"] = catalog.T("auth.current_password", nil)
+	labels["loading"] = catalog.T("common.loading", nil)
 	data := adminSSLPageData{Path: path, CSRF: s.issuePreferenceCSRF(w, r), Status: status, Error: pageError, KeyValue: keyValue, DNSValidatedAt: validatedAt, DomainsText: strings.Join(settings.LetsEncrypt.Domains, "\n"), CertificateSource: textValue(certificateStatus["certificate_source"]), ExpiresAt: textValue(certificateStatus["expires_at"]), LastAttemptAt: textValue(certificateStatus["last_attempt_at"]), LastErrorCode: textValue(certificateStatus["last_error_code"]), SSL: settings, DNSProviders: legoDNSProviders(), DNSRows: rows, Labels: labels}
 	var content bytes.Buffer
 	if err := adminSSLTemplate.Execute(&content, data); err != nil {

@@ -56,7 +56,7 @@ func (s *Server) serveMetricsService(w http.ResponseWriter, r *http.Request, ser
 	}
 	if !s.Config.Server.Metrics.Auth.AllowUnauthenticated && !s.validMetricsBearer(serviceName, r.Header.Get("Authorization")) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="casspeed metrics"`)
-		http.Error(w, "Metrics authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	switch serviceName {

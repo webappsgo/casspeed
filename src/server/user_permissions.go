@@ -43,10 +43,10 @@ func (s *Server) userPermissionMiddleware(next http.Handler) http.Handler {
 		}
 		if !s.userRoleAllows(user.Role, permission) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Insufficient role permissions"})
+				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 				return
 			}
-			http.Error(w, "Forbidden", http.StatusForbidden)
+			writeLocalizedHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -64,7 +64,7 @@ var adminEmailPageTemplate = template.Must(template.New("admin-email-templates")
       <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="action" value="save">
       <label for="template-subject">{{index .Labels "subject"}}</label><input class="input" id="template-subject" name="subject" value="{{.Subject}}" maxlength="998" required>
       <label for="template-body">{{index .Labels "body"}}</label><textarea class="input" id="template-body" name="body" rows="18" spellcheck="false" autocapitalize="off" required>{{.Body}}</textarea>
-      <button class="btn btn-primary" type="submit">{{index .Labels "save"}}</button>
+      <button class="btn btn-primary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "save"}}</button>
     </form>
     <aside aria-labelledby="template-variables-title">
       <h3 id="template-variables-title">{{index .Labels "variables_heading"}}</h3>
@@ -73,17 +73,17 @@ var adminEmailPageTemplate = template.Must(template.New("admin-email-templates")
     <form class="stack" method="post" action="{{.Path}}">
       <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="subject" value="{{.Subject}}"><input type="hidden" name="body" value="{{.Body}}">
       <label for="preview-to">{{index .Labels "preview_recipient"}}</label><input class="input" id="preview-to" name="to" type="email" autocomplete="email" value="{{.To}}">
-      <button class="btn btn-secondary" name="action" value="preview" type="submit">{{index .Labels "preview_button"}}</button>
+      <button class="btn btn-secondary" name="action" value="preview" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "preview_button"}}</button>
     </form>
     {{if .Preview}}<section aria-labelledby="preview-title"><h3 id="preview-title">{{index .Labels "preview_heading"}}</h3><p><strong>{{index .Labels "preview_subject"}}</strong> {{.Preview.Subject}}</p><pre class="long-string">{{.Preview.Body}}</pre></section>{{end}}
     <form class="stack" method="post" action="{{.Path}}">
       <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="subject" value="{{.Subject}}"><input type="hidden" name="body" value="{{.Body}}">
       <label for="test-to">{{index .Labels "test_email_heading"}}</label><input class="input" id="test-to" name="to" type="email" autocomplete="email" aria-describedby="test-email-help" value="{{.To}}" required>
       <p id="test-email-help">{{index .Labels "test_email_help"}}</p>
-      <button class="btn btn-secondary" name="action" value="test" type="submit" {{if not .SMTPReady}}disabled{{end}}>{{index .Labels "send_test"}}</button>
+      <button class="btn btn-secondary" name="action" value="test" type="submit" {{if not .SMTPReady}}disabled{{end}} data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "send_test"}}</button>
     </form>
-    {{if .ConfirmReset}}<section aria-labelledby="confirm-reset-title"><h3 id="confirm-reset-title">{{index .Labels "reset_confirm_heading"}}</h3><p>{{index .Labels "reset_confirm_copy"}}</p><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="confirm_reset" value="yes"><button class="btn btn-danger" name="action" value="reset" type="submit">{{index .Labels "confirm_reset"}}</button></form><p><a class="btn btn-secondary" href="{{.Path}}?name={{.Name}}">{{index .Labels "cancel"}}</a></p></section>
-    {{else}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><button class="btn btn-secondary" name="action" value="reset" type="submit">{{index .Labels "reset_button"}}</button></form>{{end}}
+    {{if .ConfirmReset}}<section aria-labelledby="confirm-reset-title"><h3 id="confirm-reset-title">{{index .Labels "reset_confirm_heading"}}</h3><p>{{index .Labels "reset_confirm_copy"}}</p><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="confirm_reset" value="yes"><button class="btn btn-danger" name="action" value="reset" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "confirm_reset"}}</button></form><p><a class="btn btn-secondary" href="{{.Path}}?name={{.Name}}">{{index .Labels "cancel"}}</a></p></section>
+    {{else}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><button class="btn btn-secondary" name="action" value="reset" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "reset_button"}}</button></form>{{end}}
   </section>
   {{end}}
 </section>`))
@@ -240,6 +240,7 @@ func (s *Server) renderAdminEmailTemplatesPage(w http.ResponseWriter, r *http.Re
 	}
 	_, statErr := os.Stat(s.adminEmailTemplatePath(name))
 	labels := serverAdminLabels(r, "admin.email_templates", "introduction", "smtp_configured", "smtp_unavailable", "configure_smtp", "templates_heading", "col_name", "col_status", "col_subject", "col_action", "custom", "default", "editing", "edit", "edit_custom_lead", "edit_default_lead", "subject", "body", "save", "variables_heading", "preview_recipient", "preview_button", "preview_heading", "preview_subject", "test_email_heading", "test_email_help", "send_test", "reset_confirm_heading", "reset_confirm_copy", "confirm_reset", "cancel", "reset_button")
+	labels["loading"] = catalog.T("common.loading", nil)
 	data := adminEmailPageData{
 		Path: basePath, CSRF: csrf, Rows: rows, Name: name, Subject: value.Subject, Body: value.Body, To: to, Preview: preview,
 		Status: status, Error: pageError, Variables: emailPageVariableNames(), SMTPReady: service != nil && service.Available(),

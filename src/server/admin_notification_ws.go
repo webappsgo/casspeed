@@ -126,21 +126,21 @@ func (s *Server) handleAdminNotificationWebSocket(w http.ResponseWriter, r *http
 	}
 	if apiRequest {
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !s.ownOriginAllowed(origin) {
-			http.Error(w, "Cross-origin WebSocket request rejected", http.StatusForbidden)
+			writeLocalizedHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 	} else if !s.sameOwnOriginPageRequest(r) {
-		http.Error(w, "Cross-origin WebSocket request rejected", http.StatusForbidden)
+		writeLocalizedHTTPError(w, r, http.StatusForbidden)
 		return
 	}
 	notifications, ok := s.Store.(store.AdminNotificationStore)
 	if !ok {
-		http.Error(w, "Notification storage is unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	count, err := notifications.CountUnreadAdminNotifications(r.Context(), adminID)
 	if err != nil {
-		http.Error(w, "Notification storage is unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	upgrader := adminNotificationWSUpgrader

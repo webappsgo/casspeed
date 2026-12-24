@@ -17,12 +17,12 @@ import (
 func (s *Server) handleUserConsentImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil || identity == nil || identity.User == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	var input struct {
@@ -31,16 +31,16 @@ func (s *Server) handleUserConsentImport(w http.ResponseWriter, r *http.Request)
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF || input.CookieConsent == "" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if len(input.CookieConsent) > 4096 {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	decoded, err := url.PathUnescape(input.CookieConsent)
 	if err != nil || url.PathEscape(decoded) != input.CookieConsent {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	var snapshot struct {
@@ -52,12 +52,12 @@ func (s *Server) handleUserConsentImport(w http.ResponseWriter, r *http.Request)
 	snapshotDecoder := json.NewDecoder(strings.NewReader(decoded))
 	snapshotDecoder.DisallowUnknownFields()
 	if err := snapshotDecoder.Decode(&snapshot); err != nil || snapshotDecoder.Decode(&struct{}{}) != io.EOF || snapshot.Essential == nil || !*snapshot.Essential || snapshot.Preferences == nil || snapshot.Analytics == nil || snapshot.Timestamp == nil || *snapshot.Timestamp < 1 || *snapshot.Timestamp > time.Now().UTC().Unix() {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	canonical, err := json.Marshal(map[string]any{"analytics": *snapshot.Analytics, "essential": *snapshot.Essential, "preferences": *snapshot.Preferences, "timestamp": *snapshot.Timestamp})
 	if err != nil || string(canonical) != decoded {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	records, err := s.userConsentRecords(map[string]json.RawMessage{
@@ -65,28 +65,28 @@ func (s *Server) handleUserConsentImport(w http.ResponseWriter, r *http.Request)
 		"analytics":   json.RawMessage(fmt.Sprint(*snapshot.Analytics)),
 	}, "user_import")
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent snapshot"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	consentStore, ok := s.Store.(store.UserConsentStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "consent history unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if err := consentStore.AppendUserConsents(r.Context(), model.UserIDString(identity.User.ID), records); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	s.auditUserConsentChange(identity.User.ID, records)
-	consents, history, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
+	data, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"consents": consents, "history": history}})
+	writeUserJSON(w, http.StatusOK, model.UserConsentHistoryEnvelope{OK: true, Data: data})
 }
 
-func (s *Server) auditUserConsentChange(userID int64, records []store.UserConsentRecord) {
+func (s *Server) auditUserConsentChange(userID any, records []store.UserConsentRecord) {
 	values := make(map[string]bool, len(records))
 	for _, record := range records {
 		values[record.Category] = record.Granted
@@ -119,24 +119,29 @@ func (s *Server) userConsentRecords(values map[string]json.RawMessage, source st
 	return records, nil
 }
 
-func (s *Server) loadUserConsentHistory(ctx context.Context, userID string) (map[string]any, []map[string]any, error) {
+func (s *Server) loadUserConsentHistory(ctx context.Context, userID string) (model.UserConsentHistoryData, error) {
 	consentStore, ok := s.Store.(store.UserConsentStore)
 	if !ok {
-		return nil, nil, fmt.Errorf("consent history unavailable")
+		return model.UserConsentHistoryData{}, fmt.Errorf("consent history unavailable")
 	}
 	records, err := consentStore.ListUserConsents(ctx, userID)
 	if err != nil {
-		return nil, nil, err
+		return model.UserConsentHistoryData{}, err
 	}
-	latest := map[string]any{"essential": true, "preferences": false, "analytics": false}
+	data := model.UserConsentHistoryData{
+		Consents: map[string]bool{"essential": true, "preferences": false, "analytics": false},
+		History:  make([]model.UserConsentHistoryRecord, 0, len(records)),
+	}
 	seen := make(map[string]bool, 2)
-	history := make([]map[string]any, 0, len(records))
 	for _, record := range records {
 		if !seen[record.Category] {
-			latest[record.Category] = record.Granted
+			data.Consents[record.Category] = record.Granted
 			seen[record.Category] = true
 		}
-		history = append(history, map[string]any{"category": record.Category, "granted": record.Granted, "policy_version": record.PolicyVersion, "source": record.Source, "occurred_at": record.OccurredAt.UTC().Format(time.RFC3339Nano)})
+		data.History = append(data.History, model.UserConsentHistoryRecord{
+			Category: record.Category, Granted: record.Granted, PolicyVersion: record.PolicyVersion,
+			Source: record.Source, OccurredAt: record.OccurredAt.UTC().Format(time.RFC3339Nano),
+		})
 	}
-	return latest, history, nil
+	return data, nil
 }

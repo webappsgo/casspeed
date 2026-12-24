@@ -45,6 +45,27 @@ func TestWebhookEventEnqueueUsesConfiguredFallbackAndSafePayload(t *testing.T) {
 	}
 }
 
+func TestSecurityAlertNotificationEnqueuesConfiguredAdminWebhook(t *testing.T) {
+	state, err := store.NewSchedulerSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = state.Close() }()
+	server, _ := newAdminNotificationAPITestServer(t)
+	server.SchedulerStore = state
+	server.Config.Server.Notifications.SecurityAlerts = true
+	server.Config.Server.Contact.Admin.Webhooks = map[string]string{
+		"generic": "https://hooks.example.test/admin", "generic_secret": strings.Repeat("c", 64),
+	}
+	if err := server.NotifyAdminEvent(context.Background(), "security_alert", "warning", "Security event detected", "An unusual access was blocked.", "/server/administration/security"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := state.ClaimDueWebhookDeliveries(context.Background(), time.Now().UTC(), 10)
+	if err != nil || len(entries) != 1 || entries[0].Role != "admin" || entries[0].Event != "security_alert" {
+		t.Fatalf("security alert webhook entries=%#v err=%v", entries, err)
+	}
+}
+
 func TestWebhookWorkerRetriesWithStableIDThenCompletes(t *testing.T) {
 	state, err := store.NewSchedulerSQLiteStore(":memory:")
 	if err != nil {

@@ -1,10 +1,7 @@
 package server
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,56 +26,41 @@ var (
 	reportLocalIPPattern   = regexp.MustCompile(`(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)[0-9.]+`)
 	reportRateMu           sync.Mutex
 	reportRateBuckets      = make(map[string][]time.Time)
-	reportIPHashKey        [32]byte
 )
-
-func init() {
-	_, _ = rand.Read(reportIPHashKey[:])
-}
 
 func (s *Server) publicReportHandler(reportType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			writePublicReportStatus(w, http.StatusMethodNotAllowed)
+			return
+		}
+		contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if !validPublicReportContentType(reportType, contentType) {
+			writePublicReportStatus(w, http.StatusUnsupportedMediaType)
 			return
 		}
 		clientIP := peerIP(r.RemoteAddr)
 		limit, burst := s.publicReportLimits()
 		if clientIP == "" || !allowPublicReport(clientIP, time.Now(), limit, burst) {
 			w.Header().Set("Retry-After", "60")
-			writeUserJSON(w, http.StatusTooManyRequests, map[string]any{"error": "report rate limit exceeded"})
+			writePublicReportStatus(w, http.StatusTooManyRequests)
 			return
 		}
 		payload, err := readPublicReportBody(w, r)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid report body"})
-			return
-		}
-		contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if !validPublicReportContentType(reportType, contentType) {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported report content type"})
+			writePublicReportStatus(w, http.StatusNoContent)
 			return
 		}
 		reports, err := decodePublicReports(reportType, payload)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed report body"})
-			return
-		}
-		sourceIP := clientIP
-		if s.Config != nil {
-			s.configMu.RLock()
-			hashIP := s.Config.Server.Privacy.HashReportIPs
-			s.configMu.RUnlock()
-			if hashIP {
-				sourceIP = s.hashPublicReportIP(clientIP, time.Now())
-			}
+			reports = nil
 		}
 		fields := map[string]any{
 			"event":      publicReportEvent(reportType),
 			"type":       reportType,
 			"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-			"source_ip":  sourceIP,
+			"source_ip":  clientIP,
 			"user_agent": truncatePublicReportString(r.UserAgent(), 256),
 			"reports":    reports,
 		}
@@ -87,7 +69,7 @@ func (s *Server) publicReportHandler(reportType string) http.HandlerFunc {
 		}
 		encoded, err := json.Marshal(fields)
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed report body"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var destination *log.Logger
@@ -101,8 +83,13 @@ func (s *Server) publicReportHandler(reportType string) http.HandlerFunc {
 		if destination != nil && (reportType != "csp" || s.sampleCSPReport()) {
 			destination.Printf("%s\n", encoded)
 		}
-		w.WriteHeader(http.StatusNoContent)
+		writePublicReportStatus(w, http.StatusNoContent)
 	}
+}
+
+func writePublicReportStatus(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(status)
 }
 
 func (s *Server) publicReportLimits() (int, int) {
@@ -348,20 +335,4 @@ func publicReportEvent(reportType string) string {
 	default:
 		return "browser." + reportType + "_report"
 	}
-}
-
-func (s *Server) hashPublicReportIP(ip string, now time.Time) string {
-	key := reportIPHashKey[:]
-	activeKey := s.currentEncryptionKey()
-	if len(activeKey) >= 32 {
-		key = activeKey[:32]
-	}
-	if len(key) == 0 {
-		return ""
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(now.UTC().Format("2006-01-02")))
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write([]byte(ip))
-	return hex.EncodeToString(mac.Sum(nil))
 }

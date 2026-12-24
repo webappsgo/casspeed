@@ -31,7 +31,7 @@ func (s *Server) handleAdminSSLDNSCredentialsAPI(w http.ResponseWriter, r *http.
 	case http.MethodGet:
 		status, err := s.dnsCredentialStatus(r.Context())
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DNS credential status is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, status)
@@ -44,26 +44,26 @@ func (s *Server) handleAdminSSLDNSCredentialsAPI(w http.ResponseWriter, r *http.
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid DNS credential request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if input.CurrentPassword == "" || !s.verifyAdminCurrentPassword(r, input.CurrentPassword) {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "current administrator password is invalid"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		updated, warnings, changedNames, statusCode, err := s.saveDNSCredentials(r.Context(), input.Credentials, input.Clear)
 		if err != nil {
-			writeUserJSON(w, statusCode, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, statusCode, map[string]any{"ok": false, "error": localizedHTTPMessage(r, statusCode)})
 			return
 		}
 		if err := s.auditDNSCredentialChange(r, changedNames); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to record DNS credential change"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"saved": true, "variables": dnsCredentialVariableList(updated.DNSProvider, updated.DNSCredentials), "warnings": warnings})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

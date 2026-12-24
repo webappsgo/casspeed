@@ -104,13 +104,13 @@ func TestUserAvatarGravatarAndUploadLifecycle(t *testing.T) {
 		t.Fatalf("uploaded avatar type was not persisted: %#v, %v", storedUser, err)
 	}
 	for _, size := range []string{"original", "256", "128", "64", "32"} {
-		if _, err := os.Stat(filepath.Join(s.DataDir, "uploads", "avatars", fmt.Sprintf("user_%d_%s.png", user.ID, size))); err != nil {
+		if _, err := os.Stat(filepath.Join(s.DataDir, "uploads", "avatars", fmt.Sprintf("user_%s_%s.png", model.UserIDString(user.ID), size))); err != nil {
 			t.Errorf("missing %s avatar: %v", size, err)
 		}
 	}
 	r = httptest.NewRequest(http.MethodGet, "/uploads/avatars/user_"+model.UserIDString(user.ID)+"_64.png", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("avatar", fmt.Sprintf("user_%d_64.png", user.ID))
+	rctx.URLParams.Add("avatar", fmt.Sprintf("user_%s_64.png", model.UserIDString(user.ID)))
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 	w = httptest.NewRecorder()
 	s.handleAvatarFile(w, r)
@@ -119,7 +119,7 @@ func TestUserAvatarGravatarAndUploadLifecycle(t *testing.T) {
 	}
 	torRequest := httptest.NewRequest(http.MethodGet, "/uploads/avatars/user_"+model.UserIDString(user.ID)+"_64.png", nil)
 	torContext := chi.NewRouteContext()
-	torContext.URLParams.Add("avatar", fmt.Sprintf("user_%d_64.png", user.ID))
+	torContext.URLParams.Add("avatar", fmt.Sprintf("user_%s_64.png", model.UserIDString(user.ID)))
 	torRequest = torRequest.WithContext(context.WithValue(torRequest.Context(), chi.RouteCtxKey, torContext))
 	torRequest = torRequest.WithContext(context.WithValue(torRequest.Context(), overlayRequestKey{}, "tor"))
 	torResponse := httptest.NewRecorder()
@@ -203,7 +203,7 @@ func TestUserAvatarSettingsFormIsNoJavaScriptAndPersistsAvatar(t *testing.T) {
 		t.Fatalf("avatar form submit = %d, location %q, body %s", postResponse.Code, postResponse.Header().Get("Location"), postResponse.Body.String())
 	}
 	stored, err := database.GetUser(context.Background(), model.UserIDString(user.ID))
-	if err != nil || stored.AvatarType != "upload" || stored.AvatarURL != fmt.Sprintf("/uploads/avatars/user_%d_256.png", user.ID) {
+	if err != nil || stored.AvatarType != "upload" || stored.AvatarURL != fmt.Sprintf("/uploads/avatars/user_%s_256.png", model.UserIDString(user.ID)) {
 		t.Fatalf("avatar form did not persist upload: %#v, %v", stored, err)
 	}
 }

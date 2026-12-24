@@ -21,11 +21,14 @@ func TestSerializeAPIResponse(t *testing.T) {
 		want    string
 	}{
 		{name: "ordered nested object", body: `{"message":"Loaded","id":7,"stats":{"requests":4},"tags":["a","b"]}`, method: http.MethodGet, want: "OK: Loaded\nid: 7\nstats.requests: 4\ntags: a, b\n"},
+		{name: "nested object list", body: `{"items":[{"id":7,"stats":{"requests":4}}]}`, method: http.MethodGet, want: "OK: Retrieved successfully\nitems[0].id: 7\nitems[0].stats.requests: 4\n"},
 		{name: "primary scalar", body: `{"text":"hello","id":7}`, method: http.MethodGet, primary: "text", want: "hello\n"},
 		{name: "scalar list", body: `["one","two"]`, method: http.MethodGet, want: "OK: 2 items found\none\ntwo\n"},
 		{name: "object list", body: `[{"id":1,"name":"one"},{"id":2,"name":"two"}]`, method: http.MethodGet, want: "OK: 2 items found\nid: 1\nname: one\n\nid: 2\nname: two\n"},
 		{name: "empty response", body: `{}`, method: http.MethodDelete, want: "OK: Deleted successfully\n"},
 		{name: "no response body", method: http.MethodDelete, status: http.StatusNoContent, want: "OK: Deleted successfully\n"},
+		{name: "created POST default", body: `{"id":7}`, status: http.StatusCreated, method: http.MethodPost, want: "OK: Created successfully\nid: 7\n"},
+		{name: "non-create POST default", body: `{}`, status: http.StatusAccepted, method: http.MethodPost, want: "OK: OK\n"},
 		{name: "empty error body", status: http.StatusInternalServerError, method: http.MethodGet, want: "ERROR: INTERNAL_SERVER_ERROR: Internal Server Error\n"},
 		{name: "error", body: `{"ok":false,"error":"INVALID","message":"bad input"}`, status: http.StatusBadRequest, method: http.MethodPost, want: "ERROR: INVALID: bad input\n"},
 	}
@@ -74,9 +77,12 @@ func TestAPITextContentNegotiation(t *testing.T) {
 	}{
 		{name: "accept text", path: "/api/v1/items", accept: "text/plain", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
 		{name: "json wins", path: "/api/v1/items", accept: "application/json, text/plain", userAgent: "curl/8.0", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
-		{name: "higher text quality wins", path: "/api/v1/items", accept: "application/json;q=0.4, text/plain;q=0.8", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
+		{name: "explicit JSON wins over text quality", path: "/api/v1/items", accept: "application/json;q=0.4, text/plain;q=0.8", userAgent: "curl/8.0", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
 		{name: "zero text quality stays json", path: "/api/v1/items", accept: "text/plain;q=0, application/json;q=0.5", userAgent: "curl/8.0", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
-		{name: "unsupported accept stays json", path: "/api/v1/items", accept: "application/xml", userAgent: "curl/8.0", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
+		{name: "unsupported accept defaults graphical browser to json", path: "/api/v1/items", accept: "application/xml", userAgent: "Mozilla/5.0 Chrome/120", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
+		{name: "unsupported accept falls back to HTTP tool", path: "/api/v1/items", accept: "text/html", userAgent: "curl/8.0", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
+		{name: "unsupported accept falls back to text browser", path: "/api/v1/items", accept: "text/html", userAgent: "Lynx/2.9", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
+		{name: "wildcard accept falls back to HTTP tool", path: "/api/v1/items", accept: "text/*", userAgent: "curl/8.0", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
 		{name: "http tool default", path: "/api/v1/items", userAgent: "curl/8.0", wantType: "text/plain; charset=utf-8", wantBody: "OK: Retrieved successfully\nid: 4\nname: item\n"},
 		{name: "missing user agent defaults to JSON", path: "/api/v1/items", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
 		{name: "project cli remains json", path: "/api/v1/items", userAgent: "casspeed-cli/1.2.3", wantType: "application/json", wantBody: `{"id":4,"name":"item"}`},
@@ -99,6 +105,24 @@ func TestAPITextContentNegotiation(t *testing.T) {
 	}
 }
 
+func TestAPIHealthTextFormatUsesCanonicalFieldsAndStatusBody(t *testing.T) {
+	server := &Server{Config: config.Default(), routeRegistry: &routeRegistry{apiBasePath: "/api/v1"}}
+	body := `{"project":{"name":"CasSpeed"},"status":"degraded","features":{"tor":{"enabled":true,"running":false,"state":"error","status":"unavailable","hostname":"","provider":"none"},"i2p":{"enabled":true,"running":true,"state":"running","status":"healthy","hostname":"node.b32.i2p","provider":"i2pd"},"geoip":"active","multi_user":false},"checks":{"database":"ok"},"stats":{"requests_total":5}}`
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprint(w, body)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	request.Header.Set("Accept", "text/plain")
+	response := httptest.NewRecorder()
+	server.apiTextMiddleware(next).ServeHTTP(response, request)
+	want := "project.name: CasSpeed\nstatus: degraded\nfeatures.tor: unavailable state=error provider=none\nfeatures.i2p: healthy node.b32.i2p state=running provider=i2pd\nfeatures.geoip: active\nfeatures.multi_user: false\nchecks.database: ok\nstats.requests_total: 5\n"
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Content-Type") != "text/plain; charset=utf-8" || response.Body.String() != want {
+		t.Fatalf("health text response = (%d, %q, %q), want (%d, %q, %q)", response.Code, response.Header().Get("Content-Type"), response.Body.String(), http.StatusServiceUnavailable, "text/plain; charset=utf-8", want)
+	}
+}
+
 func TestAcceptsAPIContentTypeValidatesQuality(t *testing.T) {
 	for _, test := range []struct {
 		accept string
@@ -112,6 +136,8 @@ func TestAcceptsAPIContentTypeValidatesQuality(t *testing.T) {
 		{accept: "text/plain;q=0.123", want: true},
 		{accept: "text/plain;q=0.1234", want: false},
 		{accept: "text/plain;q=0.", want: false},
+		{accept: "text/plain;q=1.", want: false},
+		{accept: "text/plain;q=1.000", want: true},
 	} {
 		if got := acceptsAPIContentType(test.accept, "text/plain"); got != test.want {
 			t.Errorf("acceptsAPIContentType(%q) = %t, want %t", test.accept, got, test.want)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/casapps/casspeed/src/config"
 	mssql "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
 // MSSQLStore provides the server Store contract over a shared SQL Server database.
@@ -86,10 +88,15 @@ func MSSQLDSNFromConfig(database config.Database) (string, error) {
 		}
 		if query.Get("encrypt") == "" {
 			mode := strings.ToLower(strings.TrimSpace(query.Get("sslmode")))
+			if mode == "" && strings.TrimSpace(database.SSLCA) != "" {
+				mode = "verify-full"
+			} else if mode == "" && strings.TrimSpace(database.SSLCert) != "" {
+				mode = "require"
+			}
 			switch mode {
-			case "", "true", "require", "verify-ca", "verify-full":
+			case "true", "require", "verify-ca", "verify-full":
 				query.Set("encrypt", "true")
-			case "false", "disable":
+			case "", "false", "disable":
 				query.Set("encrypt", "disable")
 			case "skip-verify":
 				query.Set("encrypt", "true")
@@ -99,6 +106,9 @@ func MSSQLDSNFromConfig(database config.Database) (string, error) {
 			}
 		}
 		query.Del("sslmode")
+		if err := applyMSSQLTLSFiles(query, database); err != nil {
+			return "", err
+		}
 		connection.RawQuery = query.Encode()
 		return connection.String(), nil
 	}
@@ -120,10 +130,16 @@ func MSSQLDSNFromConfig(database config.Database) (string, error) {
 	query := connection.Query()
 	query.Set("database", database.Name)
 	query.Set("connection timeout", "10")
-	switch strings.ToLower(strings.TrimSpace(database.SSLMode)) {
-	case "", "true", "require", "verify-ca", "verify-full":
+	mode := strings.ToLower(strings.TrimSpace(database.SSLMode))
+	if mode == "" && strings.TrimSpace(database.SSLCA) != "" {
+		mode = "verify-full"
+	} else if mode == "" && strings.TrimSpace(database.SSLCert) != "" {
+		mode = "require"
+	}
+	switch mode {
+	case "true", "require", "verify-ca", "verify-full":
 		query.Set("encrypt", "true")
-	case "false", "disable":
+	case "", "false", "disable":
 		query.Set("encrypt", "disable")
 	case "skip-verify":
 		query.Set("encrypt", "true")
@@ -131,15 +147,77 @@ func MSSQLDSNFromConfig(database config.Database) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported SQL Server TLS mode %q", database.SSLMode)
 	}
+	if err := applyMSSQLTLSFiles(query, database); err != nil {
+		return "", err
+	}
 	connection.RawQuery = query.Encode()
 	return connection.String(), nil
 }
 
-func openMSSQLDB(dsn string) (*instrumentedDB, error) {
-	database, err := sql.Open("sqlserver", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open SQL Server database: %w", err)
+func applyMSSQLTLSFiles(query url.Values, database config.Database) error {
+	ca, cert, key := strings.TrimSpace(database.SSLCA), strings.TrimSpace(database.SSLCert), strings.TrimSpace(database.SSLKey)
+	for _, entry := range []struct {
+		parameter string
+		target    *string
+	}{{"certificate", &ca}, {"ssl_ca", &ca}, {"casspeed_client_cert", &cert}, {"ssl_cert", &cert}, {"casspeed_client_key", &key}, {"ssl_key", &key}} {
+		if values, ok := query[entry.parameter]; ok {
+			if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+				return fmt.Errorf("SQL Server URL parameter %q must have one non-empty value", entry.parameter)
+			}
+			if *entry.target != "" && *entry.target != values[0] {
+				return fmt.Errorf("SQL Server URL parameter %q conflicts with configured certificate path", entry.parameter)
+			}
+			*entry.target = values[0]
+			if entry.parameter == "ssl_ca" || entry.parameter == "ssl_cert" || entry.parameter == "ssl_key" {
+				query.Del(entry.parameter)
+			}
+		}
 	}
+	if (cert == "") != (key == "") {
+		return errors.New("SQL Server client certificate and key must be configured together")
+	}
+	if strings.EqualFold(query.Get("encrypt"), "disable") && (ca != "" || cert != "") {
+		return errors.New("SQL Server TLS files cannot be used when encryption is disabled")
+	}
+	if ca != "" {
+		if existing := query.Get("certificate"); existing != "" && existing != ca {
+			return errors.New("SQL Server URL certificate conflicts with configured ssl_ca")
+		}
+		query.Set("certificate", ca)
+	}
+	if cert != "" {
+		query.Set("casspeed_client_cert", cert)
+		query.Set("casspeed_client_key", key)
+	}
+	return nil
+}
+
+func openMSSQLDB(dsn string) (*instrumentedDB, error) {
+	connectionURL, err := url.Parse(dsn)
+	if err != nil {
+		return nil, errors.New("parse SQL Server connection configuration")
+	}
+	query := connectionURL.Query()
+	clientCertificate, clientKey := query.Get("casspeed_client_cert"), query.Get("casspeed_client_key")
+	query.Del("casspeed_client_cert")
+	query.Del("casspeed_client_key")
+	connectionURL.RawQuery = query.Encode()
+	configuration, err := msdsn.Parse(connectionURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("parse SQL Server connection settings: %w", err)
+	}
+	if clientCertificate != "" {
+		if configuration.TLSConfig == nil {
+			return nil, errors.New("SQL Server client certificate requires TLS")
+		}
+		pair, err := tls.LoadX509KeyPair(clientCertificate, clientKey)
+		if err != nil {
+			return nil, errors.New("load SQL Server client certificate and key")
+		}
+		configuration.TLSConfig = configuration.TLSConfig.Clone()
+		configuration.TLSConfig.Certificates = []tls.Certificate{pair}
+	}
+	database := sql.OpenDB(mssql.NewConnectorConfig(configuration))
 	database.SetMaxOpenConns(20)
 	database.SetMaxIdleConns(10)
 	database.SetConnMaxLifetime(30 * time.Minute)

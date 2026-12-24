@@ -92,7 +92,7 @@ func (s *Server) networkSecurityMiddleware(next http.Handler) http.Handler {
 			if s.Logger != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("network security state unavailable: %v", err)
 			}
-			http.Error(w, "Network security checks are temporarily unavailable", http.StatusServiceUnavailable)
+			writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		if block != nil {
@@ -101,7 +101,7 @@ func (s *Server) networkSecurityMiddleware(next http.Handler) http.Handler {
 		}
 		if !allowlisted {
 			if source, blocked, matchErr := s.blocklistDomainMatch(r); matchErr != nil {
-				http.Error(w, "Network security checks are temporarily unavailable", http.StatusServiceUnavailable)
+				writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 				return
 			} else if blocked {
 				s.rejectNetworkRequest(w, r, "Blocked by source "+source)
@@ -115,7 +115,7 @@ func (s *Server) networkSecurityMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter int) {
 	s.recordIPOffense(r, "rate limit exceeded")
-	writeRateLimited(w, retryAfter)
+	writeRateLimited(w, r, retryAfter)
 }
 
 func (s *Server) recordIPOffense(r *http.Request, reason string) {
@@ -364,7 +364,7 @@ func (s *Server) handleAdminBlockedIPsAPI(w http.ResponseWriter, r *http.Request
 		defer adminNetworkStateMu.Unlock()
 		state, err := s.loadAdminNetworkSecurityState()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to read IP block state"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"blocks": state.Blocks})
@@ -378,7 +378,7 @@ func (s *Server) handleAdminBlockedIPsAPI(w http.ResponseWriter, r *http.Request
 			OffenseCount int    `json:"offense_count"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid IP block"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		target := input.CIDR
@@ -393,13 +393,13 @@ func (s *Server) handleAdminBlockedIPsAPI(w http.ResponseWriter, r *http.Request
 			} else if errors.Is(err, errAdminIPBlockExists) {
 				status = http.StatusConflict
 			}
-			writeUserJSON(w, status, map[string]any{"error": err.Error()})
+			writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 			return
 		}
 		writeUserJSON(w, http.StatusCreated, map[string]any{"block": block})
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -409,7 +409,7 @@ func (s *Server) handleAdminBlockedIPBulkAPI(w http.ResponseWriter, r *http.Requ
 		IPs    []string `json:"ips"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input); err != nil || input.Action != "unblock" || len(input.IPs) == 0 || len(input.IPs) > 500 {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid bulk unblock request"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	canonical := make([]string, 0, len(input.IPs))
@@ -417,7 +417,7 @@ func (s *Server) handleAdminBlockedIPBulkAPI(w http.ResponseWriter, r *http.Requ
 	for _, target := range input.IPs {
 		value, _, err := canonicalIPOrPrefix(target)
 		if err != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid IP/CIDR in bulk request"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if _, exists := seen[value]; !exists {
@@ -427,7 +427,7 @@ func (s *Server) handleAdminBlockedIPBulkAPI(w http.ResponseWriter, r *http.Requ
 	}
 	unblocked, notFound, err := s.releaseAdminIPBlocksPartial(r, canonical)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to update IP block state"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"unblocked": unblocked, "not_found": notFound})
@@ -483,14 +483,14 @@ func (s *Server) handleAdminBlockedIPExportAPI(w http.ResponseWriter, r *http.Re
 		format = "csv"
 	}
 	if format != "csv" && format != "json" {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "format must be csv or json"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	adminNetworkStateMu.Lock()
 	state, err := s.loadAdminNetworkSecurityState()
 	adminNetworkStateMu.Unlock()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to read IP block state"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	blocks := make([]adminIPBlock, 0, len(state.Blocks))
@@ -501,7 +501,7 @@ func (s *Server) handleAdminBlockedIPExportAPI(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if len(blocks) > 10000 {
-		writeUserJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "IP block export exceeds 10000 rows"})
+		writeUserJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": localizedHTTPMessage(r, http.StatusRequestEntityTooLarge)})
 		return
 	}
 	if format == "csv" {
@@ -585,7 +585,7 @@ func (s *Server) handleAdminBlockedIPAPI(w http.ResponseWriter, r *http.Request)
 	raw = strings.ReplaceAll(raw, "_", "/")
 	canonical, _, err := canonicalIPOrPrefix(raw)
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid IP/CIDR"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	switch r.Method {
@@ -594,7 +594,7 @@ func (s *Server) handleAdminBlockedIPAPI(w http.ResponseWriter, r *http.Request)
 		defer adminNetworkStateMu.Unlock()
 		state, err := s.loadAdminNetworkSecurityState()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to read IP block state"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		for _, block := range state.Blocks {
@@ -607,40 +607,40 @@ func (s *Server) handleAdminBlockedIPAPI(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"error": "IP block not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"error": localizedHTTPMessage(r, http.StatusNotFound)})
 	case http.MethodPatch:
 		var input struct {
 			Extend    string `json:"extend"`
 			Permanent *bool  `json:"permanent"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil || (input.Extend == "") == (input.Permanent == nil) {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "provide exactly one of extend or permanent"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		var extension time.Duration
 		if input.Extend != "" {
 			if !adminBlockExtendPattern.MatchString(input.Extend) {
-				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "extend must be a duration from 1 minute to 365 days"})
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 				return
 			}
 			var parseErr error
 			extension, parseErr = time.ParseDuration(input.Extend)
 			if parseErr != nil || extension < time.Minute || extension > 365*24*time.Hour {
-				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "extend must be a duration from 1 minute to 365 days"})
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 				return
 			}
 		}
 		if input.Permanent != nil && !*input.Permanent {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "permanent must be true"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		updated, err := s.updateAdminIPBlockAPI(r, canonical, extension, input.Permanent != nil && *input.Permanent)
 		if errors.Is(err, errAdminIPBlockMissing) {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"error": "IP block not found"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"error": localizedHTTPMessage(r, http.StatusNotFound)})
 			return
 		}
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to update IP block"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"block": updated})
@@ -650,13 +650,13 @@ func (s *Server) handleAdminBlockedIPAPI(w http.ResponseWriter, r *http.Request)
 			if errors.Is(err, errAdminIPBlockMissing) {
 				status = http.StatusNotFound
 			}
-			writeUserJSON(w, status, map[string]any{"error": err.Error()})
+			writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		w.Header().Set("Allow", "GET, PATCH, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -852,7 +852,7 @@ func (s *Server) updateAdminIPBlock(r *http.Request, canonical, action string, e
 func (s *Server) handleAdminExpiredBlocksAPI(w http.ResponseWriter, r *http.Request) {
 	removed, err := s.removeExpiredIPBlocks(time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to purge expired IP blocks"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"removed": removed})
@@ -891,7 +891,7 @@ func (s *Server) handleAdminAllowlistAPI(w http.ResponseWriter, r *http.Request)
 			Description string `json:"description"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid allowlist entry"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		entry, err := s.addAdminAllowlist(r, input.CIDR, input.Description)
@@ -902,13 +902,13 @@ func (s *Server) handleAdminAllowlistAPI(w http.ResponseWriter, r *http.Request)
 			} else if errors.Is(err, errAllowlistExists) {
 				status = http.StatusConflict
 			}
-			writeUserJSON(w, status, map[string]any{"error": err.Error()})
+			writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 			return
 		}
 		writeUserJSON(w, http.StatusCreated, map[string]any{"entry": entry})
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -1013,12 +1013,12 @@ func (s *Server) adminNetworkIPDecision(rawIP string) (bool, *adminIPBlock, erro
 func (s *Server) handleAdminAllowlistEntryAPI(w http.ResponseWriter, r *http.Request) {
 	canonicalIDCIDR, err := canonicalAdminAllowlistID(chi.URLParam(r, "id"))
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid allowlist ID"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if err := s.removeAdminAllowlist(r, canonicalIDCIDR); err != nil {
@@ -1026,7 +1026,7 @@ func (s *Server) handleAdminAllowlistEntryAPI(w http.ResponseWriter, r *http.Req
 		if errors.Is(err, errAllowlistMissing) {
 			status = http.StatusNotFound
 		}
-		writeUserJSON(w, status, map[string]any{"error": err.Error()})
+		writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1107,7 +1107,7 @@ func (s *Server) releaseAllowlistedBlocksLocked(r *http.Request, cidr string) er
 func (s *Server) handleAdminAllowlistCheckAPI(w http.ResponseWriter, r *http.Request) {
 	address, err := netip.ParseAddr(strings.TrimSpace(chi.URLParam(r, "ip")))
 	if err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid IP address"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	address = address.Unmap()
@@ -1129,7 +1129,7 @@ func adminAllowlistMatch(entries []adminAllowlistEntry, address netip.Addr) *adm
 func (s *Server) handleAdminLockedAccountsAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	accounts, err := s.listAdminLockedAccounts(r.Context())
@@ -1138,7 +1138,7 @@ func (s *Server) handleAdminLockedAccountsAPI(w http.ResponseWriter, r *http.Req
 		if errors.Is(err, errLockoutUnavailable) {
 			status = http.StatusServiceUnavailable
 		}
-		writeUserJSON(w, status, map[string]any{"error": err.Error()})
+		writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
@@ -1173,7 +1173,7 @@ func (s *Server) listAdminLockedAccounts(ctx context.Context) ([]map[string]any,
 func (s *Server) handleAdminLockedAccountAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	kind := chi.URLParam(r, "kind")
@@ -1188,7 +1188,7 @@ func (s *Server) handleAdminLockedAccountAPI(w http.ResponseWriter, r *http.Requ
 		} else if errors.Is(err, errLockoutUnavailable) {
 			status = http.StatusServiceUnavailable
 		}
-		writeUserJSON(w, status, map[string]any{"error": err.Error()})
+		writeUserJSON(w, status, map[string]any{"error": localizedHTTPMessage(r, status)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "kind": kind, "id": id})
@@ -1238,7 +1238,7 @@ func (s *Server) handleAdminSecuritySettingsAPI(w http.ResponseWriter, r *http.R
 	case http.MethodPatch:
 		var patch map[string]json.RawMessage
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&patch); err != nil || patch == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid security settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.configMu.Lock()
@@ -1246,7 +1246,7 @@ func (s *Server) handleAdminSecuritySettingsAPI(w http.ResponseWriter, r *http.R
 		var previous config.ServerSecurityConfig
 		if err := json.Unmarshal(previousEncoded, &previous); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to read security settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		encoded, _ := json.Marshal(previous)
@@ -1258,19 +1258,19 @@ func (s *Server) handleAdminSecuritySettingsAPI(w http.ResponseWriter, r *http.R
 		encoded, _ = json.Marshal(merged)
 		if err := json.Unmarshal(encoded, &s.Config.Server.Security); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid security settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := s.Config.Validate(); err != nil {
 			s.Config.Server.Security = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.Security = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to save security settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -1281,7 +1281,7 @@ func (s *Server) handleAdminSecuritySettingsAPI(w http.ResponseWriter, r *http.R
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": settings})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

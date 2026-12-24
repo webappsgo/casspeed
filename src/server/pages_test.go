@@ -1300,7 +1300,16 @@ func TestUserTokenPageCreatesAndDisplaysTokenOnce(t *testing.T) {
 		t.Fatal("one-time token was not rendered on its first view")
 	}
 	masked := storedToken.TokenPrefix[:4] + strings.Repeat("•", 28) + storedToken.TokenLast4
-	if viewResponse.Code != http.StatusOK || viewResponse.Header().Get("Cache-Control") != "no-store" || !strings.Contains(viewResponse.Body.String(), "automation") || !strings.Contains(viewResponse.Body.String(), "Shown once, on this page load.") || !strings.Contains(viewResponse.Body.String(), `class="copy-value"`) || !strings.Contains(viewResponse.Body.String(), masked) || !strings.Contains(viewResponse.Body.String(), `action="/users/tokens/`) {
+	page := viewResponse.Body.String()
+	mainStart := strings.Index(page, "<main")
+	main := ""
+	if mainStart >= 0 {
+		mainEnd := strings.Index(page[mainStart:], "</main>")
+		if mainEnd >= 0 {
+			main = page[mainStart : mainStart+mainEnd]
+		}
+	}
+	if viewResponse.Code != http.StatusOK || viewResponse.Header().Get("Cache-Control") != "no-store" || !strings.Contains(page, "automation") || !strings.Contains(page, "Shown once, on this page load.") || !strings.Contains(page, `class="copy-value"`) || !strings.Contains(page, masked) || !strings.Contains(page, `action="/users/tokens/`) || strings.Count(main, `data-loading-text="Loading…"`) != 3 {
 		t.Fatalf("token was not shown on the no-store result page: status=%d body=%s", viewResponse.Code, viewResponse.Body.String())
 	}
 	replay := httptest.NewRequest(http.MethodGet, "http://casspeed.test/users/tokens", nil)

@@ -92,7 +92,7 @@ type adminAppearanceOption struct {
 	Selected bool
 }
 
-var adminAppearanceTemplate = template.Must(template.New("admin-appearance").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.Appearance}}</legend><label for="admin-theme">{{.ThemeLabel}}</label><select class="input" id="admin-theme" name="theme">{{range .Themes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-font-size">{{.FontSizeLabel}}</label><select class="input" id="admin-font-size" name="font_size">{{range .FontSizes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label><input type="checkbox" name="reduce_motion" value="true" {{if .ReduceMotion}}checked{{end}}> {{.ReduceMotionLabel}}</label><label for="admin-date-format">{{.DateFormatLabel}}</label><select class="input" id="admin-date-format" name="date_format">{{range .DateFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-time-format">{{.TimeFormatLabel}}</label><select class="input" id="admin-time-format" name="time_format">{{range .TimeFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select></fieldset><button class="btn btn-primary" type="submit">{{.Save}}</button></form>`))
+var adminAppearanceTemplate = template.Must(template.New("admin-appearance").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{.Appearance}}</legend><label for="admin-theme">{{.ThemeLabel}}</label><select class="input" id="admin-theme" name="theme">{{range .Themes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-font-size">{{.FontSizeLabel}}</label><select class="input" id="admin-font-size" name="font_size">{{range .FontSizes}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label><input type="checkbox" name="reduce_motion" value="true" {{if .ReduceMotion}}checked{{end}}> {{.ReduceMotionLabel}}</label><label for="admin-date-format">{{.DateFormatLabel}}</label><select class="input" id="admin-date-format" name="date_format">{{range .DateFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select><label for="admin-time-format">{{.TimeFormatLabel}}</label><select class="input" id="admin-time-format" name="time_format">{{range .TimeFormats}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select></fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.Save}}</button></form>`))
 
 type adminTemplateData struct {
 	AdminRoot     string
@@ -917,7 +917,7 @@ func (h *Handler) Preferences(w http.ResponseWriter, r *http.Request) {
 		return options
 	}
 	data := map[string]any{
-		"Path": r.URL.Path, "CSRF": csrfToken(r), "Appearance": catalog.T("pages.appearance", nil),
+		"Path": r.URL.Path, "CSRF": csrfToken(r), "Appearance": catalog.T("pages.appearance", nil), "Loading": catalog.T("common.loading", nil),
 		"ThemeLabel": catalog.T("user_settings.theme", nil), "FontSizeLabel": catalog.T("user_settings.font_size", nil),
 		"ReduceMotionLabel": catalog.T("user_settings.reduce_motion", nil), "DateFormatLabel": catalog.T("user_settings.date_format", nil),
 		"TimeFormatLabel": catalog.T("user_settings.time_format", nil), "Save": catalog.T("common.save", nil),
@@ -1081,6 +1081,7 @@ func (h *Handler) renderAdminPageTemplate(w http.ResponseWriter, r *http.Request
 	adminUsername := h.currentAdminUsername(r)
 	adminRoot := strings.TrimSuffix(root, "/") + "/"
 	labels := adminLabels(catalog)
+	labels["loading"] = catalog.T("common.loading", nil)
 	labels["dashboard"] = catalog.T("admin.legacy.dashboard", nil)
 	labels["brand"] = catalog.T("admin.legacy.brand", nil)
 	labels["admins_online"] = catalog.T("admin.admins_online", nil)
@@ -1126,6 +1127,7 @@ func (h *Handler) renderAdminPageTemplate(w http.ResponseWriter, r *http.Request
 		"NoIndex": true, "NoJS": false, "SEO": map[string]any{"NoIndex": true, "MetaTags": map[string]string{}, "OpenGraph": map[string]any{"Enabled": false}, "Twitter": map[string]any{"Enabled": false}},
 		"SEODescription": description, "SEOTitle": title, "SEOKeywords": "", "CanonicalURL": "",
 		"PageAssets":     template.HTML(`<link rel="stylesheet" href="` + template.HTMLEscapeString(basePath) + `/static/css/admin.css">`),
+		"Loading":        catalog.T("common.loading", nil),
 		"PageScript":     basePath + "/static/js/app.js",
 		"StructuredData": template.JS(""), "BrandFavicon": "", "ToastDismiss": labels["common.close"],
 		"NotificationTitle": labels["admin.notifications"], "NotificationEmpty": "", "NotificationUnread": "", "ReconnectingLabel": labels["notifications.reconnecting"],

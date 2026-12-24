@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +63,38 @@ func TestPostgresUserDataClaimColumnsAreAdditive(t *testing.T) {
 		if !found {
 			t.Errorf("PostgreSQL additive migration omits user_data_requests.%s", column)
 		}
+	}
+}
+
+func TestPostgresUserReferenceMigrationKeepsStoredTextKeyType(t *testing.T) {
+	statement := postgresUserReferenceTypeSQL("usr_sessions", "user_id", "text")
+	for _, expected := range []string{"ALTER TABLE \"usr_sessions\"", `"user_id" TYPE text`, `USING "user_id"::text`} {
+		if !strings.Contains(statement, expected) {
+			t.Errorf("reference migration statement %q does not contain %q", statement, expected)
+		}
+	}
+	if strings.Contains(strings.ToLower(statement), "bigint") {
+		t.Fatalf("reference migration changed the stored text key type: %q", statement)
+	}
+}
+
+func TestPostgresSchemaStatementsDeferIndexesUntilAfterAdditiveColumns(t *testing.T) {
+	schema := `CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_sessions_idp ON admin_sessions(saml_session_index); CREATE TABLE IF NOT EXISTS admin_sessions(id INTEGER PRIMARY KEY,admin_id INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS admin_api_tokens(id INTEGER PRIMARY KEY,admin_id INTEGER NOT NULL);`
+	tables, indexes, other := postgresSchemaStatementsByPhase(schema)
+	if len(tables) != 2 || len(indexes) != 1 || len(other) != 0 {
+		t.Fatalf("schema phases = tables %d, indexes %d, other %d; want 2, 1, 0", len(tables), len(indexes), len(other))
+	}
+	if !strings.Contains(tables[0], "admin_sessions") || !strings.Contains(indexes[0], "saml_session_index") {
+		t.Fatalf("schema statements were not classified into table and index phases: %#v / %#v", tables, indexes)
+	}
+	deferred := false
+	for _, column := range postgresAdditiveColumns {
+		if column.table == "admin_sessions" && column.name == "saml_session_index" {
+			deferred = true
+		}
+	}
+	if !deferred {
+		t.Fatal("previous-release admin_sessions upgrade does not add saml_session_index before the base index phase")
 	}
 }
 

@@ -382,11 +382,11 @@ func (s *Server) updateBlocklistsWithResults(ctx context.Context, only string, f
 			return results, err
 		}
 		if err := s.updateBlocklistSource(ctx, client, source, force); errors.Is(err, errBlocklistUpdateThrottled) {
-			results = append(results, map[string]any{"name": source.ID, "status": "skipped", "error_code": "UPDATE_THROTTLED", "message": "Update attempted within the last hour"})
+			results = append(results, map[string]any{"name": source.ID, "status": "skipped", "error_code": "UPDATE_THROTTLED"})
 			continue
 		} else if err != nil {
 			results = append(results, map[string]any{
-				"name": source.ID, "status": "error", "error_code": "UPDATE_FAILED", "message": "Unable to update blocklist source",
+				"name": source.ID, "status": "error", "error_code": "UPDATE_FAILED",
 			})
 			continue
 		}
@@ -831,8 +831,8 @@ func writeBlocklistSuccess(w http.ResponseWriter, status int, data any) {
 	writeUserJSON(w, status, map[string]any{"ok": true, "data": data})
 }
 
-func writeBlocklistError(w http.ResponseWriter, status int, code, message string) {
-	writeUserJSON(w, status, map[string]any{"ok": false, "error": code, "message": message})
+func writeBlocklistError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	writeUserJSON(w, status, map[string]any{"ok": false, "error": code, "message": localizedHTTPMessage(r, status)})
 }
 
 func writeBlocklistNoContent(w http.ResponseWriter) {
@@ -867,7 +867,7 @@ func (s *Server) handleAdminBlocklistsAPI(w http.ResponseWriter, r *http.Request
 			LogBlocked    *bool   `json:"log_blocked"`
 		}
 		if status := decodeBlocklistPayload(w, r, 16<<10, true, &input); status != 0 {
-			writeBlocklistError(w, status, "BAD_REQUEST", "Invalid blocklist settings")
+			writeBlocklistError(w, r, status, "BAD_REQUEST")
 			return
 		}
 		s.configMu.Lock()
@@ -892,20 +892,20 @@ func (s *Server) handleAdminBlocklistsAPI(w http.ResponseWriter, r *http.Request
 		if err := s.Config.Validate(); err != nil {
 			s.Config.Server.Security.Blocklists = previous
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Invalid blocklist settings")
+			writeBlocklistError(w, r, http.StatusBadRequest, "VALIDATION_FAILED")
 			return
 		}
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.Security.Blocklists = previous
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to save blocklist settings")
+			writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 			return
 		}
 		s.configMu.Unlock()
 		writeBlocklistSuccess(w, http.StatusOK, map[string]any{"settings": updated})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeBlocklistError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeBlocklistError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 	}
 }
 
@@ -915,7 +915,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		id = ""
 	}
 	if id == "firehol_level1" {
-		writeBlocklistError(w, http.StatusForbidden, "FORBIDDEN", "The built-in blocklist source cannot be changed")
+		writeBlocklistError(w, r, http.StatusForbidden, "FORBIDDEN")
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -932,14 +932,14 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		}
 		if !found {
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusNotFound, "NOT_FOUND", "Blocklist source not found")
+			writeBlocklistError(w, r, http.StatusNotFound, "NOT_FOUND")
 			return
 		}
 		s.Config.Server.Security.Blocklists.ExtraSources = updated
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.Security.Blocklists.ExtraSources = previous
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to remove blocklist source")
+			writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 			return
 		}
 		s.configMu.Unlock()
@@ -954,22 +954,22 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		Enabled *bool           `json:"enabled"`
 	}
 	if status := decodeBlocklistPayload(w, r, 16<<10, true, &input); status != 0 {
-		writeBlocklistError(w, status, "BAD_REQUEST", "Invalid blocklist source")
+		writeBlocklistError(w, r, status, "BAD_REQUEST")
 		return
 	}
 	var sourceID string
 	if len(input.ID) > 0 {
 		if err := json.Unmarshal(input.ID, &sourceID); err != nil {
-			writeBlocklistError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Blocklist source id must be a string")
+			writeBlocklistError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED")
 			return
 		}
 	}
 	if r.Method == http.MethodPost && strings.TrimSpace(sourceID) == "" {
-		writeBlocklistError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Blocklist source id is required")
+		writeBlocklistError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED")
 		return
 	}
 	if r.Method == http.MethodPatch && len(input.ID) > 0 {
-		writeBlocklistError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Blocklist source id is immutable")
+		writeBlocklistError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED")
 		return
 	}
 	if input.URL != nil {
@@ -977,7 +977,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		err := validateBlocklistURLTarget(validationContext, *input.URL)
 		cancel()
 		if err != nil {
-			writeBlocklistError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Source URL is not a safe HTTPS destination")
+			writeBlocklistError(w, r, http.StatusBadRequest, "VALIDATION_FAILED")
 			return
 		}
 	}
@@ -1004,7 +1004,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		for _, source := range updated {
 			if source.ID == strings.TrimSpace(sourceID) {
 				s.configMu.Unlock()
-				writeBlocklistError(w, http.StatusConflict, "CONFLICT", "Blocklist source already exists")
+				writeBlocklistError(w, r, http.StatusConflict, "CONFLICT")
 				return
 			}
 		}
@@ -1031,7 +1031,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 		}
 		if !found {
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusNotFound, "NOT_FOUND", "Blocklist source not found")
+			writeBlocklistError(w, r, http.StatusNotFound, "NOT_FOUND")
 			return
 		}
 		source.ID = id
@@ -1055,7 +1055,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 	} else {
 		s.configMu.Unlock()
 		w.Header().Set("Allow", "POST, PATCH, DELETE")
-		writeBlocklistError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeBlocklistError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
 	for _, candidate := range updated {
@@ -1066,7 +1066,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 	}
 	if !validBlocklistSource(source) {
 		s.configMu.Unlock()
-		writeBlocklistError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Source requires a unique name, type ip/domain, and safe HTTPS URL")
+		writeBlocklistError(w, r, http.StatusBadRequest, "VALIDATION_FAILED")
 		return
 	}
 	if r.Method == http.MethodPatch && (input.Type != nil || input.Format != nil) {
@@ -1075,19 +1075,19 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 			cached, err := os.Open(cacheFile)
 			if err != nil {
 				s.configMu.Unlock()
-				writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to validate cached blocklist")
+				writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 				return
 			}
 			entries, skipped, parseErr := parseBlocklistDocumentFormat(cached, source.Type, source.Format)
 			_ = cached.Close()
 			if parseErr != nil || skipped != 0 || len(entries) == 0 {
 				s.configMu.Unlock()
-				writeBlocklistError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Cached entries do not match the requested source type or format")
+				writeBlocklistError(w, r, http.StatusBadRequest, "VALIDATION_FAILED")
 				return
 			}
 		} else if !os.IsNotExist(err) {
 			s.configMu.Unlock()
-			writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to validate cached blocklist")
+			writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 			return
 		}
 	}
@@ -1095,13 +1095,13 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 	if err := s.Config.Validate(); err != nil {
 		s.Config.Server.Security.Blocklists.ExtraSources = previous
 		s.configMu.Unlock()
-		writeBlocklistError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Invalid blocklist source")
+		writeBlocklistError(w, r, http.StatusBadRequest, "VALIDATION_FAILED")
 		return
 	}
 	if err := config.Save(s.Config, s.ConfigPath); err != nil {
 		s.Config.Server.Security.Blocklists.ExtraSources = previous
 		s.configMu.Unlock()
-		writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to save blocklist source")
+		writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 		return
 	}
 	s.configMu.Unlock()
@@ -1115,7 +1115,7 @@ func (s *Server) handleAdminBlocklistSourceAPI(w http.ResponseWriter, r *http.Re
 func (s *Server) handleAdminBlocklistUpdateAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		writeBlocklistError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeBlocklistError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
 	var input struct {
@@ -1123,18 +1123,26 @@ func (s *Server) handleAdminBlocklistUpdateAPI(w http.ResponseWriter, r *http.Re
 	}
 	if r.ContentLength != 0 {
 		if status := decodeBlocklistPayload(w, r, 16<<10, true, &input); status != 0 {
-			writeBlocklistError(w, status, "BAD_REQUEST", "Invalid blocklist update request")
+			writeBlocklistError(w, r, status, "BAD_REQUEST")
 			return
 		}
 	}
 	results, err := s.updateBlocklistsWithResults(r.Context(), chi.URLParam(r, "id"), input.Force)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			writeBlocklistError(w, http.StatusNotFound, "NOT_FOUND", "Blocklist source not found")
+			writeBlocklistError(w, r, http.StatusNotFound, "NOT_FOUND")
 			return
 		}
-		writeBlocklistError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to update blocklists")
+		writeBlocklistError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR")
 		return
+	}
+	for _, result := range results {
+		switch result["error_code"] {
+		case "UPDATE_THROTTLED":
+			result["message"] = localizedHTTPMessage(r, http.StatusTooManyRequests)
+		case "UPDATE_FAILED":
+			result["message"] = serverAdminText(r, "admin.legacy.blocklists_page.error")
+		}
 	}
 	writeBlocklistSuccess(w, http.StatusOK, map[string]any{"started": true, "results": results})
 }
@@ -1172,13 +1180,13 @@ func (s *Server) handleAdminBlocklistStatsAPI(w http.ResponseWriter, r *http.Req
 func (s *Server) handleAdminBlocklistCheckAPI(w http.ResponseWriter, r *http.Request) {
 	address, err := netip.ParseAddr(strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/"))
 	if err != nil {
-		writeBlocklistError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid IP address")
+		writeBlocklistError(w, r, http.StatusBadRequest, "BAD_REQUEST")
 		return
 	}
 	address = address.Unmap()
 	sources, ranges, err := s.blocklistIPMatches(address)
 	if err != nil {
-		writeBlocklistError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Blocklist data unavailable")
+		writeBlocklistError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE")
 		return
 	}
 	var matchedRange string

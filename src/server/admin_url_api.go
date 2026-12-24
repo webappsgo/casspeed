@@ -23,7 +23,7 @@ func (s *Server) handleAdminURLDetectionAPI(w http.ResponseWriter, r *http.Reque
 	case http.MethodPatch:
 		var input map[string]json.RawMessage
 		if err := decodeAdminPatch(w, r, &input); err != nil || len(input) == 0 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		s.configMu.Lock()
@@ -58,31 +58,31 @@ func (s *Server) handleAdminURLDetectionAPI(w http.ResponseWriter, r *http.Reque
 				if key == "public_origin" {
 					setting = "server.public_origin"
 				}
-				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": setting})
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": setting})
 				return
 			}
 		}
 		if err := validateURLDetection(candidate.Server.URLDetection); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "key": err.Error()})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity), "key": err.Error()})
 			return
 		}
 		if err := candidate.Validate(); err != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 			return
 		}
 		*s.Config = candidate
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "CONFIG_SAVE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "CONFIG_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		updated := *s.Config
 		s.configMu.Unlock()
 		if err := s.Logger.AuditLogError("config.updated", map[string]any{"section": "server.url_detection", "variables": urlDetectionUpdatedKeys(input), "updated_by": s.adminNetworkActor(r)}); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "AUDIT_WRITE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "AUDIT_WRITE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.urlDetectionResponse(&updated)})

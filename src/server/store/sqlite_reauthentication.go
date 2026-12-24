@@ -6,15 +6,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/casapps/casspeed/src/server/model"
 )
 
 func (s *SQLiteStore) SaveUserReauthenticationProof(ctx context.Context, proof *model.UserReauthenticationProof) error {
-	userID, err := strconv.ParseInt(proof.UserID, 10, 64)
-	if err != nil || userID < 1 || proof.Fingerprint == "" || !proof.ExpiresAt.After(time.Now().UTC()) {
+	userID := proof.UserID
+	if userID == "" || proof.Fingerprint == "" || !proof.ExpiresAt.After(time.Now().UTC()) {
 		return fmt.Errorf("invalid reauthentication proof")
 	}
 	if proof.ID == "" {
@@ -36,21 +35,20 @@ func (s *SQLiteStore) SaveUserReauthenticationProof(ctx context.Context, proof *
 }
 
 func (s *SQLiteStore) ConsumeUserReauthenticationProof(ctx context.Context, userID, fingerprint, proofID string, now time.Time) (bool, error) {
-	ownerID, err := strconv.ParseInt(userID, 10, 64)
-	if err != nil || ownerID < 1 || fingerprint == "" {
+	if userID == "" || fingerprint == "" {
 		return false, fmt.Errorf("invalid reauthentication identity")
 	}
 	consumed := false
-	err = s.WriteUser(ctx, func(tx sqlTransaction) error {
+	err := s.WriteUser(ctx, func(tx sqlTransaction) error {
 		if proofID == "" {
-			if err := tx.QueryRowContext(ctx, `SELECT id FROM reauth_proofs WHERE user_id=? AND fingerprint=? AND expires_at>? AND used_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`, ownerID, fingerprint, now.UTC()).Scan(&proofID); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM reauth_proofs WHERE user_id=? AND fingerprint=? AND expires_at>? AND used_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`, userID, fingerprint, now.UTC()).Scan(&proofID); err != nil {
 				if err == sql.ErrNoRows {
 					return nil
 				}
 				return err
 			}
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM reauth_proofs WHERE id=? AND user_id=? AND fingerprint=? AND expires_at>? AND used_at IS NULL`, proofID, ownerID, fingerprint, now.UTC())
+		result, err := tx.ExecContext(ctx, `DELETE FROM reauth_proofs WHERE id=? AND user_id=? AND fingerprint=? AND expires_at>? AND used_at IS NULL`, proofID, userID, fingerprint, now.UTC())
 		if err != nil {
 			return err
 		}

@@ -17,8 +17,7 @@ import (
 	"github.com/casapps/casspeed/src/server/model"
 )
 
-// newTestStore creates an in-memory SQLite store for testing.
-func newTestStore(t *testing.T) *SQLiteStore {
+func newBareTestStore(t *testing.T) *SQLiteStore {
 	t.Helper()
 	st, err := NewSQLiteStore(":memory:")
 	if err != nil {
@@ -28,8 +27,33 @@ func newTestStore(t *testing.T) *SQLiteStore {
 	return st
 }
 
+func newSharedTestStore(t *testing.T) *SQLiteStore {
+	t.Helper()
+	st := newBareTestStore(t)
+	statements := []string{
+		`CREATE TABLE cluster_nodes (id TEXT PRIMARY KEY, hostname TEXT NOT NULL UNIQUE, ip_address TEXT NOT NULL DEFAULT '', public_url TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', commit_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'healthy', last_heartbeat TIMESTAMP NOT NULL, joined_at TIMESTAMP NOT NULL, system_info TEXT NOT NULL DEFAULT '{}', installation_secret_version INTEGER NOT NULL DEFAULT 0, server_security_encryption_key_version INTEGER NOT NULL DEFAULT 0, cookie_signing_key_version INTEGER NOT NULL DEFAULT 0, csrf_token_secret_version INTEGER NOT NULL DEFAULT 0, learned_origins_version TIMESTAMP)`,
+		`CREATE TABLE cluster_join_tokens (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, hostname TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, used_by TEXT, lockout_until TIMESTAMP)`,
+		`CREATE UNIQUE INDEX idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`,
+		`CREATE TABLE srv_secrets_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`INSERT INTO srv_secrets_meta(id,version) VALUES(1,0)`,
+		`CREATE TABLE srv_secrets (key TEXT PRIMARY KEY, value_enc TEXT NOT NULL, version INTEGER NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by TEXT NOT NULL)`,
+		`CREATE TABLE cluster_state (key TEXT NOT NULL, value TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(key,node_id))`,
+	}
+	for _, statement := range statements {
+		if _, err := st.server().Exec(statement); err != nil {
+			t.Fatalf("create shared database test fixture: %v", err)
+		}
+	}
+	return st
+}
+
+// newTestStore provides the shared-table test fixture used by the store suite.
+func newTestStore(t *testing.T) *SQLiteStore {
+	return newSharedTestStore(t)
+}
+
 func TestTOTPStorageUsesOneAccountScopedTable(t *testing.T) {
-	st := newTestStore(t)
+	st := newBareTestStore(t)
 	ctx := context.Background()
 	for _, table := range []string{"user_totp_secrets", "admin_totp_secrets"} {
 		var count int
@@ -86,6 +110,19 @@ func TestTOTPStorageUsesOneAccountScopedTable(t *testing.T) {
 	}
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO totp_secrets(user_type,user_id,secret,state) VALUES('user',1,'encrypted-user','active'),('admin',1,'encrypted-admin','active')`); err != nil {
 		t.Fatalf("unified account key rejected admin/user ID reuse: %v", err)
+	}
+}
+
+func TestSQLiteSingleInstanceHasNoRemoteClusterTables(t *testing.T) {
+	st := newBareTestStore(t)
+	for _, table := range []string{"config", "config_meta", "cluster_state", "cluster_nodes", "cluster_join_tokens", "srv_secrets", "srv_secrets_meta"} {
+		var count int
+		if err := st.server().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("single-instance SQLite store contains remote-only table %q", table)
+		}
 	}
 }
 
@@ -815,7 +852,8 @@ func TestNewSQLiteStore_InvalidPath(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *testing.T) {
+func TestMigrateLegacyStringUserIDsPreservesKeyAndReferenceTypes(t *testing.T) {
+	ctx := context.Background()
 	dsn := filepath.Join(t.TempDir(), "legacy-users.db")
 	legacy, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -857,6 +895,10 @@ func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *t
 	if err := st.migrate(); err != nil {
 		t.Fatalf("rerun migration on previous-release schema: %v", err)
 	}
+	loadedUser, err := st.GetUser(context.Background(), "legacy-user")
+	if err != nil || loadedUser == nil || model.UserIDString(loadedUser.ID) != "legacy-user" {
+		t.Fatalf("loaded legacy user ID = %#v, err=%v; want opaque text ID", loadedUser, err)
+	}
 	for _, indexName := range []string{"idx_users_username_casefold", "idx_users_email_casefold", "idx_user_login_failures_window", "idx_speed_tests_timestamp", "idx_tokens_owner"} {
 		var found int
 		if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, indexName).Scan(&found); err != nil || found != 1 {
@@ -864,16 +906,16 @@ func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *t
 		}
 	}
 
-	user, err := st.GetUserByUsername(context.Background(), "legacy")
-	if err != nil || user == nil || user.ID != 1 {
-		t.Fatalf("migrated user = %#v, %v; want numeric id 1", user, err)
+	var userID string
+	if err := st.db.QueryRow(`SELECT id FROM users WHERE username='legacy'`).Scan(&userID); err != nil || userID != "legacy-user" {
+		t.Fatalf("stored user id = %q, %v; want unchanged legacy text key", userID, err)
 	}
 	var secret, state string
-	if err := st.db.QueryRow(`SELECT secret,state FROM totp_secrets WHERE user_type='user' AND user_id=1`).Scan(&secret, &state); err != nil {
+	if err := st.db.QueryRow(`SELECT secret,state FROM totp_secrets WHERE user_type='user' AND user_id='legacy-user'`).Scan(&secret, &state); err != nil {
 		t.Fatalf("migrated user TOTP = %q %q: %v", secret, state, err)
 	}
 	var recoveryHash string
-	if err := st.db.QueryRow(`SELECT key_hash FROM recovery_keys WHERE user_type='user' AND user_id=1 AND key_hash='legacy-code-hash'`).Scan(&recoveryHash); err != nil {
+	if err := st.db.QueryRow(`SELECT key_hash FROM recovery_keys WHERE user_type='user' AND user_id='legacy-user' AND key_hash='legacy-code-hash'`).Scan(&recoveryHash); err != nil {
 		t.Fatalf("legacy TOTP recovery key was not migrated: %v", err)
 	}
 	if secret != "enc:v1:legacy-secret" || state != "active" || recoveryHash != "legacy-code-hash" {
@@ -884,14 +926,14 @@ func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *t
 		args  []any
 		want  string
 	}{
-		{`SELECT user_id FROM devices WHERE id='legacy-device'`, nil, "1"},
-		{`SELECT user_id FROM sessions WHERE data='{}'`, nil, "1"},
-		{`SELECT owner_id FROM tokens WHERE name='Legacy token' AND owner_type='user'`, nil, "1"},
-		{`SELECT user_id FROM partial_sessions WHERE token_hash='partial-hash'`, nil, "1"},
-		{`SELECT user_id FROM recovery_keys WHERE key_hash='legacy-recovery-hash'`, nil, "1"},
-		{`SELECT user_id FROM passkeys WHERE id='legacy-credential'`, nil, "1"},
-		{`SELECT user_id FROM user_login_failures`, nil, "1"},
-		{`SELECT user_id FROM user_account_lockouts`, nil, "1"},
+		{`SELECT user_id FROM devices WHERE id='legacy-device'`, nil, "legacy-user"},
+		{`SELECT user_id FROM sessions WHERE data='{}'`, nil, "legacy-user"},
+		{`SELECT owner_id FROM tokens WHERE name='Legacy token' AND owner_type='user'`, nil, "legacy-user"},
+		{`SELECT user_id FROM partial_sessions WHERE token_hash='partial-hash'`, nil, "legacy-user"},
+		{`SELECT user_id FROM recovery_keys WHERE key_hash='legacy-recovery-hash'`, nil, "legacy-user"},
+		{`SELECT user_id FROM passkeys WHERE id='legacy-credential'`, nil, "legacy-user"},
+		{`SELECT user_id FROM user_login_failures`, nil, "legacy-user"},
+		{`SELECT user_id FROM user_account_lockouts`, nil, "legacy-user"},
 	}
 	for _, check := range checks {
 		var got string
@@ -904,8 +946,47 @@ func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *t
 		t.Fatalf("legacy passkey active default = %d, err=%v; want active", passkeyActive, err)
 	}
 	var sessionID string
-	if err := st.db.QueryRow(`SELECT id FROM sessions WHERE user_id=1`).Scan(&sessionID); err != nil || sessionID == "legacy-session" {
+	if err := st.db.QueryRow(`SELECT id FROM sessions WHERE user_id='legacy-user'`).Scan(&sessionID); err != nil || sessionID == "legacy-session" {
 		t.Fatalf("session token was not safely hashed: %q, %v", sessionID, err)
+	}
+	activity := UserActivityStore(st)
+	activityAt := time.Now().UTC().Truncate(time.Second)
+	if err := activity.RecordUserLoginActivity(ctx, "legacy-user", "success", activityAt); err != nil {
+		t.Fatalf("record activity for opaque user ID: %v", err)
+	}
+	if err := activity.RecordUserAPIRequest(ctx, "legacy-user", activityAt); err != nil {
+		t.Fatalf("record API activity for opaque user ID: %v", err)
+	}
+	loginActivity, err := activity.GetRecentUserLoginActivity(ctx, "legacy-user", 10)
+	if err != nil || len(loginActivity) != 1 || loginActivity[0].Result != "success" {
+		t.Fatalf("read activity for opaque user ID: %#v, %v", loginActivity, err)
+	}
+	consents := UserConsentStore(st)
+	if err := consents.AppendUserConsents(ctx, "legacy-user", []UserConsentRecord{{Category: "analytics", Granted: true, PolicyVersion: "v1", Source: "account_update", OccurredAt: activityAt}}); err != nil {
+		t.Fatalf("append consent for opaque user ID: %v", err)
+	}
+	consentRows, err := consents.ListUserConsents(ctx, "legacy-user")
+	if err != nil || len(consentRows) != 1 || !consentRows[0].Granted {
+		t.Fatalf("read consent for opaque user ID: %#v, %v", consentRows, err)
+	}
+	reauth := UserReauthenticationStore(st)
+	proof := &model.UserReauthenticationProof{ID: "opaque-proof", UserID: "legacy-user", Fingerprint: "fingerprint", ExpiresAt: time.Now().UTC().Add(time.Hour)}
+	if err := reauth.SaveUserReauthenticationProof(ctx, proof); err != nil {
+		t.Fatalf("save reauthentication proof for opaque user ID: %v", err)
+	}
+	if consumed, err := reauth.ConsumeUserReauthenticationProof(ctx, "legacy-user", proof.Fingerprint, proof.ID, time.Now().UTC()); err != nil || !consumed {
+		t.Fatalf("consume reauthentication proof for opaque user ID = %v, %v", consumed, err)
+	}
+	breaches := BreachNotificationStore(st)
+	if count, err := breaches.QueueBreachNotifications(ctx, "opaque-breach", []string{"legacy-user"}, activityAt); err != nil || count != 1 {
+		t.Fatalf("queue breach notification for opaque user ID = %d, %v", count, err)
+	}
+	queued, err := breaches.ListQueuedBreachNotifications(ctx, "opaque-breach", 10)
+	if err != nil || len(queued) != 1 || queued[0].UserID != "legacy-user" {
+		t.Fatalf("read breach notification for opaque user ID: %#v, %v", queued, err)
+	}
+	if err := breaches.UpdateBreachNotification(ctx, "opaque-breach", "legacy-user", "sent", activityAt, ""); err != nil {
+		t.Fatalf("update breach notification for opaque user ID: %v", err)
 	}
 	for _, table := range []string{"devices", "speed_tests", "api_tokens", "sessions", "totp_secrets", "user_notifications", "user_preferences", "password_reset_tokens", "email_verifications", "user_login_failures", "user_account_lockouts", "passkeys", "webauthn_challenges"} {
 		rows, err := st.db.Query(`PRAGMA table_info(` + table + `)`)
@@ -923,8 +1004,8 @@ func TestMigrateLegacyStringUserIDsPreservesReferencesAndIntegerForeignKeys(t *t
 			}
 			if name == "user_id" {
 				found = true
-				if dataType != "INTEGER" {
-					t.Errorf("%s.user_id type = %q, want INTEGER", table, dataType)
+				if dataType != "TEXT" {
+					t.Errorf("%s.user_id type = %q, want TEXT to match stored users.id", table, dataType)
 				}
 			}
 		}
@@ -1065,6 +1146,39 @@ func TestUserNotificationHistoryIsScopedAndMutable(t *testing.T) {
 	items, err = st.GetUserNotifications(ctx, model.UserIDString(user.ID), 5)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("cleared notifications=%#v err=%v", items, err)
+	}
+}
+
+func TestUserNotificationHistoryAppliesRetentionAndMaximum(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	user := &model.User{Username: "notify-retention", Email: "notify-retention@example.test", PasswordHash: "hash", CreatedAt: time.Now().UTC()}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	st.SetAdminNotificationRetentionDays(1)
+	userID := model.UserIDString(user.ID)
+	old := &model.Notification{ID: "notification-expired", UserID: userID, Type: "info", Title: "Old", Message: "Expired", CreatedAt: time.Now().UTC().Add(-48 * time.Hour)}
+	if err := st.CreateUserNotification(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 101; i++ {
+		item := &model.Notification{ID: fmt.Sprintf("notification-%03d", i), UserID: userID, Type: "info", Title: "Current", Message: "Retained", CreatedAt: time.Now().UTC()}
+		if err := st.CreateUserNotification(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := st.GetUserNotifications(ctx, userID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 100 {
+		t.Fatalf("stored notifications = %d, want maximum 100", len(items))
+	}
+	for _, item := range items {
+		if item.ID == old.ID {
+			t.Fatal("expired notification remains in user history")
+		}
 	}
 }
 

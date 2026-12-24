@@ -17,17 +17,17 @@ import (
 
 func (s *Server) handleUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 	if s.UserHandler == nil || s.Store == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	token, err := s.Store.GetAPIToken(r.Context(), chi.URLParam(r, "token_id"))
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if token == nil || token.UserID != userID {
@@ -39,7 +39,7 @@ func (s *Server) handleUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 	if s.UserHandler == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	userID := s.UserHandler.CurrentUserID(r)
@@ -66,7 +66,7 @@ func (s *Server) handleCreateUserTokenAPI(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleRevokeUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 	if s.UserHandler == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	userID := s.UserHandler.CurrentUserID(r)
@@ -95,12 +95,12 @@ func copyUserAPIResponse(w http.ResponseWriter, response *httptest.ResponseRecor
 
 func (s *Server) rotateUserToken(w http.ResponseWriter, r *http.Request, userID, tokenID string) (string, int) {
 	if userID == "" || s.Store == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return "", http.StatusUnauthorized
 	}
 	token, err := s.Store.GetAPIToken(r.Context(), tokenID)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return "", http.StatusInternalServerError
 	}
 	if token == nil || token.UserID != userID {
@@ -109,12 +109,12 @@ func (s *Server) rotateUserToken(w http.ResponseWriter, r *http.Request, userID,
 	}
 	tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 	if !ok {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Token rotation is unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return "", http.StatusInternalServerError
 	}
 	suffix, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to rotate token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return "", http.StatusInternalServerError
 	}
 	secret := "usr_" + suffix
@@ -122,7 +122,7 @@ func (s *Server) rotateUserToken(w http.ResponseWriter, r *http.Request, userID,
 	rotatedAt := time.Now().UTC()
 	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), "user", userID, token.ID, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], rotatedAt)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to rotate token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return "", http.StatusInternalServerError
 	}
 	if !updated {
@@ -143,7 +143,7 @@ func maskedAPITokenID(id string) string {
 
 func (s *Server) handleRotateUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 	if s.UserHandler == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	s.rotateUserToken(w, r, s.UserHandler.CurrentUserID(r), chi.URLParam(r, "token_id"))
@@ -152,12 +152,12 @@ func (s *Server) handleRotateUserTokenAPI(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAuthCheckAPI(w http.ResponseWriter, r *http.Request) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")) == "" {
-		s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+		s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 		return
 	}
 	token, identity, valid := s.validateBearerToken(r.Context(), strings.TrimPrefix(header, "Bearer "))
 	if !valid {
-		s.writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+		s.writeBearerError(w, r, http.StatusUnauthorized, "invalid_token")
 		return
 	}
 	kind := "user"

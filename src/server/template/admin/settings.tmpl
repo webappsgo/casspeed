@@ -8,6 +8,6 @@
 <div class="form-group"><label for="max-threads">{{t "admin.legacy.max_threads"}}</label><input id="max-threads" type="number" name="max_threads" value="{{.MaxThreads}}" min="1" max="16" required></div>
 <div class="form-group"><label for="duration">{{t "admin.legacy.test_duration"}}</label><input id="duration" type="number" name="duration" value="{{.Duration}}" min="1" max="60" required></div>
 <div class="form-group"><label for="max-concurrent">{{t "admin.legacy.max_concurrent"}}</label><input id="max-concurrent" type="number" name="max_concurrent" value="{{.MaxConcurrent}}" min="1" max="100" required></div>
-<button class="btn" type="submit">{{t "admin.legacy.save_settings"}}</button>
+<button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{t "admin.legacy.save_settings"}}</button>
 </form>
 </section>{{end}}

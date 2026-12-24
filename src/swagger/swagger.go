@@ -60,7 +60,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	prefix := docsPathPrefix(r, []string{"/server/docs/swagger", "/server/swagger", "/docs", "/swagger"})
 	data := map[string]any{"Theme": DetectTheme(r), "Lang": catalog.Meta.Language, "Dir": catalog.Meta.Direction, "Prefix": prefix, "SpecURL": absoluteURL(r, prefix+"/api/v1/server/swagger"), "Text": swaggerStandaloneText(catalog)}
 	if err := swaggerPage.Execute(w, data); err != nil {
-		http.Error(w, "Unable to render API documentation", http.StatusInternalServerError)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusInternalServerError), http.StatusInternalServerError)
 	}
 }
 
@@ -759,12 +759,12 @@ func SpecHandlerWithRoutes(w http.ResponseWriter, r *http.Request, routes []Rout
 func SpecHandlerWithRoutesWhen(w http.ResponseWriter, r *http.Request, routes []Route, mounted func(string) bool, serverURL string) {
 	document, err := RuntimeSpecDocument(routes, serverURL, mounted)
 	if err != nil {
-		http.Error(w, "Unable to load API documentation", http.StatusInternalServerError)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(document); err != nil {
-		http.Error(w, "Unable to encode OpenAPI document", http.StatusInternalServerError)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusInternalServerError), http.StatusInternalServerError)
 	}
 }
 

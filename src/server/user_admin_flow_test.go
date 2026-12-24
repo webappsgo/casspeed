@@ -1,16 +1,26 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"path"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/email"
+	"github.com/casapps/casspeed/src/logging"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
@@ -289,6 +299,219 @@ func TestAdminPasswordResetAPIRejectsInvalidReasonAndUnverifiedEmail(t *testing.
 	}
 	if response := request(`{"reason":"User requested a password reset"}`); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "EMAIL_NOT_VERIFIED") {
 		t.Fatalf("unverified email response = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminPasswordResetDeliveryAuditsAndCreatesSingleUseToken(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	port := listener.Addr().(*net.TCPAddr).Port
+	delivered := make(chan string, 1)
+	smtpErrors := make(chan error, 1)
+	go serveAdminResetSMTP(t, listener, delivered, smtpErrors)
+	service := email.NewService(&email.Config{Enabled: true, Host: "127.0.0.1", Port: port, From: "reset@example.test", TLS: "none"})
+	if err := service.Probe(); err != nil {
+		t.Fatalf("probe SMTP: %v", err)
+	}
+	var audit bytes.Buffer
+	s := minimalServer()
+	s.Store = st
+	s.EmailService = service
+	s.Logger = &logging.Logger{Audit: log.New(&audit, "", 0)}
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
+	user := &model.User{Username: "reset-target", Email: "reset-target@example.test", PasswordHash: "old-hash", Approved: true, EmailVerified: true}
+	if err := st.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	user, err = st.GetUserByUsername(t.Context(), user.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/users/1/password-reset", strings.NewReader(`{"reason":"User requested a password reset"}`))
+	r.Header.Set("Content-Type", "application/json")
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("id", model.UserIDString(user.ID))
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeContext))
+	r = r.WithContext(context.WithValue(r.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:77"}))
+	w := httptest.NewRecorder()
+	s.handleAdminUsersAPI(w, r)
+	if w.Code != http.StatusAccepted || strings.Contains(w.Body.String(), "reset/") || strings.Contains(w.Body.String(), "token") {
+		t.Fatalf("admin reset response = %d %s", w.Code, w.Body.String())
+	}
+	var message string
+	select {
+	case message = <-delivered:
+	case err := <-smtpErrors:
+		t.Fatalf("SMTP delivery: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("password reset email was not delivered")
+	}
+	decodedMessage := strings.ReplaceAll(message, "=\r\n", "")
+	secretMatch := regexp.MustCompile(`/server/auth/password/reset/([a-f0-9]{64})`).FindStringSubmatch(decodedMessage)
+	if len(secretMatch) != 2 {
+		t.Fatalf("reset email did not contain an opaque link: %q", decodedMessage)
+	}
+	secret := secretMatch[1]
+	hash := sha256.Sum256([]byte(secret))
+	tokenHash := hex.EncodeToString(hash[:])
+	valid, err := st.PasswordResetTokenValid(t.Context(), tokenHash, time.Now().UTC())
+	if err != nil || !valid {
+		t.Fatalf("delivered reset token validity = (%v, %v), want (true, nil)", valid, err)
+	}
+	expired, err := st.PasswordResetTokenValid(t.Context(), tokenHash, time.Now().UTC().Add(2*time.Hour))
+	if err != nil || expired {
+		t.Fatalf("delivered reset token after expiry = (%v, %v), want (false, nil)", expired, err)
+	}
+	if strings.Contains(audit.String(), secret) || !strings.Contains(audit.String(), `"actor":"admin:77"`) || !strings.Contains(audit.String(), "User requested a password reset") {
+		t.Fatalf("audit did not record actor/reason safely: %s", audit.String())
+	}
+	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.password_reset_required" {
+		t.Fatalf("password reset state notice = %#v, err=%v", notices, err)
+	}
+	changed, err := st.CompletePasswordReset(t.Context(), tokenHash, time.Now().UTC(), "new-hash")
+	if err != nil || !changed {
+		t.Fatalf("complete reset = (%v, %v), want (true, nil)", changed, err)
+	}
+	changed, err = st.CompletePasswordReset(t.Context(), tokenHash, time.Now().UTC(), "another-hash")
+	if err != nil || changed {
+		t.Fatalf("reused reset token = (%v, %v), want (false, nil)", changed, err)
+	}
+}
+
+func serveAdminResetSMTP(t *testing.T, listener net.Listener, delivered chan<- string, failures chan<- error) {
+	t.Helper()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			failures <- err
+			return
+		}
+		reader := bufio.NewReader(conn)
+		if _, err := fmt.Fprintln(conn, "220 localhost ESMTP"); err != nil {
+			_ = conn.Close()
+			failures <- err
+			return
+		}
+		var body strings.Builder
+		finished := false
+		for !finished {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				_ = conn.Close()
+				failures <- err
+				return
+			}
+			command := strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(command, "EHLO "):
+				_, err = fmt.Fprint(conn, "250-localhost\r\n250 OK\r\n")
+			case strings.HasPrefix(command, "MAIL FROM:"), strings.HasPrefix(command, "RCPT TO:"):
+				_, err = fmt.Fprintln(conn, "250 OK")
+			case command == "DATA":
+				_, err = fmt.Fprintln(conn, "354 End data")
+				for err == nil {
+					line, err = reader.ReadString('\n')
+					if err != nil || strings.TrimSpace(line) == "." {
+						break
+					}
+					body.WriteString(line)
+				}
+				if err == nil {
+					delivered <- body.String()
+					_, err = fmt.Fprintln(conn, "250 queued")
+				}
+			case command == "QUIT":
+				_, err = fmt.Fprintln(conn, "221 bye")
+				finished = true
+			default:
+				_, err = fmt.Fprintln(conn, "500 unsupported")
+			}
+			if err != nil {
+				_ = conn.Close()
+				failures <- err
+				return
+			}
+		}
+		_ = conn.Close()
+	}
+}
+
+func TestAdminPasswordResetPageActionDeliversAndRedirects(t *testing.T) {
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	delivered := make(chan string, 1)
+	smtpErrors := make(chan error, 1)
+	go serveAdminResetSMTP(t, listener, delivered, smtpErrors)
+	service := email.NewService(&email.Config{Enabled: true, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, From: "reset@example.test", TLS: "none"})
+	if err := service.Probe(); err != nil {
+		t.Fatalf("probe SMTP: %v", err)
+	}
+	s := minimalServer()
+	s.Store = st
+	s.EmailService = service
+	s.Config.Server.PublicOrigin = "https://casspeed.test"
+	user := &model.User{Username: "page-reset", Email: "page-reset@example.test", PasswordHash: "old-hash", Approved: true, EmailVerified: true}
+	if err := st.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	user, err = st.GetUserByUsername(t.Context(), user.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/users/1/password-reset", strings.NewReader("csrf_token=action-csrf&reason=User+requested+a+password+reset"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Origin", "https://casspeed.test")
+	request.AddCookie(&http.Cookie{Name: preferenceCSRFCookie, Value: "action-csrf"})
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("id", model.UserIDString(user.ID))
+	routeContext.URLParams.Add("action", "password-reset")
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+	response := httptest.NewRecorder()
+	s.handleAdminUserAction(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/administration/users/1" {
+		t.Fatalf("password-reset page action returned %d with location %q: %s", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+	select {
+	case message := <-delivered:
+		if !strings.Contains(message, "password/reset/") || !strings.Contains(message, "one-time link") {
+			t.Fatalf("password-reset page action delivered an incomplete message: %q", message)
+		}
+	case err := <-smtpErrors:
+		t.Fatalf("SMTP delivery: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("password-reset page action did not deliver email")
+	}
+}
+
+func TestUserPasswordResetTTLUsesConfiguredDuration(t *testing.T) {
+	server := minimalServer()
+	if got := server.userPasswordResetTTL(); got != time.Hour {
+		t.Fatalf("default password reset TTL = %s, want 1h", got)
+	}
+	server.Config.Server.Users.PasswordResetTTL = "90m"
+	if got := server.userPasswordResetTTL(); got != 90*time.Minute {
+		t.Fatalf("configured password reset TTL = %s, want 90m", got)
+	}
+	server.Config.Server.Users.PasswordResetTTL = "invalid"
+	if got := server.userPasswordResetTTL(); got != time.Hour {
+		t.Fatalf("invalid runtime password reset TTL fallback = %s, want 1h", got)
 	}
 }
 

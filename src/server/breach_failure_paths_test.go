@@ -19,14 +19,19 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+func withBreachAdminIdentity(request *http.Request) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"}))
+}
+
 func TestBreachCreateAndAuthorityReportStorageFailures(t *testing.T) {
 	t.Run("create reports persistence failure", func(t *testing.T) {
 		s := &Server{Config: &config.Config{}, ConfigPath: filepath.Join(t.TempDir(), "server.yml")}
 		body := `{"occurred_at":"2026-12-01T12:00:00Z","discovered_at":"2026-12-01T12:30:00Z","severity":"high","type":"data exposure","summary":"Customer records exposed","description":"Investigation started","detection_method":"manual","affected_data":["email"],"affected_count":1,"containment":"initial containment"}`
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/compliance/breaches", strings.NewReader(body))
+		r = withBreachAdminIdentity(r)
 		w := httptest.NewRecorder()
 		s.handleAdminBreachesAPI(w, r)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Unable to save breach record") {
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), localizedHTTPMessage(r, w.Code)) {
 			t.Fatalf("create failure response = %d: %s", w.Code, w.Body.String())
 		}
 	})
@@ -42,9 +47,10 @@ func TestBreachCreateAndAuthorityReportStorageFailures(t *testing.T) {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("breach_id", breach.ID)
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
+		r = withBreachAdminIdentity(r)
 		w := httptest.NewRecorder()
 		s.handleAdminBreachesAPI(w, r)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Unable to save breach update") {
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), localizedHTTPMessage(r, w.Code)) {
 			t.Fatalf("update persistence failure response = %d: %s", w.Code, w.Body.String())
 		}
 		s.setEncryptionKeys([]byte("0123456789abcdef0123456789abcdef"), nil, time.Time{})
@@ -71,9 +77,10 @@ func TestBreachCreateAndAuthorityReportStorageFailures(t *testing.T) {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("breach_id", breach.ID)
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
+		r = withBreachAdminIdentity(r)
 		w := httptest.NewRecorder()
 		s.handleAdminBreachesAPI(w, r)
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "unable to read breach notification status") {
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), localizedHTTPMessage(r, w.Code)) {
 			t.Fatalf("report failure response = %d: %s", w.Code, w.Body.String())
 		}
 	})
@@ -160,9 +167,10 @@ func TestBreachCreateSurfacesAuditAppendFailureAfterSavingRecord(t *testing.T) {
 	s := &Server{Config: &config.Config{}, ConfigPath: filepath.Join(t.TempDir(), "server.yml"), encryptionKey: []byte("0123456789abcdef0123456789abcdef"), Logger: logger, Store: database}
 	body := `{"occurred_at":"2026-12-01T12:00:00Z","discovered_at":"2026-12-01T12:30:00Z","severity":"high","type":"data exposure","summary":"Customer records exposed","description":"Investigation started","detection_method":"manual","affected_data":["email"],"affected_count":1,"containment":"initial containment"}`
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/compliance/breaches", strings.NewReader(body))
+	r = withBreachAdminIdentity(r)
 	w := httptest.NewRecorder()
 	s.handleAdminBreachesAPI(w, r)
-	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit event could not be written") {
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), localizedHTTPMessage(r, w.Code)) {
 		t.Fatalf("create audit failure response = %d: %s", w.Code, w.Body.String())
 	}
 	data, err := s.loadAdminBreaches()
@@ -255,9 +263,10 @@ func TestBreachQueueAndListStoreFailuresAreReturned(t *testing.T) {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("breach_id", breach.ID)
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route))
+		r = withBreachAdminIdentity(r)
 		w := httptest.NewRecorder()
 		s.handleAdminBreachesAPI(w, r)
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Unable to queue breach notifications") {
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), localizedHTTPMessage(r, w.Code)) {
 			t.Fatalf("notify queue failure response = %d: %s", w.Code, w.Body.String())
 		}
 	})
@@ -304,18 +313,20 @@ func TestBreachUpdateAndReportSurfaceAuditAppendFailures(t *testing.T) {
 	updateRoute := chi.NewRouteContext()
 	updateRoute.URLParams.Add("breach_id", breach.ID)
 	update = update.WithContext(context.WithValue(update.Context(), chi.RouteCtxKey, updateRoute))
+	update = withBreachAdminIdentity(update)
 	updateResponse := httptest.NewRecorder()
 	s.handleAdminBreachesAPI(updateResponse, update)
-	if updateResponse.Code != http.StatusInternalServerError || !strings.Contains(updateResponse.Body.String(), "audit event could not be written") {
+	if updateResponse.Code != http.StatusInternalServerError || !strings.Contains(updateResponse.Body.String(), localizedHTTPMessage(update, updateResponse.Code)) {
 		t.Fatalf("update audit failure response = %d: %s", updateResponse.Code, updateResponse.Body.String())
 	}
 	report := httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/"+breach.ID+"/report?authority=gdpr", nil)
 	reportRoute := chi.NewRouteContext()
 	reportRoute.URLParams.Add("breach_id", breach.ID)
 	report = report.WithContext(context.WithValue(report.Context(), chi.RouteCtxKey, reportRoute))
+	report = withBreachAdminIdentity(report)
 	reportResponse := httptest.NewRecorder()
 	s.handleAdminBreachesAPI(reportResponse, report)
-	if reportResponse.Code != http.StatusServiceUnavailable || !strings.Contains(reportResponse.Body.String(), "Unable to audit authority report generation") {
+	if reportResponse.Code != http.StatusServiceUnavailable || !strings.Contains(reportResponse.Body.String(), localizedHTTPMessage(report, reportResponse.Code)) {
 		t.Fatalf("report audit failure response = %d: %s", reportResponse.Code, reportResponse.Body.String())
 	}
 }

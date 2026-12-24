@@ -1,15 +1,31 @@
 package model
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 )
 
-// UserIDString converts an integer user identifier to the opaque decimal form used by sessions and stores.
-func UserIDString(id int64) string { return strconv.FormatInt(id, 10) }
+// UserIDString returns the stored user key without changing its representation.
+func UserIDString(id any) string {
+	switch value := id.(type) {
+	case string:
+		return value
+	case []byte:
+		return string(value)
+	case int:
+		return strconv.Itoa(value)
+	case int64:
+		return strconv.FormatInt(value, 10)
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(value)
+	}
+}
 
 type User struct {
-	ID                        int64      `json:"id"`
+	ID                        any        `json:"id"`
 	RoleID                    int64      `json:"-"`
 	Username                  string     `json:"username"`
 	Email                     string     `json:"email"`

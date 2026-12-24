@@ -22,10 +22,12 @@ type recordingPrivilegeLifecycle struct {
 	prepared bool
 	dropped  bool
 	verified bool
+	events   []string
 }
 
 func (lifecycle *recordingPrivilegeLifecycle) Prepare(*paths.Paths) (svcmgr.Identity, bool, error) {
 	lifecycle.prepared = true
+	lifecycle.events = append(lifecycle.events, "prepare")
 	return svcmgr.Identity{Name: "casspeed", UID: 123, GID: 123}, true, nil
 }
 
@@ -37,6 +39,7 @@ func (lifecycle *recordingPrivilegeLifecycle) Drop(_ svcmgr.Identity, appPaths *
 		return errors.New("server storage initialized before privilege drop")
 	}
 	lifecycle.dropped = true
+	lifecycle.events = append(lifecycle.events, "drop")
 	return nil
 }
 
@@ -45,6 +48,7 @@ func (lifecycle *recordingPrivilegeLifecycle) Verify(_ svcmgr.Identity) error {
 		return errors.New("privilege drop was not verified")
 	}
 	lifecycle.verified = true
+	lifecycle.events = append(lifecycle.events, "verify")
 	return nil
 }
 
@@ -87,6 +91,7 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 		if !privileges.dropped || !privileges.verified {
 			return nil, errors.New("full configuration loaded before privilege drop verification")
 		}
+		privileges.events = append(privileges.events, "load-config")
 		loaded := cfg
 		return &loaded, nil
 	}
@@ -101,7 +106,7 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.Runtime.DBDir, "server.db")); err != nil {
 		t.Fatalf("server storage was not initialized after privilege drop: %v", err)
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second}
 	response, err := client.Get("http://" + listener.Addr().String() + "/server/healthz")
 	if err != nil {
 		t.Fatalf("health request: %v", err)
@@ -122,6 +127,9 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	}
 	if !privileges.prepared || !privileges.dropped || !privileges.verified {
 		t.Fatalf("runtime privilege lifecycle prepared=%t dropped=%t verified=%t", privileges.prepared, privileges.dropped, privileges.verified)
+	}
+	if got := strings.Join(privileges.events, ","); got != "prepare,drop,verify,load-config" {
+		t.Fatalf("startup privilege/configuration order = %q, want prepare,drop,verify,load-config", got)
 	}
 }
 

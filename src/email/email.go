@@ -133,26 +133,6 @@ func (s *Service) Probe() error {
 	return err
 }
 
-func (s *Service) SendPasswordReset(to, token, appURL string) error {
-	if !s.config.Enabled {
-		return fmt.Errorf("email not configured")
-	}
-
-	subject := "Password Reset Request"
-	body := fmt.Sprintf(`
-Password Reset Request
-
-Click the link below to reset your password:
-%s/auth/password/reset?token=%s
-
-This link expires in 1 hour.
-
-If you did not request this, please ignore this email.
-`, appURL, token)
-
-	return s.send(to, subject, body)
-}
-
 func (s *Service) SendEmailVerification(to, token, appURL string) error {
 	if !s.config.Enabled {
 		return fmt.Errorf("email not configured")

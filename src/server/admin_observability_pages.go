@@ -36,7 +36,7 @@ type geoIPAdminDatabase struct {
 	ID, File, DatabaseType, BuildEpoch, Size, LastUpdated, Health string
 }
 
-var geoIPAdminPageTemplate = template.Must(template.New("admin-geoip").Parse(`{{if .Status}}<p class="alert alert-info" role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section class="section-card" aria-labelledby="geoip-policy"><h2 id="geoip-policy">{{call .Text "policy"}}</h2><p>{{call .Text "always_active"}}</p><label for="geoip-deny">{{call .Text "deny_countries"}}</label><textarea class="input" id="geoip-deny" name="deny_countries" rows="3">{{.DenyCountries}}</textarea><label for="geoip-allow">{{call .Text "allow_countries"}}</label><textarea class="input" id="geoip-allow" name="allow_countries" rows="3">{{.AllowCountries}}</textarea><label for="geoip-unknown">{{call .Text "unknown_behavior"}}</label><select class="input" id="geoip-unknown" name="unknown_behavior"><option value="allow" {{if eq .UnknownBehavior "allow"}}selected{{end}}>{{call .Text "allow"}}</option><option value="block" {{if eq .UnknownBehavior "block"}}selected{{end}}>{{call .Text "block"}}</option></select><label for="geoip-tor">{{call .Text "tor_behavior"}}</label><select class="input" id="geoip-tor" name="tor_behavior"><option value="allow" {{if eq .TorBehavior "allow"}}selected{{end}}>{{call .Text "allow"}}</option><option value="block" {{if eq .TorBehavior "block"}}selected{{end}}>{{call .Text "block"}}</option></select></section><section class="section-card" aria-labelledby="geoip-content"><h2 id="geoip-content">{{call .Text "content_restrictions"}}</h2><p>{{call .Text "content_help"}}</p><label for="geoip-restrictions">{{call .Text "content_restrictions"}}</label><textarea class="input" id="geoip-restrictions" name="content_restrictions" rows="8">{{.Restrictions}}</textarea></section><section class="section-card" aria-labelledby="geoip-presets"><h2 id="geoip-presets">{{call .Text "presets"}}</h2><p>{{call .Text "preset_help"}}</p><label for="geoip-preset-select">{{call .Text "choose_preset"}}</label><select class="input" id="geoip-preset-select" name="selected_preset"><option value="">{{call .Text "select_preset"}}</option>{{range .PresetNames}}<option value="{{.}}" {{if eq $.SelectedPreset .}}selected{{end}}>{{.}}</option>{{end}}</select><button class="btn btn-secondary" name="action" value="load_deny" type="submit">{{call .Text "load_deny"}}</button><button class="btn btn-secondary" name="action" value="load_allow" type="submit">{{call .Text "load_allow"}}</button><label for="geoip-preset-name">{{call .Text "save_preset_label"}}</label><input class="input" id="geoip-preset-name" name="preset_name"><label for="geoip-preset-mode">{{call .Text "selection_to_save"}}</label><select class="input" id="geoip-preset-mode" name="preset_source"><option value="deny">{{call .Text "preset_deny_option"}}</option><option value="allow">{{call .Text "preset_allow_option"}}</option></select><button class="btn btn-secondary" type="submit">{{call .Text "save_preset"}}</button><label for="geoip-presets-list">{{call .Text "presets_json"}}</label><textarea class="input" id="geoip-presets-list" name="presets" rows="6">{{.Presets}}</textarea></section><button class="btn btn-primary" type="submit">{{call .Text "save_settings"}}</button></form><section class="section-card" aria-labelledby="geoip-schedule"><h2 id="geoip-schedule">{{call .Text "update_schedule"}}</h2><p>{{.UpdateSchedule}}</p><form method="post" action="{{.UpdatePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit">{{call .Text "update_now"}}</button></form></section><section class="section-card" aria-labelledby="geoip-databases"><h2 id="geoip-databases">{{call .Text "database_status"}}</h2><p>{{call .Text "database_help"}}</p><div class="table-wrapper" role="region" aria-label="{{call .Text "databases"}}" tabindex="0"><table class="data-table"><caption>{{call .Text "databases"}}</caption><thead><tr><th scope="col">{{call .Text "database"}}</th><th scope="col">{{call .Text "file"}}</th><th scope="col">{{call .Text "database_type"}}</th><th scope="col">{{call .Text "build_epoch"}}</th><th scope="col">{{call .Text "size_bytes"}}</th><th scope="col">{{call .Text "last_updated"}}</th><th scope="col">{{call .Text "health"}}</th></tr></thead><tbody>{{range .Databases}}<tr><th scope="row">{{.ID}}</th><td>{{.File}}</td><td>{{.DatabaseType}}</td><td>{{.BuildEpoch}}</td><td>{{.Size}}</td><td>{{.LastUpdated}}</td><td>{{.Health}}</td></tr>{{end}}</tbody></table></div></section>`))
+var geoIPAdminPageTemplate = template.Must(template.New("admin-geoip").Parse(`{{if .Status}}<p class="alert alert-info" role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section class="section-card" aria-labelledby="geoip-policy"><h2 id="geoip-policy">{{call .Text "policy"}}</h2><p>{{call .Text "always_active"}}</p><label for="geoip-deny">{{call .Text "deny_countries"}}</label><textarea class="input" id="geoip-deny" name="deny_countries" rows="3">{{.DenyCountries}}</textarea><label for="geoip-allow">{{call .Text "allow_countries"}}</label><textarea class="input" id="geoip-allow" name="allow_countries" rows="3">{{.AllowCountries}}</textarea><label for="geoip-unknown">{{call .Text "unknown_behavior"}}</label><select class="input" id="geoip-unknown" name="unknown_behavior"><option value="allow" {{if eq .UnknownBehavior "allow"}}selected{{end}}>{{call .Text "allow"}}</option><option value="block" {{if eq .UnknownBehavior "block"}}selected{{end}}>{{call .Text "block"}}</option></select><label for="geoip-tor">{{call .Text "tor_behavior"}}</label><select class="input" id="geoip-tor" name="tor_behavior"><option value="allow" {{if eq .TorBehavior "allow"}}selected{{end}}>{{call .Text "allow"}}</option><option value="block" {{if eq .TorBehavior "block"}}selected{{end}}>{{call .Text "block"}}</option></select></section><section class="section-card" aria-labelledby="geoip-content"><h2 id="geoip-content">{{call .Text "content_restrictions"}}</h2><p>{{call .Text "content_help"}}</p><label for="geoip-restrictions">{{call .Text "content_restrictions"}}</label><textarea class="input" id="geoip-restrictions" name="content_restrictions" rows="8">{{.Restrictions}}</textarea></section><section class="section-card" aria-labelledby="geoip-presets"><h2 id="geoip-presets">{{call .Text "presets"}}</h2><p>{{call .Text "preset_help"}}</p><label for="geoip-preset-select">{{call .Text "choose_preset"}}</label><select class="input" id="geoip-preset-select" name="selected_preset"><option value="">{{call .Text "select_preset"}}</option>{{range .PresetNames}}<option value="{{.}}" {{if eq $.SelectedPreset .}}selected{{end}}>{{.}}</option>{{end}}</select><button class="btn btn-secondary" name="action" value="load_deny" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "load_deny"}}</button><button class="btn btn-secondary" name="action" value="load_allow" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "load_allow"}}</button><label for="geoip-preset-name">{{call .Text "save_preset_label"}}</label><input class="input" id="geoip-preset-name" name="preset_name"><label for="geoip-preset-mode">{{call .Text "selection_to_save"}}</label><select class="input" id="geoip-preset-mode" name="preset_source"><option value="deny">{{call .Text "preset_deny_option"}}</option><option value="allow">{{call .Text "preset_allow_option"}}</option></select><button class="btn btn-secondary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "save_preset"}}</button><label for="geoip-presets-list">{{call .Text "presets_json"}}</label><textarea class="input" id="geoip-presets-list" name="presets" rows="6">{{.Presets}}</textarea></section><button class="btn btn-primary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "save_settings"}}</button></form><section class="section-card" aria-labelledby="geoip-schedule"><h2 id="geoip-schedule">{{call .Text "update_schedule"}}</h2><p>{{.UpdateSchedule}}</p><form method="post" action="{{.UpdatePath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "update_now"}}</button></form></section><section class="section-card" aria-labelledby="geoip-databases"><h2 id="geoip-databases">{{call .Text "database_status"}}</h2><p>{{call .Text "database_help"}}</p><div class="table-wrapper" role="region" aria-label="{{call .Text "databases"}}" tabindex="0"><table class="data-table"><caption>{{call .Text "databases"}}</caption><thead><tr><th scope="col">{{call .Text "database"}}</th><th scope="col">{{call .Text "file"}}</th><th scope="col">{{call .Text "database_type"}}</th><th scope="col">{{call .Text "build_epoch"}}</th><th scope="col">{{call .Text "size_bytes"}}</th><th scope="col">{{call .Text "last_updated"}}</th><th scope="col">{{call .Text "health"}}</th></tr></thead><tbody>{{range .Databases}}<tr><th scope="row">{{.ID}}</th><td>{{.File}}</td><td>{{.DatabaseType}}</td><td>{{.BuildEpoch}}</td><td>{{.Size}}</td><td>{{.LastUpdated}}</td><td>{{.Health}}</td></tr>{{end}}</tbody></table></div></section>`))
 
 func (s *Server) handleAdminGeoIPUpdatePage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -153,7 +153,12 @@ func (s *Server) handleAdminGeoIPPage(w http.ResponseWriter, r *http.Request) {
 		Status:          "",
 		UpdateSchedule:  serverAdminText(r, "admin.geoip.not_available"),
 		UpdatePath:      prefixPagePath(requestPathPrefix(r), "/server/"+adminPath+"/network/geoip/update"),
-		Text:            func(key string) string { return serverAdminText(r, "admin.geoip."+key) },
+		Text: func(key string) string {
+			if key == "loading" {
+				return serverAdminText(r, "common.loading")
+			}
+			return serverAdminText(r, "admin.geoip."+key)
+		},
 	}
 	if s.Scheduler != nil {
 		if task, err := s.Scheduler.GetTask("geoip_update"); err == nil {
@@ -348,7 +353,7 @@ type metricsAdminPageData struct {
 	Text                                                                      func(string) string
 }
 
-var metricsAdminPageTemplate = template.Must(template.New("admin-metrics").Parse(`{{if .Status}}<p class="alert alert-info" role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section class="section-card" aria-labelledby="metrics-settings"><h2 id="metrics-settings">{{call .Text "settings"}}</h2><label><input type="checkbox" name="enabled" value="true" {{if .Enabled}}checked{{end}}> {{call .Text "enabled"}}</label><label><input type="checkbox" name="root_enabled" value="true" {{if .RootEnabled}}checked{{end}}> {{call .Text "root_enabled"}}</label><label><input type="checkbox" name="include_system" value="true" {{if .IncludeSystem}}checked{{end}}> {{call .Text "include_system"}}</label><label><input type="checkbox" name="include_runtime" value="true" {{if .IncludeRuntime}}checked{{end}}> {{call .Text "include_runtime"}}</label><label><input type="checkbox" name="allow_unauthenticated" value="true" {{if .AllowUnauthenticated}}checked{{end}}> {{call .Text "allow_unauthenticated"}} ({{call .Text "internal_only"}})</label></section><section class="section-card" aria-labelledby="metrics-services"><h2 id="metrics-services">{{call .Text "endpoints"}}</h2><p>{{call .Text "token_help"}}</p><dl><dt>{{call .Text "prometheus_url"}}</dt><dd><code class="long-string">{{.PrometheusURL}}</code></dd><dt><label for="metrics-token-prometheus">{{call .Text "prometheus_token"}}</label></dt><dd><input class="input" id="metrics-token-prometheus" type="text" name="token_prometheus" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd><dt>{{call .Text "grafana_url"}}</dt><dd><code class="long-string">{{.GrafanaURL}}</code></dd><dt><label for="metrics-token-grafana">{{call .Text "grafana_token"}}</label></dt><dd><input class="input" id="metrics-token-grafana" type="text" name="token_grafana" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd><dt>{{call .Text "loki_url"}}</dt><dd><code class="long-string">{{.LokiURL}}</code></dd><dt><label for="metrics-token-loki">{{call .Text "loki_token"}}</label></dt><dd><input class="input" id="metrics-token-loki" type="text" name="token_loki" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd></dl><button class="btn btn-primary" type="submit">{{call .Text "save"}}</button></section></form>`))
+var metricsAdminPageTemplate = template.Must(template.New("admin-metrics").Parse(`{{if .Status}}<p class="alert alert-info" role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><section class="section-card" aria-labelledby="metrics-settings"><h2 id="metrics-settings">{{call .Text "settings"}}</h2><label><input type="checkbox" name="enabled" value="true" {{if .Enabled}}checked{{end}}> {{call .Text "enabled"}}</label><label><input type="checkbox" name="root_enabled" value="true" {{if .RootEnabled}}checked{{end}}> {{call .Text "root_enabled"}}</label><label><input type="checkbox" name="include_system" value="true" {{if .IncludeSystem}}checked{{end}}> {{call .Text "include_system"}}</label><label><input type="checkbox" name="include_runtime" value="true" {{if .IncludeRuntime}}checked{{end}}> {{call .Text "include_runtime"}}</label><label><input type="checkbox" name="allow_unauthenticated" value="true" {{if .AllowUnauthenticated}}checked{{end}}> {{call .Text "allow_unauthenticated"}} ({{call .Text "internal_only"}})</label></section><section class="section-card" aria-labelledby="metrics-services"><h2 id="metrics-services">{{call .Text "endpoints"}}</h2><p>{{call .Text "token_help"}}</p><dl><dt>{{call .Text "prometheus_url"}}</dt><dd><code class="long-string">{{.PrometheusURL}}</code></dd><dt><label for="metrics-token-prometheus">{{call .Text "prometheus_token"}}</label></dt><dd><input class="input" id="metrics-token-prometheus" type="text" name="token_prometheus" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd><dt>{{call .Text "grafana_url"}}</dt><dd><code class="long-string">{{.GrafanaURL}}</code></dd><dt><label for="metrics-token-grafana">{{call .Text "grafana_token"}}</label></dt><dd><input class="input" id="metrics-token-grafana" type="text" name="token_grafana" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd><dt>{{call .Text "loki_url"}}</dt><dd><code class="long-string">{{.LokiURL}}</code></dd><dt><label for="metrics-token-loki">{{call .Text "loki_token"}}</label></dt><dd><input class="input" id="metrics-token-loki" type="text" name="token_loki" value="xxxxx" maxlength="36" autocomplete="off" spellcheck="false"></dd></dl><button class="btn btn-primary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "save"}}</button></section></form>`))
 
 func (s *Server) handleAdminMetricsPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -453,10 +458,15 @@ func (s *Server) handleAdminMetricsPage(w http.ResponseWriter, r *http.Request) 
 		IncludeSystem:        metricsConfig.IncludeSystem,
 		IncludeRuntime:       metricsConfig.IncludeRuntime,
 		AllowUnauthenticated: metricsConfig.Auth.AllowUnauthenticated,
-		Text:                 func(key string) string { return serverAdminText(r, "admin.metrics_page."+key) },
-		PrometheusURL:        prefixPagePath(requestPathPrefix(r), "/server/metrics/prometheus"),
-		GrafanaURL:           prefixPagePath(requestPathPrefix(r), "/server/metrics/grafana"),
-		LokiURL:              prefixPagePath(requestPathPrefix(r), "/server/metrics/loki"),
+		Text: func(key string) string {
+			if key == "loading" {
+				return serverAdminText(r, "common.loading")
+			}
+			return serverAdminText(r, "admin.metrics_page."+key)
+		},
+		PrometheusURL: prefixPagePath(requestPathPrefix(r), "/server/metrics/prometheus"),
+		GrafanaURL:    prefixPagePath(requestPathPrefix(r), "/server/metrics/grafana"),
+		LokiURL:       prefixPagePath(requestPathPrefix(r), "/server/metrics/loki"),
 	}
 	if r.URL.Query().Get("saved") == "1" {
 		data.Status = serverAdminText(r, "common.updated")
@@ -493,7 +503,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			TokenLoki            *string `json:"token_loki"`
 		}
 		if decodeAdminPatch(w, r, &patch) != nil || patch.Enabled == nil && patch.RootEnabled == nil && patch.IncludeSystem == nil && patch.IncludeRuntime == nil && patch.AllowUnauthenticated == nil && patch.TokenPrometheus == nil && patch.TokenGrafana == nil && patch.TokenLoki == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		s.routeMu.Lock()
@@ -520,7 +530,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			s.Config.Server.Metrics = previous
 			s.configMu.Unlock()
 			s.routeMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		var updatedRouter chi.Router
@@ -531,7 +541,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 				s.Config.Server.Metrics = previous
 				s.configMu.Unlock()
 				s.routeMu.Unlock()
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_UPDATE_FAILED"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_UPDATE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 				return
 			}
 		}
@@ -539,7 +549,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			s.Config.Server.Metrics = previous
 			s.configMu.Unlock()
 			s.routeMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_SAVE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		replacements := make(map[string]string)
@@ -557,7 +567,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 				_ = config.Save(s.Config, s.ConfigPath)
 				s.configMu.Unlock()
 				s.routeMu.Unlock()
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 				return
 			}
 		}

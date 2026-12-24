@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,31 @@ import (
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/store"
 )
+
+type clusterPrimaryRecord struct {
+	NodeID string `json:"node_id"`
+	Epoch  int64  `json:"epoch"`
+}
+
+func readClusterPrimary(ctx context.Context, state store.ClusterStateStore) (string, clusterPrimaryRecord, error) {
+	encoded, err := state.GetClusterState(ctx, "cluster.primary")
+	if err != nil {
+		return "", clusterPrimaryRecord{}, err
+	}
+	if encoded != "" {
+		var record clusterPrimaryRecord
+		if err := json.Unmarshal([]byte(encoded), &record); err != nil || !validClusterNodeID(record.NodeID) || record.Epoch < 1 {
+			return "", clusterPrimaryRecord{}, errors.New("stored cluster primary record is invalid")
+		}
+		return encoded, record, nil
+	}
+	return "", clusterPrimaryRecord{}, nil
+}
+
+func encodeClusterPrimary(record clusterPrimaryRecord) (string, error) {
+	encoded, err := json.Marshal(record)
+	return string(encoded), err
+}
 
 func (s *Server) pruneClusterNodes(ctx context.Context) error {
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
@@ -87,10 +113,11 @@ func (s *Server) localClusterNodeID() string {
 
 func (s *Server) currentClusterPrimaryID(ctx context.Context, state store.ClusterStateStore, shared store.SharedClusterNodeStore) (string, error) {
 	for attempt := 0; attempt < 5; attempt++ {
-		recordedPrimaryID, err := state.GetClusterState(ctx, "cluster.primary_node_id")
+		encodedRecord, record, err := readClusterPrimary(ctx, state)
 		if err != nil {
 			return "", err
 		}
+		recordedPrimaryID := record.NodeID
 		nodes, err := shared.ListClusterNodes(ctx, time.Now().UTC())
 		if err != nil {
 			return "", err
@@ -114,7 +141,11 @@ func (s *Server) currentClusterPrimaryID(ctx context.Context, state store.Cluste
 		}
 		sort.Strings(healthy)
 		electedPrimaryID := healthy[0]
-		updated, err := state.CompareAndSwapClusterState(ctx, "cluster.primary_node_id", recordedPrimaryID, electedPrimaryID, nil)
+		nextEncoded, err := encodeClusterPrimary(clusterPrimaryRecord{NodeID: electedPrimaryID, Epoch: record.Epoch + 1})
+		if err != nil {
+			return "", fmt.Errorf("encode cluster primary election: %w", err)
+		}
+		updated, err := state.CompareAndSwapClusterState(ctx, "cluster.primary", encodedRecord, nextEncoded, nil)
 		if err != nil {
 			return "", fmt.Errorf("persist cluster primary election: %w", err)
 		}

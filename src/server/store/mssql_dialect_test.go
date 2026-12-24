@@ -91,6 +91,54 @@ func TestMSSQLDSNFromConfigSupportsConnectionURL(t *testing.T) {
 	}
 }
 
+func TestMSSQLDSNFromConfigAppliesPrivateCAAndClientCertificate(t *testing.T) {
+	dsn, err := MSSQLDSNFromConfig(config.Database{
+		Driver: "mssql", Host: "db.example.test", Name: "casspeed", Username: "app", SSLCA: "/config/ssl/ca.pem",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "certificate=%2Fconfig%2Fssl%2Fca.pem") {
+		t.Fatalf("DSN %q does not include configured CA certificate", dsn)
+	}
+	dsn, err = MSSQLDSNFromConfig(config.Database{
+		Driver: "mssql", Host: "db.example.test", Name: "casspeed", Username: "app", SSLCert: "client.pem", SSLKey: "client.key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"casspeed_client_cert=client.pem", "casspeed_client_key=client.key", "encrypt=true"} {
+		if !strings.Contains(dsn, expected) {
+			t.Errorf("DSN %q does not contain %q", dsn, expected)
+		}
+	}
+}
+
+func TestMSSQLDSNFromConfigLeavesTLSDisabledWithoutRequest(t *testing.T) {
+	dsn, err := MSSQLDSNFromConfig(config.Database{Driver: "mssql", Host: "db.example.test", Name: "casspeed", Username: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "encrypt=disable") {
+		t.Fatalf("DSN = %q, want encryption disabled when no mode is configured", dsn)
+	}
+}
+
+func TestMSSQLDSNFromConfigMergesURLTLSPaths(t *testing.T) {
+	dsn, err := MSSQLDSNFromConfig(config.Database{
+		Driver: "mssql",
+		URL:    "sqlserver://db.example.test/casspeed?encrypt=true&ssl_ca=ca.pem&ssl_cert=client.pem&ssl_key=client.key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"certificate=ca.pem", "casspeed_client_cert=client.pem", "casspeed_client_key=client.key"} {
+		if !strings.Contains(dsn, expected) {
+			t.Errorf("DSN %q does not contain %q", dsn, expected)
+		}
+	}
+}
+
 func TestMSSQLDialectPreservesDurationClampArguments(t *testing.T) {
 	ended := int64(20)
 	query, args, err := (mssqlQueryDialect{}).prepare(`UPDATE scheduler_history SET finished_at=?, duration_ms=MAX(0, (? - started_at) * 1000) WHERE status=?`, []any{ended, ended, "running"})

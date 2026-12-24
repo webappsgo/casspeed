@@ -18,7 +18,7 @@
 <form class="stack" method="post" action="{{.AdminRoot}}/restart">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <div class="form-group"><label for="restart-confirm">{{t "admin.restart.confirm_label"}}</label><input class="input" id="restart-confirm" name="confirm" autocomplete="off" required></div>
-<button class="btn btn-danger" type="submit">{{t "admin.restart.submit"}}</button>
+<button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{t "admin.restart.submit"}}</button>
 </form>
 </section>
 </section>{{end}}

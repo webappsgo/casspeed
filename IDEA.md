@@ -29,7 +29,7 @@ Component: agent
 - Let registered users protect their accounts with TOTP or passkeys, use one-time recovery codes, export their personal data, and request account deletion with a 24-hour cooling-off period and an authenticated cancellation window.
 - Let a test owner, including an anonymous visitor for the active session's result, explicitly create a shareable result page and export it as PNG or SVG. Shared pages provide social preview metadata.
 - PNG and SVG exports use the same styling as the shared result page.
-- Provide a command-line client with an interactive terminal interface and live test progress.
+- Provide a command-line client with an interactive terminal interface for speed tests, health, history, sharing, login, authenticated API requests, administrator settings, and updates, with live test progress.
 - All product features are free. The product has no advertisements or feature gating. Optional analytics is consent-gated as specified in AI.md.
 - Speed testing has no required external API dependency.
 - Organizations and custom domains are not part of the product scope.

@@ -55,26 +55,6 @@ func (s *SQLiteStore) migrateMSSQL(schema string) error {
 			return err
 		}
 	}
-	for _, statement := range indexes {
-		if _, err := s.db.ExecContext(context.Background(), statement); err != nil {
-			return fmt.Errorf("create SQL Server index from %q: %w", mssqlStatementLabel(statement), err)
-		}
-	}
-	for _, statement := range others {
-		if strings.Contains(strings.ToUpper(statement), "CREATE TRIGGER") {
-			continue
-		}
-		if _, err := s.db.ExecContext(context.Background(), statement); err != nil {
-			return fmt.Errorf("apply SQL Server schema statement %q: %w", mssqlStatementLabel(statement), err)
-		}
-	}
-	pendingHostnameIndex, _, err := (mssqlQueryDialect{}).prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`, nil)
-	if err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(context.Background(), pendingHostnameIndex); err != nil {
-		return fmt.Errorf("create SQL Server pending join-host index: %w", err)
-	}
 	for _, role := range builtInUserRoles {
 		permissions, err := marshalRolePermissions(role.Permissions)
 		if err != nil {
@@ -93,8 +73,34 @@ func (s *SQLiteStore) migrateMSSQL(schema string) error {
 	if err := migrateRemoteSessionTokenHashesAtomically(s.db); err != nil {
 		return fmt.Errorf("migrate SQL Server session token identifiers: %w", err)
 	}
+	if err := migrateRemoteHistoricalCredentials(s.db, mssqlQueryDialect{}); err != nil {
+		return fmt.Errorf("migrate SQL Server historical credentials: %w", err)
+	}
+	if err := migrateRemoteLegacyTokens(s.db, mssqlQueryDialect{}); err != nil {
+		return fmt.Errorf("migrate SQL Server historical API tokens: %w", err)
+	}
 	if err := s.migrateMSSQLRecoveryKeys(); err != nil {
 		return fmt.Errorf("migrate SQL Server shared recovery keys: %w", err)
+	}
+	for _, statement := range indexes {
+		if _, err := s.db.ExecContext(context.Background(), statement); err != nil {
+			return fmt.Errorf("create SQL Server index from %q: %w", mssqlStatementLabel(statement), err)
+		}
+	}
+	pendingHostnameIndex, _, err := (mssqlQueryDialect{}).prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(context.Background(), pendingHostnameIndex); err != nil {
+		return fmt.Errorf("create SQL Server pending join-host index: %w", err)
+	}
+	for _, statement := range others {
+		if strings.Contains(strings.ToUpper(statement), "CREATE TRIGGER") {
+			continue
+		}
+		if _, err := s.db.ExecContext(context.Background(), statement); err != nil {
+			return fmt.Errorf("apply SQL Server schema statement %q: %w", mssqlStatementLabel(statement), err)
+		}
 	}
 	return nil
 }

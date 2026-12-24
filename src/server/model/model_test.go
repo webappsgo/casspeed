@@ -17,6 +17,9 @@ func TestUserIDString(t *testing.T) {
 			t.Errorf("UserIDString(%d) = %q, want %q", test.id, got, test.want)
 		}
 	}
+	if got := UserIDString("opaque-user-id"); got != "opaque-user-id" {
+		t.Fatalf("UserIDString(text ID) = %q, want opaque value unchanged", got)
+	}
 }
 
 func TestHealthChecksMarshalJSONAndTextLinesUseStableDynamicOrder(t *testing.T) {

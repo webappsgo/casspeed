@@ -35,25 +35,25 @@ type externalAuthProviderTestResult struct {
 func (s *Server) handleAdminExternalAuthProviderTest(w http.ResponseWriter, r *http.Request, kind, name string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if !externalProviderNamePattern.MatchString(name) {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "provider not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	body, bodyErr := io.ReadAll(io.LimitReader(r.Body, maxExternalAuthTestBodyBytes+1))
 	if bodyErr != nil || len(body) > maxExternalAuthTestBodyBytes {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "test request is invalid or too large"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	provider, err := s.savedExternalAuthProvider(kind, name)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "provider configuration is unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if provider == nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "provider not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -62,25 +62,25 @@ func (s *Server) handleAdminExternalAuthProviderTest(w http.ResponseWriter, r *h
 	switch value := provider.(type) {
 	case config.OIDCProviderConfig:
 		if !validEmptyExternalAuthTestRequest(body) {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "test request is invalid"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		result = testOIDCProvider(ctx, value)
 	case config.LDAPProviderConfig:
 		testRequest, decodeErr := decodeExternalAuthProviderTestRequest(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
 		if decodeErr != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "test-user credentials are required and must be bounded"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		result = testLDAPProvider(ctx, value, testRequest)
 	case config.SAMLProviderConfig:
 		if !validEmptyExternalAuthTestRequest(body) {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "test request is invalid"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		result = testSAMLProvider(ctx, value)
 	default:
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "provider not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})

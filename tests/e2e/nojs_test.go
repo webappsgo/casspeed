@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -44,6 +45,13 @@ func TestNoJSSpeedTestUploadAndResult(t *testing.T) {
 	if err := chromedp.Run(tab, chromedp.Navigate(browserURL+"/"), chromedp.WaitVisible("#speed-test-upload")); err != nil {
 		t.Fatalf("open no-JavaScript upload form: %v", err)
 	}
+	var homeText string
+	if err := chromedp.Run(tab, chromedp.Evaluate("document.body.innerText", &homeText)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.ToLower(homeText), "upload-only test below") {
+		t.Fatalf("no-JavaScript homepage does not explain its upload fallback: %q", homeText)
+	}
 	if err := chromedp.Run(tab,
 		chromedp.Click("form[action='/server/consent'] button[name='choice'][value='accept']"),
 		waitForPath("/"),
@@ -67,7 +75,7 @@ func TestNoJSSpeedTestUploadAndResult(t *testing.T) {
 	if err := chromedp.Run(tab, chromedp.Location(&location), chromedp.Evaluate("document.body.innerText", &bodyText)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(location, "/speed-tests/") || !strings.Contains(strings.ToLower(bodyText), "upload") {
+	if !strings.Contains(location, "/speed-tests/") || !strings.Contains(strings.ToLower(bodyText), "upload") || !strings.Contains(strings.ToLower(bodyText), "measured upload speed") {
 		t.Fatalf("no-JS flow did not render the uploaded result: %q", location)
 	}
 }
@@ -265,17 +273,40 @@ func TestNoJSInvalidAdminLoginUsesGenericError(t *testing.T) {
 	if err := chromedp.Run(tab, chromedp.Navigate(browserURL+"/server/auth/login"), chromedp.WaitVisible("#username")); err != nil {
 		t.Fatal(err)
 	}
+	loadEvents := make(chan struct{}, 1)
+	chromedp.ListenTarget(tab, func(event any) {
+		if _, ok := event.(*page.EventLoadEventFired); ok {
+			select {
+			case loadEvents <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err := chromedp.Run(tab,
 		chromedp.SendKeys("#username", "missing-e2e-admin"),
 		chromedp.SendKeys("#password", "incorrect-password"),
 		chromedp.Click("form[action='/server/auth/login']:first-of-type button[type='submit']"),
-		chromedp.WaitVisible("[role='alert']"),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			select {
+			case <-loadEvents:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}),
 	); err != nil {
 		t.Fatalf("invalid login flow: %v", err)
 	}
 	var pageText string
 	if err := chromedp.Run(tab, chromedp.Evaluate("document.body.innerText", &pageText)); err != nil {
 		t.Fatal(err)
+	}
+	var alertText string
+	if err := chromedp.Run(tab, chromedp.Evaluate(`(() => { const alert = document.querySelector('[role="alert"]'); return alert ? alert.innerText : ''; })()`, &alertText)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(alertText) == "" {
+		t.Fatalf("invalid login response omitted its visible error alert: %q", pageText)
 	}
 	for _, forbidden := range []string{"user does not exist", "username not found", "account not found"} {
 		if strings.Contains(strings.ToLower(pageText), forbidden) {

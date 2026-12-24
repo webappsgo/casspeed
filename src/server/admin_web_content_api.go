@@ -11,7 +11,7 @@ import (
 	"github.com/casapps/casspeed/src/config"
 )
 
-var announcementBannersTemplate = template.Must(template.New("site-announcements").Parse(`{{range .}}<div class="site-banner site-banner-{{.Type}}" role="{{.Role}}" data-announcement-id="{{.ID}}"><span class="site-banner-icon" aria-hidden="true">{{.Icon}}</span><span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong> {{end}}{{.Message}}</span>{{if .Dismissible}}<form method="post" action="{{.Action}}" class="site-banner-dismiss"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="site-banner-close" type="submit" aria-label="{{.Dismiss}}">&times;</button></form>{{end}}</div>{{end}}`))
+var announcementBannersTemplate = template.Must(template.New("site-announcements").Parse(`{{range .}}<div class="site-banner site-banner-{{.Type}}" role="{{.Role}}" data-announcement-id="{{.ID}}"><span class="site-banner-icon" aria-hidden="true">{{.Icon}}</span><span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong> {{end}}{{.Message}}</span>{{if .Dismissible}}<form method="post" action="{{.Action}}" class="site-banner-dismiss"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="site-banner-close" type="submit" aria-label="{{.Dismiss}}" data-loading-text="{{.Loading}}">&times;</button></form>{{end}}</div>{{end}}`))
 
 type announcementBanner struct {
 	ID          string
@@ -24,6 +24,7 @@ type announcementBanner struct {
 	Action      string
 	CSRF        string
 	Dismiss     string
+	Loading     string
 }
 
 func (s *Server) renderSiteAnnouncements(r *http.Request, csrf, dismiss string) template.HTML {
@@ -75,7 +76,7 @@ func (s *Server) renderSiteAnnouncements(r *http.Request, csrf, dismiss string) 
 		case "success":
 			icon = "✓"
 		}
-		active = append(active, announcementBanner{ID: message.ID, Type: message.Type, Role: role, Icon: icon, Title: message.Title, Message: message.Message, Dismissible: message.Dismissible, Action: prefixPagePath(requestPathPrefix(r), "/server/announcements/dismiss"), CSRF: csrf, Dismiss: dismiss})
+		active = append(active, announcementBanner{ID: message.ID, Type: message.Type, Role: role, Icon: icon, Title: message.Title, Message: message.Message, Dismissible: message.Dismissible, Action: prefixPagePath(requestPathPrefix(r), "/server/announcements/dismiss"), CSRF: csrf, Dismiss: dismiss, Loading: serverAdminCatalog(r).T("common.loading", nil)})
 	}
 	var output strings.Builder
 	if err := announcementBannersTemplate.Execute(&output, active); err != nil {
@@ -97,12 +98,12 @@ func (s *Server) handleAdminFooterAPI(w http.ResponseWriter, r *http.Request) {
 			HTML *string `json:"html"`
 		}
 		if err := decodeSetupJSON(w, r, &input); err != nil || input.HTML == nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "html must be a string"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		sanitized, err := ValidateFooterHTML(*input.HTML)
 		if err != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "custom footer HTML contains only disallowed content"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		s.configMu.Lock()
@@ -111,7 +112,7 @@ func (s *Server) handleAdminFooterAPI(w http.ResponseWriter, r *http.Request) {
 		if err := s.saveWebContentConfigLocked(); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to save footer"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -124,7 +125,7 @@ func (s *Server) handleAdminFooterAPI(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusOK, map[string]any{"html": *input.HTML, "sanitized_preview": sanitized, "rendered_preview": sanitized})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -145,11 +146,11 @@ func (s *Server) handleAdminAnnouncementsAPI(w http.ResponseWriter, r *http.Requ
 			} `json:"web"`
 		}
 		if err := decodeSetupJSON(w, r, &input); err != nil || input.Web.Announcements == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": "web.announcements is required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if err := validateAnnouncements(input.Web.Announcements.Messages); err != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if input.Web.Announcements.Messages == nil {
@@ -161,7 +162,7 @@ func (s *Server) handleAdminAnnouncementsAPI(w http.ResponseWriter, r *http.Requ
 		if err := s.saveWebContentConfigLocked(); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to save announcements"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -171,7 +172,7 @@ func (s *Server) handleAdminAnnouncementsAPI(w http.ResponseWriter, r *http.Requ
 		writeUserJSON(w, http.StatusOK, map[string]any{"web": map[string]any{"announcements": input.Web.Announcements}})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

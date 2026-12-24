@@ -15,11 +15,11 @@ func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Reque
 	if key, ok := setupAPIKey(r); ok {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !sameOriginPageRequest(r) {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request origin is invalid"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		var request struct {
@@ -27,22 +27,22 @@ func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Reque
 			Acknowledged      bool   `json:"acknowledged"`
 		}
 		if err := decodeMFARequest(w, r, &request); err != nil || !request.Acknowledged || request.AcknowledgementID == "" {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Confirm that recovery keys were saved"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		draft, err := s.loadSetupAPIDraft(r, key)
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to load setup progress"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		if draft == nil || draft.CurrentStep != 3 || draft.Data.AdminUsername != chi.URLParam(r, "username") || draft.TOTPEncryptedSecret == "" || len(draft.RecoveryCodeHashes) == 0 || subtle.ConstantTimeCompare([]byte(draft.TOTPAcknowledgementIDHash), []byte(hashAcknowledgementID(request.AcknowledgementID))) != 1 {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "No pending recovery keys require acknowledgment"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		draft.RecoveryKeysAcknowledged = true
 		draft.TOTPAcknowledgementIDHash = ""
 		if err := s.saveSetupAPIDraft(r, key, draft); err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to persist setup progress"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -50,7 +50,7 @@ func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Reque
 	}
 	account, ok := s.passkeyAdminIdentity(r)
 	if !ok {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	validMutation := false
@@ -65,7 +65,7 @@ func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Reque
 		validMutation = err == nil && len(cookie.Value) == len(provided) && len(provided) > 0 && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(provided)) == 1
 	}
 	if !validMutation {
-		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Request failed security validation"})
+		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 		return
 	}
 	acknowledgementID := r.FormValue("acknowledgement_id")
@@ -75,23 +75,23 @@ func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Reque
 			Acknowledged      bool   `json:"acknowledged"`
 		}
 		if decodeMFARequest(w, r, &input) != nil || !input.Acknowledged || input.AcknowledgementID == "" {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Confirm that recovery keys were saved"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		acknowledgementID = input.AcknowledgementID
 	}
 	if acknowledgementID == "" {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Acknowledge saving the displayed recovery keys"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	ackStore, ok := s.Store.(store.RecoveryAcknowledgementStore)
 	if !ok {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Recovery-key acknowledgment is unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	kind, err := ackStore.AcknowledgeRecoveryKeys(r.Context(), "admin", strconv.Itoa(account.ID), hashAcknowledgementID(acknowledgementID), time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "No pending recovery-key acknowledgment is available"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -7,7 +7,7 @@ import (
 )
 
 func TestClusterSecretSeedCASAndDelete(t *testing.T) {
-	store := newTestStore(t)
+	store := newSharedTestStore(t)
 	ctx := context.Background()
 	seeded, err := store.SeedClusterSecrets(ctx, map[string]string{"server.mail.password": "enc:v1:first", "server.webhook.secret": "enc:v1:second"}, "node-a")
 	if err != nil || !seeded {
@@ -45,7 +45,7 @@ func TestClusterSecretSeedCASAndDelete(t *testing.T) {
 }
 
 func TestClusterSecretRejectsPlaintextAndEncryptionKey(t *testing.T) {
-	store := newTestStore(t)
+	store := newSharedTestStore(t)
 	ctx := context.Background()
 	for key, value := range map[string]string{"secret": "plaintext", "server.security.encryption_key": "enc:v1:blocked"} {
 		if _, err := store.CompareAndSwapClusterSecret(ctx, key, value, 0, "node-a"); err == nil {

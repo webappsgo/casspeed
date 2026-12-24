@@ -37,10 +37,11 @@ fi
 export DB_NAME DB_USER
 
 mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres /data/log/valkey /run/postgresql /run/valkey
+install -d -o casspeed -g casspeed -m 0750 /config/casspeed /data/casspeed
 chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql
 chown -R valkey:valkey /data/db/valkey /data/log/valkey
 # The AIO build reserves the highest available service account ID for casspeed.
-chown valkey:899 /run/valkey
+chown valkey:casspeed /run/valkey
 chmod 0700 /data/db/postgres
 chmod 0755 /run/postgresql
 chmod 2770 /run/valkey
@@ -83,17 +84,6 @@ if [[ ! -f "$PGDATA/app-password" ]]; then
 fi
 chmod 0600 "$PGDATA/app-password"
 DB_PASSWORD="$(< "$PGDATA/app-password")"
-export DB_PASSWORD
-DATABASE_URL="$(python3 -c '
-import os
-from urllib.parse import quote
-
-user = quote(os.environ["DB_USER"], safe="")
-password = quote(os.environ["DB_PASSWORD"], safe="")
-database = quote(os.environ["DB_NAME"], safe="")
-print(f"postgresql://{user}:{password}@/{database}?host=/run/postgresql")
-')"
-export DATABASE_URL
-unset DB_NAME DB_USER DB_PASSWORD
+export DB_TYPE=postgres DB_HOST=unix:///run/postgresql DB_NAME DB_USER DB_PASSWORD
 
 exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf

@@ -14,7 +14,7 @@ import (
 	"github.com/casapps/casspeed/src/config"
 )
 
-var adminAuthSettingsTemplate = template.Must(template.New("admin-auth-settings").Parse(`<nav aria-label="{{index .Labels "providers_nav"}}"><ul><li><a href="{{.OIDCPath}}">{{index .Labels "oidc_providers"}} ({{.OIDCCount}})</a></li><li><a href="{{.LDAPPath}}">{{index .Labels "ldap_providers"}} ({{.LDAPCount}})</a></li><li><a href="{{.SAMLPath}}">{{index .Labels "saml_providers"}} ({{.SAMLCount}})</a></li></ul></nav><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{index .Labels "external_legend"}}</legend><label><input type="checkbox" name="oidc_enabled" {{if .OIDCEnabled}}checked{{end}}> {{index .Labels "oidc_enable"}}</label><label><input type="checkbox" name="ldap_enabled" {{if .LDAPEnabled}}checked{{end}}> {{index .Labels "ldap_enable"}}</label><label><input type="checkbox" name="saml_enabled" {{if .SAMLEnabled}}checked{{end}}> {{index .Labels "saml_enable"}}</label></fieldset><fieldset><legend>{{index .Labels "session_legend"}}</legend><label for="session-timeout">{{index .Labels "session_timeout"}}</label><input class="input" id="session-timeout" name="session_timeout" value="{{.SessionTimeout}}" required><label><input type="checkbox" name="session_extend_on_activity" {{if .ExtendOnActivity}}checked{{end}}> {{index .Labels "session_extend"}}</label></fieldset><fieldset><legend>{{index .Labels "password_legend"}}</legend><label for="password-min-length">{{index .Labels "password_min"}}</label><input class="input" id="password-min-length" name="password_min_length" type="number" min="8" max="128" value="{{.Settings.PasswordMinLength}}" required><label><input type="checkbox" name="password_require_uppercase" {{if .Settings.PasswordRequireUppercase}}checked{{end}}> {{index .Labels "password_upper"}}</label><label><input type="checkbox" name="password_require_number" {{if .Settings.PasswordRequireNumber}}checked{{end}}> {{index .Labels "password_number"}}</label><label><input type="checkbox" name="password_require_special" {{if .Settings.PasswordRequireSpecial}}checked{{end}}> {{index .Labels "password_special"}}</label></fieldset><fieldset><legend>{{index .Labels "two_factor_legend"}}</legend><label><input type="checkbox" name="allow_2fa" {{if .Settings.Allow2FA}}checked{{end}}> {{index .Labels "allow_2fa"}}</label><label><input type="checkbox" name="require_2fa" {{if .Settings.Require2FA}}checked{{end}}> {{index .Labels "require_2fa"}}</label></fieldset><button class="btn btn-primary" type="submit">{{index .Labels "save"}}</button></form>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
+var adminAuthSettingsTemplate = template.Must(template.New("admin-auth-settings").Parse(`<nav aria-label="{{index .Labels "providers_nav"}}"><ul><li><a href="{{.OIDCPath}}">{{index .Labels "oidc_providers"}} ({{.OIDCCount}})</a></li><li><a href="{{.LDAPPath}}">{{index .Labels "ldap_providers"}} ({{.LDAPCount}})</a></li><li><a href="{{.SAMLPath}}">{{index .Labels "saml_providers"}} ({{.SAMLCount}})</a></li></ul></nav><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset><legend>{{index .Labels "external_legend"}}</legend><label><input type="checkbox" name="oidc_enabled" {{if .OIDCEnabled}}checked{{end}}> {{index .Labels "oidc_enable"}}</label><label><input type="checkbox" name="ldap_enabled" {{if .LDAPEnabled}}checked{{end}}> {{index .Labels "ldap_enable"}}</label><label><input type="checkbox" name="saml_enabled" {{if .SAMLEnabled}}checked{{end}}> {{index .Labels "saml_enable"}}</label></fieldset><fieldset><legend>{{index .Labels "session_legend"}}</legend><label for="session-timeout">{{index .Labels "session_timeout"}}</label><input class="input" id="session-timeout" name="session_timeout" value="{{.SessionTimeout}}" required><label><input type="checkbox" name="session_extend_on_activity" {{if .ExtendOnActivity}}checked{{end}}> {{index .Labels "session_extend"}}</label></fieldset><fieldset><legend>{{index .Labels "password_legend"}}</legend><label for="password-min-length">{{index .Labels "password_min"}}</label><input class="input" id="password-min-length" name="password_min_length" type="number" min="8" max="128" value="{{.Settings.PasswordMinLength}}" required><label><input type="checkbox" name="password_require_uppercase" {{if .Settings.PasswordRequireUppercase}}checked{{end}}> {{index .Labels "password_upper"}}</label><label><input type="checkbox" name="password_require_number" {{if .Settings.PasswordRequireNumber}}checked{{end}}> {{index .Labels "password_number"}}</label><label><input type="checkbox" name="password_require_special" {{if .Settings.PasswordRequireSpecial}}checked{{end}}> {{index .Labels "password_special"}}</label></fieldset><fieldset><legend>{{index .Labels "two_factor_legend"}}</legend><label><input type="checkbox" name="allow_2fa" {{if .Settings.Allow2FA}}checked{{end}}> {{index .Labels "allow_2fa"}}</label><label><input type="checkbox" name="require_2fa" {{if .Settings.Require2FA}}checked{{end}}> {{index .Labels "require_2fa"}}</label></fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{index .Labels "save"}}</button></form>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
 
 func validUserAuthSettings(settings config.UserAuthConfig) error {
 	if settings.PasswordMinLength < 8 || settings.PasswordMinLength > 128 {
@@ -38,7 +38,7 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 		for _, kind := range []string{"oidc", "ldap", "saml"} {
 			items, err := s.externalAuthProviders(kind)
 			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to read authentication providers"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			providers[kind] = items
@@ -48,7 +48,7 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 		var patch map[string]json.RawMessage
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		if decoder.Decode(&patch) != nil || patch == nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		externalAuthEnabled := map[string]bool{}
@@ -67,23 +67,23 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 					ExtendOnActivity *bool   `json:"extend_on_activity"`
 				}
 				if decoder.Decode(&decoded) != nil || decoded.Timeout == nil && decoded.ExtendOnActivity == nil || decoder.Decode(&struct{}{}) != io.EOF {
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 					return
 				}
 				if decoded.Timeout != nil && parseSessionDuration(*decoded.Timeout, 0) <= 0 {
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 					return
 				}
 				sessionPatch = &decoded
 			case "oidc_enabled", "ldap_enabled", "saml_enabled":
 				var enabled bool
 				if json.Unmarshal(value, &enabled) != nil {
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 					return
 				}
 				externalAuthEnabled[key] = enabled
 			default:
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 		}
@@ -106,7 +106,7 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 		strict.DisallowUnknownFields()
 		if strict.Decode(&updated) != nil || validUserAuthSettings(updated) != nil {
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid authentication settings"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.Config.Server.Users.Auth = updated
@@ -134,7 +134,7 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 			s.Config.Server.Auth = previousExternalAuth
 			s.Config.Server.Session = previousSession
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unable to save authentication settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -145,7 +145,7 @@ func (s *Server) handleAdminAuthSettingsAPI(w http.ResponseWriter, r *http.Reque
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated, "session": map[string]any{"timeout": sessionSettings.User.IdleTimeout, "extend_on_activity": sessionSettings.ExtendOnActivity}, "external_auth": externalAuthEnabled})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -203,7 +203,7 @@ func (s *Server) handleAdminAuthSettingsPage(w http.ResponseWriter, r *http.Requ
 	sessionSettings := s.Config.Server.Session
 	s.configMu.RUnlock()
 	data := struct {
-		Path, CSRF, Status, Error             string
+		Path, CSRF, Status, Error, Loading    string
 		SessionTimeout                        string
 		OIDCPath, LDAPPath, SAMLPath          string
 		OIDCCount, LDAPCount, SAMLCount       int
@@ -211,7 +211,7 @@ func (s *Server) handleAdminAuthSettingsPage(w http.ResponseWriter, r *http.Requ
 		ExtendOnActivity                      bool
 		Labels                                map[string]string
 		Settings                              config.UserAuthConfig
-	}{Path: path, CSRF: s.issuePreferenceCSRF(w, r), Status: status, Error: pageError, Settings: settings,
+	}{Path: path, CSRF: s.issuePreferenceCSRF(w, r), Status: status, Error: pageError, Loading: catalog.T("common.loading", nil), Settings: settings,
 		SessionTimeout: sessionSettings.User.IdleTimeout, ExtendOnActivity: sessionSettings.ExtendOnActivity,
 		OIDCEnabled: externalAuth.OIDC.Enabled, LDAPEnabled: externalAuth.LDAP.Enabled, SAMLEnabled: externalAuth.SAML.Enabled, Labels: adminAuthSettingsPageLabels(catalog)}
 	data.OIDCPath, data.LDAPPath, data.SAMLPath = path+"/oidc", path+"/ldap", path+"/saml"

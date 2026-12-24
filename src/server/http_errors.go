@@ -31,9 +31,36 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed string) {
 	if strings.Contains(r.URL.Path, "/api/") {
 		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{
 			"ok": false, "error": "METHOD_NOT_ALLOWED",
-			"message": serverAdminText(r, "errors.http_405_message"),
+			"message": localizedHTTPMessage(r, http.StatusMethodNotAllowed),
 		})
 		return
 	}
 	http.Error(w, serverAdminText(r, "errors.http_405_message"), http.StatusMethodNotAllowed)
+}
+
+func localizedHTTPMessage(r *http.Request, status int) string {
+	key := "errors.http_500_message"
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		key = "errors.http_400_message"
+	case http.StatusUnauthorized:
+		key = "errors.http_401_message"
+	case http.StatusForbidden, http.StatusMisdirectedRequest:
+		key = "errors.http_403_message"
+	case http.StatusNotFound, http.StatusGone:
+		key = "errors.http_404_message"
+	case http.StatusMethodNotAllowed:
+		key = "errors.http_405_message"
+	case http.StatusTooManyRequests:
+		key = "errors.http_429_message"
+	case http.StatusBadGateway:
+		key = "errors.http_502_message"
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		key = "errors.http_503_message"
+	}
+	return serverAdminText(r, key)
+}
+
+func writeLocalizedHTTPError(w http.ResponseWriter, r *http.Request, status int) {
+	http.Error(w, localizedHTTPMessage(r, status), status)
 }

@@ -75,6 +75,7 @@ func stageEncryptionKey(path string, currentKey, nextKey []byte, nextVersion int
 	}
 	current.security["encryption_key"] = base64.StdEncoding.EncodeToString(nextKey)
 	current.security["encryption_key_version"] = nextVersion
+	current.security["encryption_key_rotated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	data, err := yaml.Marshal(current.values)
 	if err != nil {
 		return fmt.Errorf("encode staged encryption key: %w", err)
@@ -170,9 +171,37 @@ func wrapPreviousEncryptionKey(previousKey, currentKey []byte) (string, error) {
 	return "enc:v1:" + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-func recoverEncryptionKeyRotation(ctx context.Context, secretsPath, dataDir string, rotationStore store.EncryptionKeyRotationStore) ([]byte, time.Time, error) {
+func finishEncryptionKeyRotationAudit(ctx context.Context, auditStore store.EncryptionKeyRotationAuditStore, logger *logging.Logger, version int, recovered, aborted bool) error {
+	intent, found, err := auditStore.GetEncryptionKeyRotationAuditIntent(ctx)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("encryption-key rotation audit intent is missing")
+	}
+	if logger == nil {
+		return errors.New("encryption-key rotation audit logger is unavailable")
+	}
+	fields := map[string]any{"actor": intent.Actor, "ip": intent.SourceIP, "reason": intent.Reason, "version": version, "started_at": intent.StartedAt.UTC().Format(time.RFC3339Nano)}
+	if recovered {
+		fields["recovered"] = true
+	}
+	if aborted {
+		fields["outcome"] = "aborted_no_persisted_key"
+	}
+	if err := logger.AuditLogError("security.encryption_key_rotated", fields); err != nil {
+		return err
+	}
+	return auditStore.ClearEncryptionKeyRotationAuditIntent(ctx)
+}
+
+func recoverEncryptionKeyRotation(ctx context.Context, secretsPath, dataDir string, rotationStore store.EncryptionKeyRotationStore, logger *logging.Logger) ([]byte, time.Time, error) {
 	if rotationStore == nil {
 		return nil, time.Time{}, errors.New("encryption-key rotation store is unavailable")
+	}
+	auditStore, ok := any(rotationStore).(store.EncryptionKeyRotationAuditStore)
+	if !ok {
+		return nil, time.Time{}, errors.New("encryption-key rotation audit storage is unavailable")
 	}
 	encryptionKeyRotationFileMu.Lock()
 	defer encryptionKeyRotationFileMu.Unlock()
@@ -188,6 +217,24 @@ func recoverEncryptionKeyRotation(ctx context.Context, secretsPath, dataDir stri
 	wrappedPrevious, until, found, err := rotationStore.GetEncryptionKeyRotation(ctx)
 	if err != nil {
 		return nil, time.Time{}, err
+	}
+	_, intentFound, err := auditStore.GetEncryptionKeyRotationAuditIntent(ctx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if !stageExists && !found {
+		if intentFound {
+			if err := auditStore.ClearEncryptionKeyRotationAuditIntent(ctx); err != nil {
+				return nil, time.Time{}, err
+			}
+		}
+		return nil, time.Time{}, nil
+	}
+	if !intentFound {
+		intent := store.EncryptionKeyRotationAuditIntent{Actor: "recovery", Reason: "resumed staged encryption-key rotation", SourceIP: "local", StartedAt: time.Now().UTC()}
+		if err := auditStore.BeginEncryptionKeyRotationAuditIntent(ctx, intent); err != nil {
+			return nil, time.Time{}, err
+		}
 	}
 	if stageExists {
 		if !found {
@@ -219,11 +266,17 @@ func recoverEncryptionKeyRotation(ctx context.Context, secretsPath, dataDir stri
 			if clearErr := rotationStore.ClearEncryptionKeyRotation(ctx); clearErr != nil {
 				return nil, time.Time{}, errors.Join(err, clearErr)
 			}
+			if clearErr := finishEncryptionKeyRotationAudit(ctx, auditStore, logger, active.version, true, true); clearErr != nil {
+				return nil, time.Time{}, clearErr
+			}
 			return nil, time.Time{}, nil
 		}
 		return nil, time.Time{}, err
 	}
 	if err := reencryptEncryptionKeyData(ctx, rotationStore, secretsPath, dataDir, previous, active.key); err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := finishEncryptionKeyRotationAudit(ctx, auditStore, logger, active.version, true, false); err != nil {
 		return nil, time.Time{}, err
 	}
 	return previous, until, nil
@@ -235,7 +288,8 @@ func reencryptEncryptionKeyData(ctx context.Context, rotationStore store.Encrypt
 	}); err != nil {
 		return err
 	}
-	if clusterSecrets, ok := any(rotationStore).(store.ClusterSecretsStore); ok {
+	shared, isShared := any(rotationStore).(store.SharedClusterNodeStore)
+	if clusterSecrets, ok := any(rotationStore).(store.ClusterSecretsStore); isShared && shared.IsSharedClusterStore() && ok {
 		if err := reencryptClusterSecretRows(ctx, clusterSecrets, previousKey, currentKey); err != nil {
 			return fmt.Errorf("reencrypt shared cluster secrets: %w", err)
 		}
@@ -570,8 +624,19 @@ func (s *Server) rotateEncryptionKey(ctx context.Context, actor, sourceIP, reaso
 	if !ok {
 		return errors.New("database does not support encryption-key rotation")
 	}
+	auditStore, ok := s.Store.(store.EncryptionKeyRotationAuditStore)
+	if !ok {
+		return errors.New("database does not support encryption-key rotation audit intents")
+	}
 	s.keyRotationMu.Lock()
 	defer s.keyRotationMu.Unlock()
+	secretsPath := s.SecretsPath
+	if secretsPath == "" {
+		secretsPath = filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml")
+	}
+	if _, _, err := recoverEncryptionKeyRotation(ctx, secretsPath, s.DataDir, rotationStore, s.Logger); err != nil {
+		return err
+	}
 	encryptionKeyRotationFileMu.Lock()
 	defer encryptionKeyRotationFileMu.Unlock()
 	if _, err := rotationStore.CleanupEncryptionKeyRotation(ctx, time.Now().UTC()); err != nil {
@@ -582,20 +647,23 @@ func (s *Server) rotateEncryptionKey(ctx context.Context, actor, sourceIP, reaso
 	} else if exists {
 		return errors.New("previous encryption key is still retained")
 	}
-	secretsPath := s.SecretsPath
-	if secretsPath == "" {
-		secretsPath = filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml")
-	}
 	active, err := readEncryptionKeyFile(secretsPath)
 	if err != nil {
 		return err
 	}
-	newKey := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, newKey); err != nil {
+	if strings.TrimSpace(sourceIP) == "" {
+		sourceIP = "local"
+	}
+	intent := store.EncryptionKeyRotationAuditIntent{Actor: actor, Reason: reason, SourceIP: sourceIP, StartedAt: time.Now().UTC()}
+	if err := auditStore.BeginEncryptionKeyRotationAuditIntent(ctx, intent); err != nil {
 		return err
 	}
+	newKey := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, newKey); err != nil {
+		return errors.Join(err, auditStore.ClearEncryptionKeyRotationAuditIntent(ctx))
+	}
 	if err := stageEncryptionKey(secretsPath, active.key, newKey, active.version+1); err != nil {
-		return err
+		return errors.Join(err, auditStore.ClearEncryptionKeyRotationAuditIntent(ctx))
 	}
 	wrapped, err := wrapPreviousEncryptionKey(active.key, newKey)
 	if err != nil {
@@ -604,7 +672,7 @@ func (s *Server) rotateEncryptionKey(ctx context.Context, actor, sourceIP, reaso
 	until := time.Now().UTC().Add(encryptionKeyGracePeriod)
 	if err := s.beginEncryptionKeyRotation(ctx, rotationStore, active, newKey, wrapped, until); err != nil {
 		_ = os.Remove(secretsPath + ".new")
-		return err
+		return errors.Join(err, auditStore.ClearEncryptionKeyRotationAuditIntent(ctx))
 	}
 	if err := commitStagedEncryptionKey(secretsPath); err != nil {
 		return err
@@ -625,10 +693,7 @@ func (s *Server) rotateEncryptionKey(ctx context.Context, actor, sourceIP, reaso
 		}
 		s.configMu.Unlock()
 	}
-	if s.Logger != nil {
-		s.Logger.AuditLog("security.encryption_key_rotated", map[string]any{"actor": actor, "ip": sourceIP, "reason": reason, "version": active.version + 1})
-	}
-	return nil
+	return finishEncryptionKeyRotationAudit(ctx, auditStore, s.Logger, active.version+1, false, false)
 }
 
 func (s *Server) beginEncryptionKeyRotation(ctx context.Context, rotationStore store.EncryptionKeyRotationStore, active *encryptionKeyFile, nextKey []byte, wrappedPrevious string, until time.Time) error {
@@ -674,7 +739,7 @@ func RotateEncryptionKey(ctx context.Context, st store.Store, secretsPath, dataD
 	if _, _, err := convergeSharedEncryptionKeyRotation(ctx, st, secretsPath, dataDir); err != nil {
 		return err
 	}
-	previousKey, previousUntil, err := recoverEncryptionKeyRotation(ctx, secretsPath, dataDir, rotationStore)
+	previousKey, previousUntil, err := recoverEncryptionKeyRotation(ctx, secretsPath, dataDir, rotationStore, logger)
 	if err != nil {
 		return err
 	}

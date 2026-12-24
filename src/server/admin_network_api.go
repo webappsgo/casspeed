@@ -34,7 +34,7 @@ func (s *Server) handleAdminNetworkAPI(w http.ResponseWriter, r *http.Request) {
 			TrustedProxies *[]string        `json:"trusted_proxies"`
 		}
 		if err := decodeAdminPatch(w, r, &input); err != nil || input.Address == nil && input.Port == nil && input.TrustedProxies == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		s.configMu.Lock()
@@ -46,7 +46,7 @@ func (s *Server) handleAdminNetworkAPI(w http.ResponseWriter, r *http.Request) {
 			var port any
 			if json.Unmarshal(*input.Port, &port) != nil {
 				s.configMu.Unlock()
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 				return
 			}
 			s.Config.Server.Port = port
@@ -61,7 +61,7 @@ func (s *Server) handleAdminNetworkAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		restart, _ := s.pendingRestartLocked()
@@ -91,7 +91,7 @@ func (s *Server) handleAdminGeoIPAPI(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPatch:
 		var input map[string]json.RawMessage
 		if decodeAdminPatch(w, r, &input) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		s.configMu.Lock()
@@ -142,12 +142,12 @@ func (s *Server) handleAdminGeoIPAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				s.configMu.Unlock()
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 				return
 			}
 			if decodeErr != nil {
 				s.configMu.Unlock()
-				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 				return
 			}
 		}
@@ -159,7 +159,7 @@ func (s *Server) handleAdminGeoIPAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.Config.Server.GeoIP = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 			return
 		}
 		s.configMu.Unlock()
@@ -172,11 +172,11 @@ func (s *Server) handleAdminGeoIPAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminGeoIPUpdateAPI(w http.ResponseWriter, r *http.Request) {
 	if s.Scheduler == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SCHEDULER_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SCHEDULER_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 	if err := s.Scheduler.RunTaskNow("geoip_update"); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SCHEDULER_UNAVAILABLE"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SCHEDULER_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 		return
 	}
 	writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "data": map[string]string{"task_id": "geoip_update", "status": "queued"}})
@@ -239,14 +239,14 @@ func (s *Server) handleAdminSecurityReportAPI(w http.ResponseWriter, r *http.Req
 			DisclosureDate    *time.Time `json:"disclosure_date"`
 		}
 		if decodeAdminPatch(w, r, &input) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		reports, ok := s.SecurityReports.store.(interface {
 			GetSecurityReport(context.Context, string) (*store.SecurityReportRecord, error)
 		})
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "REPORT_STORE_UNAVAILABLE"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "REPORT_STORE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
 			return
 		}
 		old, err := reports.GetSecurityReport(r.Context(), trackingID)
@@ -255,7 +255,7 @@ func (s *Server) handleAdminSecurityReportAPI(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if err = s.SecurityReports.UpdateStatus(r.Context(), trackingID, input.Status, input.Severity, input.ResearcherComment, input.DisclosureDate, time.Now()); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if s.SecurityReports.securityLog != nil {
@@ -263,7 +263,7 @@ func (s *Server) handleAdminSecurityReportAPI(w http.ResponseWriter, r *http.Req
 		}
 		updated, err := reports.GetSecurityReport(r.Context(), trackingID)
 		if err != nil || updated == nil {
-			http.Error(w, "report unavailable", http.StatusInternalServerError)
+			writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"tracking_id": trackingID, "status": updated.Status, "severity": updated.Severity, "researcher_comment": updated.ResearcherComment, "disclosure_date": updated.DisclosureDate}})
@@ -278,14 +278,14 @@ func (s *Server) handleAdminSecurityReportListAPI(w http.ResponseWriter, r *http
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 100 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		limit = parsed
 	}
 	records, err := s.SecurityReports.store.ListSecurityReports(r.Context(), status, limit, 0)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "INTERNAL_ERROR"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "INTERNAL_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 		return
 	}
 	items := make([]map[string]any, 0, len(records))

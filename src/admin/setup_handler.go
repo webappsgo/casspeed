@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/theme"
 )
 
@@ -63,8 +64,9 @@ func (a *AdminHandler) setupWizardData(r *http.Request, token string, step int, 
 	catalog, language := adminLocale(r)
 	data := map[string]interface{}{
 		"Theme": themeVal, "Step": step,
-		"Email": "",
-		"Lang":  language, "Direction": catalog.Meta.Direction, "AdminRoot": a.adminRootPath(),
+		"Loading": catalog.T("common.loading", nil),
+		"Email":   "",
+		"Lang":    language, "Direction": catalog.Meta.Direction, "AdminRoot": a.adminRootPath(),
 		"APIBase": a.apiBasePath(), "SetupToken": token, "SetupCSRF": SetupCSRFToken(token),
 		"SetupStepURL": setupStepPath(a.adminRootPath(), step),
 		"T":            func(key string) string { return catalog.T("admin.legacy."+key, nil) },
@@ -86,20 +88,20 @@ func (a *AdminHandler) apiBasePath() string {
 
 func (a *AdminHandler) SetupStepHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || !setupFormOriginValid(r) || r.ParseForm() != nil {
-		http.Error(w, "Setup request failed security validation", http.StatusForbidden)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusForbidden), http.StatusForbidden)
 		return
 	}
 	setupToken := strings.TrimSpace(r.FormValue("setup_token"))
 	provided := r.FormValue("csrf_token")
 	if !ValidateSetupToken(setupToken) || !ValidateSetupCSRF(setupToken, provided) {
-		http.Error(w, "Setup request failed security validation", http.StatusForbidden)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusForbidden), http.StatusForbidden)
 		return
 	}
 	a.settingsMu.Lock()
 	stepHandler := a.setupStep
 	a.settingsMu.Unlock()
 	if stepHandler == nil {
-		http.Error(w, "Setup services are unavailable", http.StatusServiceUnavailable)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
 	r.Header.Set("Authorization", "Bearer "+setupToken)
@@ -163,7 +165,7 @@ func (a *AdminHandler) SetupStepHandler(w http.ResponseWriter, r *http.Request) 
 	case "services":
 		inputs = map[string]any{"enable_ssl": r.FormValue("enable_ssl") == "on", "enable_users": r.FormValue("enable_users") == "on"}
 	default:
-		http.Error(w, "Unknown setup step", http.StatusBadRequest)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 	body, _ := json.Marshal(inputs)
@@ -263,7 +265,7 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 		<form method="POST" action="{{.AdminRoot}}/setup" id="setup-token-form">
 			<label for="setup-token">{{t "setup.token_label"}}</label>
 			<input id="setup-token" type="password" name="setup_token" autocomplete="off" required autofocus>
-			<button type="submit">{{t "setup.continue"}}</button>
+			<button type="submit" data-loading-text="{{$.Loading}}">{{t "setup.continue"}}</button>
 		</form>
 	</section>
 	</main>
@@ -279,6 +281,7 @@ func (a *AdminHandler) renderSetupTokenPage(w http.ResponseWriter, r *http.Reque
 
 	data := map[string]interface{}{
 		"Theme":     themeVal,
+		"Loading":   catalog.T("common.loading", nil),
 		"Error":     errorMsg,
 		"Lang":      language,
 		"Direction": catalog.Meta.Direction,
@@ -370,7 +373,7 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 					<input type="password" id="admin_password_confirm" name="admin_password_confirm" required>
 				</div>
 				<div class="btn-group">
-					<button type="submit" name="setup_action" value="account" class="btn btn-primary">{{t "setup.next"}}</button>
+					<button type="submit" name="setup_action" value="account" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
@@ -388,7 +391,7 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 				<label><input type="checkbox" id="token-saved" name="token_ack" value="1"> {{t "setup.token_saved_label"}}</label>
 				<div class="btn-group">
 					<button type="button" class="btn btn-secondary" data-setup-prev="2">{{t "setup.back"}}</button>
-					<button type="submit" name="setup_action" value="token" class="btn btn-primary">{{t "setup.next"}}</button>
+					<button type="submit" name="setup_action" value="token" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
@@ -427,7 +430,7 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 				</div>
 				<div class="btn-group">
 					<button type="button" class="btn btn-secondary" data-setup-prev="3">{{t "setup.back"}}</button>
-					<button type="submit" name="setup_action" value="config" class="btn btn-primary">{{t "setup.next"}}</button>
+					<button type="submit" name="setup_action" value="config" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
@@ -459,11 +462,11 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 				{{if .RecoveryKeys}}<input type="hidden" name="acknowledgement_id" value="{{.TOTPAcknowledgementID}}"><div class="api-token">{{range .RecoveryKeys}}{{.}}<br>{{end}}</div><label><input type="checkbox" name="recovery_keys_saved"> {{t "setup.recovery_keys_saved_label"}}</label>{{end}}
 				<div class="btn-group">
 					<button type="button" class="btn btn-secondary" data-setup-prev="4">{{t "setup.back"}}</button>
-					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/setup" name="setup_action" value="totp_setup" class="btn btn-secondary">{{t "setup.totp_start"}}</button>
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/setup" name="setup_action" value="totp_setup" class="btn btn-secondary" data-loading-text="{{$.Loading}}">{{t "setup.totp_start"}}</button>
 					<input type="text" name="totp_code" inputmode="numeric" maxlength="6" placeholder="6-digit code">
-					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/verify" name="setup_action" value="totp_enable" class="btn btn-secondary">{{t "setup.totp_verify"}}</button>
-					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/recovery-keys/ack" name="setup_action" value="recovery_ack" class="btn btn-secondary">{{t "setup.recovery_acknowledge"}}</button>
-					<button type="submit" name="setup_action" value="security" class="btn btn-primary">{{t "setup.next"}}</button>
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/verify" name="setup_action" value="totp_enable" class="btn btn-secondary" data-loading-text="{{$.Loading}}">{{t "setup.totp_verify"}}</button>
+					<button type="submit" formaction="{{.AdminRoot}}/setup/totp/recovery-keys/ack" name="setup_action" value="recovery_ack" class="btn btn-secondary" data-loading-text="{{$.Loading}}">{{t "setup.recovery_acknowledge"}}</button>
+					<button type="submit" name="setup_action" value="security" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button>
 				</div>
 			</div>
 
@@ -471,7 +474,7 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 			<div id="step-5" class="wizard-step {{stepClass .Step 5}}">
 				<div class="form-group checkbox-group"><input type="checkbox" id="enable-ssl" name="enable_ssl"><label for="enable-ssl">{{t "setup.configure_https"}}</label></div>
 				<div class="form-group checkbox-group"><input type="checkbox" id="enable-users" name="enable_users"><label for="enable-users">{{t "setup.enable_users"}}</label></div>
-				<div class="btn-group"><button type="button" class="btn btn-secondary" data-setup-prev="5">{{t "setup.back"}}</button><button type="submit" name="setup_action" value="services" class="btn btn-primary">{{t "setup.next"}}</button></div>
+				<div class="btn-group"><button type="button" class="btn btn-secondary" data-setup-prev="5">{{t "setup.back"}}</button><button type="submit" name="setup_action" value="services" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button></div>
 			</div>
 			<div id="step-6" class="wizard-step {{stepClass .Step 6}}">
 				<div class="success">
@@ -479,7 +482,7 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 					<p>{{t "setup.complete_lead"}}</p>
 				</div>
 				<div class="btn-group">
-					<button type="submit" name="setup_action" value="complete" class="btn btn-primary">{{t "setup.go_dashboard"}}</button>
+					<button type="submit" name="setup_action" value="complete" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.go_dashboard"}}</button>
 				</div>
 			</div>
 		</div>

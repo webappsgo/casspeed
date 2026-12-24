@@ -24,7 +24,7 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 		"pending_data_requests": "Pending requests", "breach_log": "Breach log", "id": "ID", "status": "Status",
 		"summary": "Summary", "detected": "Detected", "no_breaches": "No breaches", "reports": "Reports",
 		"report_standard": "Standard", "all_standards": "All standards", "generate_report": "Generate report",
-		"download_json": "Download JSON", "no_reports": "No reports", "queued": "Queued", "upcoming": "Upcoming", "no_upcoming": "None",
+		"download_json": "Download JSON", "no_reports": "No reports", "queued": "Queued", "upcoming": "Upcoming", "no_upcoming": "None", "loading": "Saving…",
 	}
 	data := map[string]any{
 		"Path": "/server/administration/compliance", "CSRF": "csrf-value", "Labels": labels,
@@ -58,7 +58,7 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 
 func TestComplianceBreachesTemplateRendersProtectedPrivacySafeForms(t *testing.T) {
 	labels := make(map[string]string)
-	for _, key := range []string{"active_breaches", "breach_history", "affected_count", "no_breaches", "report_new_breach", "severity", "type", "summary", "description", "affected_data", "detection_method", "occurred_at", "discovered_at", "containment", "report_breach", "status", "save", "notification_status", "queued", "sent", "failed", "timeline", "investigate", "contain", "notify", "resolve", "severity_high", "severity_critical", "severity_medium", "severity_low", "type_unauthorized_access", "type_data_exposure", "type_system_compromise", "type_policy_violation", "type_other", "detection_automated", "detection_manual", "detection_external", "status_detected", "status_investigating", "status_contained", "status_notifying", "status_remediated", "status_resolved"} {
+	for _, key := range []string{"active_breaches", "breach_history", "affected_count", "no_breaches", "report_new_breach", "severity", "type", "summary", "description", "affected_data", "detection_method", "occurred_at", "discovered_at", "containment", "report_breach", "status", "save", "notification_status", "queued", "sent", "failed", "timeline", "investigate", "contain", "notify", "resolve", "severity_high", "severity_critical", "severity_medium", "severity_low", "type_unauthorized_access", "type_data_exposure", "type_system_compromise", "type_policy_violation", "type_other", "detection_automated", "detection_manual", "detection_external", "status_detected", "status_investigating", "status_contained", "status_notifying", "status_remediated", "status_resolved", "loading"} {
 		labels[key] = key
 	}
 	data := complianceBreachesTemplateData{
@@ -93,6 +93,7 @@ func TestBreachAuthorityReportFormOffersOnlyEnabledAuthorities(t *testing.T) {
 	var rendered bytes.Buffer
 	data := map[string]any{
 		"Action":    "/server/administration/compliance/breaches/br_example/report",
+		"Loading":   "Generating report…",
 		"Standards": []string{"gdpr", "hipaa"}, "StandardLabel": "Standard", "FormatLabel": "Format", "SubmitLabel": "Generate report",
 	}
 	if err := complianceBreachAuthorityReportForm.Execute(&rendered, data); err != nil {
@@ -128,6 +129,7 @@ func TestComplianceBreachFormUsesCanonicalAPIPath(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodPost, "/server/administration/compliance/breaches", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request = withBreachAdminIdentity(request)
 	if err := request.ParseForm(); err != nil {
 		t.Fatalf("parse breach form: %v", err)
 	}

@@ -33,7 +33,7 @@ var complianceAdminPageTemplate = template.Must(template.New("compliance-admin")
         <option value="true" {{if .Enabled}}selected{{end}}>{{index $.Labels "yes"}}</option>
       </select>
     </div>
-    <button class="btn btn-primary" type="submit">{{index $.Labels "save"}}</button>
+    <button class="btn btn-primary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index $.Labels "save"}}</button>
   </form>
   {{end}}
 </section>
@@ -86,7 +86,7 @@ var complianceAdminPageTemplate = template.Must(template.New("compliance-admin")
       <label for="report-standard">{{index .Labels "report_standard"}}</label>
       <select class="input" id="report-standard" name="standard"><option value="">{{index .Labels "all_standards"}}</option>{{range .Standards}}<option value="{{.ID}}">{{.PageName}}</option>{{end}}</select>
     </div>
-    <button class="btn btn-primary" type="submit">{{index .Labels "generate_report"}}</button>
+    <button class="btn btn-primary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "generate_report"}}</button>
   </form>
   <ul>{{range .ReportRows}}<li><a href="{{.ViewPath}}"><code class="long-string">{{.ID}}</code></a> {{if eq .Status "queued"}}{{index $.Labels "queued"}}{{else}}<time>{{.GeneratedAt}}</time> <a href="{{.DownloadPath}}">{{index $.Labels "download_json"}}</a>{{end}}</li>{{else}}<li>{{index .Labels "no_reports"}}</li>{{end}}</ul>
 </section>
@@ -128,7 +128,8 @@ func (s *Server) handleAdminCompliancePage(w http.ResponseWriter, r *http.Reques
 		http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}
-	labels := serverAdminLabels(r, "admin.compliance", "title", "description", "standards", "enabled", "no", "yes", "save", "score", "disclaimer", "not_scored", "disabled", "no_standards", "issues", "finding_details", "evidence", "remediation", "no_findings", "data_requests", "pending_data_requests", "data_requests_unavailable", "breach_log", "id", "status", "summary", "detected", "no_breaches", "reports", "report_standard", "all_standards", "generate_report", "download_json", "no_reports", "upcoming", "no_upcoming", "error_invalid_standard", "error_save_failed", "error_report_failed", "updated", "report_generated", "report_snapshot", "queued", "standard_gdpr", "standard_ccpa", "standard_hipaa", "standard_soc2", "standard_pci_dss", "standard_iso27001", "standard_fedramp", "standard_lgpd", "standard_pipeda", "standard_appi", "standard_pdpa", "status_pass", "status_partial", "status_fail", "status_operator", "status_not_applicable", "severity_high", "severity_medium")
+	labels := serverAdminLabels(r, "admin.compliance", "title", "description", "standards", "enabled", "no", "yes", "save", "score", "disclaimer", "not_scored", "disabled", "no_standards", "issues", "finding_details", "evidence", "remediation", "no_findings", "data_requests", "pending_data_requests", "data_requests_unavailable", "breach_log", "id", "status", "summary", "detected", "no_breaches", "reports", "report_standard", "all_standards", "generate_report", "download_json", "no_reports", "upcoming", "no_upcoming", "error_invalid_standard", "error_save_failed", "error_report_failed", "updated", "report_generated", "report_snapshot", "queued", "standard_gdpr", "standard_ccpa", "standard_hipaa", "standard_soc2", "standard_pci_dss", "standard_iso27001", "standard_fedramp", "standard_lgpd", "standard_pipeda", "standard_appi", "standard_pdpa", "status_pass", "status_partial", "status_fail", "status_operator", "status_not_applicable", "severity_high", "severity_medium", "loading")
+	labels["loading"] = serverAdminText(r, "common.loading")
 	standards := s.complianceStandards()
 	pageStandards := make([]map[string]any, 0, len(standards))
 	scores, findings := s.complianceAssessment(standards)
@@ -260,7 +261,8 @@ func (s *Server) handleComplianceReportPage(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		if report.Status == "queued" {
-			labels := serverAdminLabels(r, "admin.compliance", "report_snapshot_title", "report_snapshot_description", "queued")
+			labels := serverAdminLabels(r, "admin.compliance", "report_snapshot_title", "report_snapshot_description", "queued", "loading")
+			labels["loading"] = serverAdminText(r, "common.loading")
 			content := "<p role=\"status\">" + template.HTMLEscapeString(labels["queued"]) + "</p>"
 			s.AdminHandler.RenderContentPage(w, r, labels["report_snapshot_title"], labels["report_snapshot_description"], content)
 			return
@@ -279,7 +281,8 @@ func (s *Server) handleComplianceReportPage(w http.ResponseWriter, r *http.Reque
 			http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 			return
 		}
-		labels := serverAdminLabels(r, "admin.compliance", "report_snapshot_title", "report_snapshot_description", "download_json")
+		labels := serverAdminLabels(r, "admin.compliance", "report_snapshot_title", "report_snapshot_description", "download_json", "loading")
+		labels["loading"] = serverAdminText(r, "common.loading")
 		content := "<pre>" + template.HTMLEscapeString(string(encoded)) + "</pre><p><a href=\"?download=1\">" + template.HTMLEscapeString(labels["download_json"]) + "</a></p>"
 		s.AdminHandler.RenderContentPage(w, r, labels["report_snapshot_title"], labels["report_snapshot_description"], content)
 		return

@@ -26,11 +26,7 @@ type sharedClusterIdentityStore struct {
 func (sharedClusterIdentityStore) IsSharedClusterStore() bool { return true }
 
 func TestClusterIdentityRequiresClusterKeyAndReturnsPrimaryContract(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	hash := sha256.Sum256([]byte(key))
 	if err := database.SetClusterState(t.Context(), "cluster.api_key_hash", hex.EncodeToString(hash[:]), nil); err != nil {
@@ -78,11 +74,7 @@ func TestClusterIdentityRequiresClusterKeyAndReturnsPrimaryContract(t *testing.T
 }
 
 func TestClusterNodeSettingsUsesValidatedPublicURLVerifier(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	hostname, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
@@ -115,11 +107,7 @@ func TestClusterNodeSettingsUsesValidatedPublicURLVerifier(t *testing.T) {
 }
 
 func TestClusterIdentityAcceptsInitKeyOnlyBeforeClusterExists(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	t.Setenv("CLUSTER_API_KEY", key)
 	server := &Server{Config: config.Default(), Store: database, instanceID: "0123456789abcdef0123456789abcdef"}
@@ -152,11 +140,7 @@ func TestValidClusterAPIKeyFormat(t *testing.T) {
 }
 
 func TestClusterAPIKeyLifecycleAndOperatorIdentity(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, ":memory:")
 	server := &Server{Store: database}
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/server/administration/nodes/api-key", strings.NewReader(`{"key":"`+key+`"}`))

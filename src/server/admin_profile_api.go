@@ -23,7 +23,7 @@ func (s *Server) handleAdminProfileTokenAPI(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	identity, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
 	if !ok || !identity.Admin || s.Store == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Administrator authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	username := chi.URLParam(r, "username")
@@ -36,11 +36,11 @@ func (s *Server) handleAdminProfileTokenAPI(w http.ResponseWriter, r *http.Reque
 	case http.MethodGet:
 		tokens, tokenStore, err := s.adminProfileTokens(r.Context(), account.ID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read administrator tokens"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if tokenStore == nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Administrator token storage is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		for _, token := range tokens {
@@ -53,12 +53,12 @@ func (s *Server) handleAdminProfileTokenAPI(w http.ResponseWriter, r *http.Reque
 	case http.MethodPost:
 		body, bodyErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1))
 		if bodyErr != nil || len(body) != 0 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "This action does not accept a request body"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		secret, token, created, err := s.createOrRotateAdminProfileToken(r.Context(), account.ID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create administrator profile token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		event := "security.token_rotated"
@@ -80,7 +80,7 @@ func (s *Server) handleAdminProfileTokenAPI(w http.ResponseWriter, r *http.Reque
 		}})
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -143,7 +143,7 @@ func (s *Server) createOrRotateAdminProfileToken(ctx context.Context, adminID in
 func (s *Server) handleAdminProfilePasswordAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
 	if !ok || !identity.Admin || s.Store == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Administrator authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	account, err := s.Store.GetAdminByUsername(r.Context(), chi.URLParam(r, "username"))
@@ -158,34 +158,34 @@ func (s *Server) handleAdminProfilePasswordAPI(w http.ResponseWriter, r *http.Re
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !admin.VerifyPassword(input.CurrentPassword, account.Password) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid current password or request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if err := s.validateUserPassword(input.NewPassword); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	lifecycle, ok := s.Store.(store.PasswordLifecycleStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password history is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	history, err := lifecycle.PasswordHistory(r.Context(), "admin", strconv.Itoa(account.ID))
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password history is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if admin.VerifyPassword(input.NewPassword, account.Password) || passwordMatchesHistory(input.NewPassword, history, true) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Password was used recently"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	adminLifecycle, ok := s.Store.(store.AdminPasswordLifecycleStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Administrator password updates are unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if err := adminLifecycle.ChangeAdminPassword(r.Context(), account.ID, admin.HashPassword(input.NewPassword), time.Now().UTC(), s.passwordHistoryCount()); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to update administrator password"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if s.Logger != nil && s.Logger.Audit != nil {

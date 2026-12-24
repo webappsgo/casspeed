@@ -60,7 +60,7 @@ func parseConfigFileDetailed(path string, data []byte, schema ...map[string]any)
 		if previousErr := yaml.Unmarshal(previous, &parsed); previousErr != nil {
 			return nil, nil, err
 		}
-		log.Printf("WARN: retaining last good config file %s after invalid edit: %v", path, err)
+		log.Printf("config.reload_rejected: invalid edit to %s; retaining last known-good configuration", filepath.Base(path))
 		return parsed, nil, nil
 	}
 	decodeErr := yaml.Unmarshal(normalizedData, &parsed)
@@ -75,7 +75,7 @@ func parseConfigFileDetailed(path string, data []byte, schema ...map[string]any)
 		if previousErr := yaml.Unmarshal(previous, &parsed); previousErr != nil {
 			return nil, nil, decodeErr
 		}
-		log.Printf("WARN: retaining last good config file %s after invalid edit: %v", path, decodeErr)
+		log.Printf("config.reload_rejected: invalid edit to %s; retaining last known-good configuration", filepath.Base(path))
 		return parsed, nil, nil
 	}
 	lastGoodConfigFiles.Lock()
@@ -181,7 +181,7 @@ func (w *Watcher) run(path, configDir, dropInDir, dataDir string, onReload func(
 			timerC = nil
 			cfg, err := Load(path)
 			if err != nil {
-				log.Printf("WARN: configuration reload failed; keeping active configuration: %v", err)
+				log.Printf("config.reload_rejected: configuration load failed; keeping active configuration")
 				continue
 			}
 			onReload(cfg)
@@ -340,10 +340,11 @@ func (c *Config) APIBasePath() string {
 
 // UserConfig controls regular-user registration independently of admin auth.
 type UserConfig struct {
-	Enabled      bool               `yaml:"enabled"`
-	Registration RegistrationConfig `yaml:"registration"`
-	Roles        UserRolesConfig    `yaml:"roles"`
-	Auth         UserAuthConfig     `yaml:"auth"`
+	Enabled          bool               `yaml:"enabled"`
+	PasswordResetTTL string             `yaml:"password_reset_ttl"`
+	Registration     RegistrationConfig `yaml:"registration"`
+	Roles            UserRolesConfig    `yaml:"roles"`
+	Auth             UserAuthConfig     `yaml:"auth"`
 }
 
 type RegistrationConfig struct {
@@ -739,12 +740,11 @@ type I18nConfig struct {
 }
 
 type PrivacyConfig struct {
-	HashReportIPs bool                    `yaml:"hash_report_ips" json:"hash_report_ips"`
-	Data          PrivacyDataConfig       `yaml:"data" json:"data"`
-	Retention     PrivacyRetentionConfig  `yaml:"retention" json:"retention"`
-	Consent       PrivacyConsentConfig    `yaml:"consent" json:"consent"`
-	Cookies       PrivacyCookiesConfig    `yaml:"cookies" json:"cookies"`
-	ThirdParty    PrivacyThirdPartyConfig `yaml:"third_party" json:"third_party"`
+	Data       PrivacyDataConfig       `yaml:"data" json:"data"`
+	Retention  PrivacyRetentionConfig  `yaml:"retention" json:"retention"`
+	Consent    PrivacyConsentConfig    `yaml:"consent" json:"consent"`
+	Cookies    PrivacyCookiesConfig    `yaml:"cookies" json:"cookies"`
+	ThirdParty PrivacyThirdPartyConfig `yaml:"third_party" json:"third_party"`
 }
 
 type PrivacyDataConfig struct {
@@ -1506,7 +1506,7 @@ func Default() *Config {
 			},
 			Cache: CacheConfig{Type: "memory", Host: "localhost", Port: 6379, TLS: false, TLSSkipVerify: true, PoolSize: 10, MinIdle: 2, Timeout: "5s", Prefix: "casspeed:", TTL: "1h", ClusterNodes: []string{}},
 			I18n:  I18nConfig{DefaultLanguage: "en", AvailableLanguages: availableLanguages},
-			Users: UserConfig{Enabled: true, Registration: RegistrationConfig{Mode: "open", RequireEmailVerification: true, InviteExpiration: "7d"}, Roles: UserRolesConfig{Available: []string{"admin", "moderator", "user"}, Default: "user", Permissions: map[string][]string{}}, Auth: UserAuthConfig{Allow2FA: true, PasswordMinLength: 8}},
+			Users: UserConfig{Enabled: true, PasswordResetTTL: "1h", Registration: RegistrationConfig{Mode: "open", RequireEmailVerification: true, InviteExpiration: "7d"}, Roles: UserRolesConfig{Available: []string{"admin", "moderator", "user"}, Default: "user", Permissions: map[string][]string{}}, Auth: UserAuthConfig{Allow2FA: true, PasswordMinLength: 8}},
 			Security: ServerSecurityConfig{
 				Reports:        SecurityReportsConfig{RetentionDays: 365},
 				Password:       PasswordPolicyConfig{MinLength: 8},
@@ -2940,6 +2940,7 @@ func providerDefaults(values []any, name string) map[string]any {
 // Load reads configuration from file, merging with defaults
 func Load(path string) (*Config, error) {
 	cfg := Default()
+	cfg.Runtime.ConfigDir = filepath.Dir(path)
 	dropInDir, dropInErr := configDropInDir(filepath.Dir(path))
 	if dropInErr != nil {
 		return nil, dropInErr
@@ -6122,15 +6123,18 @@ func (c *Config) Validate() error {
 // ValidateDatabase checks the saved database connection settings without
 // applying defaults or changing unrelated configuration.
 func (c *Config) ValidateDatabase() error {
-	return validateDatabaseConfig(&c.Server.Database)
+	if err := validateDatabaseConfig(&c.Server.Database); err != nil {
+		return err
+	}
+	return resolveDatabaseTLSFiles(&c.Server.Database, c.Runtime.ConfigDir)
 }
 
 // ValidateStartup checks the application configuration while allowing the
 // database connection settings to fail into the server's maintenance mode.
 func (c *Config) ValidateStartup() error {
 	database := c.Server.Database
-	if err := validateDatabaseConfig(&c.Server.Database); err != nil {
-		log.Printf("ERROR: server.database.url is invalid; use the URL form; continuing startup in maintenance mode")
+	if err := c.ValidateDatabase(); err != nil {
+		log.Printf("ERROR: database connection configuration is invalid (%v); continuing startup in maintenance mode", err)
 		c.Server.Database = Default().Server.Database
 		validationErr := c.validate(false)
 		c.Server.Database = database
@@ -6141,7 +6145,7 @@ func (c *Config) ValidateStartup() error {
 
 func (c *Config) validate(validateDatabase bool) error {
 	if validateDatabase {
-		if err := validateDatabaseConfig(&c.Server.Database); err != nil {
+		if err := c.ValidateDatabase(); err != nil {
 			return err
 		}
 	}
@@ -6376,6 +6380,13 @@ func (c *Config) validate(validateDatabase bool) error {
 	}
 	if c.Server.Users.Registration.Mode != "open" && c.Server.Users.Registration.Mode != "private" {
 		return fmt.Errorf("server.users.registration.mode must be open or private")
+	}
+	if strings.TrimSpace(c.Server.Users.PasswordResetTTL) == "" {
+		c.Server.Users.PasswordResetTTL = "1h"
+	}
+	passwordResetTTL, err := time.ParseDuration(strings.TrimSpace(c.Server.Users.PasswordResetTTL))
+	if err != nil || passwordResetTTL <= 0 {
+		return fmt.Errorf("server.users.password_reset_ttl must be a positive duration")
 	}
 	if c.Server.Users.Registration.InviteExpiration == "" {
 		c.Server.Users.Registration.InviteExpiration = "7d"
@@ -6722,6 +6733,102 @@ func validateDatabaseConfig(database *Database) error {
 		return errors.New("server.database.url is required for the remote-only libsql driver")
 	}
 	return validateDatabasePoolSettings(database)
+}
+
+func resolveDatabaseTLSFiles(database *Database, configDir string) error {
+	if database == nil || normalizeDatabaseDriver(database.Driver) == "libsql" || strings.TrimSpace(configDir) == "" {
+		return nil
+	}
+	parameterNames := []string{"sslrootcert", "sslcert", "sslkey", "ssl_ca", "ssl_cert", "ssl_key", "certificate", "casspeed_client_cert", "casspeed_client_key"}
+	hasPath := strings.TrimSpace(database.SSLCA) != "" || strings.TrimSpace(database.SSLCert) != "" || strings.TrimSpace(database.SSLKey) != ""
+	if database.URL != "" {
+		if connection, err := url.Parse(database.URL); err == nil && connection != nil {
+			query := connection.Query()
+			for _, name := range parameterNames {
+				if len(query[name]) > 0 {
+					hasPath = true
+					break
+				}
+			}
+		}
+	}
+	if !hasPath {
+		return nil
+	}
+	base := filepath.Join(configDir, "ssl")
+	resolvedBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return errors.New("server.database TLS files require an existing config_dir/ssl directory")
+	}
+	resolve := func(key, raw string) (string, error) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return "", nil
+		}
+		path := raw
+		if !filepath.IsAbs(path) {
+			if filepath.Clean(path) != path || path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("server.database.%s must stay inside config_dir/ssl", key)
+			}
+			path = filepath.Join(base, path)
+		}
+		resolvedPath, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", fmt.Errorf("server.database.%s must reference a file inside config_dir/ssl", key)
+		}
+		relative, err := filepath.Rel(resolvedBase, resolvedPath)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("server.database.%s must stay inside config_dir/ssl", key)
+		}
+		info, err := os.Lstat(resolvedPath)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("server.database.%s must reference a regular file", key)
+		}
+		if key == "ssl_key" && runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+			return "", errors.New("server.database.ssl_key must be a mode-0600 file")
+		}
+		return resolvedPath, nil
+	}
+	for _, item := range []struct {
+		key   string
+		value *string
+	}{{"ssl_ca", &database.SSLCA}, {"ssl_cert", &database.SSLCert}, {"ssl_key", &database.SSLKey}} {
+		resolved, err := resolve(item.key, *item.value)
+		if err != nil {
+			return err
+		}
+		*item.value = resolved
+	}
+	if database.URL == "" {
+		return nil
+	}
+	connection, err := url.Parse(database.URL)
+	if err != nil || connection == nil || connection.Scheme == "" {
+		return nil
+	}
+	query := connection.Query()
+	parameters := []struct{ name, key string }{
+		{"sslrootcert", "ssl_ca"}, {"sslcert", "ssl_cert"}, {"sslkey", "ssl_key"},
+		{"ssl_ca", "ssl_ca"}, {"ssl_cert", "ssl_cert"}, {"ssl_key", "ssl_key"},
+		{"certificate", "ssl_ca"}, {"casspeed_client_cert", "ssl_cert"}, {"casspeed_client_key", "ssl_key"},
+	}
+	for _, item := range parameters {
+		values, ok := query[item.name]
+		if !ok {
+			continue
+		}
+		if len(values) != 1 {
+			return fmt.Errorf("server.database.url %s must be specified once", item.name)
+		}
+		resolved, err := resolve(item.key, values[0])
+		if err != nil {
+			return err
+		}
+		query.Set(item.name, resolved)
+	}
+	connection.RawQuery = query.Encode()
+	database.URL = connection.String()
+	return nil
 }
 
 func validPostgresSocketURL(connection *url.URL) bool {

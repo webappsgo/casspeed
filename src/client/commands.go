@@ -1685,12 +1685,103 @@ type cliRelease struct {
 type cliAutodiscover struct {
 	OK   bool `json:"ok"`
 	Data struct {
+		Name          string                `json:"name"`
+		Version       string                `json:"version"`
 		CLIVersions   map[string]cliRelease `json:"cli_versions"`
 		CLIMinVersion string                `json:"cli_min_version"`
 		API           struct {
 			CurrentVersion string `json:"current_version"`
 		} `json:"api"`
 	} `json:"data"`
+}
+
+type cliServerInfo struct {
+	Name    string
+	Version string
+}
+
+func discoverCLIProjectServer(serverURL string) (cliServerInfo, error) {
+	parsed, err := url.Parse(strings.TrimSpace(serverURL))
+	if err != nil || parsed == nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "https" && !isLocalHTTP(parsed)) {
+		return cliServerInfo{}, errors.New("server URL must use HTTPS (HTTP is allowed only for localhost)")
+	}
+	origin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
+	endpointURL := *parsed
+	endpointURL.RawQuery = ""
+	endpointURL.Fragment = ""
+	endpointURL.Path = strings.TrimRight(endpointURL.Path, "/") + "/api/autodiscover"
+	endpointURL.RawPath = ""
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
+		if request.URL.Scheme != origin.Scheme || !strings.EqualFold(request.URL.Host, origin.Host) {
+			return errors.New("server discovery redirect changed origin")
+		}
+		if len(via) >= 5 {
+			return errors.New("too many server discovery redirects")
+		}
+		return nil
+	}}
+	request, err := http.NewRequest(http.MethodGet, endpointURL.String(), nil)
+	if err != nil {
+		return cliServerInfo{}, fmt.Errorf("create server discovery request: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", clientName+"/"+Version)
+	response, err := client.Do(request)
+	if err != nil {
+		return cliServerInfo{}, fmt.Errorf("check server %s: %w", origin, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return cliServerInfo{}, fmt.Errorf("server %s autodiscover returned %s", origin, response.Status)
+	}
+	var discovery cliAutodiscover
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&discovery); err != nil {
+		return cliServerInfo{}, fmt.Errorf("decode server %s autodiscover: %w", origin, err)
+	}
+	_, expectedName := moduleOrgAndName()
+	if !discovery.OK || discovery.Data.Name != expectedName {
+		return cliServerInfo{}, fmt.Errorf("server %s did not identify itself as %s", origin, expectedName)
+	}
+	if strings.TrimSpace(discovery.Data.Version) == "" {
+		return cliServerInfo{}, fmt.Errorf("server %s did not report its version", origin)
+	}
+	return cliServerInfo{Name: discovery.Data.Name, Version: discovery.Data.Version}, nil
+}
+
+func validateCLIProjectServer(serverURL string) error {
+	_, err := discoverCLIProjectServer(serverURL)
+	return err
+}
+
+func resolveCLIProjectServer(flagValue string, flagSet bool, environment, domain, configured string, cluster []string, check func(string) error) (string, error) {
+	_, expectedName := moduleOrgAndName()
+	if flagSet {
+		if err := check(flagValue); err != nil {
+			return "", fmt.Errorf("--server %q is not a valid %s server: %w", flagValue, expectedName, err)
+		}
+		return flagValue, nil
+	}
+	if environment != "" {
+		if err := check(environment); err != nil {
+			return "", fmt.Errorf("CASSPEED_SERVER_PRIMARY %q is not a valid %s server: %w", environment, expectedName, err)
+		}
+		return environment, nil
+	}
+	if domain != "" {
+		if err := check(domain); err != nil {
+			return "", fmt.Errorf("DOMAIN %q is not a valid %s server: %w", domain, expectedName, err)
+		}
+		return domain, nil
+	}
+	for _, candidate := range append([]string{configured}, cluster...) {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if err := check(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+	return "", nil
 }
 
 func checkAndUpdateCLI(serverURL, token, action string, originalArgs []string, stdin io.Reader, stdout, stderr io.Writer, configPaths ...string) (int, bool) {

@@ -123,10 +123,7 @@ func TestClusterJoinRequestsRestartOnlyOnce(t *testing.T) {
 
 func newClusterBootstrapReceiverFixture(t *testing.T) (*Server, *store.SQLiteStore, string, string, func()) {
 	t.Helper()
-	remote, err := store.NewSQLiteStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
+	remote := newSharedSQLiteTestStore(t, ":memory:")
 	now := time.Now().UTC()
 	token := "node_0123456789abcdefghijklmnopqrstuv"
 	hostname, err := os.Hostname()

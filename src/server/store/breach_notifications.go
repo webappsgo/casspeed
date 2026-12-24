@@ -5,21 +5,21 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
+
+	"github.com/casapps/casspeed/src/server/model"
 )
 
 func (s *SQLiteStore) QueueBreachNotifications(ctx context.Context, breachID string, userIDs []string, queuedAt time.Time) (int, error) {
 	if breachID == "" || queuedAt.IsZero() {
 		return 0, errors.New("breach notification queue requires an id and timestamp")
 	}
-	ids := make([]int64, 0, len(userIDs))
+	ids := make([]string, 0, len(userIDs))
 	for _, userID := range userIDs {
-		id, parseErr := strconv.ParseInt(userID, 10, 64)
-		if parseErr != nil || id < 1 {
+		if userID == "" {
 			return 0, fmt.Errorf("invalid user id for breach notification")
 		}
-		ids = append(ids, id)
+		ids = append(ids, userID)
 	}
 	const batchSize = 500
 	queued := 0
@@ -71,11 +71,11 @@ func (s *SQLiteStore) ListQueuedBreachNotifications(ctx context.Context, breachI
 	items := make([]BreachNotification, 0)
 	for rows.Next() {
 		var item BreachNotification
-		var userID int64
+		var userID any
 		if err := rows.Scan(&item.BreachID, &userID, &item.Status, &item.QueuedAt); err != nil {
 			return nil, err
 		}
-		item.UserID = strconv.FormatInt(userID, 10)
+		item.UserID = model.UserIDString(userID)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -85,8 +85,7 @@ func (s *SQLiteStore) UpdateBreachNotification(ctx context.Context, breachID, us
 	if status != "sent" && status != "failed" {
 		return errors.New("invalid breach notification status")
 	}
-	id, err := strconv.ParseInt(userID, 10, 64)
-	if err != nil || id < 1 {
+	if userID == "" {
 		return errors.New("invalid user id for breach notification")
 	}
 	var sent any
@@ -99,7 +98,7 @@ func (s *SQLiteStore) UpdateBreachNotification(ctx context.Context, breachID, us
 		return errors.New("failed breach notification requires an error code")
 	}
 	return writeStoreTransaction(ctx, s.server(), func(tx sqlTransaction) error {
-		result, err := tx.ExecContext(ctx, `UPDATE breach_notifications SET status=?,sent_at=?,error=? WHERE breach_id=? AND user_id=? AND status='queued'`, status, sent, errorCode, breachID, id)
+		result, err := tx.ExecContext(ctx, `UPDATE breach_notifications SET status=?,sent_at=?,error=? WHERE breach_id=? AND user_id=? AND status='queued'`, status, sent, errorCode, breachID, userID)
 		if err != nil {
 			return err
 		}

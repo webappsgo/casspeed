@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -29,7 +27,7 @@ func (s *SQLiteStore) RecordUserLoginActivity(ctx context.Context, userID, resul
 	if result != "success" && result != "failure" {
 		return fmt.Errorf("unsupported login activity result")
 	}
-	id, err := parseActivityUserID(userID)
+	id, err := activityUserID(userID)
 	if err != nil {
 		return err
 	}
@@ -41,7 +39,7 @@ func (s *SQLiteStore) RecordUserLoginActivity(ctx context.Context, userID, resul
 }
 
 func (s *SQLiteStore) RecordUserAPIRequest(ctx context.Context, userID string, occurredAt time.Time) error {
-	id, err := parseActivityUserID(userID)
+	id, err := activityUserID(userID)
 	if err != nil {
 		return err
 	}
@@ -54,7 +52,7 @@ func (s *SQLiteStore) RecordUserAPIRequest(ctx context.Context, userID string, o
 }
 
 func (s *SQLiteStore) GetRecentUserLoginActivity(ctx context.Context, userID string, limit int) ([]UserLoginActivity, error) {
-	id, err := parseActivityUserID(userID)
+	id, err := activityUserID(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +76,7 @@ func (s *SQLiteStore) GetRecentUserLoginActivity(ctx context.Context, userID str
 }
 
 func (s *SQLiteStore) GetUserAPIDailyActivity(ctx context.Context, userID, sinceDate string) ([]UserDailyAPIActivity, error) {
-	id, err := parseActivityUserID(userID)
+	id, err := activityUserID(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,12 +99,11 @@ func (s *SQLiteStore) GetUserAPIDailyActivity(ctx context.Context, userID, since
 	return activities, rows.Err()
 }
 
-func parseActivityUserID(userID string) (int64, error) {
-	id, err := strconv.ParseInt(strings.TrimSpace(userID), 10, 64)
-	if err != nil || id < 1 {
-		return 0, fmt.Errorf("invalid user activity owner")
+func activityUserID(userID string) (string, error) {
+	if userID == "" {
+		return "", fmt.Errorf("invalid user activity owner")
 	}
-	return id, nil
+	return userID, nil
 }
 
 var _ UserActivityStore = (*SQLiteStore)(nil)

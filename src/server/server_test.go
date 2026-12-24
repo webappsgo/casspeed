@@ -993,8 +993,9 @@ func TestRateLimitMiddlewareMinIntervalAndPassThrough(t *testing.T) {
 		t.Fatalf("first target request status = %d, want 204", first.Code)
 	}
 	second := httptest.NewRecorder()
-	wrapped.ServeHTTP(second, httptest.NewRequest(http.MethodPost, "/api/v1/speed-tests", nil))
-	if second.Code != http.StatusTooManyRequests || !strings.Contains(second.Body.String(), "Test interval too short") {
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/v1/speed-tests", nil)
+	wrapped.ServeHTTP(second, secondRequest)
+	if second.Code != http.StatusTooManyRequests || !strings.Contains(second.Body.String(), localizedHTTPMessage(secondRequest, second.Code)) {
 		t.Errorf("second target response = %d %q, want interval rejection", second.Code, second.Body.String())
 	}
 	if second.Header().Get("Retry-After") == "" {

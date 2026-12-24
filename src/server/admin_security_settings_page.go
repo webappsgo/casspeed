@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var adminSecuritySettingsPageTemplate = template.Must(template.New("admin-security-settings").Parse(`<section class="section-card stack" aria-labelledby="security-settings-form-heading"><h2 id="security-settings-form-heading">{{.FormTitle}}</h2>{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}{{if .Saved}}<p class="alert alert-success" role="status">{{.Saved}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="security-settings-json">{{.SettingsLabel}}</label><textarea class="input" id="security-settings-json" name="settings" rows="24" spellcheck="false" required>{{.Settings}}</textarea><p>{{.Help}}</p><button class="btn btn-primary" type="submit">{{.Save}}</button></form></section>`))
+var adminSecuritySettingsPageTemplate = template.Must(template.New("admin-security-settings").Parse(`<section class="section-card stack" aria-labelledby="security-settings-form-heading"><h2 id="security-settings-form-heading">{{.FormTitle}}</h2>{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}{{if .Saved}}<p class="alert alert-success" role="status">{{.Saved}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="security-settings-json">{{.SettingsLabel}}</label><textarea class="input" id="security-settings-json" name="settings" rows="24" spellcheck="false" required>{{.Settings}}</textarea><p>{{.Help}}</p><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.Save}}</button></form></section>`))
 
 func (s *Server) handleAdminSecuritySettingsPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -83,6 +83,7 @@ func (s *Server) renderAdminSecuritySettings(w http.ResponseWriter, r *http.Requ
 		"settings":    catalog.T("admin.security_settings.settings", nil),
 		"help":        catalog.T("admin.security_settings.help", nil),
 		"save":        catalog.T("admin.security_settings.save", nil),
+		"loading":     catalog.T("common.loading", nil),
 		"saved":       catalog.T("admin.security_settings.saved", nil),
 		"invalid":     catalog.T("admin.security_settings.invalid", nil),
 		"error":       catalog.T("admin.security_settings.error", nil),
@@ -95,7 +96,7 @@ func (s *Server) renderAdminSecuritySettings(w http.ResponseWriter, r *http.Requ
 		"Path": prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/security/settings"),
 		"CSRF": s.issuePreferenceCSRF(w, r), "Settings": strings.TrimSpace(string(encoded)),
 		"FormTitle": labels["form"], "SettingsLabel": labels["settings"],
-		"Help": labels["help"], "Save": labels["save"], "Saved": saved, "Error": errorText,
+		"Help": labels["help"], "Save": labels["save"], "Loading": labels["loading"], "Saved": saved, "Error": errorText,
 	})
 	s.AdminHandler.RenderContentPage(w, r, labels["title"], labels["description"], content)
 }

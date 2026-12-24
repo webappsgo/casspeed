@@ -131,7 +131,7 @@ func TestBlocklistAdminSettingsAndSourceAPIs(t *testing.T) {
 		}
 		immutableID := httptest.NewRecorder()
 		s.handleAdminBlocklistSourceAPI(immutableID, withBlocklistID(httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"id":"renamed","enabled":false}`)), "test_list"))
-		if immutableID.Code != http.StatusUnprocessableEntity || !strings.Contains(immutableID.Body.String(), "immutable") {
+		if immutableID.Code != http.StatusUnprocessableEntity || !strings.Contains(immutableID.Body.String(), `"error":"VALIDATION_FAILED"`) || s.Config.Server.Security.Blocklists.ExtraSources[0].ID != "test_list" {
 			t.Fatalf("PATCH id mutation status/body = %d/%s", immutableID.Code, immutableID.Body.String())
 		}
 		nullID := httptest.NewRecorder()

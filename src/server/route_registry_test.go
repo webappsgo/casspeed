@@ -156,6 +156,36 @@ func TestMountedPageRouteKeepsTemplateInventoryAndConcretePageAudience(t *testin
 	}
 }
 
+func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
+	root := chi.NewRouter()
+	router := newRouteRecorder(root, registry, "")
+	declaration := swagger.Route{
+		Method: http.MethodGet, Kind: "internal", Internal: true,
+		Path: "/api/v1/server/metrics", RuntimePath: "/api/v1/server/metrics",
+		Summary: "Internal metrics scrape", Auth: "service", Listed: false,
+	}
+	registry.Mount(router, declaration, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	registered, ok := registry.Match(http.MethodGet, "/api/v1/server/metrics")
+	if !ok || registered.Kind != "internal" || !registered.Internal || registered.Summary != declaration.Summary || registered.Auth != declaration.Auth {
+		t.Fatalf("mounted internal route did not retain its declaration: %#v, %t", registered, ok)
+	}
+	if routes := registry.OpenAPIRoutes(); len(routes) != 0 {
+		t.Fatalf("internal route appeared in OpenAPI inventory: %#v", routes)
+	}
+	if pages := registry.Pages(); len(pages) != 0 {
+		t.Fatalf("internal route appeared in rendered-page inventory: %#v", pages)
+	}
+	response := httptest.NewRecorder()
+	root.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/server/metrics", nil))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("mounted internal route status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+}
+
 func TestRouteRegistryMountsDiscoveryAndHealthByOperationID(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1"}
 	root := chi.NewRouter()

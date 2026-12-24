@@ -9,7 +9,7 @@ import (
 	"github.com/casapps/casspeed/src/config"
 )
 
-var trackingAdminTemplate = template.Must(template.New("tracking-admin").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label class="form-group-label" for="tracking-type">{{index .Labels "platform"}}</label><select class="input" id="tracking-type" name="type">{{range .Types}}<option value="{{.}}" {{if eq $.Tracking.Type .}}selected{{end}}>{{.}}</option>{{end}}</select></div><div class="form-group"><label class="form-group-label" for="tracking-id">{{index .Labels "tracking_id"}}</label><input class="input" id="tracking-id" name="id" value="{{.Tracking.ID}}"></div>{{if not .TorRequest}}<div class="form-group"><label class="form-group-label" for="tracking-url">{{index .Labels "analytics_url"}}</label><input class="input" id="tracking-url" type="url" name="url" value="{{.Tracking.URL}}"><p class="form-group-help">{{index .Labels "provider_url_help"}}</p></div>{{end}}<section class="stack" aria-labelledby="tracking-preview-title"><h2 id="tracking-preview-title">{{index .Labels "generated_markup"}}</h2><pre class="code-block"><code>{{.Preview}}</code></pre></section><button class="btn btn-primary" type="submit">{{index .Labels "save"}}</button></form>`))
+var trackingAdminTemplate = template.Must(template.New("tracking-admin").Parse(`<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label class="form-group-label" for="tracking-type">{{index .Labels "platform"}}</label><select class="input" id="tracking-type" name="type">{{range .Types}}<option value="{{.}}" {{if eq $.Tracking.Type .}}selected{{end}}>{{.}}</option>{{end}}</select></div><div class="form-group"><label class="form-group-label" for="tracking-id">{{index .Labels "tracking_id"}}</label><input class="input" id="tracking-id" name="id" value="{{.Tracking.ID}}"></div>{{if not .TorRequest}}<div class="form-group"><label class="form-group-label" for="tracking-url">{{index .Labels "analytics_url"}}</label><input class="input" id="tracking-url" type="url" name="url" value="{{.Tracking.URL}}"><p class="form-group-help">{{index .Labels "provider_url_help"}}</p></div>{{end}}<section class="stack" aria-labelledby="tracking-preview-title"><h2 id="tracking-preview-title">{{index .Labels "generated_markup"}}</h2><pre class="code-block"><code>{{.Preview}}</code></pre></section><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{index .Labels "save"}}</button></form>`))
 
 func (s *Server) handleTrackingAdminPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -61,7 +61,7 @@ func (s *Server) handleTrackingAdminPage(w http.ResponseWriter, r *http.Request)
 		preview = serverAdminText(r, "admin.legacy.tracking.hidden_on_tor")
 	}
 	labels := serverAdminLabels(r, "admin.legacy.tracking", "platform", "tracking_id", "analytics_url", "provider_url_help", "generated_markup", "save")
-	content := executeTemplate(trackingAdminTemplate, map[string]any{"Path": prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/tracking"), "CSRF": csrf, "Tracking": tracking, "Types": []string{"none", "google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare"}, "Preview": preview, "Labels": labels, "TorRequest": torRequest})
+	content := executeTemplate(trackingAdminTemplate, map[string]any{"Loading": serverAdminCatalog(r).T("common.loading", nil), "Path": prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/tracking"), "CSRF": csrf, "Tracking": tracking, "Types": []string{"none", "google", "matomo", "piwik", "owa", "fathom", "plausible", "umami", "simple", "cloudflare"}, "Preview": preview, "Labels": labels, "TorRequest": torRequest})
 	catalog := serverAdminCatalog(r)
 	s.AdminHandler.RenderContentPage(w, r, catalog.T("admin.legacy.tracking.title", nil), catalog.T("admin.legacy.tracking.description", nil), content)
 }
@@ -105,7 +105,7 @@ func (s *Server) handleTrackingAdminAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method != http.MethodPatch {
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": serverAdminText(r, "errors.http_405_message")})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var candidate config.TrackingConfig

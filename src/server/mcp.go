@@ -68,11 +68,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	s.auditMCP("mcp.request", "", "")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		s.mcpHTTPError(w, 405, "method_not_allowed", "MCP accepts POST only")
+		s.mcpHTTPError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
 	if !s.mcpOriginAllowed(r) {
-		s.mcpHTTPError(w, 403, "forbidden", "Origin is not allowed")
+		s.mcpHTTPError(w, r, http.StatusForbidden, "FORBIDDEN")
 		return
 	}
 	const bearer = "Bearer "
@@ -80,7 +80,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(auth, bearer) || strings.TrimSpace(strings.TrimPrefix(auth, bearer)) == "" {
 		s.auditMCP("mcp.auth.failure", "", "")
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		s.mcpAuthError(w, nil)
+		s.mcpAuthError(w, r, nil)
 		return
 	}
 	rawToken := strings.TrimPrefix(auth, bearer)
@@ -88,7 +88,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !valid || token.Scope == "agent" {
 		s.auditMCP("mcp.auth.failure", "", "")
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		s.mcpAuthError(w, nil)
+		s.mcpAuthError(w, r, nil)
 		return
 	}
 	if !identity.Admin && identity.UserID != "" {
@@ -101,24 +101,24 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	rawBody, bodyErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	var req mcpRequest
 	if bodyErr != nil || json.Unmarshal(rawBody, &req) != nil {
-		s.mcpHTTPError(w, 400, "bad_request", "Invalid JSON-RPC request")
+		s.mcpHTTPError(w, r, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	s.auditMCP("mcp.request", token.ID, req.Method)
 	protocolHeader := r.Header.Get("MCP-Protocol-Version")
 	if req.Method == "initialize" || (protocolHeader != "" && protocolHeader != mcpProtocolVersion) {
 		w.Header().Set("MCP-Protocol-Version", mcpProtocolVersion)
-		s.mcpRPCError(w, 400, req.ID, -32001, "Unsupported protocol version", map[string]any{"supported": []string{mcpProtocolVersion}})
+		s.mcpRPCError(w, r, http.StatusBadRequest, req.ID, -32001, map[string]any{"supported": []string{mcpProtocolVersion}})
 		return
 	}
 	if protocolHeader != mcpProtocolVersion || req.JSONRPC != "2.0" || r.Header.Get("Mcp-Method") != req.Method || req.Meta["io.modelcontextprotocol/protocolVersion"] != mcpProtocolVersion {
-		s.mcpRPCError(w, 400, req.ID, -32020, "HeaderMismatch", nil)
+		s.mcpRPCError(w, r, http.StatusBadRequest, req.ID, -32020, nil)
 		return
 	}
 	var params map[string]any
 	if len(req.Params) > 0 && string(req.Params) != "null" {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			s.mcpRPCError(w, 400, req.ID, -32020, "HeaderMismatch", nil)
+			s.mcpRPCError(w, r, http.StatusBadRequest, req.ID, -32020, nil)
 			return
 		}
 	}
@@ -129,12 +129,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		headerName, ok := decodeMCPName(r.Header.Get("Mcp-Name"))
 		if !ok || name == "" || name != headerName {
-			s.mcpRPCError(w, 400, req.ID, -32020, "HeaderMismatch", nil)
+			s.mcpRPCError(w, r, http.StatusBadRequest, req.ID, -32020, nil)
 			return
 		}
 	}
 	if req.Method != "tools/list" && req.Method != "tools/call" {
-		s.mcpRPCError(w, 404, req.ID, -32601, "Method not found", nil)
+		s.mcpRPCError(w, r, http.StatusNotFound, req.ID, -32601, nil)
 		return
 	}
 	scope := token.Scope
@@ -144,7 +144,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	operator := strings.HasPrefix(token.TokenPrefix, "adm_") && scope == "global"
 	tools, err := s.mcpToolsFor(r, scope, operator)
 	if err != nil {
-		s.mcpRPCError(w, 500, req.ID, -32603, "Unable to load API tools", nil)
+		s.mcpRPCError(w, r, http.StatusInternalServerError, req.ID, -32603, nil)
 		return
 	}
 	if req.Method == "tools/list" {
@@ -153,7 +153,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	var call mcpToolCall
 	if err := json.Unmarshal(req.Params, &call); err != nil || call.Name == "" {
-		s.mcpRPCError(w, 400, req.ID, -32602, "Invalid params", nil)
+		s.mcpRPCError(w, r, http.StatusBadRequest, req.ID, -32602, nil)
 		return
 	}
 	for _, tool := range tools {
@@ -164,7 +164,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.mcpRPCError(w, 404, req.ID, -32601, "Method not found", nil)
+	s.mcpRPCError(w, r, http.StatusNotFound, req.ID, -32601, nil)
 }
 
 func (s *Server) mcpTools(r *http.Request) ([]mcpTool, error) {
@@ -369,18 +369,18 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 	properties, _ := tool.InputSchema["properties"].(map[string]any)
 	for key := range args {
 		if _, ok := properties[key]; !ok {
-			return `{"ok":false,"error":"INVALID_ARGUMENT","message":"Unknown tool argument"}`, true
+			return mcpInvalidArgument(parent), true
 		}
 	}
 	path := tool.Path
 	for _, match := range mcpPathParam.FindAllStringSubmatch(tool.Path, -1) {
 		value, ok := args[match[1]]
 		if !ok {
-			return `{"ok":false,"error":"INVALID_ARGUMENT","message":"Missing path parameter"}`, true
+			return mcpInvalidArgument(parent), true
 		}
 		segment := fmt.Sprint(value)
 		if !mcpSafePathValue.MatchString(segment) || segment == "." || segment == ".." {
-			return `{"ok":false,"error":"INVALID_ARGUMENT","message":"Invalid path parameter"}`, true
+			return mcpInvalidArgument(parent), true
 		}
 		path = strings.Replace(path, "{"+match[1]+"}", url.PathEscape(segment), 1)
 	}
@@ -399,7 +399,7 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 			encoded, _ := value.(string)
 			raw, err := base64.StdEncoding.DecodeString(encoded)
 			if err != nil {
-				return `{"ok":false,"error":"INVALID_ARGUMENT","message":"Binary body must be base64 encoded"}`, true
+				return mcpInvalidArgument(parent), true
 			}
 			body = bytes.NewReader(raw)
 		} else {
@@ -439,7 +439,7 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 	if rec.Code < 200 || rec.Code >= 300 {
 		var apiError map[string]any
 		if json.Unmarshal(rec.Body.Bytes(), &apiError) != nil || apiError["ok"] != false || apiError["error"] == nil || apiError["message"] == nil {
-			raw, _ := json.Marshal(map[string]any{"ok": false, "error": http.StatusText(rec.Code), "message": http.StatusText(rec.Code)})
+			raw, _ := json.Marshal(map[string]any{"ok": false, "error": "REQUEST_FAILED", "message": localizedHTTPMessage(parent, rec.Code)})
 			result = string(raw)
 		}
 	}
@@ -447,6 +447,17 @@ func (s *Server) mcpDispatch(parent *http.Request, tool mcpTool, args map[string
 		result = fmt.Sprintf(`{"ok":%t}`, rec.Code >= 200 && rec.Code < 300)
 	}
 	return result, rec.Code < 200 || rec.Code >= 300
+}
+
+func mcpInvalidArgument(r *http.Request) string {
+	response, err := json.Marshal(map[string]any{
+		"ok": false, "error": "INVALID_ARGUMENT",
+		"message": localizedHTTPMessage(r, http.StatusBadRequest),
+	})
+	if err != nil {
+		return `{"ok":false,"error":"INVALID_ARGUMENT"}`
+	}
+	return string(response)
 }
 
 func (s *Server) auditMCP(event, tokenID, operation string) {
@@ -493,24 +504,24 @@ func decodeMCPName(value string) (string, bool) {
 	}
 	return value, value != ""
 }
-func (s *Server) mcpHTTPError(w http.ResponseWriter, status int, code, message string) {
+func (s *Server) mcpHTTPError(w http.ResponseWriter, r *http.Request, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code, "message": message})
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code, "message": localizedHTTPMessage(r, status)})
 }
-func (s *Server) mcpAuthError(w http.ResponseWriter, raw json.RawMessage) {
+func (s *Server) mcpAuthError(w http.ResponseWriter, r *http.Request, raw json.RawMessage) {
 	var request struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &request) == nil && request.JSONRPC == "2.0" {
-		s.mcpRPCError(w, http.StatusUnauthorized, request.ID, -32000, "Unauthorized", nil)
+		s.mcpRPCError(w, r, http.StatusUnauthorized, request.ID, -32000, nil)
 		return
 	}
-	s.mcpHTTPError(w, http.StatusUnauthorized, "unauthorized", "A valid Bearer token is required")
+	s.mcpHTTPError(w, r, http.StatusUnauthorized, "UNAUTHORIZED")
 }
-func (s *Server) mcpRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, message string, data any) {
-	rpcError := map[string]any{"code": code, "message": message}
+func (s *Server) mcpRPCError(w http.ResponseWriter, r *http.Request, status int, id json.RawMessage, code int, data any) {
+	rpcError := map[string]any{"code": code, "message": localizedHTTPMessage(r, status)}
 	if data != nil {
 		rpcError["data"] = data
 	}

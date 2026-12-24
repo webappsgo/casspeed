@@ -240,6 +240,34 @@ func (s *Server) sessionActivityMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Authorization") == "" {
 			request = s.mapSessionCookies(r)
 		}
+		pendingStepUp := s.userStepUpPending(request)
+		if pendingStepUp && !isUserMFAEnrollmentRoute(request) {
+			if userID, needsStepUp := s.newCountrySensitiveUser(request); needsStepUp && s.requireUserStepUp(w, request, userID) {
+				s.notifyUserSecurityEvent(request.Context(), userID, "Two-factor verification is required before this sensitive action can continue. Review your account security after verification.", "/users/security")
+				return
+			}
+			if strings.HasPrefix(request.URL.Path, "/api/") {
+				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "MFA_ENROLLMENT_REQUIRED", "action": "/users/security/2fa"})
+			} else {
+				http.Redirect(w, request, prefixPagePath(requestPathPrefix(request), "/users/security/2fa"), http.StatusSeeOther)
+			}
+			return
+		}
+		if !pendingStepUp {
+			if userID, needsStepUp := s.newCountrySensitiveUser(request); needsStepUp && s.requireUserStepUp(w, request, userID) {
+				s.notifyUserSecurityEvent(request.Context(), userID, "Two-factor verification is required before this sensitive action can continue. Review your account security after verification.", "/users/security")
+				return
+			}
+		}
+		if !pendingStepUp && s.observeUserSession(request) {
+			http.SetCookie(w, &http.Cookie{Name: "user_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: request.TLS != nil, SameSite: http.SameSiteLaxMode})
+			if strings.HasPrefix(request.URL.Path, "/api/") {
+				writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized), "code": "SESSION_ANOMALY"})
+			} else {
+				http.Redirect(w, request, prefixPagePath(requestPathPrefix(request), "/server/auth/login"), http.StatusSeeOther)
+			}
+			return
+		}
 		writer := &sessionCookieWriter{ResponseWriter: w, server: s, request: request, expired: s.hasExpiredWebSession(request)}
 		if !requestutil.IsHeadRequest(request.Context()) {
 			s.extendWebSession(writer, request)
@@ -275,7 +303,7 @@ func (s *Server) restrictPasswordChangeSession(w http.ResponseWriter, r *http.Re
 		session, loadErr := s.Store.GetSession(r.Context(), cookie.Value)
 		if loadErr == nil && session != nil && session.MustChangePassword && !passwordChangeSessionRouteAllowed(path, r.Method) {
 			if strings.HasPrefix(path, "/api/") {
-				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Password change required", "code": "PASSWORD_CHANGE_REQUIRED"})
+				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "PASSWORD_CHANGE_REQUIRED"})
 			} else {
 				http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/auth/password/change-required"), http.StatusSeeOther)
 			}
@@ -286,7 +314,7 @@ func (s *Server) restrictPasswordChangeSession(w http.ResponseWriter, r *http.Re
 		session, loadErr := s.Store.GetAdminSession(r.Context(), cookie.Value)
 		if loadErr == nil && session != nil && session.MustChangePassword && !passwordChangeSessionRouteAllowed(path, r.Method) {
 			if strings.HasPrefix(path, "/api/") {
-				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Password change required", "code": "PASSWORD_CHANGE_REQUIRED"})
+				writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "PASSWORD_CHANGE_REQUIRED"})
 			} else {
 				http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/auth/password/change-required"), http.StatusSeeOther)
 			}

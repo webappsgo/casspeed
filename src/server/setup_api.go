@@ -154,7 +154,7 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 			if s.Logger != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("setup status read failed: %v", err)
 			}
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		step := 0
@@ -163,7 +163,7 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 			var loadErr error
 			draft, loadErr = s.loadSetupAPIDraft(r, key)
 			if loadErr != nil {
-				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 				return
 			}
 			if draft != nil {
@@ -191,12 +191,12 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if admin.IsSetupComplete() {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 
@@ -207,7 +207,7 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	key, ok := setupAPIKey(r)
 	if !ok {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": "valid setup session required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	completed, err := s.Store.GetSetupComplete(r.Context())
@@ -215,24 +215,24 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("setup status read failed: %v", err)
 		}
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if completed {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 
 	draft, loadErr := s.loadSetupAPIDraft(r, key)
 	if loadErr != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if draft == nil {
 		draft = &setupAPIDraft{}
 	}
 	if err := s.ensurePendingSetupAdmin(r.Context(), draft); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "pending primary admin is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	var issuedToken string
@@ -260,10 +260,10 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "out of sequence") || strings.Contains(err.Error(), "requires completed account") {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
 			return
 		}
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if action == "token" {
@@ -272,12 +272,12 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 		draft.APITokenPrefix = issuedToken[:8]
 	}
 	if err := s.saveSetupAPIDraft(r, key, draft); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to persist setup progress"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if action == "account" {
 		if err := s.ensurePendingSetupAdmin(r.Context(), draft); err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to reserve the primary admin account"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 	}
@@ -295,22 +295,22 @@ func (s *Server) handleSetupAPIVerify(w http.ResponseWriter, r *http.Request) {
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("setup status read failed: %v", err)
 		}
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup status is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if completed {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if !admin.ValidateSetupToken(token) {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid setup token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	keyHash := sha256.Sum256([]byte(token))
 	draft, err := s.loadSetupAPIDraft(r, hex.EncodeToString(keyHash[:]))
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup progress is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	step := 0
@@ -524,7 +524,7 @@ func (s *Server) setupAPIServices(r *http.Request, draft *setupAPIDraft) error {
 func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, key string) {
 	draft, err := s.loadSetupAPIDraft(r, key)
 	if err != nil || draft == nil || draft.CurrentStep != 5 || !draft.TokenIssued || !draft.TokenAcknowledged || draft.APITokenHash == "" {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "complete each setup step before finishing", "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER", "pending_steps": setupPendingSteps(draft)})
 		return
 	}
 	data := draft.Data
@@ -533,14 +533,14 @@ func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, 
 	recoveryHashes := append([]string(nil), draft.RecoveryCodeHashes...)
 	recoveryAcknowledged := draft.RecoveryKeysAcknowledged
 	if admin.IsSetupComplete() {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "setup is already complete"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	passwordHash := draft.AdminPasswordHash
 	if passwordHash == "" {
 		passwordSalt := make([]byte, 16)
 		if _, err := rand.Read(passwordSalt); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "unable to secure admin password"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		passwordHash = hex.EncodeToString(passwordSalt) + ":" + hex.EncodeToString(argon2.IDKey([]byte(data.AdminPassword), passwordSalt, 1, 64*1024, 4, 32))
@@ -550,33 +550,33 @@ func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, 
 	var totp *model.AdminTOTPSecret
 	if enable2FA {
 		if encryptedTOTPSecret == "" || len(recoveryHashes) == 0 || !recoveryAcknowledged {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"error": "two-factor enrollment is incomplete"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		totp = &model.AdminTOTPSecret{EncryptedSecret: encryptedTOTPSecret, Enabled: true, RecoveryCodeHashes: recoveryHashes}
 	}
 	completionStore, ok := s.Store.(store.SetupCompletionStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "atomic setup completion is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if err := completionStore.CompleteSetup(r.Context(), account, totp); err != nil {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": "unable to create primary admin account and complete setup"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	sessionBytes := make([]byte, 32)
 	if _, err := rand.Read(sessionBytes); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be created"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	sessionID := base64.RawURLEncoding.EncodeToString(sessionBytes)
 	expires, _ := s.sessionExpiry(true, now)
 	if err := s.Store.CreateAdminSession(r.Context(), &model.AdminSession{ID: sessionID, AdminID: account.ID, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expires}); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be created"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if err := s.Store.UpdateAdminLastLogin(r.Context(), account.ID); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": "setup completed but admin session could not be finalized"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	admin.MarkSetupComplete()
@@ -588,7 +588,7 @@ func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, 
 		delete(setupAPIDrafts.items, key)
 		setupAPIDrafts.Unlock()
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Setup completed"})
+	writeUserJSON(w, http.StatusOK, map[string]any{"success": true, "message": serverAdminText(r, "setup.completed_successfully")})
 }
 
 func decodeSetupJSON(w http.ResponseWriter, r *http.Request, destination any) error {

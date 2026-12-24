@@ -185,16 +185,21 @@ return Boolean(draft && draft.forms.some((form) => form.controls.some((control) 
 		t.Fatalf("restore JavaScript and open the login-page expiry dialog: %v", err)
 	}
 	var loginMarker bool
+	var expiryAction struct {
+		Href string `json:"href"`
+		URL  string `json:"url"`
+	}
 	if err := chromedp.Run(tab,
 		chromedp.Evaluate("new URLSearchParams(location.search).get('session_expired') === '1'", &loginMarker),
 		chromedp.WaitVisible("#session-expired-dialog[open]"),
+		chromedp.Evaluate(`(() => { const dialog = document.querySelector('#session-expired-dialog'); const action = dialog.querySelector('[data-session-expired-action]'); return {href: action.getAttribute('href'), url: dialog.getAttribute('data-session-expired-url')}; })()`, &expiryAction),
 		chromedp.Click("#session-expired-dialog [data-session-expired-action]"),
 		chromedp.Evaluate("!document.querySelector('#session-expired-dialog').open && document.activeElement.id === 'username'", &focused),
 	); err != nil {
 		t.Fatalf("resolve expiry dialog on the login page: %v", err)
 	}
-	if !loginMarker || !focused {
-		t.Fatalf("login expiry state: marker=%t usernameFocused=%t", loginMarker, focused)
+	if !loginMarker || expiryAction.Href != expiryAction.URL || !focused {
+		t.Fatalf("login expiry state: marker=%t action=%q expired_url=%q usernameFocused=%t", loginMarker, expiryAction.Href, expiryAction.URL, focused)
 	}
 	var restored struct {
 		Value     string `json:"value"`

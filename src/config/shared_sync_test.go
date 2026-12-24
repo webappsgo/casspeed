@@ -223,3 +223,28 @@ func TestWriteSharedConfigRemovesStaleSharedFilesAndPreservesNodeConfig(t *testi
 		t.Fatalf("node-local server config changed: %q error=%v", serverConfig, err)
 	}
 }
+
+func TestWriteSharedConfigTreatsAssetTombstonesAsDeletion(t *testing.T) {
+	directory := t.TempDir()
+	assetDir := filepath.Join(directory, "assets")
+	if err := os.MkdirAll(assetDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	assetPath := filepath.Join(assetDir, "logo.svg")
+	if err := os.WriteFile(assetPath, []byte("<svg/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSharedConfig(directory, map[string]string{"assets.logo.svg": "null"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(assetPath); !os.IsNotExist(err) {
+		t.Fatalf("tombstoned shared asset remains: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(directory, "server.d", "cluster.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("generated cluster config permissions = %04o, want 0600", info.Mode().Perm())
+	}
+}

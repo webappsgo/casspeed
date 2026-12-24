@@ -77,6 +77,7 @@ func TestBreachAuthorityReportRequiresEnabledStandardAndSupportsMarkdown(t *test
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/br_report/report?authority=gdpr&format=md", nil)
+	request = request.WithContext(context.WithValue(request.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"}))
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, func() *chi.Context {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("breach_id", breach.ID)
@@ -88,6 +89,7 @@ func TestBreachAuthorityReportRequiresEnabledStandardAndSupportsMarkdown(t *test
 		t.Fatalf("authority report response = %d %q: %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
 	request = httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/br_report/report?authority=hipaa", nil)
+	request = request.WithContext(context.WithValue(request.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"}))
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, func() *chi.Context {
 		route := chi.NewRouteContext()
 		route.URLParams.Add("breach_id", breach.ID)
@@ -222,6 +224,7 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 			rctx.URLParams.Add("breach_id", id)
 			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 		}
+		r = r.WithContext(context.WithValue(r.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"}))
 		w := httptest.NewRecorder()
 		handler(w, r)
 		return w
@@ -239,8 +242,11 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 		t.Fatalf("decode create response: %v", err)
 	}
 	breachID := createResponse.Breach.ID
-	if breachID == "" || createResponse.Breach.Status != "detected" || len(createResponse.Breach.AffectedData) != 2 {
+	if breachID == "" || createResponse.Breach.Status != "detected" || createResponse.Breach.DetectedBy != "42" || len(createResponse.Breach.AffectedData) != 2 {
 		t.Fatalf("created breach = %#v", createResponse.Breach)
+	}
+	if len(createResponse.Breach.Timeline) == 0 || createResponse.Breach.Timeline[0].Actor != "42" {
+		t.Fatalf("created breach timeline actor = %#v", createResponse.Breach.Timeline)
 	}
 	if got := call(s.handleAdminBreachesAPI, http.MethodGet, breachBase+"/"+breachID, "", breachID); got.Code != http.StatusOK {
 		t.Fatalf("read status = %d, body=%s", got.Code, got.Body)
@@ -423,6 +429,7 @@ func TestAdminComplianceAPIRejectsMalformedRequests(t *testing.T) {
 				break
 			}
 		}
+		r = r.WithContext(context.WithValue(r.Context(), apiTokenContextKey{}, apiTokenIdentity{Admin: true, Owner: "admin:42"}))
 		handler(w, r)
 		return w
 	}

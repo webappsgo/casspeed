@@ -31,7 +31,12 @@ func registeredOperationsSupplement() []Operation {
 		params := []map[string]any{pathParam("adminPath")}
 		for _, part := range splitPath(path) {
 			if isPathParameter(part) && part != "adminPath" {
-				params = append(params, pathParam(part[1:len(part)-1]))
+				parameter := pathParam(part[1 : len(part)-1])
+				if strings.Contains(path, "/moderation/users/") && part == "{id}" {
+					parameter["description"] = "Integer for a fresh database; the unchanged stored text key for a database upgraded with TEXT user IDs."
+					parameter["schema"] = map[string]any{"oneOf": []any{map[string]any{"type": "integer", "format": "int64"}, map[string]any{"type": "string"}}}
+				}
+				params = append(params, parameter)
 			}
 		}
 		operation := Operation{Method: method, Path: path, OperationID: id, Summary: summary, Description: description, Auth: "operator", OperatorOnly: true, Parameters: params, Responses: responses(success), MCPExcluded: true}

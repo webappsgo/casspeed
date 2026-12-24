@@ -22,7 +22,7 @@ func (s *Server) requestLimitsMiddleware(next http.Handler) http.Handler {
 			maxBodySize = 10 << 20
 		}
 		if r.ContentLength > maxBodySize {
-			respondError(w, http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge))
+			respondError(w, r, http.StatusRequestEntityTooLarge)
 			return
 		}
 		if r.Body != nil {
@@ -32,7 +32,7 @@ func (s *Server) requestLimitsMiddleware(next http.Handler) http.Handler {
 		if s.activeRequests.Add(1) > int64(limit) {
 			s.activeRequests.Add(-1)
 			w.Header().Set("Retry-After", "1")
-			respondError(w, http.StatusServiceUnavailable, "Server is at its active request limit")
+			respondError(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		defer s.activeRequests.Add(-1)

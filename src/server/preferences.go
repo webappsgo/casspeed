@@ -34,7 +34,7 @@ var preferenceKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var preferenceValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 var announcementIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-var consentBannerTemplate = template.Must(template.New("cookie-consent-banner").Parse(`<aside class="consent-banner consent-banner--{{.Position}}" aria-label="Cookie consent"><p>{{.Message}}</p><form class="stack" method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="choice" value="accept">{{.Accept}}</button><button class="btn btn-secondary" type="submit" name="choice" value="decline">{{.Decline}}</button>{{if .Manage}}<a class="policy-link" href="/server/preferences#privacy">{{.Manage}}</a>{{end}}<a class="policy-link" href="{{.PolicyURL}}">{{.PolicyText}}</a></form></aside>`))
+var consentBannerTemplate = template.Must(template.New("cookie-consent-banner").Parse(`<aside class="consent-banner consent-banner--{{.Position}}" aria-label="Cookie consent"><p>{{.Message}}</p><form class="stack" method="post" action="/server/consent"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="choice" value="accept" data-loading-text="{{$.Loading}}">{{.Accept}}</button><button class="btn btn-secondary" type="submit" name="choice" value="decline" data-loading-text="{{$.Loading}}">{{.Decline}}</button>{{if .Manage}}<a class="policy-link" href="/server/preferences#privacy">{{.Manage}}</a>{{end}}<a class="policy-link" href="{{.PolicyURL}}">{{.PolicyText}}</a></form></aside>`))
 
 func (s *Server) indexConsentBanners(r *http.Request, catalog *i18n.Catalog, csrf string) (template.HTML, template.HTML) {
 	var privacy config.PrivacyConfig
@@ -80,7 +80,8 @@ func (s *Server) indexConsentBanners(r *http.Request, catalog *i18n.Catalog, csr
 		policyURL = privacy.Consent.Policy.URL
 	}
 	banner := template.HTML(executeTemplate(consentBannerTemplate, map[string]string{
-		"CSRF": csrf, "Message": message, "Accept": accept, "Decline": decline,
+		"Loading": serverAdminCatalog(r).T("common.loading", nil),
+		"CSRF":    csrf, "Message": message, "Accept": accept, "Decline": decline,
 		"Manage": manage, "Position": position, "PolicyText": policyText, "PolicyURL": policyURL,
 	}))
 	banner = prefixPageHTML(requestPathPrefix(r), banner)
@@ -151,17 +152,17 @@ var preferencePrivacyTemplate = template.Must(template.New("preferences-privacy"
 {{if .ShowCCPA}}<div class="form-group"><label><input type="checkbox" name="ccpa_opt_out" value="true" {{if .CCPAOptOut}}checked{{end}}> {{.CCPALabel}}</label></div>{{end}}`))
 
 var preferencesActionsTemplate = template.Must(template.New("preferences-actions").Parse(`
-<div class="form-actions"><a class="btn btn-secondary" href="{{.CancelURL}}">{{.CancelLabel}}</a><button class="btn btn-secondary" type="button" popovertarget="reset-preferences">{{.Reset}}</button><button class="btn btn-primary" type="submit">{{.Save}}</button></div>
-<div id="reset-preferences" popover aria-labelledby="reset-preferences-title"><h2 id="reset-preferences-title">{{.Reset}}</h2><p>{{.Warning}}</p><button class="btn btn-ghost" type="button" popovertarget="reset-preferences" popovertargetaction="hide">{{.Keep}}</button><button class="btn btn-danger" type="submit" name="action" value="reset">{{.Erase}}</button></div>
+<div class="form-actions"><a class="btn btn-secondary" href="{{.CancelURL}}">{{.CancelLabel}}</a><button class="btn btn-secondary" type="button" popovertarget="reset-preferences">{{.Reset}}</button><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Save}}</button></div>
+<div id="reset-preferences" popover aria-labelledby="reset-preferences-title"><h2 id="reset-preferences-title">{{.Reset}}</h2><p>{{.Warning}}</p><button class="btn btn-ghost" type="button" popovertarget="reset-preferences" popovertargetaction="hide">{{.Keep}}</button><button class="btn btn-danger" type="submit" name="action" value="reset" data-loading-text="{{$.Loading}}">{{.Erase}}</button></div>
 `))
 
 type preferenceSyncPageData struct {
-	URL, Code, CSRF                                                                 string
+	URL, Code, CSRF, Loading                                                        string
 	Export, ShareURL, ShortCode, Import, ImportHelp, Copy, CopySuccess, CopyFailure string
 }
 
 var preferenceSyncExportTemplate = template.Must(template.New("preference-sync-export").Parse(`<div class="form-group"><p>{{.ShareURL}}</p><div class="copy-value" id="preference-url">{{.URL}}</div><button class="btn btn-secondary copy-btn" type="button" data-copy="preference-url" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.Copy}}</button><span class="copy-feedback" aria-live="polite"></span></div><div class="form-group"><p>{{.ShortCode}}</p><div class="copy-value" id="preference-code">{{.Code}}</div><button class="btn btn-secondary copy-btn" type="button" data-copy="preference-code" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.Copy}}</button><span class="copy-feedback" aria-live="polite"></span></div>`))
-var preferenceSyncImportTemplate = template.Must(template.New("preference-sync-import").Parse(`<form class="stack" method="post" action="/server/preferences/sync"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="code">{{.ImportHelp}}</label><textarea class="input" id="code" name="code" maxlength="2048" rows="3"></textarea></div><button class="btn btn-primary" type="submit">{{.Import}}</button></form>`))
+var preferenceSyncImportTemplate = template.Must(template.New("preference-sync-import").Parse(`<form class="stack" method="post" action="/server/preferences/sync"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="code">{{.ImportHelp}}</label><textarea class="input" id="code" name="code" maxlength="2048" rows="3"></textarea></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Import}}</button></form>`))
 
 func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -216,6 +217,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	languageSection := executeTemplate(preferenceLanguageTemplate, data)
 	privacy := executeTemplate(preferencePrivacyTemplate, data)
 	actions := executeTemplate(preferencesActionsTemplate, map[string]string{
+		"Loading":   catalog.T("common.loading", nil),
 		"CancelURL": redirectTarget(r, "/server/preferences"),
 		"Save":      catalog.T("common.save", nil), "CancelLabel": catalog.T("common.cancel", nil),
 		"Reset": catalog.T("preferences.reset", nil), "Warning": catalog.T("preferences.reset_warning", nil),
@@ -301,6 +303,7 @@ func (s *Server) handlePreferenceSync(w http.ResponseWriter, r *http.Request) {
 		Export: catalog.T("preferences.export", nil), ShareURL: catalog.T("preferences.share_url", nil),
 		ShortCode: catalog.T("preferences.short_code", nil), Import: catalog.T("preferences.import", nil),
 		ImportHelp: catalog.T("preferences.import_help", nil), Copy: catalog.T("common.copy", nil), CopySuccess: catalog.T("common.copied", nil), CopyFailure: catalog.T("common.copy_failed", nil),
+		Loading: catalog.T("common.loading", nil),
 	}
 	export := executeTemplate(preferenceSyncExportTemplate, labels)
 	importForm := executeTemplate(preferenceSyncImportTemplate, labels)
@@ -338,7 +341,7 @@ func (s *Server) handlePreferenceSyncAPI(w http.ResponseWriter, r *http.Request)
 	}
 	if r.URL.Path != "/api/v1/server/preferences/sync/import" || r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	result := s.applyPreferenceInputToResponse(w, r, preferenceInput(url.Values{}, r.URL.Query()))
@@ -352,17 +355,17 @@ func (s *Server) handlePreferencesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	values, err := readPreferenceRequest(r)
 	if err != nil {
-		writePreferenceJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": "No valid preference values were supplied"})
+		writePreferenceJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	result := s.applyPreferenceInputToResponse(w, r, values)
 	if len(result.Applied) == 0 && !result.ConsentRequired {
-		writePreferenceJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": "No valid preference values were supplied"})
+		writePreferenceJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	writePreferenceJSON(w, http.StatusOK, result)
@@ -627,15 +630,15 @@ func (s *Server) handleUserConsentsAPI(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		identity, err := s.dataRightsIdentity(r)
 		if err != nil || identity == nil || identity.User == nil {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
-		consents, history, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
+		data, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
-		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"consents": consents, "history": history}})
+		writeUserJSON(w, http.StatusOK, model.UserConsentHistoryEnvelope{OK: true, Data: data})
 	case http.MethodPatch:
 		var input struct {
 			Consents map[string]json.RawMessage `json:"consents"`
@@ -643,38 +646,38 @@ func (s *Server) handleUserConsentsAPI(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil || input.Consents == nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		identity, err := s.dataRightsIdentity(r)
 		if err != nil || identity == nil || identity.User == nil {
-			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "authentication required"})
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 			return
 		}
 		records, err := s.userConsentRecords(input.Consents, "account_update")
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid consent request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		consentStore, ok := s.Store.(store.UserConsentStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "consent history unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		if err := consentStore.AppendUserConsents(r.Context(), model.UserIDString(identity.User.ID), records); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.auditUserConsentChange(identity.User.ID, records)
-		consents, history, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
+		data, err := s.loadUserConsentHistory(r.Context(), model.UserIDString(identity.User.ID))
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "consent history unavailable"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
-		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"consents": consents, "history": history}})
+		writeUserJSON(w, http.StatusOK, model.UserConsentHistoryEnvelope{OK: true, Data: data})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

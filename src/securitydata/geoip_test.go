@@ -34,6 +34,41 @@ func TestGeoIPDatabaseIDsUseIndependentCityFamilies(t *testing.T) {
 	}
 }
 
+func TestGeoIPFileIdentityInvalidatesSameSizeAndModTimeReplacement(t *testing.T) {
+	directory := t.TempDir()
+	originalPath := filepath.Join(directory, "original.mmdb")
+	replacementPath := filepath.Join(directory, "replacement.mmdb")
+	if err := os.WriteFile(originalPath, []byte("same bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacementPath, []byte("same bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixedTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, path := range []string{originalPath, replacementPath} {
+		if err := os.Chtimes(path, fixedTime, fixedTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, err := os.Stat(originalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := os.Stat(replacementPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.Size() != replacement.Size() || !original.ModTime().Equal(replacement.ModTime()) {
+		t.Fatalf("fixture metadata differ: original size/time = %d/%s, replacement = %d/%s", original.Size(), original.ModTime(), replacement.Size(), replacement.ModTime())
+	}
+	if !geoIPFileInfoMatches(original, original) {
+		t.Fatal("same database file did not match its cached identity")
+	}
+	if geoIPFileInfoMatches(original, replacement) {
+		t.Fatal("distinct same-size, same-modtime files matched the cached identity")
+	}
+}
+
 func TestGeoIPSourcesMatchAIContract(t *testing.T) {
 	want := map[string]geoIPSource{
 		"asn": {

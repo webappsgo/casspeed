@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -56,6 +57,76 @@ func TestDiscoverCLIReleaseAndUpdateCheck(t *testing.T) {
 	code, updated := checkAndUpdateCLI(server.URL, "usr_update_test", "check", nil, strings.NewReader(""), &stdout, &stderr)
 	if code != 0 || updated || !strings.Contains(stdout.String(), "CLI update available") {
 		t.Fatalf("update check = code %d updated=%t stdout=%q stderr=%q", code, updated, stdout.String(), stderr.String())
+	}
+}
+
+func TestValidateCLIProjectServerUsesAutodiscoverIdentity(t *testing.T) {
+	_, projectName := moduleOrgAndName()
+	for _, test := range []struct {
+		name      string
+		status    int
+		bodyName  string
+		wantError bool
+	}{
+		{name: "matching project", status: http.StatusOK, bodyName: projectName},
+		{name: "other project", status: http.StatusOK, bodyName: "another-app", wantError: true},
+		{name: "not found", status: http.StatusNotFound, bodyName: projectName, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/autodiscover" {
+					t.Errorf("request path = %q", r.URL.Path)
+				}
+				w.WriteHeader(test.status)
+				_, _ = fmt.Fprintf(w, `{"ok":true,"data":{"name":%q,"version":"1.2.3"}}`, test.bodyName)
+			}))
+			defer server.Close()
+			err := validateCLIProjectServer(server.URL)
+			if (err != nil) != test.wantError {
+				t.Fatalf("validate server error = %v, wantError %t", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestResolveCLIProjectServerChecksPriorityAndClusterFallback(t *testing.T) {
+	var checked []string
+	check := func(candidate string) error {
+		checked = append(checked, candidate)
+		if candidate == "configured" {
+			return errors.New("unreachable")
+		}
+		return nil
+	}
+	server, err := resolveCLIProjectServer("", false, "", "", "configured", []string{"peer"}, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server != "peer" || strings.Join(checked, ",") != "configured,peer" {
+		t.Fatalf("resolved server = %q, checked %v", server, checked)
+	}
+}
+
+func TestCLIDomainServerURLUsesDocumentedPortBehavior(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		domain string
+		port   string
+		want   string
+		bad    bool
+	}{
+		{name: "default HTTPS", domain: "speed.example.test", want: "https://speed.example.test"},
+		{name: "port 80 uses HTTP", domain: "speed.example.test", port: "80", want: "http://speed.example.test:80"},
+		{name: "custom port", domain: "speed.example.test", port: "8443", want: "https://speed.example.test:8443"},
+		{name: "full URL", domain: "https://speed.example.test", port: "9443", want: "https://speed.example.test:9443"},
+		{name: "invalid port", domain: "speed.example.test", port: "70000", bad: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := cliDomainServerURL(test.domain, test.port)
+			if (err != nil) != test.bad || got != test.want {
+				t.Fatalf("cliDomainServerURL() = %q, %v; want %q, bad=%t", got, err, test.want, test.bad)
+			}
+		})
 	}
 }
 

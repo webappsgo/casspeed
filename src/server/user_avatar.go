@@ -42,7 +42,7 @@ func init() {
 func (s *Server) handleUserAvatarAPI(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil || identity == nil || identity.User == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	user := identity.User
@@ -58,81 +58,81 @@ func (s *Server) handleUserAvatarAPI(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Invalid avatar settings"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		switch input.Type {
 		case "gravatar":
 			user.AvatarType, user.AvatarURL = "gravatar", ""
 		default:
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Avatar type must be gravatar"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save avatar settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"type": user.AvatarType, "url": avatarURLs(user, false)["256"], "urls": avatarURLs(user, false)}})
 	case http.MethodDelete:
 		user.AvatarType, user.AvatarURL = "gravatar", ""
 		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to reset avatar"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		urls := avatarURLs(user, overlayRequestKind(r) == "tor")
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"type": user.AvatarType, "url": urls["256"], "urls": urls}})
 	case http.MethodPost:
 		if r.Body == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Avatar file is required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxAvatarBytes+64*1024)
 		if err := r.ParseMultipartForm(maxAvatarBytes); err != nil {
-			writeUserJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Avatar file exceeds 2 MB"})
+			writeUserJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusRequestEntityTooLarge)})
 			return
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Avatar file is required"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		defer func() { _ = file.Close() }()
 		data, err := io.ReadAll(io.LimitReader(file, maxAvatarBytes+1))
 		if err != nil || len(data) == 0 || len(data) > maxAvatarBytes {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Avatar file exceeds 2 MB or is invalid"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		decoded, format, err := decodeAvatar(data)
 		if err != nil || (format != "jpeg" && format != "png" && format != "gif" && format != "bmp" && format != "webp" && format != "ico") {
 			if errors.Is(err, errAvatarDimensions) {
-				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Avatar dimensions are invalid or exceed the safe image limit"})
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 				return
 			}
-			writeUserJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "error": "Avatar must be PNG, JPEG, GIF, BMP, WebP, or ICO"})
+			writeUserJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnsupportedMediaType)})
 			return
 		}
 		bounds := decoded.Bounds()
 		if bounds.Dx() < 64 || bounds.Dy() < 64 || bounds.Dx() > 8192 || bounds.Dy() > 8192 {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Avatar dimensions are invalid or exceed the safe image limit"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if err := s.storeAvatar(user, decoded); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to store avatar"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
-		user.AvatarType, user.AvatarURL = "upload", fmt.Sprintf("/uploads/avatars/user_%d_256.png", user.ID)
+		user.AvatarType, user.AvatarURL = "upload", fmt.Sprintf("/uploads/avatars/user_%s_256.png", model.UserIDString(user.ID))
 		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save avatar"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		urls := map[string]string{}
 		for _, size := range []string{"original", "256", "128", "64", "32"} {
-			urls[size] = fmt.Sprintf("/uploads/avatars/user_%d_%s.png", user.ID, size)
+			urls[size] = fmt.Sprintf("/uploads/avatars/user_%s_%s.png", model.UserIDString(user.ID), size)
 		}
 		writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "data": map[string]any{"type": "upload", "url": urls["256"], "urls": urls}})
 	default:
 		w.Header().Set("Allow", "GET, POST, PATCH, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -159,7 +159,7 @@ func avatarURLs(user *model.User, tor bool) map[string]string {
 	switch effectiveAvatarType(user) {
 	case "upload":
 		for _, size := range []string{"original", "256", "128", "64", "32"} {
-			urls[size] = fmt.Sprintf("/uploads/avatars/user_%d_%s.png", user.ID, size)
+			urls[size] = fmt.Sprintf("/uploads/avatars/user_%s_%s.png", model.UserIDString(user.ID), size)
 		}
 	default:
 		for _, size := range []int{256, 128, 64, 32} {
@@ -304,7 +304,7 @@ func (s *Server) storeAvatar(user *model.User, source image.Image) error {
 			original.Set(x, y, source.At(left+x*side/originalSize, top+y*side/originalSize))
 		}
 	}
-	originalPath := filepath.Join(directory, fmt.Sprintf("user_%d_original.png", user.ID))
+	originalPath := filepath.Join(directory, fmt.Sprintf("user_%s_original.png", model.UserIDString(user.ID)))
 	originalFile, err := os.OpenFile(originalPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -326,7 +326,7 @@ func (s *Server) storeAvatar(user *model.User, source image.Image) error {
 				canvas.Set(x, y, source.At(sx, sy))
 			}
 		}
-		path := filepath.Join(directory, fmt.Sprintf("user_%d_%d.png", user.ID, size))
+		path := filepath.Join(directory, fmt.Sprintf("user_%s_%d.png", model.UserIDString(user.ID), size))
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
@@ -347,7 +347,7 @@ func (s *Server) handleAvatarFile(w http.ResponseWriter, r *http.Request) {
 	if overlayRequestKind(r) == "tor" {
 		content, err := staticFS.ReadFile("static/img/default-avatar.svg")
 		if err != nil {
-			http.Error(w, "Avatar unavailable", http.StatusInternalServerError)
+			writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=300")
@@ -357,24 +357,29 @@ func (s *Server) handleAvatarFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "avatar")
-	parts := strings.Split(strings.TrimSuffix(name, filepath.Ext(name)), "_")
-	if len(parts) != 3 || parts[0] != "user" {
+	if filepath.Base(name) != name || !strings.HasPrefix(name, "user_") || filepath.Ext(name) != ".png" {
 		http.NotFound(w, r)
 		return
 	}
-	ownerID, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || (parts[2] != "original" && parts[2] != "256" && parts[2] != "128" && parts[2] != "64" && parts[2] != "32") || filepath.Ext(name) != ".png" {
+	stem := strings.TrimSuffix(strings.TrimPrefix(name, "user_"), ".png")
+	separator := strings.LastIndexByte(stem, '_')
+	if separator <= 0 {
 		http.NotFound(w, r)
 		return
 	}
-	user, err := s.Store.GetUser(r.Context(), strconv.FormatInt(ownerID, 10))
+	ownerID, size := stem[:separator], stem[separator+1:]
+	if size != "original" && size != "256" && size != "128" && size != "64" && size != "32" {
+		http.NotFound(w, r)
+		return
+	}
+	user, err := s.Store.GetUser(r.Context(), ownerID)
 	if err != nil || user == nil {
 		http.NotFound(w, r)
 		return
 	}
 	if user.Visibility != "public" {
 		identity, _ := s.resolvePageIdentity(r)
-		if identity == nil || identity.User == nil || identity.User.ID != ownerID {
+		if identity == nil || identity.User == nil || model.UserIDString(identity.User.ID) != ownerID {
 			http.NotFound(w, r)
 			return
 		}

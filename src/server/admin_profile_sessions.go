@@ -13,7 +13,7 @@ import (
 func (s *Server) handleAdminProfileSessionsAPI(w http.ResponseWriter, r *http.Request) {
 	identity, ok := r.Context().Value(apiTokenContextKey{}).(apiTokenIdentity)
 	if !ok || !identity.Admin || s.Store == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Administrator authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	adminID, err := strconv.Atoi(strings.TrimPrefix(identity.ID, "admin-"))
@@ -24,14 +24,14 @@ func (s *Server) handleAdminProfileSessionsAPI(w http.ResponseWriter, r *http.Re
 	}
 	sessions, ok := s.Store.(store.AdminOwnSessionStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Administrator sessions are unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	sessionID := chi.URLParam(r, "id")
 	if r.Method == http.MethodGet {
 		rows, err := sessions.ListAdminSessions(r.Context(), adminID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read administrator sessions"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		currentID := ""
@@ -47,7 +47,7 @@ func (s *Server) handleAdminProfileSessionsAPI(w http.ResponseWriter, r *http.Re
 	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "GET, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	session, err := s.Store.GetAdminSession(r.Context(), sessionID)
@@ -56,11 +56,11 @@ func (s *Server) handleAdminProfileSessionsAPI(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if cookie, err := r.Cookie("admin_session"); err == nil && cookie.Value == session.ID {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "The current session cannot be revoked"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	if err := s.Store.DeleteAdminSession(r.Context(), session.ID); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke administrator session"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if s.Logger != nil && s.Logger.Audit != nil {

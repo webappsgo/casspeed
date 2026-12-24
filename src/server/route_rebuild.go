@@ -42,13 +42,13 @@ func (s *Server) serveCurrentRouter(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Maintenance-Mode", "true")
 		w.Header().Set("X-Maintenance-Reason", "backup_restore")
 		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "error": "MAINTENANCE", "message": "A verified backup is being restored",
+			"ok": false, "error": "MAINTENANCE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),
 		})
 		return
 	}
 	router := s.currentRouter()
 	if router == nil {
-		http.Error(w, "Server routes are unavailable", http.StatusServiceUnavailable)
+		writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	router.ServeHTTP(w, r)

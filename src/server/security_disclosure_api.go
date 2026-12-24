@@ -29,27 +29,27 @@ func (s *Server) handleAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Req
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, securityDisclosurePolicyLimit+128))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || input.Policy == nil {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "INVALID_POLICY"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "INVALID_POLICY", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 			return
 		}
 		if !utf8.ValidString(*input.Policy) || len(*input.Policy) > securityDisclosurePolicyLimit {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "INVALID_POLICY"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "INVALID_POLICY", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 			return
 		}
 		if !s.saveSecurityDisclosurePolicy(r, *input.Policy) {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "POLICY_SAVE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "POLICY_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.securityDisclosurePolicy(r)})
 	case http.MethodDelete:
 		if !s.saveSecurityDisclosurePolicy(r, "") {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "POLICY_SAVE_FAILED"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "POLICY_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.securityDisclosurePolicy(r)})
 	default:
 		w.Header().Set("Allow", "GET, PUT, DELETE")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "METHOD_NOT_ALLOWED"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "METHOD_NOT_ALLOWED", "message": localizedHTTPMessage(r, http.StatusMethodNotAllowed),})
 	}
 }
 

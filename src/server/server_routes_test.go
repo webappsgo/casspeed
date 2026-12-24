@@ -339,6 +339,39 @@ func TestSharedLoginCreatesScopedAdminAndUserSessions(t *testing.T) {
 	}
 }
 
+func TestSharedLoginShowsPasswordResetCompletionNotice(t *testing.T) {
+	admin.SetSetupComplete(true)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	server := minimalServer()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "https://casspeed.test/server/auth/login?password_reset=complete", nil)
+	server.handleSharedLogin(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Your password was updated and existing sessions were signed out.") {
+		t.Fatalf("password reset login notice status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestSharedLoginSubmittersExposeLocalizedLoadingText(t *testing.T) {
+	admin.SetSetupComplete(true)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	server := minimalServer()
+	request := httptest.NewRequest(http.MethodGet, "https://casspeed.test/server/auth/login", nil)
+	response := httptest.NewRecorder()
+	server.handleSharedLogin(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("login page status = %d, want %d", response.Code, http.StatusOK)
+	}
+	body := response.Body.String()
+	for _, expected := range []string{
+		`class="btn btn-primary" type="submit" data-loading-text="Loading…"`,
+		`class="btn btn-secondary" type="submit" data-loading-text="Loading…"`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("login submitter is missing loading text %q", expected)
+		}
+	}
+}
+
 func TestSharedLoginAcceptsOperatorTokenForPrimaryAdmin(t *testing.T) {
 	st, err := store.NewSQLiteStore(":memory:")
 	if err != nil {

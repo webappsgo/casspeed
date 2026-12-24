@@ -64,8 +64,9 @@ func TestCORSPreflightUsesConfiguredOriginPolicy(t *testing.T) {
 }
 
 func TestWriteRateLimitedSetsRetryAndJSON(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 	response := httptest.NewRecorder()
-	writeRateLimited(response, 0)
+	writeRateLimited(response, request, 0)
 	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") != "1" {
 		t.Fatalf("rate limit response = %d Retry-After=%q", response.Code, response.Header().Get("Retry-After"))
 	}

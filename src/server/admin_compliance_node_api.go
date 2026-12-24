@@ -314,11 +314,11 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || input.Enabled == nil || !knownComplianceStandard(input.Standard) {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Invalid compliance standard update"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if s.Config == nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save compliance setting"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Lock()
@@ -330,7 +330,7 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			s.Config.Server.Compliance[input.Standard] = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save compliance setting"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		s.configMu.Unlock()
@@ -349,7 +349,7 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		defer complianceFileMu.Unlock()
 		data, err := s.loadAdminBreaches()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read compliance audit data"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		events := make([]map[string]any, 0)
@@ -368,7 +368,7 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		})
 		filtered, nextCursor, err := filterComplianceAuditEvents(events, r.URL.Query())
 		if err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "events": filtered, "next_cursor": nextCursor})
@@ -381,7 +381,7 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		data, err := s.loadAdminBreaches()
 		complianceFileMu.Unlock()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read compliance status"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		active := 0
@@ -401,7 +401,7 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled_standards": enabled, "breaches": len(data.Breaches), "active_breaches": active, "standards": standards, "scores": scores, "findings": findings})
 	default:
 		w.Header().Set("Allow", "GET, PATCH, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -411,18 +411,18 @@ func (s *Server) handleAdminComplianceReportCreate(w http.ResponseWriter, r *htt
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := decodeComplianceJSON(w, r, &input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid compliance report request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 	}
 	input.Standard = strings.ToLower(strings.TrimSpace(input.Standard))
 	if input.Standard != "" && !knownComplianceStandard(input.Standard) {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Unknown compliance standard"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	id, err := s.createAdminComplianceReport()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save compliance report"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	s.auditComplianceEvent(r, "compliance.report_queued", id, "", "queued")
@@ -492,7 +492,7 @@ func (s *Server) handleAdminComplianceReportRead(w http.ResponseWriter, r *http.
 	defer complianceFileMu.Unlock()
 	data, err := s.loadAdminBreaches()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read compliance report"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	for _, report := range data.Reports {
@@ -509,7 +509,7 @@ func (s *Server) handleAdminComplianceReportRead(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Compliance report not found"})
+	writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 }
 
 func parseComplianceUTC(value string) (time.Time, bool) {
@@ -650,6 +650,11 @@ func configuredAdminAPIPath(cfg *config.Config) string {
 }
 
 func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request) {
+	adminID, authenticated := adminIDFromRequest(r)
+	if !authenticated {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+		return
+	}
 	var input struct {
 		OccurredAt      string   `json:"occurred_at"`
 		DiscoveredAt    string   `json:"discovered_at"`
@@ -663,32 +668,32 @@ func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request)
 		Containment     string   `json:"containment"`
 	}
 	if err := decodeComplianceJSON(w, r, &input); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid breach details"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	occurredAt, occurredOK := parseComplianceUTC(input.OccurredAt)
 	discoveredAt, discoveredOK := parseComplianceUTC(input.DiscoveredAt)
 	if !occurredOK || !discoveredOK || discoveredAt.Before(occurredAt) || !validBreachInput(input.Severity, input.Type, input.Summary, input.Description, input.DetectionMethod, input.AffectedData, input.AffectedCount) || len(input.Containment) > 4096 {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Invalid breach details"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	complianceFileMu.Lock()
 	defer complianceFileMu.Unlock()
 	data, err := s.loadAdminBreaches()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read breach records"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create breach record"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	now := time.Now().UTC()
 	severity := strings.ToLower(input.Severity)
 	method := strings.ToLower(input.DetectionMethod)
 	deadline := breachDeadline(severity, now)
-	actor := "admin"
+	actor := strconv.Itoa(adminID)
 	enabledStandards := make([]string, 0)
 	for _, standard := range s.complianceStandards() {
 		if standard.Enabled {
@@ -696,15 +701,15 @@ func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	breach := adminBreach{ID: "br_" + hex.EncodeToString(random[:]), Status: "detected", Severity: severity, Type: strings.TrimSpace(input.Type), Summary: strings.TrimSpace(input.Summary), Description: strings.TrimSpace(input.Description), OccurredAt: occurredAt, DiscoveredAt: discoveredAt, DetectedAt: discoveredAt, DetectedBy: actor, DetectionMethod: method, AffectedData: normalizedUnique(input.AffectedData), AffectedUsers: input.AffectedCount, Containment: strings.TrimSpace(input.Containment), Remediation: strings.TrimSpace(input.Containment), Timeline: []adminBreachEvent{{At: now, Actor: actor, Action: "detected", SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())}}, Compliance: enabledStandards, NotifyDeadline: deadline}
-	breach.PendingAuditEvents = []adminBreachAuditEvent{{Event: "compliance.breach.created", Data: map[string]interface{}{"breach_id": breach.ID, "remote": r.RemoteAddr}}}
+	breach.PendingAuditEvents = []adminBreachAuditEvent{{Event: "compliance.breach.created", Data: map[string]interface{}{"breach_id": breach.ID, "actor_id": actor, "source": "api", "ip": r.RemoteAddr}}}
 	data.Breaches = append(data.Breaches, breach)
 	breach = data.Breaches[len(data.Breaches)-1]
 	if err := s.saveAdminBreaches(data); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save breach record"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if err := s.flushBreachAuditEvents(&data, &data.Breaches[len(data.Breaches)-1]); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Breach was saved but its audit event could not be written"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "breach": breach})
@@ -720,7 +725,7 @@ func (s *Server) handleAdminBreachesAPI(w http.ResponseWriter, r *http.Request) 
 		data, err := s.loadAdminBreaches()
 		complianceFileMu.Unlock()
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read breach records"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "breaches": data.Breaches})
@@ -729,7 +734,7 @@ func (s *Server) handleAdminBreachesAPI(w http.ResponseWriter, r *http.Request) 
 	if id == "" {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "GET, POST")
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 			return
 		}
 		s.handleAdminBreachCreate(w, r)
@@ -741,7 +746,7 @@ func (s *Server) handleAdminBreachesAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method != http.MethodPatch && r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, PATCH, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	s.adminBreachMutate(w, r, id)
@@ -752,24 +757,24 @@ func (s *Server) adminBreachRead(w http.ResponseWriter, r *http.Request, id stri
 	data, err := s.loadAdminBreaches()
 	complianceFileMu.Unlock()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read breach records"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	breach := findAdminBreach(data.Breaches, id)
 	if breach == nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Breach not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/affected"):
 		notifications, ok := s.Store.(store.BreachNotificationStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Breach notification storage is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		counts, err := notifications.CountBreachNotifications(r.Context(), breach.ID)
 		if err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to read breach notification status"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "affected_count": breach.AffectedUsers, "affected_data": breach.AffectedData, "notifications": counts})
@@ -792,7 +797,7 @@ func (s *Server) writeBreachAuthorityReport(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if !enabled {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "AUTHORITY_NOT_ENABLED", "error": "authority must be an enabled compliance standard"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "AUTHORITY_NOT_ENABLED", "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
@@ -800,17 +805,17 @@ func (s *Server) writeBreachAuthorityReport(w http.ResponseWriter, r *http.Reque
 		format = "json"
 	}
 	if format != "json" && format != "md" {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "format must be json or md"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	notifications, ok := s.Store.(store.BreachNotificationStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "breach notification storage is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	counts, err := notifications.CountBreachNotifications(r.Context(), breach.ID)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "unable to read breach notification status"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	generated := time.Now().UTC()
@@ -825,11 +830,11 @@ func (s *Server) writeBreachAuthorityReport(w http.ResponseWriter, r *http.Reque
 	}
 	actor := s.adminNetworkActor(r)
 	if s.Logger == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Audit logging is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if err := s.Logger.AuditLogError("compliance.breach_report_generated", map[string]interface{}{"breach_id": breach.ID, "standard": authority, "format": format, "actor": actor}); err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to audit authority report generation"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	filename := "breach-" + breach.ID + "-" + authority + "." + format
@@ -850,11 +855,16 @@ func (s *Server) writeBreachAuthorityReport(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id string) {
+	adminID, authenticated := adminIDFromRequest(r)
+	if !authenticated {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+		return
+	}
 	complianceFileMu.Lock()
 	defer complianceFileMu.Unlock()
 	data, err := s.loadAdminBreaches()
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to read breach records"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	index := -1
@@ -865,11 +875,11 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 		}
 	}
 	if index < 0 {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Breach not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	breach := &data.Breaches[index]
-	actor := "admin"
+	actor := strconv.Itoa(adminID)
 	var action, details string
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	switch {
@@ -879,11 +889,11 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 			Containment string `json:"containment"`
 		}
 		if decodeComplianceJSON(w, r, &input) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid breach update"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if input.Status != "" && !allowedBreachTransition(breach.Status, input.Status) {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "INVALID_TRANSITION", "error": "Invalid breach status transition"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "INVALID_TRANSITION", "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		previousStatus := breach.Status
@@ -897,71 +907,71 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 		}
 	case strings.HasSuffix(path, "/investigate"):
 		if !allowedBreachTransition(breach.Status, "investigating") {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Invalid breach status transition"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		breach.Status, action = "investigating", "investigating"
 	case strings.HasSuffix(path, "/contain"):
 		if !allowedBreachTransition(breach.Status, "contained") {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Invalid breach status transition"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		now := time.Now().UTC()
 		breach.ContainedAt, breach.Status, action = &now, "contained", "contained"
 	case strings.HasSuffix(path, "/resolve"):
 		if !allowedBreachTransition(breach.Status, "resolved") {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Invalid breach status transition"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		now := time.Now().UTC()
 		breach.ResolvedAt, breach.Status, action = &now, "resolved", "resolved"
 	case strings.HasSuffix(path, "/notify"):
 		if !allowedBreachTransition(breach.Status, "notifying") {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Breach must be contained before notifications are sent"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		if breach.NotifiedAt != nil {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Breach notifications were already sent"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		attemptAt := time.Now().UTC()
 		snapshotSize, queued, queueErr := s.snapshotBreachNotificationRecipients(r.Context(), breach.ID, attemptAt)
 		if queueErr != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Unable to queue breach notifications"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		breach.Status, action = "notifying", "notification_queued"
 		details = fmt.Sprintf("snapshot_size=%d queued=%d sent=0 failed=0", snapshotSize, queued)
 		breach.Timeline = append(breach.Timeline, adminBreachEvent{At: attemptAt, Actor: actor, Action: action, Details: details, SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())})
 		if err := s.saveAdminBreaches(data); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save breach notification queue state"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if err := s.auditBreachNotificationSnapshot(breach); err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Notifications were queued but the snapshot audit event could not be written"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		if err := s.saveAdminBreaches(data); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Snapshot audit was written but queue state could not be saved"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "breach": breach})
 		return
 	default:
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Unknown breach action"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if action == "" {
 		action = "updated"
 	}
 	breach.Timeline = append(breach.Timeline, adminBreachEvent{At: time.Now().UTC(), Actor: actor, Action: action, Details: details, SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())})
-	breach.PendingAuditEvents = append(breach.PendingAuditEvents, adminBreachAuditEvent{Event: "compliance.breach." + action, Data: map[string]interface{}{"breach_id": breach.ID, "remote": r.RemoteAddr}})
+	breach.PendingAuditEvents = append(breach.PendingAuditEvents, adminBreachAuditEvent{Event: "compliance.breach." + action, Data: map[string]interface{}{"breach_id": breach.ID, "actor_id": actor, "source": "api", "ip": r.RemoteAddr}})
 	if err := s.saveAdminBreaches(data); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save breach update"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if err := s.flushBreachAuditEvents(&data, breach); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Breach update was saved but its audit event could not be written"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "breach": breach})
@@ -988,19 +998,19 @@ func (s *Server) handleAdminNodesAPI(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimSuffix(configuredAdminAPIPath(s.Config), "/") + "/nodes"
 	nodeStore, ok := s.Store.(store.ClusterNodeStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster node storage is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	switch {
 	case path == base && r.Method == http.MethodGet:
 		now := time.Now().UTC()
 		if _, err := s.ensureLocalClusterNode(r, nodeStore, now); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load cluster node identity"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		nodes, err := nodeStore.ListClusterNodes(r.Context(), now)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to list cluster nodes"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		items := make([]map[string]any, 0, len(nodes))
@@ -1011,7 +1021,7 @@ func (s *Server) handleAdminNodesAPI(w http.ResponseWriter, r *http.Request) {
 	case path == base+"/settings" && r.Method == http.MethodGet:
 		node, err := s.ensureLocalClusterNode(r, nodeStore, time.Now().UTC())
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load node identity settings"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": map[string]string{"node_id": node.ID, "display_name": node.DisplayName, "public_url": node.PublicURL}})
@@ -1027,17 +1037,17 @@ func (s *Server) handleAdminNodesAPI(w http.ResponseWriter, r *http.Request) {
 		nodeID := chi.URLParam(r, "node")
 		node, err := nodeStore.GetClusterNode(r.Context(), nodeID, time.Now().UTC())
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load cluster node"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if node == nil {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Node not found"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "node": clusterNodeDetailResponse(*node)})
 	default:
 		w.Header().Set("Allow", "GET, POST, PATCH")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 
@@ -1119,10 +1129,19 @@ func defaultClusterNodeID(hostname string) (string, error) {
 }
 
 func clusterNodeResponse(node store.ClusterNode) map[string]any {
-	return map[string]any{
+	status := node.Status
+	var healthReason string
+	var info map[string]any
+	if json.Unmarshal([]byte(node.SystemInfo), &info) == nil {
+		healthReason, _ = info["health_reason"].(string)
+	}
+	if healthReason == "secret_version_drift" && status == "healthy" {
+		status = "degraded"
+	}
+	response := map[string]any{
 		"id": node.ID, "hostname": node.Hostname, "public_url": node.PublicURL,
 		"display_name": node.DisplayName, "version": node.Version,
-		"commit_hash": node.CommitHash, "status": node.Status,
+		"commit_hash": node.CommitHash, "status": status,
 		"last_heartbeat": node.LastHeartbeat, "joined_at": node.JoinedAt,
 		"installation_secret_version":            node.InstallationSecretVersion,
 		"server_security_encryption_key_version": node.EncryptionKeyVersion,
@@ -1130,11 +1149,15 @@ func clusterNodeResponse(node store.ClusterNode) map[string]any {
 		"csrf_token_secret_version":              node.CSRFTokenSecretVersion,
 		"learned_origins_version":                node.LearnedOriginsVersion,
 	}
+	if healthReason != "" {
+		response["health_reason"] = healthReason
+	}
+	return response
 }
 
 func (s *Server) handleClusterNodeSettings(w http.ResponseWriter, r *http.Request, nodes store.ClusterNodeStore) {
 	if s.Config == nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Node identity configuration is unavailable"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	var input struct {
@@ -1143,14 +1166,14 @@ func (s *Server) handleClusterNodeSettings(w http.ResponseWriter, r *http.Reques
 		PublicURL   string `json:"public_url"`
 	}
 	if err := decodeComplianceJSON(w, r, &input); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid node identity settings"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	input.NodeID = strings.TrimSpace(input.NodeID)
 	input.DisplayName = strings.TrimSpace(input.DisplayName)
 	input.PublicURL = strings.TrimSpace(input.PublicURL)
 	if input.DisplayName == "" || utf8.RuneCountInString(input.DisplayName) > 80 || !validClusterPublicURL(input.PublicURL) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Node ID, display name, or public URL is invalid"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	verifyURL := verifyClusterPublicURL
@@ -1158,25 +1181,25 @@ func (s *Server) handleClusterNodeSettings(w http.ResponseWriter, r *http.Reques
 		verifyURL = s.clusterBootstrapURLVerifier
 	}
 	if err := verifyURL(r.Context(), input.PublicURL); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Public URL health check failed"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	now := time.Now().UTC()
 	node, err := s.ensureLocalClusterNode(r, nodes, now)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load node identity"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if input.NodeID == "" {
 		input.NodeID = node.ID
 	}
 	if !validClusterNodeID(input.NodeID) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Node ID, display name, or public URL is invalid"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if input.NodeID != node.ID {
 		if shared, ok := s.Store.(store.SharedClusterNodeStore); ok && shared.IsSharedClusterStore() {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Node ID is immutable after joining a cluster"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 	}
@@ -1185,13 +1208,13 @@ func (s *Server) handleClusterNodeSettings(w http.ResponseWriter, r *http.Reques
 	s.Config.Server.Cluster = config.ClusterIdentityConfig{NodeID: node.ID, DisplayName: node.DisplayName, PublicURL: node.PublicURL, PruneAfter: s.Config.Server.Cluster.PruneAfter}
 	if err := config.Save(s.Config, s.ConfigPath); err != nil {
 		s.Config.Server.Cluster = previousIdentity
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save node identity"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if err := nodes.UpsertClusterNode(r.Context(), node); err != nil {
 		s.Config.Server.Cluster = previousIdentity
 		_ = config.Save(s.Config, s.ConfigPath)
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save node identity"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": map[string]string{"node_id": node.ID, "display_name": node.DisplayName, "public_url": node.PublicURL}})
@@ -1203,7 +1226,7 @@ func (s *Server) handleClusterNodeToken(w http.ResponseWriter, r *http.Request, 
 		Label    *string `json:"label"`
 	}
 	if err := decodeComplianceJSON(w, r, &input); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid join token request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	hostname, ok := normalizeClusterJoinHostname(input.Hostname)
@@ -1212,32 +1235,37 @@ func (s *Server) handleClusterNodeToken(w http.ResponseWriter, r *http.Request, 
 		label = strings.TrimSpace(*input.Label)
 	}
 	if !ok || input.Label != nil && (utf8.RuneCountInString(label) < 1 || utf8.RuneCountInString(label) > 80) {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Hostname or label is invalid"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !shared.IsSharedClusterStore() || s.Config == nil || (s.Config.Server.Cache.Type != "valkey" && s.Config.Server.Cache.Type != "redis") {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "cluster_not_ready"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "cluster_not_ready", "message": localizedHTTPMessage(r, http.StatusConflict),})
 		return
 	}
 	node, err := s.ensureLocalClusterNode(r, nodes, time.Now().UTC())
 	if err != nil || node.PublicURL == "" {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Set and verify this node's public URL before generating a join token"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	if state, ok := s.Store.(store.ClusterStateStore); ok {
-		_, _ = state.CompareAndSwapClusterState(r.Context(), "cluster.primary_node_id", "", node.ID, nil)
+		if encoded, record, readErr := readClusterPrimary(r.Context(), state); readErr == nil && record.NodeID == "" {
+			primary, encodeErr := encodeClusterPrimary(clusterPrimaryRecord{NodeID: node.ID, Epoch: 1})
+			if encodeErr == nil {
+				_, _ = state.CompareAndSwapClusterState(r.Context(), "cluster.primary", primary, encoded, nil)
+			}
+		}
 	}
 	suffix, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to generate join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	token := "node_" + suffix
 	hash := sha256.Sum256([]byte(token))
 	id, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to generate join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	now := time.Now().UTC()
@@ -1247,10 +1275,10 @@ func (s *Server) handleClusterNodeToken(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := nodes.CreateClusterJoinToken(r.Context(), store.ClusterJoinToken{ID: id, TokenHash: hex.EncodeToString(hash[:]), CreatedBy: createdBy, Hostname: hostname, Label: label, CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}); err != nil {
 		if errors.Is(err, store.ErrClusterJoinTokenPending) {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict),})
 			return
 		}
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to save join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "token": token, "hostname": hostname, "label": label, "expires_at": now.Add(15 * time.Minute)})
@@ -1282,7 +1310,7 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 		Hostname string `json:"hostname"`
 	}
 	if err := decodeComplianceJSON(w, r, &input); err != nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid join token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	if input.Token == "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -1291,13 +1319,13 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 	hostname, validHostname := normalizeClusterJoinHostname(input.Hostname)
 	isAPIKey := s.clusterAPIKeyIdentity(r.Context(), input.Token)
 	if (!isAPIKey && (len(input.Token) != 37 || !strings.HasPrefix(input.Token, "node_"))) || !validHostname {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid join token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	input.Hostname = hostname
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !shared.IsSharedClusterStore() {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster joining requires a shared remote database and bootstrap delivery support"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if isAPIKey {
@@ -1309,7 +1337,7 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 	localVersion := s.version
 	status, err := nodes.ValidateClusterJoinToken(r.Context(), tokenHash, hostname, input.Version, localVersion, time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to validate join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if status != "ok" {
@@ -1318,12 +1346,12 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 	}
 	bootstrap, err := s.buildClusterBootstrapPayload(r.Context(), input.Token, hostname)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster bootstrap data is not ready"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	status, err = nodes.ConsumeClusterJoinToken(r.Context(), tokenHash, "", hostname, input.Version, localVersion, time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to consume join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if status != "ok" {
@@ -1332,7 +1360,7 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 	}
 	tokenID, err := nodes.GetConsumedClusterJoinTokenID(r.Context(), tokenHash)
 	if err != nil || tokenID == "" {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load consumed join token"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	bootstrap["join_token_id"] = tokenID
@@ -1342,37 +1370,37 @@ func (s *Server) handleClusterNodeJoin(w http.ResponseWriter, r *http.Request, n
 func (s *Server) handleClusterNodeAPIKeyJoin(w http.ResponseWriter, r *http.Request, nodes store.ClusterNodeStore, version, hostname, key string) {
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !shared.IsSharedClusterStore() {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster joining requires shared remote storage"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if version != s.version {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Version mismatch"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	suffix, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create cluster join"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	joinToken := "node_" + suffix
 	tokenHash := sha256.Sum256([]byte(joinToken))
 	tokenID, err := handler.GenerateTokenSuffix(32)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create cluster join"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	now := time.Now().UTC()
 	if err := nodes.CreateClusterJoinToken(r.Context(), store.ClusterJoinToken{ID: tokenID, TokenHash: hex.EncodeToString(tokenHash[:]), CreatedBy: "cluster_api_key", Hostname: hostname, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
 		if errors.Is(err, store.ErrClusterJoinTokenPending) {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict),})
 			return
 		}
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create cluster join"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	bootstrap, err := s.buildClusterBootstrapPayload(r.Context(), key, hostname)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster bootstrap data is not ready"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	status, err := nodes.ConsumeClusterJoinToken(r.Context(), hex.EncodeToString(tokenHash[:]), "", hostname, version, s.version, now)
@@ -1382,7 +1410,7 @@ func (s *Server) handleClusterNodeAPIKeyJoin(w http.ResponseWriter, r *http.Requ
 	}
 	consumedID, err := nodes.GetConsumedClusterJoinTokenID(r.Context(), hex.EncodeToString(tokenHash[:]))
 	if err != nil || consumedID == "" {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load cluster join"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	bootstrap["join_token_id"] = consumedID
@@ -1411,26 +1439,26 @@ func writeClusterJoinStatus(w http.ResponseWriter, status string) {
 func (s *Server) handleClusterNodeLeave(w http.ResponseWriter, r *http.Request, nodes store.ClusterNodeStore) {
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !shared.IsSharedClusterStore() {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Removing a cluster node requires shared remote storage"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	node, err := s.ensureLocalClusterNode(r, nodes, time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load node identity"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	remover, ok := nodes.(store.ClusterNodeRevocationStore)
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Cluster secret revocation is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	removed, err := remover.DeleteClusterNodeWithRevocations(r.Context(), node.ID, time.Now().UTC())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to remove this node"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if !removed {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Node not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if s.Logger != nil {
@@ -1467,12 +1495,12 @@ func (s *Server) handleClusterNodeLeave(w http.ResponseWriter, r *http.Request, 
 	s.previousEncryptionKeyUntil = time.Time{}
 	s.encryptionKeyMu.Unlock()
 	if err := config.RemoveClusterConnectionSecrets(s.SecretsPath, s.ConfigPath); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Node removed, but local cluster cleanup failed"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	privateKey := filepath.Join(filepath.Dir(s.ConfigPath), "security", "pgp.priv.asc.enc")
 	if err := os.Remove(privateKey); err != nil && !os.IsNotExist(err) {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Node removed, but local cluster cleanup failed"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if s.Config != nil {

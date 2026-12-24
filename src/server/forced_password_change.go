@@ -18,23 +18,23 @@ import (
 	"github.com/casapps/casspeed/src/server/store"
 )
 
-var forcedPasswordChangeTemplate = template.Must(template.New("forced-password-change").Parse(`<p>{{.Lead}}</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-password">{{.NewPassword}}</label><input class="input" id="new-password" name="new_password" type="password" autocomplete="new-password" required></div><button class="btn btn-primary" type="submit">{{.Submit}}</button></form>`))
+var forcedPasswordChangeTemplate = template.Must(template.New("forced-password-change").Parse(`<p>{{.Lead}}</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-password">{{.NewPassword}}</label><input class="input" id="new-password" name="new_password" type="password" autocomplete="new-password" required></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Submit}}</button></form>`))
 
 func (s *Server) handlePasswordChangeRequired(w http.ResponseWriter, r *http.Request) {
 	if s.Store == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Password change is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	userCookie, userErr := r.Cookie("user_session")
 	adminCookie, adminErr := r.Cookie("admin_session")
 	if (userErr == nil) == (adminErr == nil) {
-		http.Error(w, "Authentication required", http.StatusUnauthorized)
+		writeLocalizedHTTPError(w, r, http.StatusUnauthorized)
 		return
 	}
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	if isAPI && r.Method != http.MethodPost || !isAPI && r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeLocalizedHTTPError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	var userSession *model.Session
@@ -42,13 +42,13 @@ func (s *Server) handlePasswordChangeRequired(w http.ResponseWriter, r *http.Req
 	if userErr == nil {
 		userSession, _ = s.Store.GetSession(r.Context(), userCookie.Value)
 		if userSession == nil || !userSession.MustChangePassword {
-			http.Error(w, "Password change is not required", http.StatusForbidden)
+			writeLocalizedHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 	} else {
 		adminSession, _ = s.Store.GetAdminSession(r.Context(), adminCookie.Value)
 		if adminSession == nil || !adminSession.MustChangePassword {
-			http.Error(w, "Password change is not required", http.StatusForbidden)
+			writeLocalizedHTTPError(w, r, http.StatusForbidden)
 			return
 		}
 	}
@@ -68,7 +68,7 @@ func (s *Server) handlePasswordChangeRequired(w http.ResponseWriter, r *http.Req
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid password request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		newPassword = input.NewPassword
@@ -228,14 +228,14 @@ func (s *Server) renderForcedPasswordChange(w http.ResponseWriter, r *http.Reque
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
 	if err != nil {
-		http.Error(w, "Password change page is unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	action := prefixPagePath(requestPathPrefix(r), "/server/auth/password/change-required")
 	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(forcedPasswordChangeTemplate, map[string]string{
 		"Lead": catalog.T("auth.password_requirements", nil), "Error": errorMessage,
-		"NewPassword": catalog.T("auth.new_password", nil), "Submit": catalog.T("auth.change_password", nil),
+		"NewPassword": catalog.T("auth.new_password", nil), "Submit": catalog.T("auth.change_password", nil), "Loading": catalog.T("common.loading", nil),
 		"CSRF": csrf, "Action": action,
 	})
 	page := publicPageTemplateData{
@@ -244,7 +244,7 @@ func (s *Server) renderForcedPasswordChange(w http.ResponseWriter, r *http.Reque
 		Sections:  []renderedPageSection{{ID: "password-change-required", Title: catalog.T("auth.change_password", nil), Content: template.HTML(content)}},
 	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
-		http.Error(w, "Password change page is unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

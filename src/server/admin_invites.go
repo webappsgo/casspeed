@@ -25,9 +25,9 @@ import (
 
 const adminInviteMaxBody = 8192
 
-var adminInviteCreateTemplate = template.Must(template.New("admin-invite-create").Parse(`<p>{{.Lead}}</p>{{if .Link}}<p role="status">{{.LinkLabel}}:</p><div class="api-token-scrollbox" tabindex="0"><code class="api-token" id="admin-invite-link">{{.Link}}</code></div><button class="btn" type="button" data-copy="admin-invite-link" data-copy-success="{{.Copied}}" data-copy-failure="{{.CopyFailed}}">{{.Copy}}</button><span aria-live="polite"></span><p>{{.ExpiryNotice}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-invite-expiry">{{.Expiry}}</label><select class="input" id="admin-invite-expiry" name="expiry"><option value="1h">{{.OneHour}}</option><option value="6h">{{.SixHours}}</option><option value="24h">{{.OneDay}}</option><option value="48h">{{.TwoDays}}</option><option value="7d" selected>{{.SevenDays}}</option></select><label for="admin-invite-uses">{{.MaxUses}}</label><input class="input" id="admin-invite-uses" type="number" name="max_uses" min="0" max="100" value="1" required><small>{{.Unlimited}}</small><button class="btn btn-primary" type="submit">{{.Generate}}</button></form><h2>{{.InviteListTitle}}</h2>{{if .Invites}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">ID</th><th scope="col">{{.StatusLabel}}</th><th scope="col">{{.UsesLabel}}</th><th scope="col">{{.Expiry}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Invites}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.UseCount}} / {{.MaxUses}}</td><td>{{.ExpiresAt}}</td><td>{{.CreatedAt}}</td><td>{{if eq .Status "active"}}<form class="stack" method="post" action="{{$.RevokeBase}}/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="submit">{{$.RevokeLabel}}</button></form>{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>{{.NoInvites}}</p>{{end}}`))
+var adminInviteCreateTemplate = template.Must(template.New("admin-invite-create").Parse(`<p>{{.Lead}}</p>{{if .Link}}<p role="status">{{.LinkLabel}}:</p><div class="api-token-scrollbox" tabindex="0"><code class="api-token" id="admin-invite-link">{{.Link}}</code></div><button class="btn" type="button" data-copy="admin-invite-link" data-copy-success="{{.Copied}}" data-copy-failure="{{.CopyFailed}}">{{.Copy}}</button><span aria-live="polite"></span><p>{{.ExpiryNotice}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-invite-expiry">{{.Expiry}}</label><select class="input" id="admin-invite-expiry" name="expiry"><option value="1h">{{.OneHour}}</option><option value="6h">{{.SixHours}}</option><option value="24h">{{.OneDay}}</option><option value="48h">{{.TwoDays}}</option><option value="7d" selected>{{.SevenDays}}</option></select><label for="admin-invite-uses">{{.MaxUses}}</label><input class="input" id="admin-invite-uses" type="number" name="max_uses" min="0" max="100" value="1" required><small>{{.Unlimited}}</small><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Generate}}</button></form><h2>{{.InviteListTitle}}</h2>{{if .Invites}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">ID</th><th scope="col">{{.StatusLabel}}</th><th scope="col">{{.UsesLabel}}</th><th scope="col">{{.Expiry}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Invites}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.UseCount}} / {{.MaxUses}}</td><td>{{.ExpiresAt}}</td><td>{{.CreatedAt}}</td><td>{{if eq .Status "active"}}<form class="stack" method="post" action="{{$.RevokeBase}}/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.RevokeLabel}}</button></form>{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>{{.NoInvites}}</p>{{end}}`))
 
-var adminInviteAcceptTemplate = template.Must(template.New("admin-invite-accept").Parse(`<p>{{.Lead}}</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Valid}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-invite-username">{{.Username}}</label><input class="input" id="admin-invite-username" name="username" autocomplete="username" minlength="2" maxlength="39" pattern="[a-z0-9][a-z0-9-]{0,37}[a-z0-9]" required><label for="admin-invite-email">{{.Email}}</label><input class="input" id="admin-invite-email" name="email" type="email" autocomplete="email" required><label for="admin-invite-password">{{.ChoosePassword}}</label><input class="input" id="admin-invite-password" name="password" type="password" autocomplete="new-password" minlength="8" required><label for="admin-invite-confirm">{{.ConfirmPassword}}</label><input class="input" id="admin-invite-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required><button class="btn btn-primary" type="submit">{{.Accept}}</button></form>{{end}}`))
+var adminInviteAcceptTemplate = template.Must(template.New("admin-invite-accept").Parse(`<p>{{.Lead}}</p>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Valid}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-invite-username">{{.Username}}</label><input class="input" id="admin-invite-username" name="username" autocomplete="username" minlength="2" maxlength="39" pattern="[a-z0-9][a-z0-9-]{0,37}[a-z0-9]" required><label for="admin-invite-email">{{.Email}}</label><input class="input" id="admin-invite-email" name="email" type="email" autocomplete="email" required><label for="admin-invite-password">{{.ChoosePassword}}</label><input class="input" id="admin-invite-password" name="password" type="password" autocomplete="new-password" minlength="8" required><label for="admin-invite-confirm">{{.ConfirmPassword}}</label><input class="input" id="admin-invite-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Accept}}</button></form>{{end}}`))
 
 func (s *Server) adminInviteStore() (store.AdminInviteStore, bool) {
 	invites, ok := s.Store.(store.AdminInviteStore)
@@ -53,7 +53,7 @@ func (s *Server) handleAdminInvitesAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var input struct {
@@ -63,11 +63,11 @@ func (s *Server) handleAdminInvitesAPI(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminInviteMaxBody))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil || input.MaxUses != nil && (*input.MaxUses < 0 || *input.MaxUses > 100) || input.ExpiresAt != nil && !input.ExpiresAt.After(time.Now().UTC()) {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid invite request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if err := requireJSONEnd(decoder); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid invite request"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	maxUses := 1
@@ -80,7 +80,7 @@ func (s *Server) handleAdminInvitesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.createAdminInvite(r, "", expiry, maxUses)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create administrator invite"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "data": map[string]any{"id": created.ID, "url": created.Link, "expires_at": created.ExpiresAt, "max_uses": created.MaxUses}})
@@ -90,17 +90,17 @@ func (s *Server) handleAdminInvitesListAPI(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	adminID, ok := adminInviteActorID(r)
 	if !ok {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	invites, ok := s.adminInviteStore()
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Invite storage unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	rows, err := invites.ListAdminInvites(r.Context(), adminID, time.Now())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to list invites"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	data := make([]map[string]any, 0, len(rows))
@@ -114,26 +114,26 @@ func (s *Server) handleAdminInviteRevokeAPI(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	adminID, ok := adminInviteActorID(r)
 	if !ok {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Invite not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	invites, ok := s.adminInviteStore()
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Invite storage unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	revoked, err := invites.RevokeAdminInvite(r.Context(), adminID, id, time.Now())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke invite"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if !revoked {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Invite not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	if s.Logger != nil {
@@ -194,7 +194,8 @@ func (s *Server) handleAdminInvitesPage(w http.ResponseWriter, r *http.Request) 
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
 	data := map[string]any{
-		"Path": path, "RevokeBase": strings.TrimSuffix(path, "/invite") + "/invites", "CSRF": csrf, "Lead": catalog.T("admin_invite.create_title", nil),
+		"Loading": catalog.T("common.loading", nil),
+		"Path":    path, "RevokeBase": strings.TrimSuffix(path, "/invite") + "/invites", "CSRF": csrf, "Lead": catalog.T("admin_invite.create_title", nil),
 		"LinkLabel": catalog.T("admin_invite.link_label", nil), "Copied": catalog.T("admin_invite.copied", nil), "CopyFailed": catalog.T("admin_invite.copy_failed", nil), "Copy": catalog.T("admin_invite.copy", nil), "ExpiryNotice": catalog.T("admin_invite.expiry_notice", nil),
 		"Username": catalog.T("user_admin.username", nil), "Expiry": catalog.T("admin_invite.expiry_label", nil), "MaxUses": catalog.T("user_admin.max_uses_label", nil),
 		"Unlimited": catalog.T("user_admin.unlimited_hint", nil), "Generate": catalog.T("admin_invite.generate", nil),
@@ -404,22 +405,22 @@ func (s *Server) handleAdminInviteAcceptanceAPI(w http.ResponseWriter, r *http.R
 	w.Header().Set("Cache-Control", "no-store")
 	code := chi.URLParam(r, "token")
 	if len(code) < 32 || len(code) > 256 {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound),})
 		return
 	}
 	invites, ok := s.adminInviteStore()
 	if !ok {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Invitation service unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	if r.Method == http.MethodGet {
 		invite, err := invites.GetAdminInviteByCode(r.Context(), code, time.Now())
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to validate invitation"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if invite == nil {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound),})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"valid": true, "expires_at": invite.ExpiresAt}})
@@ -427,7 +428,7 @@ func (s *Server) handleAdminInviteAcceptanceAPI(w http.ResponseWriter, r *http.R
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	var input struct {
@@ -438,47 +439,47 @@ func (s *Server) handleAdminInviteAcceptanceAPI(w http.ResponseWriter, r *http.R
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminInviteMaxBody))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || requireJSONEnd(decoder) != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid account details"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	invite, err := invites.GetAdminInviteByCode(r.Context(), code, time.Now())
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to validate invitation"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if invite == nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound),})
 		return
 	}
 	username, err := validateAdminInviteUsername(input.Username)
 	if err != nil || auth.ValidateEmail(input.Email) != nil || s.validateUserPassword(input.Password) != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid invitation or account details"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if existing, err := s.Store.GetAdminByUsername(r.Context(), username); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to validate account details"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	} else if existing != nil {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "ADMIN_ALREADY_EXISTS"})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "ADMIN_ALREADY_EXISTS", "message": localizedHTTPMessage(r, http.StatusConflict),})
 		return
 	}
 	hash, err := auth.HashPassword(input.Password)
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create administrator account"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	account := &model.Admin{Username: username, Email: strings.ToLower(strings.TrimSpace(input.Email)), Password: hash, MustChangePassword: true, Role: "admin", Enabled: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	completed, err := invites.CompleteAdminInvite(r.Context(), code, time.Now(), account)
 	if err != nil {
 		if isAdminInviteConflict(err) {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "ADMIN_ALREADY_EXISTS"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "ADMIN_ALREADY_EXISTS", "message": localizedHTTPMessage(r, http.StatusConflict),})
 			return
 		}
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to create administrator account"})
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return
 	}
 	if !completed {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound),})
 		return
 	}
 	if s.Logger != nil {
@@ -501,7 +502,8 @@ func (s *Server) renderAdminInviteAcceptance(w http.ResponseWriter, r *http.Requ
 	csrf := s.issuePreferenceCSRF(w, r)
 	valid := invite != nil
 	data := map[string]any{
-		"Action": "/server/auth/invite/server/" + url.PathEscape(code), "CSRF": csrf,
+		"Loading": catalog.T("common.loading", nil),
+		"Action":  "/server/auth/invite/server/" + url.PathEscape(code), "CSRF": csrf,
 		"Lead": catalog.T("admin_invite.invite_lead", nil), "Error": message, "Valid": valid,
 		"Username": catalog.T("user_admin.username", nil), "ChoosePassword": catalog.T("user_admin.choose_password", nil),
 		"ConfirmPassword": catalog.T("user_admin.confirm_password", nil), "Accept": catalog.T("user_admin.accept_invite", nil),

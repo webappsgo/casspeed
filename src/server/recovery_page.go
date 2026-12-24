@@ -13,7 +13,7 @@ import (
 	"github.com/casapps/casspeed/src/server/store"
 )
 
-var userRecoveryPageTemplate = template.Must(template.New("user-recovery-page").Parse(`{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<p>{{.Status}}</p>{{if .Enabled}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="recovery-password">{{.PasswordLabel}}</label><input class="input" id="recovery-password" name="current_password" type="password" autocomplete="current-password" required></div><div class="form-group"><label for="recovery-totp">{{.CodeLabel}}</label><input class="input" id="recovery-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">{{.Regenerate}}</button></form>{{end}}{{if .Codes}}<section aria-labelledby="recovery-keys-heading"><h2 id="recovery-keys-heading">{{.KeysTitle}}</h2><p>{{.SaveWarning}}</p><ul>{{range .Codes}}<li><code>{{.}}</code></li>{{end}}</ul></section>{{end}}`))
+var userRecoveryPageTemplate = template.Must(template.New("user-recovery-page").Parse(`{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<p>{{.Status}}</p>{{if .Enabled}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="recovery-password">{{.PasswordLabel}}</label><input class="input" id="recovery-password" name="current_password" type="password" autocomplete="current-password" required></div><div class="form-group"><label for="recovery-totp">{{.CodeLabel}}</label><input class="input" id="recovery-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Regenerate}}</button></form>{{end}}{{if .Codes}}<section aria-labelledby="recovery-keys-heading"><h2 id="recovery-keys-heading">{{.KeysTitle}}</h2><p>{{.SaveWarning}}</p><ul>{{range .Codes}}<li><code>{{.}}</code></li>{{end}}</ul></section>{{end}}`))
 
 func (s *Server) handleUserRecoveryPage(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.userPageIdentity(r)
@@ -95,7 +95,8 @@ func (s *Server) handleUserRecoveryPage(w http.ResponseWriter, r *http.Request) 
 	}
 	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(userRecoveryPageTemplate, map[string]any{
-		"CSRF": csrf, "Enabled": enabled, "Codes": codes, "Status": status,
+		"Loading": catalog.T("common.loading", nil),
+		"CSRF":    csrf, "Enabled": enabled, "Codes": codes, "Status": status,
 		"Action":  prefixPagePath(requestPathPrefix(r), "/users/security/recovery/regenerate"),
 		"Message": message, "Error": errorMessage,
 		"PasswordLabel": catalog.T("auth.current_password", nil),

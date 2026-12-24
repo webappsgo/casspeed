@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,11 +12,7 @@ import (
 )
 
 func TestPruneClusterNodesRemovesOnlyExpiredNonPrimaryNodes(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "cluster.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, filepath.Join(t.TempDir(), "cluster.db"))
 	now := time.Now().UTC()
 	for _, node := range []store.ClusterNode{
 		{ID: "primary", Hostname: "primary", JoinedAt: now.Add(-48 * time.Hour), LastHeartbeat: now},
@@ -29,7 +26,7 @@ func TestPruneClusterNodesRemovesOnlyExpiredNonPrimaryNodes(t *testing.T) {
 	if err := database.SetClusterState(t.Context(), "cluster.id", `"cluster-test"`, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.SetClusterState(t.Context(), "cluster.primary_node_id", "primary", nil); err != nil {
+	if err := database.SetClusterState(t.Context(), "cluster.primary", `{"node_id":"primary","epoch":1}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
@@ -51,11 +48,7 @@ func TestPruneClusterNodesRemovesOnlyExpiredNonPrimaryNodes(t *testing.T) {
 }
 
 func TestCurrentClusterPrimaryElectsLowestHealthyAndDoesNotPreempt(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "cluster.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, filepath.Join(t.TempDir(), "cluster.db"))
 	now := time.Now().UTC()
 	for _, node := range []store.ClusterNode{
 		{ID: "node-z", Hostname: "node-z", JoinedAt: now.Add(-time.Hour), LastHeartbeat: now.Add(-10 * time.Minute)},
@@ -66,7 +59,7 @@ func TestCurrentClusterPrimaryElectsLowestHealthyAndDoesNotPreempt(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := database.SetClusterState(t.Context(), "cluster.primary_node_id", "node-z", nil); err != nil {
+	if err := database.SetClusterState(t.Context(), "cluster.primary", `{"node_id":"node-z","epoch":7}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	shared := sharedClusterIdentityStore{SQLiteStore: database}
@@ -75,8 +68,13 @@ func TestCurrentClusterPrimaryElectsLowestHealthyAndDoesNotPreempt(t *testing.T)
 	if err != nil || primaryID != "node-a" {
 		t.Fatalf("elected primary = %q, %v; want lowest healthy node-a", primaryID, err)
 	}
-	if recorded, err := database.GetClusterState(t.Context(), "cluster.primary_node_id"); err != nil || recorded != "node-a" {
-		t.Fatalf("persisted primary = %q, %v; want node-a", recorded, err)
+	if recorded, err := database.GetClusterState(t.Context(), "cluster.primary"); err != nil {
+		t.Fatalf("read persisted primary = %v", err)
+	} else {
+		var primary clusterPrimaryRecord
+		if err := json.Unmarshal([]byte(recorded), &primary); err != nil || primary.NodeID != "node-a" || primary.Epoch != 8 {
+			t.Fatalf("persisted primary = %q, decoded %#v, %v; want node-a at epoch 8", recorded, primary, err)
+		}
 	}
 	if err := database.UpsertClusterNode(t.Context(), store.ClusterNode{ID: "node-z", Hostname: "node-z", JoinedAt: now.Add(-time.Hour), LastHeartbeat: now}); err != nil {
 		t.Fatal(err)
@@ -88,11 +86,7 @@ func TestCurrentClusterPrimaryElectsLowestHealthyAndDoesNotPreempt(t *testing.T)
 }
 
 func TestCurrentClusterPrimaryResumesHealthyRecordedNode(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "cluster.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, filepath.Join(t.TempDir(), "cluster.db"))
 	now := time.Now().UTC()
 	for _, node := range []store.ClusterNode{
 		{ID: "node-z", Hostname: "node-z", JoinedAt: now.Add(-time.Hour), LastHeartbeat: now},
@@ -102,7 +96,7 @@ func TestCurrentClusterPrimaryResumesHealthyRecordedNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := database.SetClusterState(t.Context(), "cluster.primary_node_id", "node-z", nil); err != nil {
+	if err := database.SetClusterState(t.Context(), "cluster.primary", `{"node_id":"node-z","epoch":4}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	primaryID, err := (&Server{}).currentClusterPrimaryID(t.Context(), database, sharedClusterIdentityStore{SQLiteStore: database})
@@ -112,11 +106,7 @@ func TestCurrentClusterPrimaryResumesHealthyRecordedNode(t *testing.T) {
 }
 
 func TestClusterWideSchedulerTasksRunOnlyOnElectedPrimary(t *testing.T) {
-	database, err := store.NewSQLiteStore(filepath.Join(t.TempDir(), "cluster.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
+	database := newSharedSQLiteTestStore(t, filepath.Join(t.TempDir(), "cluster.db"))
 	now := time.Now().UTC()
 	for _, node := range []store.ClusterNode{
 		{ID: "node-primary", Hostname: "node-primary", JoinedAt: now, LastHeartbeat: now},
@@ -126,7 +116,7 @@ func TestClusterWideSchedulerTasksRunOnlyOnElectedPrimary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := database.SetClusterState(t.Context(), "cluster.primary_node_id", "node-primary", nil); err != nil {
+	if err := database.SetClusterState(t.Context(), "cluster.primary", `{"node_id":"node-primary","epoch":1}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	primaryConfig := config.Default()

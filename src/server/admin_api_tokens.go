@@ -17,12 +17,12 @@ import (
 func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.Store == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": "Token storage is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	adminID, authenticated := adminIDFromRequest(r)
 	if !authenticated {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "UNAUTHENTICATED", "message": "Administrator authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "UNAUTHENTICATED", "message": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	ownerID := strconv.Itoa(adminID)
@@ -30,12 +30,12 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 	case http.MethodGet:
 		tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": "Token inventory is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		tokens, err := tokenStore.ListOwnedAPITokens(r.Context())
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Unable to list API tokens"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		items := make([]model.AdminTokenInfo, 0, len(tokens))
@@ -52,13 +52,13 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		}
 		tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": "Token storage is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		id := chi.URLParam(r, "id")
 		deleted, err := tokenStore.DeleteOwnedAPIToken(r.Context(), "admin", ownerID, id)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Unable to revoke API token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if !deleted {
@@ -73,13 +73,13 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		}
 		tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
 		if !ok {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": "Token rotation is unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SERVICE_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		id := chi.URLParam(r, "id")
 		token, err := tokenStore.GetOwnedAPIToken(r.Context(), id)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Unable to load API token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if token == nil || token.OwnerType != "admin" || token.OwnerID != ownerID {
@@ -88,12 +88,12 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		}
 		suffix, err := handler.GenerateTokenSuffix(32)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Unable to rotate API token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		prefix := map[string]string{"admin": "adm_", "user": "usr_", "org": "org_"}[token.OwnerType]
 		if prefix == "" {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Token owner type is invalid"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		secret := prefix + suffix
@@ -101,7 +101,7 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		rotatedAt := time.Now().UTC()
 		updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), token.OwnerType, token.OwnerID, id, hex.EncodeToString(hash[:]), secret[:8], secret[len(secret)-4:], rotatedAt)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": "Unable to rotate API token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if !updated {
@@ -115,7 +115,7 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 			ExpiresAt: token.ExpiresAt, Token: secret, CreatedAt: rotatedAt,
 		}})
 	default:
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "METHOD_NOT_ALLOWED", "message": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "METHOD_NOT_ALLOWED", "message": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 	}
 }
 

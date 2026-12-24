@@ -8,7 +8,7 @@ import (
 )
 
 func TestClusterStateCompareAndSwapHasSingleConcurrentWinner(t *testing.T) {
-	database := newTestStore(t)
+	database := newSharedTestStore(t)
 	ctx := context.Background()
 	initial := `{"status":"pending"}`
 	won, err := database.CompareAndSwapClusterState(ctx, "update.rollout", "", initial, nil)

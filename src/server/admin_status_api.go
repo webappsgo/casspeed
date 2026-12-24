@@ -50,13 +50,13 @@ func (s *Server) handleAdminServerStats(w http.ResponseWriter, r *http.Request) 
 	if s.Store != nil {
 		count, err := s.Store.CountSpeedTests(r.Context())
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Could not retrieve server statistics")
+			respondError(w, r, http.StatusInternalServerError)
 			return
 		}
 		stats["speed_tests_total"] = count
 		count, err = s.Store.CountUsers(r.Context())
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Could not retrieve server statistics")
+			respondError(w, r, http.StatusInternalServerError)
 			return
 		}
 		stats["users_total"] = count
@@ -71,7 +71,7 @@ func (s *Server) handleAdminServerRestart(w http.ResponseWriter, r *http.Request
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF || input.Confirm != "RESTART" {
-		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusUnprocessableEntity),})
 		return
 	}
 	if failure := s.requestAdminRestart(r); failure != "" {
@@ -151,12 +151,12 @@ func jsonSetting(value any) string {
 // expose usernames, identities, or other per-account information.
 func (s *Server) handleAdminCount(w http.ResponseWriter, r *http.Request) {
 	if s.Store == nil {
-		respondError(w, http.StatusServiceUnavailable, "Administrator store is unavailable")
+		respondError(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	count, err := s.Store.CountAdmins(r.Context())
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "Could not retrieve administrator count")
+		respondError(w, r, http.StatusInternalServerError)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"count": count})

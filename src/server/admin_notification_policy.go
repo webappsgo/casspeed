@@ -37,9 +37,9 @@ var adminNotificationEmailEventLabels = map[string]string{
 	"welcome": "notifications.admin_event_welcome",
 }
 
-var notificationPolicyTemplate = template.Must(template.New("notification-policy").Funcs(template.FuncMap{"selected": func(value, selected int) bool { return value == selected }}).Parse(`<section class="section-card" aria-labelledby="notification-policy-title"><h2 id="notification-policy-title">{{index .Labels "heading"}}</h2>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset class="stack"><legend>{{index .Labels "legend"}}</legend><label class="check"><input type="hidden" name="backup_success" value="false"><input type="checkbox" name="backup_success" value="true" {{if .Policy.BackupSuccess}}checked{{end}}> {{index .Labels "backup_success"}}</label><label class="check"><input type="hidden" name="backup_failure" value="false"><input type="checkbox" name="backup_failure" value="true" {{if .Policy.BackupFailure}}checked{{end}}> {{index .Labels "backup_failure"}}</label><label class="check"><input type="hidden" name="ssl_expiring" value="false"><input type="checkbox" name="ssl_expiring" value="true" {{if .Policy.SSLExpiring}}checked{{end}}> {{index .Labels "ssl_expiring"}}</label><label for="ssl-expiring-days">{{index .Labels "ssl_expiring_days"}}</label><select class="input" id="ssl-expiring-days" name="ssl_expiring_days" required><option value="7" {{if selected .Policy.SSLExpiringDays 7}}selected{{end}}>7</option><option value="3" {{if selected .Policy.SSLExpiringDays 3}}selected{{end}}>3</option><option value="1" {{if selected .Policy.SSLExpiringDays 1}}selected{{end}}>1</option></select><label class="check"><input type="hidden" name="ssl_renewal_failure" value="false"><input type="checkbox" name="ssl_renewal_failure" value="true" {{if .Policy.SSLRenewalFailure}}checked{{end}}> {{index .Labels "ssl_renewal_failure"}}</label><label class="check"><input type="hidden" name="security_alerts" value="false"><input type="checkbox" name="security_alerts" value="true" {{if .Policy.SecurityAlerts}}checked{{end}}> {{index .Labels "security_alerts"}}</label><label class="check"><input type="hidden" name="update_available" value="false"><input type="checkbox" name="update_available" value="true" {{if .Policy.UpdateAvailable}}checked{{end}}> {{index .Labels "update_available"}}</label></fieldset><button class="btn btn-primary" type="submit">{{index .Labels "save"}}</button></form></section>`))
+var notificationPolicyTemplate = template.Must(template.New("notification-policy").Funcs(template.FuncMap{"selected": func(value, selected int) bool { return value == selected }}).Parse(`<section class="section-card" aria-labelledby="notification-policy-title"><h2 id="notification-policy-title">{{index .Labels "heading"}}</h2>{{if .Status}}<p role="status">{{.Status}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset class="stack"><legend>{{index .Labels "legend"}}</legend><label class="check"><input type="hidden" name="backup_success" value="false"><input type="checkbox" name="backup_success" value="true" {{if .Policy.BackupSuccess}}checked{{end}}> {{index .Labels "backup_success"}}</label><label class="check"><input type="hidden" name="backup_failure" value="false"><input type="checkbox" name="backup_failure" value="true" {{if .Policy.BackupFailure}}checked{{end}}> {{index .Labels "backup_failure"}}</label><label class="check"><input type="hidden" name="ssl_expiring" value="false"><input type="checkbox" name="ssl_expiring" value="true" {{if .Policy.SSLExpiring}}checked{{end}}> {{index .Labels "ssl_expiring"}}</label><label for="ssl-expiring-days">{{index .Labels "ssl_expiring_days"}}</label><select class="input" id="ssl-expiring-days" name="ssl_expiring_days" required><option value="7" {{if selected .Policy.SSLExpiringDays 7}}selected{{end}}>7</option><option value="3" {{if selected .Policy.SSLExpiringDays 3}}selected{{end}}>3</option><option value="1" {{if selected .Policy.SSLExpiringDays 1}}selected{{end}}>1</option></select><label class="check"><input type="hidden" name="ssl_renewal_failure" value="false"><input type="checkbox" name="ssl_renewal_failure" value="true" {{if .Policy.SSLRenewalFailure}}checked{{end}}> {{index .Labels "ssl_renewal_failure"}}</label><label class="check"><input type="hidden" name="security_alerts" value="false"><input type="checkbox" name="security_alerts" value="true" {{if .Policy.SecurityAlerts}}checked{{end}}> {{index .Labels "security_alerts"}}</label><label class="check"><input type="hidden" name="update_available" value="false"><input type="checkbox" name="update_available" value="true" {{if .Policy.UpdateAvailable}}checked{{end}}> {{index .Labels "update_available"}}</label></fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "save"}}</button></form></section>`))
 
-var notificationEmailPolicyTemplate = template.Must(template.New("notification-email-policy").Parse(`<section class="section-card" aria-labelledby="notification-email-policy-title"><h2 id="notification-email-policy-title">{{index .Labels "email_events"}}</h2><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset class="stack"><legend>{{index .Labels "email_events"}}</legend>{{range .EmailEvents}}<label class="check"><input type="hidden" name="email_event_{{.Key}}" value="false"><input type="checkbox" name="email_event_{{.Key}}" value="true" {{if .Enabled}}checked{{end}}> {{.Label}}</label>{{end}}</fieldset><button class="btn btn-primary" type="submit">{{index .Labels "save"}}</button></form></section>`))
+var notificationEmailPolicyTemplate = template.Must(template.New("notification-email-policy").Parse(`<section class="section-card" aria-labelledby="notification-email-policy-title"><h2 id="notification-email-policy-title">{{index .Labels "email_events"}}</h2><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><fieldset class="stack"><legend>{{index .Labels "email_events"}}</legend>{{range .EmailEvents}}<label class="check"><input type="hidden" name="email_event_{{.Key}}" value="false"><input type="checkbox" name="email_event_{{.Key}}" value="true" {{if .Enabled}}checked{{end}}> {{.Label}}</label>{{end}}</fieldset><button class="btn btn-primary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "save"}}</button></form></section>`))
 
 func (s *Server) handleAdminNotificationPolicyPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -88,6 +88,7 @@ func (s *Server) handleAdminNotificationPolicyPage(w http.ResponseWriter, r *htt
 	csrf := s.issuePreferenceCSRF(w, r)
 	labels := serverAdminLabels(r, "admin.notification_policy", "title", "description", "heading", "legend", "backup_success", "backup_failure", "ssl_expiring", "ssl_expiring_days", "ssl_renewal_failure", "security_alerts", "update_available", "email_events", "save", "saved")
 	catalog := serverAdminCatalog(r)
+	labels["loading"] = catalog.T("common.loading", nil)
 	events := make([]notificationEmailEvent, 0)
 	for key, enabled := range effectiveEmailEventPolicies(policy.Email.Events) {
 		events = append(events, notificationEmailEvent{Key: key, Label: catalog.T(adminNotificationEmailEventLabels[key], nil), Enabled: enabled})
@@ -154,7 +155,7 @@ func (s *Server) handleAdminNotificationPolicyAPI(w http.ResponseWriter, r *http
 			EmailEvents       map[string]bool `json:"email_events"`
 		}
 		if err := decodeAdminPatch(w, r, &patch); err != nil || patch.BackupSuccess == nil && patch.BackupFailure == nil && patch.SSLExpiring == nil && patch.SSLExpiringDays == nil && patch.SSLRenewalFailure == nil && patch.SecurityAlerts == nil && patch.UpdateAvailable == nil && patch.EmailEvents == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		s.configMu.Lock()
@@ -188,7 +189,7 @@ func (s *Server) handleAdminNotificationPolicyAPI(w http.ResponseWriter, r *http
 				if _, ok := allowed[key]; !ok {
 					*s.Config = previous
 					s.configMu.Unlock()
-					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 					return
 				}
 			}
@@ -199,19 +200,19 @@ func (s *Server) handleAdminNotificationPolicyAPI(w http.ResponseWriter, r *http
 		if !config.ValidSSLExpiringDays(policy.SSLExpiringDays) {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if err := s.Config.Validate(); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 			return
 		}
 		if err := config.Save(s.Config, s.ConfigPath); err != nil {
 			*s.Config = previous
 			s.configMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 			return
 		}
 		updated := map[string]any{"backup_success": policy.BackupSuccess, "backup_failure": policy.BackupFailure, "ssl_expiring": policy.SSLExpiring, "ssl_expiring_days": policy.SSLExpiringDays, "ssl_renewal_failure": policy.SSLRenewalFailure, "security_alerts": policy.SecurityAlerts, "update_available": policy.UpdateAvailable, "email_events": effectiveEmailEventPolicies(policy.Email.Events)}

@@ -67,7 +67,7 @@ func (s *Server) apiTextMiddleware(next http.Handler) http.Handler {
 		}
 		if txtPath {
 			if route, ok := s.matchRegisteredRoute(request.Method, request.URL.Path); ok && route.Binary != "" {
-				writeAPITextError(w, http.StatusNotFound, "NOT_FOUND", "No text representation is available")
+				writeAPITextError(w, request, http.StatusNotFound, "NOT_FOUND")
 				return
 			}
 		}
@@ -83,12 +83,12 @@ func (s *Server) apiTextMiddleware(next http.Handler) http.Handler {
 		}
 		contentType := strings.ToLower(w.Header().Get("Content-Type"))
 		if status >= 400 && !isJSONContentType(contentType) && !isAPIHealthPath(request.URL.Path, s.Config.APIBasePath()) {
-			writeAPITextError(w, status, "", http.StatusText(status))
+			writeAPITextError(w, request, status, "")
 			return
 		}
 		if !isJSONContentType(contentType) {
 			if txtPath && status >= 200 && status < 300 && (!isAPIHealthPath(request.URL.Path, s.Config.APIBasePath()) || !strings.HasPrefix(contentType, "text/plain")) {
-				writeAPITextError(w, http.StatusNotFound, "NOT_FOUND", "No text representation is available")
+				writeAPITextError(w, request, http.StatusNotFound, "NOT_FOUND")
 				return
 			}
 			w.WriteHeader(status)
@@ -97,7 +97,12 @@ func (s *Server) apiTextMiddleware(next http.Handler) http.Handler {
 		}
 
 		route, _ := s.matchRegisteredRoute(request.Method, request.URL.Path)
-		textBody := serializeAPIResponse(buffer.body.Bytes(), status, request.Method, route.Primary, route.Message)
+		var textBody []byte
+		if isAPIHealthPath(request.URL.Path, s.Config.APIBasePath()) {
+			textBody = serializeAPIHealthResponse(buffer.body.Bytes(), status)
+		} else {
+			textBody = serializeAPIResponse(buffer.body.Bytes(), status, request.Method, route.Primary, route.Message)
+		}
 		for name := range w.Header() {
 			if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Content-Encoding") {
 				w.Header().Del(name)
@@ -119,14 +124,18 @@ func isAPIHealthPath(path, base string) bool {
 
 func apiTextRequested(r *http.Request) bool {
 	accept := strings.TrimSpace(r.Header.Get("Accept"))
-	if accept != "" && accept != "*/*" {
-		jsonQuality := acceptedAPIQuality(accept, "application/json")
-		textQuality := acceptedAPIQuality(accept, "text/plain")
-		return textQuality > jsonQuality
+	if acceptsAPIContentType(accept, "application/json") {
+		return false
+	}
+	if acceptsAPIContentType(accept, "text/plain") {
+		return true
 	}
 	userAgent := strings.ToLower(r.UserAgent())
-	if strings.HasPrefix(userAgent, "casspeed-cli/") || isTextBrowserUserAgent(userAgent) {
-		return isTextBrowserUserAgent(userAgent)
+	if isTextBrowserUserAgent(userAgent) {
+		return true
+	}
+	if strings.HasPrefix(userAgent, "casspeed-cli/") {
+		return false
 	}
 	return isHTTPToolUserAgent(userAgent)
 }
@@ -162,7 +171,7 @@ func validAPIQuality(value string) bool {
 	if value == "0" || value == "1" {
 		return true
 	}
-	if strings.HasPrefix(value, "0.") && len(value) <= 5 {
+	if strings.HasPrefix(value, "0.") && len(value) >= 3 && len(value) <= 5 {
 		for _, digit := range value[2:] {
 			if digit < '0' || digit > '9' {
 				return false
@@ -170,7 +179,7 @@ func validAPIQuality(value string) bool {
 		}
 		return true
 	}
-	if strings.HasPrefix(value, "1.") && len(value) <= 5 {
+	if strings.HasPrefix(value, "1.") && len(value) >= 3 && len(value) <= 5 {
 		for _, digit := range value[2:] {
 			if digit != '0' {
 				return false
@@ -298,7 +307,7 @@ func serializeAPIResponse(data []byte, status int, method, primary, message stri
 			return formatTextError(status, "", "")
 		}
 		if message == "" {
-			message = defaultResponseMessage(method)
+			message = defaultResponseMessage(method, status)
 		}
 		return ensureOneNewline("OK: " + message)
 	}
@@ -322,7 +331,7 @@ func serializeAPIResponse(data []byte, status int, method, primary, message stri
 			}
 		}
 		if message == "" {
-			message = defaultResponseMessage(method)
+			message = defaultResponseMessage(method, status)
 		}
 		if responseMessage, ok := orderedObjectValue(object, "message"); ok {
 			if text, valid := textScalar(responseMessage); valid && text != "" {
@@ -346,12 +355,66 @@ func serializeAPIResponse(data []byte, status int, method, primary, message stri
 		return serializeAPIList(list)
 	}
 	if message == "" {
-		message = defaultResponseMessage(method)
+		message = defaultResponseMessage(method, status)
 	}
 	if scalar, ok := textScalar(value); ok {
 		return ensureOneNewline("OK: " + message + "\nvalue: " + scalar)
 	}
 	return ensureOneNewline("OK: " + message)
+}
+
+func serializeAPIHealthResponse(data []byte, status int) []byte {
+	value, err := decodeOrderedJSON(data)
+	if err != nil {
+		return serializeAPIResponse(data, status, http.MethodGet, "", "")
+	}
+	object, ok := value.(orderedJSONObject)
+	if !ok {
+		return serializeAPIResponse(data, status, http.MethodGet, "", "")
+	}
+	lines := make([]string, 0, len(object))
+	for _, field := range object {
+		if field.name == "features" {
+			appendHealthFeatureFields(&lines, field.value)
+			continue
+		}
+		appendTextFields(&lines, field.name, field.value)
+	}
+	return ensureOneNewline(strings.Join(lines, "\n"))
+}
+
+func appendHealthFeatureFields(lines *[]string, value any) {
+	features, ok := value.(orderedJSONObject)
+	if !ok {
+		appendTextFields(lines, "features", value)
+		return
+	}
+	for _, feature := range features {
+		object, ok := feature.value.(orderedJSONObject)
+		if !ok {
+			*lines = append(*lines, "features."+feature.name+": "+textValue(feature.value))
+			continue
+		}
+		status, _ := orderedObjectValue(object, "status")
+		parts := []string{"features." + feature.name + ": " + textValue(status)}
+		hostname := ""
+		var details []string
+		for _, field := range object {
+			switch field.name {
+			case "status", "enabled", "running":
+				continue
+			case "hostname":
+				hostname = textValue(field.value)
+			default:
+				details = append(details, field.name+"="+textValue(field.value))
+			}
+		}
+		if hostname != "" {
+			parts = append(parts, hostname)
+		}
+		parts = append(parts, details...)
+		*lines = append(*lines, strings.Join(parts, " "))
+	}
 }
 
 func serializeAPIList(values []any) []byte {
@@ -393,7 +456,7 @@ func appendTextFields(lines *[]string, prefix string, value any) {
 		}
 		if _, nestedObject := value[0].(orderedJSONObject); nestedObject {
 			for index, item := range value {
-				*lines = append(*lines, fmt.Sprintf("%s[%d]: %s", prefix, index, textValue(item)))
+				appendTextFields(lines, fmt.Sprintf("%s[%d]", prefix, index), item)
 			}
 			return
 		}
@@ -501,18 +564,24 @@ func formatTextError(status int, code, message string) []byte {
 	return ensureOneNewline(fmt.Sprintf("ERROR: %s: %s", code, message))
 }
 
-func writeAPITextError(w http.ResponseWriter, status int, code, message string) {
+func writeAPITextError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	if code == "" {
+		code = strings.ToUpper(strings.ReplaceAll(http.StatusText(status), " ", "_"))
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = w.Write(formatTextError(status, code, message))
+	_, _ = w.Write(formatTextError(status, code, localizedHTTPMessage(r, status)))
 }
 
-func defaultResponseMessage(method string) string {
+func defaultResponseMessage(method string, status int) string {
 	switch method {
 	case http.MethodGet, http.MethodHead:
 		return "Retrieved successfully"
 	case http.MethodPost:
-		return "Created successfully"
+		if status == http.StatusCreated {
+			return "Created successfully"
+		}
+		return "OK"
 	case http.MethodPut, http.MethodPatch:
 		return "Updated successfully"
 	case http.MethodDelete:

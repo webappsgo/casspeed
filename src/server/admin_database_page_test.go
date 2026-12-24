@@ -11,7 +11,7 @@ func TestAdminDatabasePageTemplateKeepsCredentialsWriteOnly(t *testing.T) {
 		CurrentDriver: "postgres", Driver: "postgres", Port: "5432", Status: "", Error: "",
 		Drivers:  []adminDatabasePageOption{{Value: "postgres", Label: "PostgreSQL"}},
 		SSLModes: []adminDatabasePageOption{{Value: "", Label: "Default"}},
-		Labels:   map[string]string{"title": "Database settings", "description": "Save settings.", "current_driver": "Current driver:", "driver": "Driver", "url": "URL", "token": "Token", "clear_token": "Clear token", "host": "Host", "port": "Port", "name": "Name", "username": "Username", "password": "Password", "clear_password": "Clear password", "sslmode": "SSL mode", "test": "Test connection", "save": "Save"},
+		Labels:   map[string]string{"title": "Database settings", "connection": "Connection", "description": "Save settings.", "current_driver": "Current driver:", "driver": "Driver", "url": "URL", "token": "Token", "clear_token": "Clear token", "host": "Host", "port": "Port", "name": "Name", "username": "Username", "password": "Password", "clear_password": "Clear password", "sslmode": "SSL mode", "test": "Test connection", "save": "Save"},
 	})
 	for _, expected := range []string{
 		`action="/server/administration/database"`,

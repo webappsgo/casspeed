@@ -37,7 +37,7 @@ type schedulerTaskPatch struct {
 
 func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 	if s.Scheduler == nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Scheduler is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -54,12 +54,12 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasSuffix(path, "/scheduler/"+id+"/history") {
 			if _, err := s.Scheduler.GetTask(id); err != nil {
-				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Scheduled task not found"})
+				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 				return
 			}
 			history, err := s.Scheduler.History(r.Context(), id, 100)
 			if err != nil {
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Scheduler history is unavailable"})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"runs": history}})
@@ -67,7 +67,7 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		task, err := s.Scheduler.GetTask(id)
 		if err != nil {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Scheduled task not found"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": schedulerTaskView(task)})
@@ -75,7 +75,7 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if id == "" {
 		w.Header().Set("Allow", "GET")
-		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		return
 	}
 	if r.Method == http.MethodPatch && strings.HasSuffix(path, "/scheduler/"+id) {
@@ -89,11 +89,11 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 		case "run":
 			task, getErr := s.Scheduler.GetTask(id)
 			if getErr != nil {
-				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Scheduled task not found"})
+				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 				return
 			}
 			if !task.Enabled {
-				writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Disabled tasks cannot be run"})
+				writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 				return
 			}
 			err = s.Scheduler.RunTaskNow(id)
@@ -108,16 +108,16 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 			err = s.Scheduler.DisableTask(id)
 		default:
 			w.Header().Set("Allow", "GET, PATCH")
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 			return
 		}
 		if err != nil {
 			_, getErr := s.Scheduler.GetTask(id)
 			if getErr != nil {
-				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Scheduled task not found"})
+				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 				return
 			}
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		task, _ := s.Scheduler.GetTask(id)
@@ -125,34 +125,34 @@ func (s *Server) handleSchedulerAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Allow", "GET, PATCH, POST")
-	writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+	writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 }
 
 func (s *Server) patchSchedulerTask(w http.ResponseWriter, r *http.Request, id string) {
 	if _, err := s.Scheduler.GetTask(id); err != nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Scheduled task not found"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	var request schedulerTaskPatch
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid scheduler task settings"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid scheduler task settings"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	if request.Schedule == nil && request.Enabled == nil && request.RetryOnFail == nil && request.RetryDelay == nil {
-		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "At least one task setting is required"})
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
 	update := scheduler.TaskUpdate{Schedule: request.Schedule, Enabled: request.Enabled, RetryOnFail: request.RetryOnFail}
 	if request.RetryDelay != nil {
 		delay, err := time.ParseDuration(*request.RetryDelay)
 		if err != nil || delay < 0 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Retry delay must be a non-negative duration"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		update.RetryDelay = &delay
@@ -163,7 +163,7 @@ func (s *Server) patchSchedulerTask(w http.ResponseWriter, r *http.Request, id s
 		if strings.Contains(err.Error(), "is running") {
 			status = http.StatusConflict
 		}
-		writeUserJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+		writeUserJSON(w, status, map[string]any{"ok": false, "error": localizedHTTPMessage(r, status)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": schedulerTaskView(task)})

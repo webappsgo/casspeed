@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/casapps/casspeed/src/metrics"
+	"github.com/jackc/pgx/v5/pgconn"
+	sqlitedriver "modernc.org/sqlite"
 )
 
 var sqlTableName = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+([a-z_][a-z0-9_]*)`)
@@ -244,8 +246,10 @@ func (db *instrumentedDB) reportCriticalWriteFailure(err error) {
 	if err == nil {
 		return
 	}
-	critical := isCriticalSQLiteWriteError(err)
-	if _, postgres := db.dialect.(postgresQueryDialect); postgres {
+	critical := false
+	if db.dialect == nil {
+		critical = isCriticalSQLiteWriteError(err)
+	} else if _, postgres := db.dialect.(postgresQueryDialect); postgres {
 		critical = isCriticalPostgresWriteError(err)
 	} else if _, mysql := db.dialect.(mysqlQueryDialect); mysql {
 		critical = isCriticalMySQLWriteError(err)
@@ -264,13 +268,11 @@ func (db *instrumentedDB) reportCriticalWriteFailure(err error) {
 }
 
 func isCriticalPostgresWriteError(err error) bool {
-	message := strings.ToLower(err.Error())
-	for _, fragment := range []string{"disk full", "no space left on device", "read-only transaction", "read-only sql transaction", "read-only file system", "connection refused", "connection reset", "connection is closed", "server closed the connection unexpectedly", "could not connect to server", "the database system is shutting down", "too many connections", "server is unavailable", "terminating connection", "i/o error"} {
-		if strings.Contains(message, fragment) {
-			return true
-		}
+	var databaseError *pgconn.PgError
+	if !errors.As(err, &databaseError) {
+		return false
 	}
-	return false
+	return strings.HasPrefix(databaseError.Code, "XX") || strings.HasPrefix(databaseError.Code, "58")
 }
 
 func isWriteQuery(query string) bool {
@@ -290,13 +292,17 @@ func isWriteQuery(query string) bool {
 }
 
 func isCriticalSQLiteWriteError(err error) bool {
-	message := strings.ToLower(err.Error())
-	for _, fragment := range []string{"database or disk is full", "disk i/o error", "readonly database", "read-only database", "unable to open database", "database is malformed", "database disk image is malformed", "attempt to write a readonly database", "sqlite_ioerr", "sqlite_full", "sqlite_readonly", "sqlite_corrupt"} {
-		if strings.Contains(message, fragment) {
-			return true
-		}
+	var databaseError *sqlitedriver.Error
+	return errors.As(err, &databaseError) && isCriticalSQLiteCode(databaseError.Code())
+}
+
+func isCriticalSQLiteCode(code int) bool {
+	switch code & 0xff {
+	case 10, 11, 26:
+		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (db *instrumentedDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -348,6 +354,11 @@ func (db *instrumentedDB) prepare(query string, args []any) (string, []any, erro
 func (db *instrumentedDB) isPostgres() bool {
 	_, postgres := db.dialect.(postgresQueryDialect)
 	return postgres
+}
+
+func (db *instrumentedDB) isMySQL() bool {
+	_, mysql := db.dialect.(mysqlQueryDialect)
+	return mysql
 }
 
 func (db *instrumentedDB) isMSSQL() bool {

@@ -24,7 +24,7 @@ func (s *Server) redirectAdminProfileTokenFormError(w http.ResponseWriter, r *ht
 	}
 	parsed, err := url.Parse(location)
 	if err != nil {
-		http.Error(w, "unable to prepare profile redirect", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	query := parsed.Query()

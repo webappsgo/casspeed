@@ -141,7 +141,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}{catalog.Meta.Language, catalog.Meta.Direction, themeClass, prefix, prefix + "/api/v1/server/graphql", graphqlStandaloneText(catalog)}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := graphiQLPage.Execute(w, data); err != nil {
-		http.Error(w, "Unable to render GraphiQL", http.StatusInternalServerError)
+		http.Error(w, i18n.HTTPErrorMessage(r, http.StatusInternalServerError), http.StatusInternalServerError)
 	}
 }
 

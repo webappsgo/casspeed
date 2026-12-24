@@ -51,11 +51,11 @@ func (s *Server) handleAdminLogsAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		name := chi.URLParam(r, "type")
 		if name == "audit" {
-			respondError(w, http.StatusForbidden, "Audit logs are append-only")
+			respondError(w, r, http.StatusForbidden)
 			return
 		}
 		if err := s.clearAdminLog(name); err != nil {
-			respondError(w, http.StatusBadRequest, "Unable to clear the selected log")
+			respondError(w, r, http.StatusBadRequest)
 			return
 		}
 		if s.Logger != nil && s.Logger.Audit != nil {
@@ -66,7 +66,7 @@ func (s *Server) handleAdminLogsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, DELETE")
-		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		respondError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	if chi.URLParam(r, "type") == "" {
@@ -84,19 +84,19 @@ func (s *Server) handleAdminLogsAPI(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "type")
 	filename, ok := adminLogFiles[name]
 	if !ok || strings.TrimSpace(s.LogDir) == "" {
-		respondError(w, http.StatusNotFound, "Log file not found")
+		respondError(w, r, http.StatusNotFound)
 		return
 	}
 	logPath := filepath.Join(s.LogDir, filename)
 	info, err := os.Lstat(logPath)
 	if err != nil || !info.Mode().IsRegular() {
-		respondError(w, http.StatusNotFound, "Log file not found")
+		respondError(w, r, http.StatusNotFound)
 		return
 	}
 	if strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/download") {
 		f, err := os.Open(logPath)
 		if err != nil {
-			respondError(w, http.StatusNotFound, "Log file not found")
+			respondError(w, r, http.StatusNotFound)
 			return
 		}
 		defer func() { _ = f.Close() }()
@@ -106,12 +106,12 @@ func (s *Server) handleAdminLogsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if info.Size() > adminLogReadLimit {
-		respondError(w, http.StatusRequestEntityTooLarge, "Log file exceeds the read limit; use the download route")
+		respondError(w, r, http.StatusRequestEntityTooLarge)
 		return
 	}
 	content, err := os.ReadFile(logPath)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "Unable to read log file")
+		respondError(w, r, http.StatusInternalServerError)
 		return
 	}
 	lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
@@ -192,7 +192,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 	}
 	if r.Method != http.MethodPatch {
 		w.Header().Set("Allow", "GET, PATCH")
-		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		respondError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	var body struct {
@@ -201,7 +201,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&body) != nil || body.Log == nil || decoder.Decode(new(any)) != io.EOF {
-		respondError(w, http.StatusBadRequest, "Invalid log settings")
+		respondError(w, r, http.StatusBadRequest)
 		return
 	}
 	s.configMu.RLock()
@@ -211,7 +211,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 	changed := make([]string, 0, len(body.Log))
 	decode := func(raw json.RawMessage, target any, key string) bool {
 		if err := json.Unmarshal(raw, target); err != nil {
-			respondError(w, http.StatusUnprocessableEntity, "Invalid log setting: "+key)
+			respondError(w, r, http.StatusUnprocessableEntity)
 			return false
 		}
 		changed = append(changed, key)
@@ -222,12 +222,12 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 		case "access", "server", "error", "audit", "security", "debug":
 			var values map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &values); err != nil || len(values) == 0 {
-				respondError(w, http.StatusUnprocessableEntity, "Invalid log setting: "+name)
+				respondError(w, r, http.StatusUnprocessableEntity)
 				return
 			}
 			for field, value := range values {
 				if (field != "type") && (name != "access" || field != "custom") {
-					respondError(w, http.StatusUnprocessableEntity, "Unknown log setting: "+name+"."+field)
+					respondError(w, r, http.StatusUnprocessableEntity)
 					return
 				}
 				var text string
@@ -245,7 +245,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 					}
 				}
 				if !valid {
-					respondError(w, http.StatusUnprocessableEntity, "Invalid log setting: "+name+".type")
+					respondError(w, r, http.StatusUnprocessableEntity)
 					return
 				}
 				switch name {
@@ -278,24 +278,24 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 		case "syslog":
 			syslog, err := mergeAdminSyslogSettings(candidate.Server.Logs.Remote.Syslog, raw)
 			if err != nil {
-				respondError(w, http.StatusUnprocessableEntity, "Invalid log setting: syslog")
+				respondError(w, r, http.StatusUnprocessableEntity)
 				return
 			}
 			candidate.Server.Logs.Remote.Syslog = syslog
 			changed = append(changed, name)
 		default:
-			respondError(w, http.StatusUnprocessableEntity, "Unknown log setting: "+name)
+			respondError(w, r, http.StatusUnprocessableEntity)
 			return
 		}
 	}
 	if err := candidate.Validate(); err != nil {
-		respondError(w, http.StatusUnprocessableEntity, err.Error())
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	s.configMu.Lock()
 	if !reflect.DeepEqual(*s.Config, previous) {
 		s.configMu.Unlock()
-		respondError(w, http.StatusConflict, "Configuration changed while applying log settings; retry the update")
+		respondError(w, r, http.StatusConflict)
 		return
 	}
 	if s.Logger != nil {
@@ -306,7 +306,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 		debug := s.Mode != nil && s.Mode.IsDebugEnabled()
 		if err := s.Logger.Reconfigure(s.LogDir, candidate.Runtime.ConfigDir, candidate.Server.Logs, secrets, debug); err != nil {
 			s.configMu.Unlock()
-			respondError(w, http.StatusInternalServerError, "Unable to apply log settings")
+			respondError(w, r, http.StatusInternalServerError)
 			return
 		}
 	}
@@ -322,7 +322,7 @@ func (s *Server) handleAdminLogSettingsAPI(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		s.configMu.Unlock()
-		respondError(w, http.StatusInternalServerError, "Unable to save log settings")
+		respondError(w, r, http.StatusInternalServerError)
 		return
 	}
 	*s.Config = candidate
@@ -390,14 +390,14 @@ func mergeAdminSyslogSettings(current config.SyslogLogConfig, raw json.RawMessag
 func (s *Server) handleAdminFail2BanAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		respondError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	s.configMu.RLock()
 	format := s.Config.Server.Logs.Security.Format
 	s.configMu.RUnlock()
 	if format != "fail2ban" {
-		respondError(w, http.StatusConflict, "Fail2ban rules require the fail2ban security log format")
+		respondError(w, r, http.StatusConflict)
 		return
 	}
 	name := "casspeed"
@@ -415,7 +415,7 @@ func (s *Server) handleAdminFail2BanAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if part != "" {
-		respondError(w, http.StatusUnprocessableEntity, "part must be filter or jail")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
@@ -451,8 +451,8 @@ func (s *Server) handleAdminFail2BanPage(w http.ResponseWriter, r *http.Request)
 	}
 	adminPath := "/server/" + configuredAdminPath(s.Config) + "/logs/security/fail2ban"
 	content := `<p>Copy these generated rules into Fail2ban and enable them there. This page never changes Fail2ban or the firewall.</p>` +
-		`<section class="section-card"><h2>Filter</h2><pre id="fail2ban-filter">` + template.HTMLEscapeString(result.Data.Filter.Content) + `</pre><button class="btn" type="button" data-copy-target="fail2ban-filter">Copy filter</button><a href="` + adminPath + `/download?part=filter">Download ` + template.HTMLEscapeString(result.Data.Filter.File) + `</a></section>` +
-		`<section class="section-card"><h2>Jail</h2><pre id="fail2ban-jail">` + template.HTMLEscapeString(result.Data.Jail.Content) + `</pre><button class="btn" type="button" data-copy-target="fail2ban-jail">Copy jail</button><a href="` + adminPath + `/download?part=jail">Download ` + template.HTMLEscapeString(result.Data.Jail.File) + `</a></section>` +
+		`<section class="section-card"><h2>Filter</h2><pre id="fail2ban-filter">` + template.HTMLEscapeString(result.Data.Filter.Content) + `</pre><button class="btn" type="button" data-copy-target="fail2ban-filter">Copy filter</button><a class="btn btn-secondary" href="` + adminPath + `/download?part=filter">Download ` + template.HTMLEscapeString(result.Data.Filter.File) + `</a></section>` +
+		`<section class="section-card"><h2>Jail</h2><pre id="fail2ban-jail">` + template.HTMLEscapeString(result.Data.Jail.Content) + `</pre><button class="btn" type="button" data-copy-target="fail2ban-jail">Copy jail</button><a class="btn btn-secondary" href="` + adminPath + `/download?part=jail">Download ` + template.HTMLEscapeString(result.Data.Jail.File) + `</a></section>` +
 		`<p>Install and enable the filter and jail files with your Fail2ban service.</p>`
 	s.AdminHandler.RenderContentPage(w, r, "Fail2ban Rules", "", content)
 }
@@ -474,23 +474,23 @@ func (s *Server) handleAdminFail2BanDownload(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleAdminLogExportAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		respondError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	name := chi.URLParam(r, "type")
 	filename, ok := adminLogFiles[name]
 	if !ok || strings.TrimSpace(s.LogDir) == "" {
-		respondError(w, http.StatusNotFound, "Log file not found")
+		respondError(w, r, http.StatusNotFound)
 		return
 	}
 	path := filepath.Join(s.LogDir, filename)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		respondError(w, http.StatusNotFound, "Log file not found")
+		respondError(w, r, http.StatusNotFound)
 		return
 	}
 	if info.Size() > 100<<20 {
-		respondError(w, http.StatusRequestEntityTooLarge, "Log export exceeds 100 MiB; narrow the filter")
+		respondError(w, r, http.StatusRequestEntityTooLarge)
 		return
 	}
 	format := r.URL.Query().Get("format")
@@ -498,21 +498,21 @@ func (s *Server) handleAdminLogExportAPI(w http.ResponseWriter, r *http.Request)
 		format = "text"
 	}
 	if format != "text" && format != "json" && format != "cef" {
-		respondError(w, http.StatusUnprocessableEntity, "format must be text, json, or cef")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	s.configMu.RLock()
 	securityFormat := s.Config.Server.Logs.Security.Format
 	s.configMu.RUnlock()
 	if format == "cef" && (name != "security" || securityFormat != "cef") {
-		respondError(w, http.StatusUnprocessableEntity, "cef export requires the security log to use cef format")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	limit := 100000
 	if value := r.URL.Query().Get("limit"); value != "" {
 		parsed, parseErr := strconv.Atoi(value)
 		if parseErr != nil || parsed < 1 || parsed > 100000 {
-			respondError(w, http.StatusUnprocessableEntity, "limit must be between 1 and 100000")
+			respondError(w, r, http.StatusUnprocessableEntity)
 			return
 		}
 		limit = parsed
@@ -521,26 +521,26 @@ func (s *Server) handleAdminLogExportAPI(w http.ResponseWriter, r *http.Request)
 	if value := r.URL.Query().Get("since"); value != "" {
 		since, err = time.Parse(time.RFC3339, value)
 		if err != nil {
-			respondError(w, http.StatusUnprocessableEntity, "since must be a UTC RFC 3339 timestamp")
+			respondError(w, r, http.StatusUnprocessableEntity)
 			return
 		}
 	}
 	if value := r.URL.Query().Get("until"); value != "" {
 		until, err = time.Parse(time.RFC3339, value)
 		if err != nil {
-			respondError(w, http.StatusUnprocessableEntity, "until must be a UTC RFC 3339 timestamp")
+			respondError(w, r, http.StatusUnprocessableEntity)
 			return
 		}
 	} else {
 		until = time.Now().UTC()
 	}
 	if !since.IsZero() && since.After(until) {
-		respondError(w, http.StatusUnprocessableEntity, "since must not be later than until")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "Unable to read log file")
+		respondError(w, r, http.StatusInternalServerError)
 		return
 	}
 	query := r.URL.Query().Get("q")
@@ -615,7 +615,7 @@ func adminLogLineTime(line string, fallback time.Time) time.Time {
 func (s *Server) handleAdminLogFormatTestAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		respondError(w, r, http.StatusMethodNotAllowed)
 		return
 	}
 	var input struct {
@@ -624,16 +624,16 @@ func (s *Server) handleAdminLogFormatTestAPI(w http.ResponseWriter, r *http.Requ
 		Custom string `json:"custom"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input) != nil {
-		respondError(w, http.StatusBadRequest, "Invalid log format request")
+		respondError(w, r, http.StatusBadRequest)
 		return
 	}
 	allowed, ok := adminLogAllowedTypes[input.Kind]
 	if !ok || !containsString(allowed, input.Type) || input.Type == "custom" && input.Kind != "access" {
-		respondError(w, http.StatusUnprocessableEntity, "Invalid log kind or format")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	if input.Type == "custom" && !validAdminCustomLogFormat(input.Custom) {
-		respondError(w, http.StatusUnprocessableEntity, "custom format contains an invalid variable")
+		respondError(w, r, http.StatusUnprocessableEntity)
 		return
 	}
 	now := time.Now().UTC()
@@ -820,7 +820,7 @@ func (s *Server) handleAdminLogsPage(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(clearPath, "/logs") {
 		clearPath += "/" + url.PathEscape(name) + "/clear"
 	}
-	pageData := map[string]any{"CSRF": csrf, "Type": name, "ClearPath": clearPath, "Types": []string{"access", "error", "audit", "security", "debug", "server"}, "Logs": lines, "Query": query, "Error": pageError, "SampleLine": sampleLine, "Cleared": r.URL.Query().Get("cleared") == "1", "Title": catalog.T("admin.legacy.recent_logs", nil), "NoLogs": catalog.T("admin.legacy.no_logs", nil), "Search": catalog.T("admin.legacy.logs_search", nil), "Filter": catalog.T("admin.legacy.logs_filter", nil), "LogType": catalog.T("admin.legacy.logs_type", nil), "Clear": catalog.T("admin.legacy.logs_clear", nil), "Download": catalog.T("admin.legacy.logs_download", nil), "AuditNotice": catalog.T("admin.legacy.logs_audit_notice", nil), "ClearedMessage": catalog.T("admin.legacy.logs_cleared", nil), "Entries": catalog.T("admin.legacy.logs", nil)}
+	pageData := map[string]any{"Loading": catalog.T("common.loading", nil), "CSRF": csrf, "Type": name, "ClearPath": clearPath, "Types": []string{"access", "error", "audit", "security", "debug", "server"}, "Logs": lines, "Query": query, "Error": pageError, "SampleLine": sampleLine, "Cleared": r.URL.Query().Get("cleared") == "1", "Title": catalog.T("admin.legacy.recent_logs", nil), "NoLogs": catalog.T("admin.legacy.no_logs", nil), "Search": catalog.T("admin.legacy.logs_search", nil), "Filter": catalog.T("admin.legacy.logs_filter", nil), "LogType": catalog.T("admin.legacy.logs_type", nil), "Clear": catalog.T("admin.legacy.logs_clear", nil), "Download": catalog.T("admin.legacy.logs_download", nil), "AuditNotice": catalog.T("admin.legacy.logs_audit_notice", nil), "ClearedMessage": catalog.T("admin.legacy.logs_cleared", nil), "Entries": catalog.T("admin.legacy.logs", nil)}
 	content := executeTemplate(adminLogsPageTemplate, pageData)
 	if content == "" {
 		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
@@ -828,7 +828,7 @@ func (s *Server) handleAdminLogsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	adminPath := prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config))
 	csrfValue := template.HTMLEscapeString(csrf)
-	forms := `<form class="stack" method="post" action="` + adminPath + `/logs/settings"><input type="hidden" name="csrf_token" value="` + csrfValue + `"><label>Access log format <select name="access_type"><option>apache</option><option>nginx</option><option>json</option><option>custom</option></select></label><label>Custom access format <input name="access_custom"></label><button class="btn" type="submit">Save log settings</button></form><form class="stack" method="post" action="` + adminPath + `/logs/test-format"><input type="hidden" name="csrf_token" value="` + csrfValue + `"><input type="hidden" name="log_type" value="` + template.HTMLEscapeString(name) + `"><label>Log kind <select name="kind"><option>access</option><option>server</option><option>error</option><option>audit</option><option>security</option><option>debug</option></select></label><label>Format <input name="type" value="json"></label><label>Custom format <input name="custom"></label><button class="btn" type="submit">Test log format</button></form>`
+	forms := `<form class="stack" method="post" action="` + adminPath + `/logs/settings"><input type="hidden" name="csrf_token" value="` + csrfValue + `"><label>Access log format <select name="access_type"><option>apache</option><option>nginx</option><option>json</option><option>custom</option></select></label><label>Custom access format <input name="access_custom"></label><button class="btn" type="submit" data-loading-text="{{$.Loading}}">Save log settings</button></form><form class="stack" method="post" action="` + adminPath + `/logs/test-format"><input type="hidden" name="csrf_token" value="` + csrfValue + `"><input type="hidden" name="log_type" value="` + template.HTMLEscapeString(name) + `"><label>Log kind <select name="kind"><option>access</option><option>server</option><option>error</option><option>audit</option><option>security</option><option>debug</option></select></label><label>Format <input name="type" value="json"></label><label>Custom format <input name="custom"></label><button class="btn" type="submit" data-loading-text="{{$.Loading}}">Test log format</button></form>`
 	if sampleLine != "" {
 		content = `<pre role="status">` + template.HTMLEscapeString(sampleLine) + `</pre>` + content
 	}
@@ -881,4 +881,4 @@ func (s *Server) serveAdminLogDownload(w http.ResponseWriter, r *http.Request, n
 	http.ServeContent(w, r, filename, info.ModTime(), file)
 }
 
-var adminLogsPageTemplate = template.Must(template.New("admin-logs").Parse(`<form class="stack" method="get"><label for="log-type">{{.LogType}}</label><select name="type" id="log-type">{{range .Types}}<option value="{{.}}" {{if eq $.Type .}}selected{{end}}>{{.}}</option>{{end}}</select><label for="log-search">{{.Search}}</label><input id="log-search" name="q" value="{{.Query}}"><button class="btn" type="submit">{{.Filter}}</button></form>{{if .Cleared}}<p role="status">{{.ClearedMessage}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<p><a href="?type={{.Type}}&amp;download=1">{{.Download}}</a></p>{{if eq .Type "audit"}}<p>{{.AuditNotice}}</p>{{else}}<form class="stack" method="post" action="{{.ClearPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="log-clear-confirm">Confirm CLEAR</label><input id="log-clear-confirm" name="confirm" required autocomplete="off"><button class="btn" type="submit">{{.Clear}}</button></form>{{end}}<section class="section-card" aria-labelledby="log-entries-heading"><h2 id="log-entries-heading">{{.Entries}}</h2><ol class="admin-log-list">{{range .Logs}}<li><code>{{.}}</code></li>{{else}}<li>{{.NoLogs}}</li>{{end}}</ol></section>`))
+var adminLogsPageTemplate = template.Must(template.New("admin-logs").Parse(`<form class="stack" method="get"><label for="log-type">{{.LogType}}</label><select name="type" id="log-type">{{range .Types}}<option value="{{.}}" {{if eq $.Type .}}selected{{end}}>{{.}}</option>{{end}}</select><label for="log-search">{{.Search}}</label><input id="log-search" name="q" value="{{.Query}}"><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.Filter}}</button></form>{{if .Cleared}}<p role="status">{{.ClearedMessage}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<p><a href="?type={{.Type}}&amp;download=1">{{.Download}}</a></p>{{if eq .Type "audit"}}<p>{{.AuditNotice}}</p>{{else}}<form class="stack" method="post" action="{{.ClearPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="log-clear-confirm">Confirm CLEAR</label><input id="log-clear-confirm" name="confirm" required autocomplete="off"><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.Clear}}</button></form>{{end}}<section class="section-card" aria-labelledby="log-entries-heading"><h2 id="log-entries-heading">{{.Entries}}</h2><ol class="admin-log-list">{{range .Logs}}<li><code>{{.}}</code></li>{{else}}<li>{{.NoLogs}}</li>{{end}}</ol></section>`))

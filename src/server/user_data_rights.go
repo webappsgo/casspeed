@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,7 @@ type userDataExportDocument struct {
 	APITokens      []map[string]any             `json:"api_tokens"`
 	Notifications  []*model.Notification        `json:"notifications"`
 	ConsentHistory []store.UserConsentRecord    `json:"consent_history"`
+	OwnedResources map[string][]map[string]any  `json:"owned_resources"`
 }
 
 type userDataExportAsset struct {
@@ -88,17 +90,17 @@ type userDataExportAsset struct {
 	DataBase64  string `json:"data_base64"`
 }
 
-var userDataExportPage = template.Must(template.New("user-data-export").Parse(`<p>{{.Lead}}</p>{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<h2>{{.ExportTitle}}</h2><form class="stack" method="post" action="/users/data/export"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="export-password">{{.PasswordLabel}}</label><input class="input" id="export-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="export-code">{{.CodeLabel}}</label><input class="input" id="export-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit">{{.ExportButton}}</button></form><h2>{{.DeleteTitle}}</h2><p>{{.DeleteWarning}}</p><form class="stack" method="post" action="/users/data/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="delete-username">{{.UsernameLabel}}</label><input class="input" id="delete-username" name="confirm_username" autocomplete="username" required><label for="delete-password">{{.PasswordLabel}}</label><input class="input" id="delete-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="delete-code">{{.CodeLabel}}</label><input class="input" id="delete-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-danger" type="button" popovertarget="delete-account-confirm">{{.DeleteButton}}</button><div id="delete-account-confirm" popover aria-labelledby="delete-account-confirm-title"><h3 id="delete-account-confirm-title">{{.DeleteTitle}}</h3><p>{{.DeleteWarning}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-account-confirm" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit">{{.DeleteButton}}</button></div></form>`))
+var userDataExportPage = template.Must(template.New("user-data-export").Parse(`<p>{{.Lead}}</p>{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<h2>{{.ExportTitle}}</h2><form class="stack" method="post" action="/users/data/export"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="export-password">{{.PasswordLabel}}</label><input class="input" id="export-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="export-code">{{.CodeLabel}}</label><input class="input" id="export-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.ExportButton}}</button></form><h2>{{.DeleteTitle}}</h2><p>{{.DeleteWarning}}</p><form class="stack" method="post" action="/users/data/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="delete-username">{{.UsernameLabel}}</label><input class="input" id="delete-username" name="confirm_username" autocomplete="username" required><label for="delete-password">{{.PasswordLabel}}</label><input class="input" id="delete-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="delete-code">{{.CodeLabel}}</label><input class="input" id="delete-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-danger" type="button" popovertarget="delete-account-confirm">{{.DeleteButton}}</button><div id="delete-account-confirm" popover aria-labelledby="delete-account-confirm-title"><h3 id="delete-account-confirm-title">{{.DeleteTitle}}</h3><p>{{.DeleteWarning}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-account-confirm" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{.Loading}}">{{.DeleteButton}}</button></div></form>`))
 
-var userDataRequestPage = template.Must(template.New("user-data-request").Parse(`<p>{{.KindLabel}}: {{.Kind}}</p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p><p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p>{{if .Failure}}<p role="alert">{{.Failure}}</p>{{end}}{{if .HasDueAt}}<p>{{.DueLabel}}: <time datetime="{{.DueAt}}">{{.DueDisplay}}</time></p>{{end}}{{if .HasExpiresAt}}<p>{{.ExpiresLabel}}: <time datetime="{{.ExpiresAt}}">{{.ExpiresDisplay}}</time></p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .CanCancel}}<h2>{{.CancelTitle}}</h2><form class="stack" method="post" action="/users/data/delete/{{.RequestID}}/cancel"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="cancel-password">{{.PasswordLabel}}</label><input class="input" id="cancel-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="cancel-code">{{.CodeLabel}}</label><input class="input" id="cancel-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit">{{.CancelTitle}}</button></form>{{end}}`))
+var userDataRequestPage = template.Must(template.New("user-data-request").Parse(`<p>{{.KindLabel}}: {{.Kind}}</p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p><p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p>{{if .Failure}}<p role="alert">{{.Failure}}</p>{{end}}{{if .HasDueAt}}<p>{{.DueLabel}}: <time datetime="{{.DueAt}}">{{.DueDisplay}}</time></p>{{end}}{{if .HasExpiresAt}}<p>{{.ExpiresLabel}}: <time datetime="{{.ExpiresAt}}">{{.ExpiresDisplay}}</time></p>{{end}}{{if .Download}}<p role="status"><a href="{{.Download}}">{{.DownloadLabel}}</a></p>{{end}}{{if .Success}}<p role="status">{{.Success}}</p>{{end}}{{if .CanCancel}}<h2>{{.CancelTitle}}</h2><form class="stack" method="post" action="/users/data/delete/{{.RequestID}}/cancel"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="cancel-password">{{.PasswordLabel}}</label><input class="input" id="cancel-password" name="current_password" type="password" autocomplete="current-password" required>{{if .RequireTOTP}}<label for="cancel-code">{{.CodeLabel}}</label><input class="input" id="cancel-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>{{end}}<button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.CancelTitle}}</button></form>{{end}}`))
 
-var userDataStatusCapabilityPage = template.Must(template.New("user-data-status-capability").Parse(`<p>{{.Lead}}</p>{{if .Capability}}<p>{{.CapabilityLabel}}: <code class="long-string">{{.Capability}}</code></p><p><a href="{{.StatusURL}}">{{.StatusLink}}</a></p>{{else if .Status}}<p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p>{{else}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="status-capability">{{.CapabilityLabel}}</label><input class="input" id="status-capability" name="status_capability" type="password" autocomplete="off" required><button class="btn btn-primary" type="submit">{{.Submit}}</button></form>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
+var userDataStatusCapabilityPage = template.Must(template.New("user-data-status-capability").Parse(`<p>{{.Lead}}</p>{{if .Capability}}<p>{{.CapabilityLabel}}: <code class="long-string">{{.Capability}}</code></p><p><a href="{{.StatusURL}}">{{.StatusLink}}</a></p>{{else if .Status}}<p role="status">{{.StatusLabel}}: <strong>{{.Status}}</strong></p><p>{{.RequestIDLabel}}: <code class="long-string">{{.RequestID}}</code></p>{{else}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="status-capability">{{.CapabilityLabel}}</label><input class="input" id="status-capability" name="status_capability" type="password" autocomplete="off" required><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.Submit}}</button></form>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}`))
 
 func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		}
@@ -109,7 +111,7 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/server/auth/login?redirect=%2Fusers%2Fdata%2Fexport", http.StatusSeeOther)
 			return
 		}
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/export/"+chi.URLParam(r, "id")) && chi.URLParam(r, "id") != "" {
@@ -119,7 +121,7 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 			return
 		}
 		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
@@ -129,10 +131,11 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 		id, err := s.createUserDataExport(r.Context(), identity.User)
 		if err != nil {
 			if errors.Is(err, errUserDataExportRateLimit) {
-				writeUserJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "Data export request limit exceeded"})
+				s.recordMassExportBreach(r, model.UserIDString(identity.User.ID))
+				writeUserJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusTooManyRequests)})
 				return
 			}
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to prepare data export"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		apiPrefix := strings.TrimSuffix(r.URL.Path, "/users/data/export")
@@ -157,6 +160,9 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := s.createUserDataExport(r.Context(), identity.User)
 		if err != nil {
+			if errors.Is(err, errUserDataExportRateLimit) {
+				s.recordMassExportBreach(r, model.UserIDString(identity.User.ID))
+			}
 			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 			return
 		}
@@ -189,6 +195,7 @@ func (s *Server) handleUserDataExport(w http.ResponseWriter, r *http.Request) {
 	}
 	data := s.userDataRightsLabels(catalog, identity.User, csrf, download, errorMessage)
 	data["Success"] = success
+	data["Loading"] = catalog.T("common.loading", nil)
 	data["ExportTitle"] = catalog.T("user_admin.data_export_title", nil)
 	data["ExportButton"] = catalog.T("user_admin.data_export_button", nil)
 	page := publicPageTemplateData{Title: catalog.T("user_admin.data_title", nil), Lead: catalog.T("user_admin.data_lead", nil), NoIndex: true, CSRFToken: csrf, Sections: []renderedPageSection{{ID: "user-data", Title: catalog.T("user_admin.data_title", nil), Content: template.HTML(executeTemplate(userDataExportPage, data))}}}
@@ -199,7 +206,7 @@ func (s *Server) handleUserDataDelete(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.dataRightsIdentity(r)
 	if err != nil {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to load account"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusInternalServerError)
 		}
@@ -210,14 +217,14 @@ func (s *Server) handleUserDataDelete(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/server/auth/login?redirect=%2Fusers%2Fdata%2Fexport", http.StatusSeeOther)
 			return
 		}
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	api := strings.HasPrefix(r.URL.Path, "/api/")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		if api {
-			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"})
+			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusMethodNotAllowed)
 		}
@@ -235,11 +242,11 @@ func (s *Server) handleUserDataDelete(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if !request.Confirm {
-			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Explicit confirmation is required"})
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
 		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
@@ -415,6 +422,7 @@ func (s *Server) renderUserDataStatusCapabilityPage(w http.ResponseWriter, r *ht
 	csrf := s.issuePreferenceCSRF(w, r)
 	content := executeTemplate(userDataStatusCapabilityPage, map[string]string{
 		"Lead":            catalog.T("user_admin.data_status_capability_lead", nil),
+		"Loading":         catalog.T("common.loading", nil),
 		"CapabilityLabel": catalog.T("user_admin.data_status_capability_label", nil),
 		"Capability":      capability,
 		"Action":          r.URL.Path,
@@ -439,13 +447,13 @@ func (s *Server) handleUserDataRequest(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 			return
 		}
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	requestStore, ok := s.Store.(store.UserDataRequestStore)
 	if !ok {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Data requests are unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
 		}
@@ -454,7 +462,7 @@ func (s *Server) handleUserDataRequest(w http.ResponseWriter, r *http.Request) {
 	request, err := requestStore.GetUserDataRequest(r.Context(), model.UserIDString(identity.User.ID), chi.URLParam(r, "request_id"))
 	if err != nil {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Request not found"})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusNotFound)
 		}
@@ -493,7 +501,7 @@ func (s *Server) handleUserDataRequest(w http.ResponseWriter, r *http.Request) {
 	if request.Status == "failed" {
 		failed = catalog.T("user_admin.data_request_failed", nil)
 	}
-	content := executeTemplate(userDataRequestPage, map[string]any{"KindLabel": catalog.T("user_admin.data_request_kind", nil), "Kind": kind, "RequestIDLabel": catalog.T("user_admin.data_request_id", nil), "RequestID": request.ID, "StatusLabel": catalog.T("user_admin.data_request_status", nil), "Status": status, "DueLabel": catalog.T("user_admin.data_request_due", nil), "DueAt": due, "DueDisplay": func() string {
+	content := executeTemplate(userDataRequestPage, map[string]any{"KindLabel": catalog.T("user_admin.data_request_kind", nil), "Kind": kind, "Loading": catalog.T("common.loading", nil), "RequestIDLabel": catalog.T("user_admin.data_request_id", nil), "RequestID": request.ID, "StatusLabel": catalog.T("user_admin.data_request_status", nil), "Status": status, "DueLabel": catalog.T("user_admin.data_request_due", nil), "DueAt": due, "DueDisplay": func() string {
 		if request.DueAt == nil {
 			return ""
 		}
@@ -515,7 +523,7 @@ func (s *Server) handleUserDataDeletionCancel(w http.ResponseWriter, r *http.Req
 			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 			return
 		}
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Authentication required"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	api := strings.HasPrefix(r.URL.Path, "/api/")
@@ -528,11 +536,11 @@ func (s *Server) handleUserDataDeletionCancel(w http.ResponseWriter, r *http.Req
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if len(input) != 0 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid request"})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		if !s.consumeUserReauthentication(r, model.UserIDString(identity.User.ID)) {
@@ -556,7 +564,7 @@ func (s *Server) handleUserDataDeletionCancel(w http.ResponseWriter, r *http.Req
 	requestStore, ok := s.Store.(store.UserDataRequestStore)
 	if !ok {
 		if api {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Data requests are unavailable"})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusServiceUnavailable)
 		}
@@ -565,7 +573,7 @@ func (s *Server) handleUserDataDeletionCancel(w http.ResponseWriter, r *http.Req
 	cancelled, err := requestStore.CancelUserDataDeletion(r.Context(), model.UserIDString(identity.User.ID), chi.URLParam(r, "request_id"))
 	if err != nil || !cancelled {
 		if api {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Request cannot be cancelled"})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 		} else {
 			s.renderPrivatePageError(w, r, http.StatusConflict)
 		}
@@ -602,7 +610,14 @@ func (s *Server) processPrivacyRequests(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		deletedCount, anonymizedCount, err := requestStore.CompleteUserDataDeletion(ctx, request.ID, request.UserID)
+		cleanupStore, cleanupAvailable := s.Store.(store.UserDataCleanupStore)
+		if !cleanupAvailable {
+			if updateErr := requestStore.FailUserDataDeletion(ctx, request.ID, "deletion_failed"); updateErr != nil {
+				return updateErr
+			}
+			continue
+		}
+		deletedCount, anonymizedCount, err := cleanupStore.CompleteUserDataDeletionWithCleanup(ctx, request.ID, request.UserID, s.encryptPrivacyCleanupReference)
 		if err != nil {
 			if updateErr := requestStore.FailUserDataDeletion(ctx, request.ID, "deletion_failed"); updateErr != nil {
 				return errors.Join(err, updateErr)
@@ -615,7 +630,10 @@ func (s *Server) processPrivacyRequests(ctx context.Context) error {
 			}
 		}
 		s.clearUserDataExportRateState(request.UserID)
-		s.auditUserDataDeletionCompleted(subjectID, request.ID, deletedCount, anonymizedCount)
+		completed, lookupErr := requestStore.GetUserDataRequestByID(ctx, request.ID)
+		if lookupErr == nil && completed != nil && completed.Status == "completed" {
+			s.auditUserDataDeletionCompleted(subjectID, request.ID, deletedCount, anonymizedCount)
+		}
 	}
 	return nil
 }
@@ -645,7 +663,116 @@ func (s *Server) processDueUserDataDeletions(ctx context.Context) error {
 	if err := s.processPrivacyRequests(ctx); err != nil {
 		return err
 	}
+	if err := s.processPrivacyCleanupOutbox(ctx); err != nil {
+		return err
+	}
 	return s.cleanupUserPrivacyRequests(ctx)
+}
+
+func (s *Server) encryptPrivacyCleanupReference(registryEntry, reference string) (string, error) {
+	key := s.currentEncryptionKey()
+	if len(key) == 0 {
+		return "", errors.New("privacy cleanup encryption is unavailable")
+	}
+	sealed, err := encryptAEADEnvelope(key, []byte(reference), []byte("privacy-cleanup:"+registryEntry))
+	if err != nil {
+		return "", err
+	}
+	return base64.RawStdEncoding.EncodeToString(sealed), nil
+}
+
+func (s *Server) decryptPrivacyCleanupReference(registryEntry, encrypted string) (string, error) {
+	sealed, err := base64.RawStdEncoding.DecodeString(encrypted)
+	if err != nil {
+		return "", errors.New("privacy cleanup reference is malformed")
+	}
+	keys := [][]byte{s.currentEncryptionKey(), s.previousEncryptionKeyForRead()}
+	for _, key := range keys {
+		if len(key) == 0 {
+			continue
+		}
+		plaintext, decryptErr := decryptAEADEnvelope(key, sealed, []byte("privacy-cleanup:"+registryEntry))
+		if decryptErr == nil {
+			return string(plaintext), nil
+		}
+	}
+	return "", errors.New("privacy cleanup reference could not be decrypted")
+}
+
+func (s *Server) processPrivacyCleanupOutbox(ctx context.Context) error {
+	cleanupStore, ok := s.Store.(store.UserDataCleanupStore)
+	if !ok {
+		return errors.New("privacy cleanup outbox is unavailable")
+	}
+	requestStore, ok := s.Store.(store.UserDataRequestStore)
+	if !ok {
+		return errors.New("privacy request store is unavailable")
+	}
+	entries, err := cleanupStore.ClaimDuePrivacyCleanup(ctx, time.Now().UTC(), privacyRequestWorkerID(), 100)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		reference, cleanupErr := s.decryptPrivacyCleanupReference(entry.RegistryEntry, entry.ReferenceEnc)
+		if cleanupErr == nil {
+			switch entry.CleanupAction {
+			case "avatar_file":
+				cleanupErr = s.removeUserAvatarReference(reference)
+			case "server_db_delete":
+				cleanupErr = cleanupStore.DeleteRegisteredServerUserData(ctx, entry.RegistryEntry, reference)
+			default:
+				cleanupErr = fmt.Errorf("unsupported privacy cleanup action %q", entry.CleanupAction)
+			}
+		}
+		if cleanupErr != nil {
+			if err := cleanupStore.RetryPrivacyCleanup(ctx, entry.ID, time.Now().UTC(), "cleanup_failed"); err != nil {
+				return errors.Join(cleanupErr, err)
+			}
+			if entry.Attempts == 3 && s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("privacy cleanup failed for registry=%s action=%s after %d attempts", entry.RegistryEntry, entry.CleanupAction, entry.Attempts)
+			}
+			continue
+		}
+		if err := cleanupStore.CompletePrivacyCleanup(ctx, entry.ID); err != nil {
+			return err
+		}
+		request, err := requestStore.GetUserDataRequestByID(ctx, entry.RequestID)
+		if err == nil && request != nil && request.Status == "completed" {
+			s.auditUserDataSubjectEvent("compliance.data_deletion_completed", request.SubjectID, request.ID, 0, "completed")
+		}
+	}
+	return nil
+}
+
+func (s *Server) removeUserAvatarReference(reference string) error {
+	if s.DataDir == "" || !strings.HasPrefix(reference, "/uploads/avatars/") {
+		return errors.New("avatar cleanup reference is invalid")
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(reference, "/")))
+	if cleaned == "." || filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return errors.New("avatar cleanup reference is unsafe")
+	}
+	avatarRoot := filepath.Join(s.DataDir, "uploads", "avatars")
+	fullPath := filepath.Join(s.DataDir, cleaned)
+	relative, err := filepath.Rel(avatarRoot, fullPath)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+		return errors.New("avatar cleanup reference escapes its storage directory")
+	}
+	baseName := filepath.Base(relative)
+	if !strings.HasPrefix(baseName, "user_") || !strings.HasSuffix(baseName, "_256.png") {
+		return errors.New("avatar cleanup reference has an unsupported filename")
+	}
+	userID := strings.TrimSuffix(strings.TrimPrefix(baseName, "user_"), "_256.png")
+	if _, err := strconv.ParseInt(userID, 10, 64); err != nil {
+		return errors.New("avatar cleanup reference has an invalid owner")
+	}
+	for _, size := range []string{"original", "256", "128", "64", "32"} {
+		path := filepath.Join(avatarRoot, fmt.Sprintf("user_%s_%s.png", userID, size))
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) processDueUserDataExports(ctx context.Context, requestStore store.UserDataRequestStore) error {
@@ -800,7 +927,7 @@ func (s *Server) buildUserDataExport(ctx context.Context, user *model.User) ([]b
 			return nil, errors.New("avatar storage is unavailable")
 		}
 		for _, size := range []string{"original", "256", "128", "64", "32"} {
-			name := fmt.Sprintf("user_%d_%s.png", user.ID, size)
+			name := fmt.Sprintf("user_%s_%s.png", model.UserIDString(user.ID), size)
 			asset, err := os.ReadFile(filepath.Join(s.DataDir, "uploads", "avatars", name))
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -872,6 +999,14 @@ func (s *Server) buildUserDataExport(ctx context.Context, user *model.User) ([]b
 		return nil, err
 	}
 	document.Notifications = append([]*model.Notification{}, document.Notifications...)
+	ownershipStore, ok := s.Store.(store.UserDataExportResourcesStore)
+	if !ok {
+		return nil, errors.New("registered user resource export is unavailable")
+	}
+	document.OwnedResources, err = ownershipStore.ListUserDataExportResources(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	payload, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return nil, err
@@ -879,7 +1014,7 @@ func (s *Server) buildUserDataExport(ctx context.Context, user *model.User) ([]b
 	return payload, nil
 }
 
-func (s *Server) alertMassUserDataExport(userID int64) {
+func (s *Server) alertMassUserDataExport(userID any) {
 	if s.EmailService == nil || !s.EmailService.Available() || s.Config == nil {
 		return
 	}
@@ -888,7 +1023,7 @@ func (s *Server) alertMassUserDataExport(userID int64) {
 		return
 	}
 	if err := s.EmailService.SendMessage(recipient, "", "High data export request volume", "A user account exceeded the configured data export request threshold. User ID: "+model.UserIDString(userID)+". Review the audit log."); err != nil && s.Logger != nil && s.Logger.Error != nil {
-		s.Logger.Error.Printf("mass data export alert delivery failed for user_id=%d: %v\n", userID, err)
+		s.Logger.Error.Printf("mass data export alert delivery failed for user_id=%s: %v\n", model.UserIDString(userID), err)
 	}
 }
 
@@ -900,7 +1035,12 @@ func (s *Server) downloadUserDataExport(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	request, err := requestStore.GetUserDataRequest(r.Context(), model.UserIDString(user.ID), id)
-	if err != nil || request.Kind != "export" || request.Status != "ready" || request.ExpiresAt == nil || !request.ExpiresAt.After(time.Now()) {
+	if err != nil || request == nil {
+		s.recordFileAccessAnomaly(r, model.UserIDString(user.ID), id)
+		http.NotFound(w, r)
+		return
+	}
+	if request.Kind != "export" || request.Status != "ready" || request.ExpiresAt == nil || !request.ExpiresAt.After(time.Now()) {
 		http.NotFound(w, r)
 		return
 	}
@@ -1054,14 +1194,14 @@ func (s *Server) readEncryptedUserDataExport(id string) ([]byte, error) {
 
 func (s *Server) userDataDeleteFailure(w http.ResponseWriter, r *http.Request, api bool) {
 	if api {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Identity confirmation failed"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	http.Redirect(w, r, "/users/data/export?error=identity", http.StatusSeeOther)
 }
 
 func (s *Server) userDataRightsLabels(catalog *i18n.Catalog, user *model.User, csrf, download, errorMessage string) map[string]any {
-	return map[string]any{"Lead": catalog.T("user_admin.data_lead", nil), "Download": download, "DownloadLabel": catalog.T("user_admin.data_download", nil), "DeleteTitle": catalog.T("user_admin.data_delete_title", nil), "DeleteWarning": catalog.T("user_admin.data_delete_warning", nil), "Error": errorMessage, "CSRF": csrf, "UsernameLabel": catalog.T("user_admin.data_confirm_username", nil), "PasswordLabel": catalog.T("user_admin.data_confirm_password", nil), "CodeLabel": catalog.T("user_admin.data_confirm_code", nil), "RequireTOTP": user.TOTPEnabled, "DeleteButton": catalog.T("user_admin.data_delete_button", nil), "Cancel": catalog.T("common.cancel", nil)}
+	return map[string]any{"Lead": catalog.T("user_admin.data_lead", nil), "Loading": catalog.T("common.loading", nil), "Download": download, "DownloadLabel": catalog.T("user_admin.data_download", nil), "DeleteTitle": catalog.T("user_admin.data_delete_title", nil), "DeleteWarning": catalog.T("user_admin.data_delete_warning", nil), "Error": errorMessage, "CSRF": csrf, "UsernameLabel": catalog.T("user_admin.data_confirm_username", nil), "PasswordLabel": catalog.T("user_admin.data_confirm_password", nil), "CodeLabel": catalog.T("user_admin.data_confirm_code", nil), "RequireTOTP": user.TOTPEnabled, "DeleteButton": catalog.T("user_admin.data_delete_button", nil), "Cancel": catalog.T("common.cancel", nil)}
 }
 
 func (s *Server) userDataSubjectID(ctx context.Context, userID string) (string, error) {

@@ -199,7 +199,7 @@ func TestMCPToolCallRejectsOperationOutsideTokenScope(t *testing.T) {
 	req.Header.Set("Mcp-Name", "startSpeedTest")
 	recorder := httptest.NewRecorder()
 	s.handleMCP(recorder, req)
-	if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "Method not found") {
+	if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), localizedHTTPMessage(req, recorder.Code)) {
 		t.Fatalf("out-of-scope tool response = %d: %s", recorder.Code, recorder.Body.String())
 	}
 }

@@ -345,7 +345,7 @@ jobs:
       - name: Scan image
         run: |
           project_name="$(sed -n 's/^project_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"
-          run_name="${project_name}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
+          run_name="${project_name}-$(openssl rand -hex 4)"
           timeout -k 30 3600 docker run --rm --no-healthcheck --name "$run_name" \
             --memory=4g --cpus=2 --cpu-shares=256 \
             -v /var/run/docker.sock:/var/run/docker.sock \

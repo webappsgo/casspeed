@@ -275,7 +275,7 @@ func componentGalleryMarkup(component, state, size, variant, idPrefix string) st
 	}
 	switch component {
 	case "speed-test":
-		return `<div class="speed-test" role="region" aria-label="Internet speed test"><div class="speed-test__heading"><p class="speed-test__title">Test Your Speed</p><p class="speed-test__subtitle">Self-hosted, private, no trackers</p></div><button class="btn btn-primary btn-lg start-btn start-btn--idle" type="button">START</button></div>`
+		return `<div class="speed-test" role="region" aria-label="Internet speed test"><div class="speed-test__heading"><p class="speed-test__title">Test Your Speed</p><p class="speed-test__subtitle">Self-hosted, private, no trackers</p></div><button class="btn btn-primary btn-xl" type="button">START</button></div>`
 	case "button":
 		class := "btn"
 		if variant != "default" {

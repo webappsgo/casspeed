@@ -220,7 +220,7 @@ func (s *Server) offlinePageVariant(r *http.Request) string {
 func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	content, err := staticFS.ReadFile("static/sw.js")
 	if err != nil {
-		http.Error(w, "Service worker unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	prefix := requestPathPrefix(r)
@@ -236,7 +236,7 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWebManifest(w http.ResponseWriter, r *http.Request) {
 	content, err := staticFS.ReadFile("static/manifest.json")
 	if err != nil {
-		http.Error(w, "Web manifest unavailable", http.StatusInternalServerError)
+		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
 	prefix := requestPathPrefix(r)

@@ -42,7 +42,7 @@ func (s *Server) serveI2PBackend(listener net.Listener) error {
 			manager := s.i2pManager
 			s.overlayMu.RUnlock()
 			if manager == nil || !sameOverlayHost(r.Host, manager.EepsiteAddress()) {
-				http.Error(w, "Misdirected request", http.StatusMisdirectedRequest)
+				writeLocalizedHTTPError(w, r, http.StatusMisdirectedRequest)
 				return
 			}
 			ctx := context.WithValue(r.Context(), overlayRequestKey{}, "i2p")

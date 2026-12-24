@@ -136,7 +136,7 @@ func TestPremigrationSnapshotFailureStopsWithoutChangingSource(t *testing.T) {
 	}
 }
 
-func TestRebuildStopsWhenPremigrationSnapshotFails(t *testing.T) {
+func TestUserPrimaryKeyMigrationPreservesStoredTextKey(t *testing.T) {
 	directory := t.TempDir()
 	database, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -146,24 +146,19 @@ func TestRebuildStopsWhenPremigrationSnapshotFails(t *testing.T) {
 	if _, err := database.Exec(`CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT NOT NULL); INSERT INTO users(id,username) VALUES('opaque-id','legacy')`); err != nil {
 		t.Fatal(err)
 	}
-	backupPath := filepath.Join(directory, "backup-target")
-	if err := os.WriteFile(backupPath, []byte("not a directory"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	store := &SQLiteStore{
-		db:                    &instrumentedDB{DB: database},
-		databasePath:          filepath.Join(directory, "users.db"),
-		premigrationBackupDir: backupPath,
+		db:           &instrumentedDB{DB: database},
+		databasePath: filepath.Join(directory, "users.db"),
 	}
-	if err := store.migrateUserPrimaryKey(); err == nil {
-		t.Fatal("user primary-key rebuild continued after snapshot failure")
+	if err := store.migrateUserPrimaryKey(); err != nil {
+		t.Fatalf("preserve stored text primary key: %v", err)
 	}
 	var idType string
 	if err := database.QueryRow(`SELECT type FROM pragma_table_info('users') WHERE name='id'`).Scan(&idType); err != nil {
 		t.Fatal(err)
 	}
 	if idType != "TEXT" {
-		t.Fatalf("user key type after blocked rebuild = %q, want TEXT", idType)
+		t.Fatalf("user key type after migration = %q, want TEXT", idType)
 	}
 	var username string
 	if err := database.QueryRow(`SELECT username FROM users WHERE id='opaque-id'`).Scan(&username); err != nil || username != "legacy" {

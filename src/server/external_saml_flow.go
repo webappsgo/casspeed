@@ -520,17 +520,17 @@ func (s *Server) handleSAMLLoginExchange(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleSAMLLogoutAPI(w http.ResponseWriter, r *http.Request, providerName string) {
 	provider, ok := s.samlProvider(providerName)
 	if !ok || !provider.SLOEnabled || r.Method != http.MethodPost {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "SAML logout is unavailable"})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	token, identity, valid := s.validateBearerToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")))
 	if !valid || token == nil {
-		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid token"})
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
 	var nameID, sessionIndex string
@@ -538,35 +538,35 @@ func (s *Server) handleSAMLLogoutAPI(w http.ResponseWriter, r *http.Request, pro
 		adminID, err := strconv.Atoi(identity.ID)
 		usernames, supported := s.Store.(store.AdminUsernameStore)
 		if err != nil || !supported {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This token is not linked to the selected SAML provider"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		username, err := usernames.GetAdminUsername(r.Context(), adminID)
 		account, accountErr := s.Store.GetAdminByUsername(r.Context(), username)
 		if err != nil || accountErr != nil || account == nil || account.Source != "saml:"+providerName {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This token is not linked to the selected SAML provider"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		nameID = account.SAMLNameID
 		sessionIndex = account.SAMLSessionIndex
 		adminTokens, ok := s.Store.(store.AdminAPITokenStore)
 		if !ok || token.ID == "operator" || strings.HasPrefix(token.ID, "admin-") {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This administrator token cannot be revoked here"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		if err := adminTokens.DeleteAdminAPIToken(r.Context(), token.ID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	} else {
 		account, err := s.Store.GetUser(r.Context(), identity.UserID)
 		if err != nil || account == nil || account.Source != "saml:"+providerName {
-			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This token is not linked to the selected SAML provider"})
+			writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden)})
 			return
 		}
 		nameID, sessionIndex = account.SAMLNameID, account.SAMLSessionIndex
 		if err := s.Store.DeleteAPIToken(r.Context(), token.ID); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Unable to revoke token"})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 	}
@@ -576,7 +576,7 @@ func (s *Server) handleSAMLLogoutAPI(w http.ResponseWriter, r *http.Request, pro
 	}
 	redirect, err := s.startSAMLLogout(r, provider, nameID, sessionIndex, true)
 	if err != nil {
-		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SAML logout is unavailable"})
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"redirect_url": redirect}})

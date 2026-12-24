@@ -136,8 +136,8 @@ func TestScheduledUpdateNotificationFailureRetriesWithoutDuplicateSuccess(t *tes
 	if err := server.runScheduledUpdateCheck(ctx); !errors.Is(err, checkErr) {
 		t.Fatalf("first scheduled check error = %v, want notification error", err)
 	}
-	if marker, err := applicationStore.GetClusterState(ctx, "update.notified_version"); err != nil || marker != "" {
-		t.Fatalf("failed notification marker=%q err=%v", marker, err)
+	if marker, err := stateStore.GetUpdateCheckState(ctx); err != nil || marker.NotifiedVersion != "" {
+		t.Fatalf("failed notification marker=%q err=%v", marker.NotifiedVersion, err)
 	}
 	if err := server.runScheduledUpdateCheck(ctx); err != nil {
 		t.Fatalf("retry scheduled check: %v", err)
@@ -148,8 +148,8 @@ func TestScheduledUpdateNotificationFailureRetriesWithoutDuplicateSuccess(t *tes
 	if notifyCalls != 2 {
 		t.Fatalf("update notification calls = %d, want retry once then suppress", notifyCalls)
 	}
-	if marker, err := applicationStore.GetClusterState(ctx, "update.notified_version"); err != nil || marker != "1.2.4" {
-		t.Fatalf("successful notification marker=%q err=%v", marker, err)
+	if marker, err := stateStore.GetUpdateCheckState(ctx); err != nil || marker.NotifiedVersion != "1.2.4" {
+		t.Fatalf("successful notification marker=%q err=%v", marker.NotifiedVersion, err)
 	}
 }
 
@@ -186,15 +186,15 @@ func TestScheduledUpdateCheckDoesNotConsumeNotificationWhileGloballyDisabled(t *
 	if err := server.runScheduledUpdateCheck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if marker, err := applicationStore.GetClusterState(ctx, "update.notified_version"); err != nil || marker != "" || notifyCalls != 0 {
-		t.Fatalf("disabled update notification was consumed: marker=%q calls=%d err=%v", marker, notifyCalls, err)
+	if marker, err := stateStore.GetUpdateCheckState(ctx); err != nil || marker.NotifiedVersion != "" || notifyCalls != 0 {
+		t.Fatalf("disabled update notification was consumed: marker=%q calls=%d err=%v", marker.NotifiedVersion, notifyCalls, err)
 	}
 	cfg.Server.Notifications.UpdateAvailable = true
 	if err := server.runScheduledUpdateCheck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if marker, err := applicationStore.GetClusterState(ctx, "update.notified_version"); err != nil || marker != "1.2.4" || notifyCalls != 1 {
-		t.Fatalf("enabled update notification was not delivered once: marker=%q calls=%d err=%v", marker, notifyCalls, err)
+	if marker, err := stateStore.GetUpdateCheckState(ctx); err != nil || marker.NotifiedVersion != "1.2.4" || notifyCalls != 1 {
+		t.Fatalf("enabled update notification was not delivered once: marker=%q calls=%d err=%v", marker.NotifiedVersion, notifyCalls, err)
 	}
 }
 

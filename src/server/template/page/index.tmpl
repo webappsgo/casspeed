@@ -11,12 +11,6 @@
       <!-- ── Gauge / live display ────────────────────────────────── -->
       <div class="gauge-wrap" aria-hidden="true">
         <svg class="gauge-svg" viewBox="0 0 240 140" role="presentation" focusable="false">
-          <defs>
-            <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%"   stop-color="#667eea"/>
-              <stop offset="100%" stop-color="#764ba2"/>
-            </linearGradient>
-          </defs>
           <!-- Semicircular track: center 120,130 radius 100 from 180deg to 0deg -->
           <path
             class="gauge__track"
@@ -45,7 +39,7 @@
       <!-- ── START button ────────────────────────────────────────── -->
       <button
         id="startBtn"
-        class="btn btn-primary btn-lg start-btn start-btn--idle"
+        class="btn btn-primary btn-xl"
         type="button"
         aria-label="{{t "start_aria"}}">
         {{t "start"}}
@@ -180,7 +174,7 @@
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <label for="speed-test-upload">{{t "upload"}}</label>
             <input class="input" id="speed-test-upload" type="file" name="payload" required>
-            <button class="btn btn-primary btn-lg start-btn start-btn--idle" type="submit">{{t "start"}}</button>
+            <button class="btn btn-primary btn-xl" type="submit" data-loading-text="{{$.Loading}}">{{t "start"}}</button>
           </form>
         </div>
       </noscript>

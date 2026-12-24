@@ -268,6 +268,10 @@ func (h *ContactHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.pageHeaders(w)
 	if r.Method == http.MethodGet {
+		if r.URL.Query().Get("submitted") == "1" || r.URL.Query().Get("submitted") == "security" {
+			h.renderMessage(w, r, http.StatusOK, contactText(r, "report_received"), h.acceptedMessage(r))
+			return
+		}
 		h.servePage(w, r, nil, "")
 		return
 	}
@@ -352,7 +356,7 @@ func (h *ContactHandler) servePageWithStatus(w http.ResponseWriter, r *http.Requ
 		"FormToken":    formToken, "Captcha": captcha, "Purpose": contactText(r, "purpose"),
 		"AbuseEmail": h.publicAbuseEmail(r), "HasForm": fields != nil, "Honeypot": true,
 		"FQDN":         h.requestFQDN(r),
-		"SecurityMode": securityMode, "SecurityID": securityID, "Labels": map[string]string{"required": contactText(r, "required"), "optional": contactText(r, "optional"), "choose": contactText(r, "choose"), "reported_url_help": contactText(r, "reported_url_help"), "captcha": contactText(r, "captcha"), "captcha_fallback": contactText(r, "captcha_fallback"), "honeypot": contactText(r, "honeypot"), "send_report": contactText(r, "send_report"), "send_security_report": contactText(r, "send_security_report"), "security_page_pointer": contactText(r, "security_page_pointer"), "security_page_label": contactText(r, "security_page_label")},
+		"SecurityMode": securityMode, "SecurityID": securityID, "Labels": map[string]string{"required": contactText(r, "required"), "optional": contactText(r, "optional"), "choose": contactText(r, "choose"), "reported_url_help": contactText(r, "reported_url_help"), "captcha": contactText(r, "captcha"), "captcha_fallback": contactText(r, "captcha_fallback"), "honeypot": contactText(r, "honeypot"), "send_report": contactText(r, "send_report"), "send_security_report": contactText(r, "send_security_report"), "security_page_pointer": contactText(r, "security_page_pointer"), "security_page_label": contactText(r, "security_page_label"), "loading": serverAdminCatalog(r).T("common.loading", nil)},
 	}
 	page := publicPageTemplateData{Title: contactText(r, "title"), Lead: contactText(r, "purpose"), NoIndex: true}
 	shell := &Server{Config: h.config}
@@ -381,7 +385,7 @@ var contactFormBodyTemplate = template.Must(template.New("contact-form-body").Fu
 <form class="stack" method="post" action="{{.ContactPath}}?{{if .SecurityMode}}security_id={{urlquery .SecurityID}}{{else}}type={{urlquery .Type}}{{end}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{if .SecurityMode}}<input type="hidden" name="security_id" value="{{.SecurityID}}">{{else}}<input type="hidden" name="type" value="{{.Type}}">{{end}}<input type="hidden" name="form_token" value="{{.FormToken}}"><input type="hidden" name="step" value="submit">
 {{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}{{if .Required}} <span>({{$.Labels.required}})</span>{{else}} <span>({{$.Labels.optional}})</span>{{end}}</label>{{if eq .Type "select"}}<select class="input" id="{{.Name}}" name="{{.Name}}" {{if .Required}}required{{end}}><option value="">{{$.Labels.choose}}</option>{{$field := .}}{{range $i,$option := .Options}}<option value="{{$option}}">{{index $field.OptionLabels $i}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="input" id="{{.Name}}" name="{{.Name}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} {{if .Required}}required{{end}}>{{index $.Values .Name}}</textarea>{{else if eq .Type "checkbox"}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Required}}required{{end}}>{{else}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" {{if hasMax .MaxLength}}maxlength="{{.MaxLength}}"{{end}} value="{{index $.Values .Name}}" {{if .Required}}required{{end}}>{{end}}{{if eq .Name "reported_url"}}<small>{{$.Labels.reported_url_help}} https://{{$.FQDN}}/...</small>{{end}}</div>{{end}}
 {{if eq .Captcha.Provider "simple"}}<div class="form-group"><label for="captcha_answer">{{$.Labels.captcha}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div>{{else if eq .Captcha.Provider "recaptcha"}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="g-recaptcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://www.google.com/recaptcha/api.js" async defer></script>{{else}}<fieldset class="form-group"><legend>{{$.Labels.captcha}} ({{$.Labels.required}})</legend><div class="h-captcha" data-sitekey="{{.Captcha.SiteKey}}"></div></fieldset><noscript><div class="form-group"><label for="captcha_answer">{{$.Labels.captcha_fallback}}: {{.Captcha.Question}} ({{$.Labels.required}})</label><input class="input" id="captcha_answer" name="captcha_answer" inputmode="numeric" required><input type="hidden" name="captcha_id" value="{{.Captcha.ID}}"></div></noscript><script src="https://js.hcaptcha.com/1/api.js" async defer></script>{{end}}
-{{if .Honeypot}}<div class="contact-honeypot" aria-hidden="true"><label for="website">{{.Labels.honeypot}}</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>{{end}}<button class="btn btn-primary" type="submit">{{if .SecurityMode}}{{.Labels.send_security_report}}{{else}}{{.Labels.send_report}}{{end}}</button></form><p>{{.Labels.security_page_pointer}} <a href="{{.SecurityPath}}">{{.Labels.security_page_label}}</a>.</p>`))
+{{if .Honeypot}}<div class="contact-honeypot" aria-hidden="true"><label for="website">{{.Labels.honeypot}}</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>{{end}}<button class="btn btn-primary" type="submit" data-loading-text="{{.Labels.loading}}">{{if .SecurityMode}}{{.Labels.send_security_report}}{{else}}{{.Labels.send_report}}{{end}}</button></form><p>{{.Labels.security_page_pointer}} <a href="{{.SecurityPath}}">{{.Labels.security_page_label}}</a>.</p>`))
 
 func (h *ContactHandler) writeDescriptor(w http.ResponseWriter, r *http.Request) {
 	fields := []contactField{
@@ -428,12 +432,12 @@ func (h *ContactHandler) writeDescriptor(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		writeContactJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR"})
+		writeContactJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 		return
 	}
 	formToken, err := h.newFormToken(time.Now())
 	if err != nil {
-		writeContactJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR"})
+		writeContactJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
 		return
 	}
 	types := []string{"abuse", "dmca", "privacy"}
@@ -533,14 +537,14 @@ func (h *ContactHandler) submitAPI(w http.ResponseWriter, r *http.Request) {
 	if readErr != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(readErr, &maxBytesError) {
-			writeContactJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "REQUEST_TOO_LARGE"})
+			writeContactJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "REQUEST_TOO_LARGE", "message": localizedHTTPMessage(r, http.StatusRequestEntityTooLarge),})
 		} else {
-			writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST"})
+			writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
 		}
 		return
 	}
 	if !utf8.Valid(body) {
-		writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "field": "body"})
+		writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest), "field": "body"})
 		return
 	}
 	var rawValues map[string]json.RawMessage
@@ -557,7 +561,7 @@ func (h *ContactHandler) submitAPI(w http.ResponseWriter, r *http.Request) {
 	values := make(map[string]string, len(rawValues))
 	for key, raw := range rawValues {
 		if strings.ContainsAny(key, "\r\n") {
-			writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "field": key})
+			writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest), "field": key})
 			return
 		}
 		var value string
@@ -574,7 +578,7 @@ func (h *ContactHandler) submitAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "field": key})
+		writeContactJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest), "field": key})
 		return
 	}
 	h.handleSubmission(w, r, values, true)
@@ -817,11 +821,7 @@ func (h *ContactHandler) handleSubmission(w http.ResponseWriter, r *http.Request
 			writeContactJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"tracking_id": trackingID, "message": message}})
 			return
 		}
-		message := serverAdminCatalog(r).T("contact.submitted_tracking", map[string]string{"id": trackingID})
-		if acknowledgmentSent {
-			message += " " + contactText(r, "confirmation_email_sent")
-		}
-		h.renderMessage(w, r, http.StatusOK, contactText(r, "report_received"), message)
+		h.redirectAccepted(w, r, trackingID, acknowledgmentSent)
 		return
 	}
 	if h.isDuplicate(values, now) {
@@ -949,11 +949,40 @@ func (h *ContactHandler) writeAccepted(w http.ResponseWriter, r *http.Request, a
 		writeContactJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]bool{"accepted": true}})
 		return
 	}
-	message := strings.TrimSpace(h.config.Server.Pages.Contact.SuccessMessage)
-	if message == "" {
-		message = contactText(r, "submitted")
+	h.redirectAccepted(w, r, "", false)
+}
+
+func (h *ContactHandler) redirectAccepted(w http.ResponseWriter, r *http.Request, trackingID string, acknowledged bool) {
+	query := url.Values{"submitted": {"1"}}
+	if trackingID != "" {
+		query.Set("submitted", "security")
+		query.Set("tracking_id", trackingID)
 	}
-	h.renderMessage(w, r, http.StatusOK, contactText(r, "report_received"), message)
+	if acknowledged {
+		query.Set("acknowledged", "1")
+	}
+	location := prefixPagePath(requestPathPrefix(r), "/server/contact") + "?" + query.Encode()
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+func (h *ContactHandler) acceptedMessage(r *http.Request) string {
+	if r.URL.Query().Get("submitted") != "security" {
+		message := strings.TrimSpace(h.config.Server.Pages.Contact.SuccessMessage)
+		if message == "" {
+			message = contactText(r, "submitted")
+		}
+		return message
+	}
+	trackingID := r.URL.Query().Get("tracking_id")
+	decoded, err := hex.DecodeString(strings.TrimPrefix(trackingID, "sec_"))
+	if !strings.HasPrefix(trackingID, "sec_") || err != nil || len(decoded) != 8 {
+		return contactText(r, "submitted")
+	}
+	message := serverAdminCatalog(r).T("contact.submitted_tracking", map[string]string{"id": trackingID})
+	if r.URL.Query().Get("acknowledged") == "1" {
+		message += " " + contactText(r, "confirmation_email_sent")
+	}
+	return message
 }
 
 func (h *ContactHandler) renderMessage(w http.ResponseWriter, r *http.Request, status int, title, message string) {
@@ -1214,6 +1243,7 @@ func (h *ContactHandler) renderContactReview(w http.ResponseWriter, r *http.Requ
 	data["ConfirmStatement"] = contactText(r, "confirm_statement")
 	data["Confirm"] = contactText(r, "confirm")
 	data["Edit"] = contactText(r, "edit")
+	data["Loading"] = serverAdminCatalog(r).T("common.loading", nil)
 	body := executeTemplate(contactReviewBodyTemplate, data)
 	page.Sections = []renderedPageSection{{ID: "contact-review", Title: contactText(r, "review_title"), Content: template.HTML(body)}}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1244,7 +1274,7 @@ func (h *ContactHandler) contactReviewFailure(w http.ResponseWriter, r *http.Req
 		if values["type"] == "" && values["security_id"] != "" {
 			subject = values["vulnerability_summary"]
 		}
-		data := map[string]interface{}{"Email": values["email"], "Type": contactReviewType(values), "Subject": subject, "Values": contactReviewFields(values), "ReviewToken": token, "Message": message}
+		data := map[string]interface{}{"Email": values["email"], "Type": contactReviewType(values), "Subject": subject, "Values": contactReviewFields(values), "ReviewToken": token, "Message": message, "Loading": serverAdminCatalog(r).T("common.loading", nil)}
 		h.renderContactReview(w, r, data)
 		return
 	}
@@ -1272,7 +1302,7 @@ func contactReviewType(values map[string]string) string {
 	return ""
 }
 
-var contactReviewBodyTemplate = template.Must(template.New("contact-review-body").Parse(`<p>{{.EmailLabel}}: <strong>{{.Email}}</strong></p><p>{{.TypeLabel}}: {{.Type}}</p><p>{{.SubjectLabel}}: {{.Subject}}</p><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{.ReviewToken}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<label><input type="checkbox" name="confirmed" value="true" required>{{.ConfirmStatement}}</label><button class="btn" type="submit">{{.Confirm}}</button></form><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="edit">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button class="btn" type="submit">{{.Edit}}</button></form>`))
+var contactReviewBodyTemplate = template.Must(template.New("contact-review-body").Parse(`<p>{{.EmailLabel}}: <strong>{{.Email}}</strong></p><p>{{.TypeLabel}}: {{.Type}}</p><p>{{.SubjectLabel}}: {{.Subject}}</p><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{.ReviewToken}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<label><input type="checkbox" name="confirmed" value="true" required>{{.ConfirmStatement}}</label><button class="btn" type="submit" data-loading-text="{{.Loading}}">{{.Confirm}}</button></form><form class="stack" method="post" action="{{.ContactPath}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="edit">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button class="btn" type="submit" data-loading-text="{{.Loading}}">{{.Edit}}</button></form>`))
 
 func validateContactShape(values map[string]string, fields []contactField) error {
 	allowed := map[string]bool{"type": true, "security_id": true, "form_token": true, "csrf_token": true, "captcha_id": true, "captcha_answer": true, "captcha_response": true, "g-recaptcha-response": true, "h-captcha-response": true, "website": true, "step": true, "review_token": true, "confirmed": true}

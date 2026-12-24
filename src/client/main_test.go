@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +17,149 @@ import (
 	"github.com/casapps/casspeed/src/common/display"
 	"golang.org/x/term"
 )
+
+func TestRunInlineSetupWizardChecksAndPersistsSelectedServer(t *testing.T) {
+	root := t.TempDir()
+	profilePath := filepath.Join(root, "profile.yml")
+	defaultPath := filepath.Join(root, "default.yml")
+	setupToken := "usr_" + strings.Repeat("a", 32)
+	serverChecks, tokenChecks := 0, 0
+	var output bytes.Buffer
+	result, err := runInlineSetupWizard(
+		bufio.NewReader(strings.NewReader("http://127.0.0.1:8080\ny\ny\n")),
+		&output, profilePath, defaultPath, true, "v1",
+		func(server string) (cliServerInfo, error) {
+			serverChecks++
+			if server != "http://127.0.0.1:8080" {
+				return cliServerInfo{}, fmt.Errorf("checked server URL = %q", server)
+			}
+			return cliServerInfo{Name: "casspeed", Version: "1.2.3"}, nil
+		},
+		func(server, token, version string) (string, error) {
+			tokenChecks++
+			if server != "http://127.0.0.1:8080" || token != setupToken || version != "v1" {
+				return "", fmt.Errorf("token check args = %q, %q, %q", server, token, version)
+			}
+			return "user", nil
+		},
+		func() (string, error) { return setupToken, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverChecks != 1 || tokenChecks != 1 || !result.saveConfig || !result.setDefault {
+		t.Fatalf("wizard checks or choices = server:%d token:%d save:%t default:%t", serverChecks, tokenChecks, result.saveConfig, result.setDefault)
+	}
+	if !strings.Contains(output.String(), "Connected to casspeed version 1.2.3.") || !strings.Contains(output.String(), "Token verified (user).") {
+		t.Fatalf("inline setup omitted server or token information: %q", output.String())
+	}
+	if err := result.persist(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{profilePath, defaultPath} {
+		config, err := loadCLIConfig(path)
+		if err != nil {
+			t.Fatalf("load saved setup %s: %v", path, err)
+		}
+		if config.Server.Primary != "http://127.0.0.1:8080" || config.Auth.Token != setupToken {
+			t.Fatalf("saved setup %s = server %q token %q", path, config.Server.Primary, config.Auth.Token)
+		}
+	}
+}
+
+func TestRunInlineSetupWizardDoesNotPersistWhenDeclined(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	result, err := runInlineSetupWizard(
+		bufio.NewReader(strings.NewReader("https://speed.example.test\nn\ny\n")),
+		&bytes.Buffer{}, path, path, false, "v1",
+		func(string) (cliServerInfo, error) { return cliServerInfo{Name: "casspeed", Version: "1.2.3"}, nil },
+		func(string, string, string) (string, error) { return "", nil },
+		func() (string, error) { return "", nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.setDefault || result.saveConfig {
+		t.Fatalf("declined save left save=%t default=%t", result.saveConfig, result.setDefault)
+	}
+	if err := result.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("declined setup config stat error = %v", err)
+	}
+}
+
+func TestValidateCLIWizardTokenCallsVersionedAuthCheck(t *testing.T) {
+	var gotAuthorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ignored/api/v2/server/auth/check" {
+			t.Errorf("token check path = %q", r.URL.Path)
+		}
+		gotAuthorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"user"}`))
+	}))
+	defer server.Close()
+	setupToken := "usr_" + strings.Repeat("a", 32)
+	kind, err := validateCLIWizardToken(server.URL+"/ignored", setupToken, "v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != "user" {
+		t.Fatalf("token kind = %q, want user", kind)
+	}
+	if gotAuthorization != "Bearer "+setupToken {
+		t.Fatalf("token check authorization = %q", gotAuthorization)
+	}
+}
+
+func TestDiscoverCLIProjectServerPreservesBaseURLPrefix(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/casspeed/api/autodiscover" {
+			t.Errorf("discovery path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"casspeed","version":"1.2.3"}}`))
+	}))
+	defer server.Close()
+	info, err := discoverCLIProjectServer(server.URL + "/casspeed/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "casspeed" || info.Version != "1.2.3" {
+		t.Fatalf("server info = %#v", info)
+	}
+}
+
+func TestValidateCLIWizardTokenReportsUnauthorizedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	_, err := validateCLIWizardToken(server.URL, "usr_"+strings.Repeat("a", 32), "v1")
+	if err == nil || !strings.Contains(err.Error(), "invalid token") {
+		t.Fatalf("unauthorized token error = %v", err)
+	}
+}
+
+func TestDiscoverCLIProjectServerReturnsNameAndVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			t.Errorf("discovery path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"casspeed","version":"1.2.3"}}`))
+	}))
+	defer server.Close()
+	info, err := discoverCLIProjectServer(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "casspeed" || info.Version != "1.2.3" {
+		t.Fatalf("server info = %#v", info)
+	}
+}
 
 func TestSelectClientDisplayMode(t *testing.T) {
 	localGUI := display.Environment{HasDisplay: true, IsTerminal: true, Mode: display.ModeGUI}
@@ -58,6 +204,19 @@ func TestResolveClientDisplayPreferenceUsesConfig(t *testing.T) {
 	}
 }
 
+func TestInlineFirstRunSetupCanCompleteInCLIOnlyTerminal(t *testing.T) {
+	mode, err := selectClientDisplayMode("auto", true, false, display.Environment{IsTerminal: true, Mode: display.ModeCLI})
+	if err != nil || mode != display.ModeCLI {
+		t.Fatalf("CLI-only terminal mode = %q, %v", mode, err)
+	}
+	if shouldShowNoCommandError(0, "", false, mode, true) {
+		t.Fatal("completed inline first-run setup was rejected as a missing command")
+	}
+	if !shouldShowNoCommandError(0, "", false, mode, false) {
+		t.Fatal("configured CLI-only invocation without a command was accepted")
+	}
+}
+
 func TestRunHelpListsProjectCommands(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--help"}, &stdout, &stderr); code != 0 {
@@ -70,6 +229,48 @@ func TestRunHelpListsProjectCommands(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "--user NAME") {
 		t.Fatalf("help output does not document user context: %s", stdout.String())
+	}
+}
+
+func TestClientTUIActionInventoryCoversCLICommands(t *testing.T) {
+	want := map[string]bool{"test": true, "health": true, "history": true, "share": true, "login": true, "api": true, "admin-config": true, "update": true}
+	for _, action := range clientTUIActions() {
+		if !want[action.Name] {
+			t.Errorf("unexpected TUI action %q", action.Name)
+		}
+		delete(want, action.Name)
+	}
+	for missing := range want {
+		t.Errorf("CLI command %q has no TUI action", missing)
+	}
+}
+
+func TestClientTUIAdminConfigActionUsesAdminCommand(t *testing.T) {
+	var gotPath, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/server/healthz" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"cluster":{"nodes":[]}}}`))
+			return
+		}
+		if r.Method != http.MethodPatch {
+			t.Errorf("admin request method = %s", r.Method)
+		}
+		gotPath = r.URL.Path
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotBody = string(body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	handler := clientTUIActionHandler(clientOptions{serverURL: server.URL, token: "adm_" + strings.Repeat("a", 32), adminPath: "administration", output: "json"})
+	output, err := handler(context.Background(), "admin-config", "branding.title My server", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/v1/server/administration/branding" || !strings.Contains(gotBody, `"title":"My server"`) || !strings.Contains(output, "Updated branding.title") {
+		t.Fatalf("TUI admin action request = %q %q, output=%q", gotPath, gotBody, output)
 	}
 }
 
@@ -133,7 +334,7 @@ func TestTruthyRecognizesDocumentedBooleanValues(t *testing.T) {
 
 func TestRunRejectsInvalidOutputFormat(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--output", "yaml", "health"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"--format", "yaml", "health"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("invalid output exit code = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "output format must be table, json, or plain") {
@@ -201,7 +402,7 @@ func TestRunShellCompletionsCoverClientFlags(t *testing.T) {
 			if code := run([]string{"--shell", "completions", shell}, &stdout, &stderr); code != 0 {
 				t.Fatalf("completion exit code = %d: %s", code, stderr.String())
 			}
-			for _, flag := range []string{"config", "server", "output", "update", "api"} {
+			for _, flag := range []string{"config", "server", "format", "update", "api"} {
 				if !strings.Contains(stdout.String(), flag) {
 					t.Errorf("%s completions omit %s", shell, flag)
 				}
@@ -260,5 +461,30 @@ func TestClientConfigPreferenceValidation(t *testing.T) {
 	config.Output.Pager = "sometimes"
 	if err := validateClientPreferences(config); err == nil {
 		t.Fatal("invalid pager mode was accepted")
+	}
+}
+
+func TestResolveCLIOutputSettingsHonorsPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		flag       string
+		flagSet    bool
+		env        string
+		configured string
+		fallback   string
+		want       string
+	}{
+		{name: "explicit flag", flag: "plain", flagSet: true, env: "json", configured: "table", fallback: "table", want: "plain"},
+		{name: "explicit auto overrides configured color", flag: "auto", flagSet: true, env: "false", configured: "true", fallback: "auto", want: "auto"},
+		{name: "environment", env: "json", configured: "plain", fallback: "table", want: "json"},
+		{name: "config", configured: "plain", fallback: "table", want: "plain"},
+		{name: "fallback", fallback: "table", want: "table"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := resolveCLIStringSetting(test.flag, test.flagSet, test.env, test.configured, test.fallback)
+			if got != test.want {
+				t.Fatalf("resolved setting = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

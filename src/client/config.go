@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -217,6 +218,48 @@ func resolveCLIAPIVersion(configured string) (string, error) {
 	return version, nil
 }
 
+func cliDomainServerURL(domain, port string) (string, error) {
+	domain = strings.TrimSpace(domain)
+	port = strings.TrimSpace(port)
+	if domain == "" {
+		return "", nil
+	}
+	if port != "" {
+		parsedPort, err := strconv.Atoi(port)
+		if err != nil || parsedPort < 1 || parsedPort > 65535 {
+			return "", errors.New("PORT must be between 1 and 65535")
+		}
+		port = strconv.Itoa(parsedPort)
+	}
+	if strings.Contains(domain, "://") {
+		parsed, err := url.Parse(domain)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return "", errors.New("DOMAIN must be a valid HTTP or HTTPS server URL")
+		}
+		if port != "" && parsed.Port() == "" {
+			parsed.Host = net.JoinHostPort(parsed.Hostname(), port)
+		}
+		return strings.TrimRight(parsed.String(), "/"), nil
+	}
+	host := strings.TrimSuffix(domain, ".")
+	if host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") {
+		return "", errors.New("DOMAIN must be a hostname or server URL")
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	scheme := "https"
+	if port == "80" {
+		scheme = "http"
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") && net.ParseIP(host) != nil {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host, nil
+}
+
 func resolveCLILanguage(flagValue string, flagSet bool, configured, localeAll, language string) string {
 	if flagSet {
 		if value := strings.TrimSpace(flagValue); value != "" && !strings.EqualFold(value, "auto") {
@@ -232,6 +275,19 @@ func resolveCLILanguage(flagValue string, flagSet bool, configured, localeAll, l
 		return value
 	}
 	return "en"
+}
+
+func resolveCLIStringSetting(flagValue string, flagSet bool, environment, configured, fallback string) string {
+	if flagSet {
+		return flagValue
+	}
+	if strings.TrimSpace(environment) != "" {
+		return environment
+	}
+	if strings.TrimSpace(configured) != "" {
+		return configured
+	}
+	return fallback
 }
 
 func validateRotation(value string) error {
@@ -564,6 +620,42 @@ func saveServerPrimary(path, primary string) error {
 		return fmt.Errorf("install CLI config: %w", err)
 	}
 	return securePrivatePath(path, false)
+}
+
+func saveCLISetupConfig(path, primary, token string) error {
+	if !validServerURL(primary) {
+		return errors.New("setup server URL is invalid")
+	}
+	if token != "" && !validCLIToken(token) {
+		return errors.New("setup API token is invalid")
+	}
+	data := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := yaml.Unmarshal(raw, &data); err != nil {
+			return fmt.Errorf("parse CLI config before saving setup: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read CLI config before saving setup: %w", err)
+	}
+	server, _ := data["server"].(map[string]any)
+	if server == nil {
+		server = map[string]any{}
+		data["server"] = server
+	}
+	server["primary"] = primary
+	if token != "" {
+		auth, _ := data["auth"].(map[string]any)
+		if auth == nil {
+			auth = map[string]any{}
+			data["auth"] = auth
+		}
+		auth["token"] = token
+	}
+	encoded, err := yaml.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("encode CLI setup config: %w", err)
+	}
+	return replaceCLIConfig(path, encoded)
 }
 
 func saveServerCluster(path string, cluster []string) error {
