@@ -885,10 +885,24 @@ const errors = [];
 const width = window.innerWidth;
 for (const form of document.forms) {
   if (form.method === "dialog") continue;
+  if (!form.getAttribute("action")) {
+    errors.push("form has no explicit action: method=" + form.method + " id=" + (form.id || ""));
+  }
+  if (form.method !== "get" && form.method !== "post") {
+    errors.push("form has unsupported method: " + form.method + " id=" + (form.id || ""));
+  }
   for (const button of form.elements) {
     if (button.type === "submit" && !button.dataset.loadingText?.trim()) {
       errors.push("submit control has no visible loading text: form=" + form.action + " button=" + (button.name || button.textContent.trim() || button.value));
     }
+    if (button.matches("input[type=submit][name]")) {
+      errors.push("named submit control must be a button: form=" + form.action + " name=" + button.name);
+    }
+  }
+}
+for (const button of document.querySelectorAll("button[type=submit][form], input[type=submit][form]")) {
+  if (!document.getElementById(button.form?.id) || button.form.id !== button.getAttribute("form")) {
+    errors.push("externally associated submit control has no matching form: " + button.outerHTML);
   }
 }
 if (document.documentElement.scrollWidth > width || document.body.scrollWidth > width) {

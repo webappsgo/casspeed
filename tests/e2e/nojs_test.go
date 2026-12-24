@@ -16,10 +16,89 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
+
+func TestNoJSSetupWizard(t *testing.T) {
+	tab, _ := newBrowser(t, true)
+	if err := chromedp.Run(tab,
+		emulation.SetScriptExecutionDisabled(true),
+		chromedp.Navigate(browserURL+"/server/administration/setup"),
+		chromedp.WaitVisible("#setup-token-form"),
+		chromedp.SendKeys("#setup-token", setupToken),
+		chromedp.Click("#setup-token-form button[type='submit']"),
+		chromedp.WaitVisible("#admin_username"),
+	); err != nil {
+		t.Fatalf("open the no-JavaScript setup wizard: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.SendKeys("#admin_username", "e2e-setup-admin"),
+		chromedp.SendKeys("#admin_email", "e2e-setup-admin@example.test"),
+		chromedp.SendKeys("#admin_password", "E2E-Setup-Password-9283!"),
+		chromedp.SendKeys("#admin_password_confirm", "E2E-Setup-Password-9283!"),
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='account']"),
+		chromedp.WaitVisible("#step-indicator-2[aria-current='step']"),
+	); err != nil {
+		t.Fatalf("submit the first setup step without JavaScript: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Click("#token-saved"),
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='token']"),
+		chromedp.WaitVisible("#step-indicator-3[aria-current='step']"),
+	); err != nil {
+		t.Fatalf("submit the no-JavaScript setup token step: %v", err)
+	}
+	var formState struct {
+		Valid   bool     `json:"valid"`
+		Invalid []string `json:"invalid"`
+	}
+	if err := chromedp.Run(tab, chromedp.Evaluate(`(() => {
+const form = document.querySelector("#setup-step-form");
+return {
+  valid: form.checkValidity(),
+  invalid: Array.from(form.elements).filter((element) => !element.checkValidity()).map((element) => element.name || element.id || element.tagName)
+};
+})()`, &formState)); err != nil {
+		t.Fatalf("inspect setup config form validity: %v", err)
+	}
+	if !formState.Valid {
+		t.Fatalf("setup config form is invalid without JavaScript: controls=%v", formState.Invalid)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='config']"),
+		chromedp.WaitVisible("#step-indicator-4[aria-current='step']"),
+	); err != nil {
+		t.Fatalf("submit the no-JavaScript setup config step: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='security']"),
+		chromedp.WaitVisible("#step-indicator-5[aria-current='step']"),
+	); err != nil {
+		t.Fatalf("submit the no-JavaScript setup security step: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='services']"),
+		chromedp.WaitVisible("#step-indicator-6[aria-current='step']"),
+	); err != nil {
+		t.Fatalf("submit the no-JavaScript setup services step: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='complete']"),
+		waitForPath("/server/administration"),
+	); err != nil {
+		t.Fatalf("complete the no-JavaScript setup wizard: %v", err)
+	}
+	var location, pageText string
+	if err := chromedp.Run(tab, chromedp.Location(&location), chromedp.Evaluate("document.body.innerText", &pageText)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(location, "/server/administration") || !strings.Contains(strings.ToLower(pageText), "dashboard") {
+		t.Fatalf("no-JavaScript setup did not complete: location=%q", location)
+	}
+}
 
 func TestNoJSSpeedTestUploadAndResult(t *testing.T) {
 	tab, _ := newBrowser(t, true)

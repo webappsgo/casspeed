@@ -246,6 +246,175 @@ func TestSAMLRotationPromotesAfterOverlapAndRecoversPartialStage(t *testing.T) {
 	}
 }
 
+func TestSAMLRotationRecoversAfterConfigPersistenceFailures(t *testing.T) {
+	directory := t.TempDir()
+	provider := config.SAMLProviderConfig{Name: "example", AutoGenerateCert: true, CertExpiryDays: 365}
+	server := &Server{
+		Config:        &config.Config{Server: config.ServerConfig{Auth: config.ExternalAuthConfig{SAML: config.SAMLAuthConfig{Providers: []config.SAMLProviderConfig{provider}}}}},
+		ConfigPath:    filepath.Join(directory, "server.yml"),
+		encryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+	}
+	currentCertificate, currentKey, err := generateExternalSAMLKeypair(time.Now().UTC(), time.Hour)
+	if err != nil {
+		t.Fatalf("generate expiring current keypair: %v", err)
+	}
+	if _, err := server.persistSAMLProviderKeypair(context.Background(), provider.Name, currentCertificate, currentKey, true); err != nil {
+		t.Fatalf("persist current keypair: %v", err)
+	}
+
+	originalConfig := blockSAMLConfigSave(t, server.ConfigPath)
+	if err := server.reconcileSAMLProviderRotation(context.Background(), server.Config.Server.Auth.SAML.Providers[0], time.Now().UTC()); err == nil {
+		t.Fatal("rotation succeeded after staging config persistence was blocked")
+	}
+	if err := restoreSAMLConfigSave(t, server.ConfigPath, originalConfig); err != nil {
+		t.Fatalf("restore config after staging failure: %v", err)
+	}
+	staged := server.Config.Server.Auth.SAML.Providers[0]
+	if err := server.hydrateExternalProviderSecret("saml", &staged); err != nil {
+		t.Fatalf("hydrate staged private key after config failure: %v", err)
+	}
+	if err := server.reconcileSAMLProviderRotation(context.Background(), staged, time.Now().UTC()); err != nil {
+		t.Fatalf("recover staged certificate after config failure: %v", err)
+	}
+	staged = server.Config.Server.Auth.SAML.Providers[0]
+	stagedKey, err := config.ReadExternalAuthSecrets(config.ExternalAuthSecretsPath(server.ConfigPath), server.encryptionKey, "saml", provider.Name, "sp_private_key_pem_next")
+	if err != nil || staged.SPCertificatePEMNext == "" || staged.SPPromoteAt == "" || stagedKey == "" {
+		t.Fatal("staging recovery did not converge the certificate, promotion time, and encrypted key")
+	}
+	if err := server.saveSAMLRotationConfig(context.Background(), provider.Name, func(current *config.SAMLProviderConfig) {
+		current.SPPromoteAt = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	}); err != nil {
+		t.Fatalf("make staged keypair eligible for promotion: %v", err)
+	}
+	promotionConfig := blockSAMLConfigSave(t, server.ConfigPath)
+	staged = server.Config.Server.Auth.SAML.Providers[0]
+	if err := server.hydrateExternalProviderSecret("saml", &staged); err != nil {
+		t.Fatalf("hydrate staged keypair before promotion: %v", err)
+	}
+	if err := server.reconcileSAMLProviderRotation(context.Background(), staged, time.Now().UTC()); err == nil {
+		t.Fatal("promotion succeeded after config persistence was blocked")
+	}
+	if err := restoreSAMLConfigSave(t, server.ConfigPath, promotionConfig); err != nil {
+		t.Fatalf("restore config after promotion failure: %v", err)
+	}
+	staged = server.Config.Server.Auth.SAML.Providers[0]
+	if err := server.hydrateExternalProviderSecret("saml", &staged); err != nil {
+		t.Fatalf("hydrate partially promoted keypair: %v", err)
+	}
+	if err := server.reconcileSAMLProviderRotation(context.Background(), staged, time.Now().UTC()); err != nil {
+		t.Fatalf("recover partially promoted keypair: %v", err)
+	}
+	promoted := server.Config.Server.Auth.SAML.Providers[0]
+	if promoted.SPCertificatePEM != staged.SPCertificatePEMNext || promoted.SPCertificatePEMNext != "" || promoted.SPPromoteAt != "" {
+		t.Fatal("promotion recovery did not converge the current and staged certificate fields")
+	}
+}
+
+func TestSAMLRotationRecoversAfterSecretPersistenceFailures(t *testing.T) {
+	t.Run("staging", func(t *testing.T) {
+		server, provider := newSAMLRotationTestServer(t)
+		secretPath := config.ExternalAuthSecretsPath(server.ConfigPath)
+		original := blockSAMLConfigSave(t, secretPath)
+		if err := server.reconcileSAMLProviderRotation(context.Background(), provider, time.Now().UTC()); err == nil {
+			t.Fatal("staging succeeded after encrypted secret persistence was blocked")
+		}
+		if err := restoreSAMLConfigSave(t, secretPath, original); err != nil {
+			t.Fatalf("restore encrypted secrets after staging failure: %v", err)
+		}
+		if err := server.reconcileSAMLProviderRotation(context.Background(), server.Config.Server.Auth.SAML.Providers[0], time.Now().UTC()); err != nil {
+			t.Fatalf("retry staging after secret store recovery: %v", err)
+		}
+		if server.Config.Server.Auth.SAML.Providers[0].SPCertificatePEMNext == "" {
+			t.Fatal("staging retry did not publish the next certificate")
+		}
+	})
+
+	t.Run("promotion", func(t *testing.T) {
+		server, provider := newSAMLRotationTestServer(t)
+		if err := server.reconcileSAMLProviderRotation(context.Background(), provider, time.Now().UTC()); err != nil {
+			t.Fatalf("stage certificate: %v", err)
+		}
+		if err := server.saveSAMLRotationConfig(context.Background(), provider.Name, func(current *config.SAMLProviderConfig) {
+			current.SPPromoteAt = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+		}); err != nil {
+			t.Fatalf("make staged pair eligible for promotion: %v", err)
+		}
+		staged := server.Config.Server.Auth.SAML.Providers[0]
+		if err := server.hydrateExternalProviderSecret("saml", &staged); err != nil {
+			t.Fatalf("hydrate staged private key: %v", err)
+		}
+		secretPath := config.ExternalAuthSecretsPath(server.ConfigPath)
+		original := blockSAMLConfigSave(t, secretPath)
+		if err := server.reconcileSAMLProviderRotation(context.Background(), staged, time.Now().UTC()); err == nil {
+			t.Fatal("promotion succeeded after encrypted secret persistence was blocked")
+		}
+		if err := restoreSAMLConfigSave(t, secretPath, original); err != nil {
+			t.Fatalf("restore encrypted secrets after promotion failure: %v", err)
+		}
+		staged = server.Config.Server.Auth.SAML.Providers[0]
+		if err := server.hydrateExternalProviderSecret("saml", &staged); err != nil {
+			t.Fatalf("hydrate staged pair after secret store recovery: %v", err)
+		}
+		if err := server.reconcileSAMLProviderRotation(context.Background(), staged, time.Now().UTC()); err != nil {
+			t.Fatalf("retry promotion after secret store recovery: %v", err)
+		}
+		if server.Config.Server.Auth.SAML.Providers[0].SPCertificatePEM != staged.SPCertificatePEMNext {
+			t.Fatal("promotion retry did not install the staged certificate")
+		}
+	})
+}
+
+func newSAMLRotationTestServer(t *testing.T) (*Server, config.SAMLProviderConfig) {
+	t.Helper()
+	directory := t.TempDir()
+	provider := config.SAMLProviderConfig{Name: "example", AutoGenerateCert: true, CertExpiryDays: 365}
+	server := &Server{
+		Config:        &config.Config{Server: config.ServerConfig{Auth: config.ExternalAuthConfig{SAML: config.SAMLAuthConfig{Providers: []config.SAMLProviderConfig{provider}}}}},
+		ConfigPath:    filepath.Join(directory, "server.yml"),
+		encryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+	}
+	certificate, privateKey, err := generateExternalSAMLKeypair(time.Now().UTC(), time.Hour)
+	if err != nil {
+		t.Fatalf("generate expiring current keypair: %v", err)
+	}
+	if _, err := server.persistSAMLProviderKeypair(context.Background(), provider.Name, certificate, privateKey, true); err != nil {
+		t.Fatalf("persist current keypair: %v", err)
+	}
+	return server, server.Config.Server.Auth.SAML.Providers[0]
+}
+
+func blockSAMLConfigSave(t *testing.T, path string) []byte {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config before blocking save: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove config before blocking save: %v", err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatalf("block config save: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(path); err != nil {
+			t.Errorf("remove blocked config path: %v", err)
+			return
+		}
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Errorf("restore config after blocked save: %v", err)
+		}
+	})
+	return contents
+}
+
+func restoreSAMLConfigSave(t *testing.T, path string, contents []byte) error {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return os.WriteFile(path, contents, 0600)
+}
+
 func TestSAMLRotationRecoversKeyWithoutCertificate(t *testing.T) {
 	directory := t.TempDir()
 	provider := config.SAMLProviderConfig{Name: "example", AutoGenerateCert: true, CertExpiryDays: 365}

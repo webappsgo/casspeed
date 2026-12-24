@@ -356,21 +356,21 @@ func (a *AdminHandler) renderSetupWizard(w http.ResponseWriter, data map[string]
 				<p>{{t "setup.admin_lead"}}</p>
 				<div class="form-group">
 					<label for="admin_username">{{t "setup.username"}}</label>
-					<input type="text" id="admin_username" name="admin_username" value="steward" required>
+					<input type="text" id="admin_username" name="admin_username" value="steward" required {{if ne $.Step 1}}disabled{{end}}>
 					<div class="form-hint">{{t "setup.username_hint"}}</div>
 				</div>
 				<div class="form-group">
 					<label for="admin_email">{{t "setup.email"}}</label>
-					<input type="email" id="admin_email" name="admin_email" autocomplete="email" value="{{.Email}}" required>
+					<input type="email" id="admin_email" name="admin_email" autocomplete="email" value="{{.Email}}" required {{if ne $.Step 1}}disabled{{end}}>
 				</div>
 				<div class="form-group">
 					<label for="admin_password">{{t "setup.password"}}</label>
-					<input type="password" id="admin_password" name="admin_password" required minlength="8">
+					<input type="password" id="admin_password" name="admin_password" required minlength="8" {{if ne $.Step 1}}disabled{{end}}>
 					<div class="form-hint">{{t "setup.password_hint"}}</div>
 				</div>
 				<div class="form-group">
 					<label for="admin_password_confirm">{{t "setup.confirm_password"}}</label>
-					<input type="password" id="admin_password_confirm" name="admin_password_confirm" required>
+					<input type="password" id="admin_password_confirm" name="admin_password_confirm" required {{if ne $.Step 1}}disabled{{end}}>
 				</div>
 				<div class="btn-group">
 					<button type="submit" name="setup_action" value="account" class="btn btn-primary" data-loading-text="{{$.Loading}}">{{t "setup.next"}}</button>

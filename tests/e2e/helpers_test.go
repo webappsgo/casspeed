@@ -52,9 +52,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err := completeSetup(baseURL, setupToken); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if strings.TrimSpace(os.Getenv("CASSPEED_E2E_TEST_REGEX")) != "TestNoJSSetupWizard" {
+		if err := completeSetup(baseURL, setupToken); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }

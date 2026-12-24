@@ -45,6 +45,9 @@ if [ "$required_overlay" != 0 ] && [ "$required_overlay" != 1 ]; then
   echo 'ERROR: REQUIRE_OVERLAY must be 0 or 1' >&2
   exit 64
 fi
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  docker pull "$image"
+fi
 docker image inspect "$image" --format '{{json .Config.ExposedPorts}}' | jq -e 'keys == ["80/tcp"]' >/dev/null || {
   echo 'ERROR: AIO image must expose only port 80/tcp' >&2
   exit 1
