@@ -65907,9 +65907,9 @@ Server Version: {project_version} (compatible)
 
 **Agent is OPTIONAL.** Most projects do NOT need one.
 
-**An agent is a headless, lighter part of the server, placed where a full server is not needed.** The server stays the one place that owns accounts, settings, data and decisions; the agent does one bounded job on another machine. It has no web UI, no admin panel, no setup wizard, no cluster membership, **no task queue and no remote shell**. It dials out to the server, enrolls with a token the server issued, reports, and applies only what it declares.
+**An agent is a headless, lighter part of the server, placed where a full server is not needed.** The server stays the one place that owns accounts, settings, data and decisions; the agent does one bounded job on another machine. It has no web UI, no admin panel, no setup wizard and no cluster membership. **The agent the template builds has no task queue and no remote shell**; a project whose product needs them (a CI runner, remote access, a SIEM) defines them itself ("Agents a Project May Define Beyond the Template"). It dials out to the server, enrolls with a token the server issued, reports, and applies only what it declares.
 
-| An agent never | An agent may |
+| The template's agent never | The template's agent may |
 |----------------|--------------|
 | Open a shell on its host, or run a command string, script or code the server sends | Apply a closed set of signed, declarative instructions ("Server-to-Agent Instructions") |
 | Take free-form jobs from a queue or a task API | Create and operate the workloads the server manages (a workspace, a VM, a container), and open a console into those workloads only |
@@ -65989,7 +65989,7 @@ Must something happen on a machine other than the server's?
         ├─► Something is measured or read        → Reporting or Host agent
         ├─► Part of the service must run there   → Service agent
         ├─► The server's workloads must run there → Workload agent
-        └─► Someone wants to type commands there → not an agent: use SSH
+        └─► The product runs jobs, commands or remote sessions there → project-defined agent ("Agents a Project May Define Beyond the Template")
 ```
 
 ### Agent vs Webhook/API Callback
@@ -66024,6 +66024,68 @@ Must something happen on a machine other than the server's?
 | Only apply what the server publishes | `receive` |
 | Report and apply settings or desired state | `both` |
 | Run the server's workloads on its machine | `both` |
+
+### Agents a Project May Define Beyond the Template
+
+The template builds none of these. A project whose product IS one of them defines it in IDEA.md `### Agent` and SPEC.md, and meets "What a command-capable agent must add" below; everything in this PART still applies to it.
+
+#### Send (Agent → Server)
+
+| Kind | Examples | What the agent sends |
+|------|----------|----------------------|
+| **System metrics** | Beszel, Netdata, Glances, Telegraf, collectd | CPU, memory, disk, network, temperatures, processes |
+| **Metrics endpoint** | Prometheus Node Exporter, windows_exporter | Metrics for scraping (needs a declared listener) |
+| **Log shipping** | Filebeat, Fluent Bit, Fluentd, Vector, Promtail | Tailed log lines and parsed events |
+| **Health and discovery** | Consul client, Serf | Node and service health |
+| **Heartbeats** | Healthchecks.io ping, Uptime Kuma push | Alive signals and job completion marks |
+| **Inventory** | OCS Inventory, osquery (scheduled), GLPI agent | Hardware, packages, licenses, certificates |
+| **Network probes** | SmokePing remote, RIPE Atlas probe, private monitoring location | Latency, reachability and check results from inside a network |
+| **Sensors** | IoT gateways, power and environment collectors | Device readings |
+
+#### Receive (Server → Agent)
+
+| Kind | Examples | What the agent receives |
+|------|----------|-------------------------|
+| **Configuration (pull)** | Puppet agent, CFEngine, Ansible pull | Manifests and policies to apply |
+| **Updates** | Landscape client, WSUS client, fleet updaters | Approved packages and patch windows |
+| **Certificates and secrets** | Vault Agent, certificate deployers | Renewed certificates and the reload to run |
+| **Name and address updates** | Dynamic DNS client | Records and zone changes |
+| **Feature flags** | Unleash, LaunchDarkly relay | Flag states and targeting rules |
+| **Content** | Signage player, cache node, mirror | Playlists, files, what to prune |
+
+#### Both (Agent ↔ Server)
+
+| Kind | Examples | Agent sends | Agent receives |
+|------|----------|-------------|----------------|
+| **CI/CD runner** | GitLab Runner, GitHub Actions runner, Jenkins agent, Drone, Woodpecker, Buildkite, Gitea and Forgejo runners | Logs, artifacts, test results, runner capacity and labels | Job definitions, build steps, environment, cancel |
+| **Remote desktop and shell** | MeshCentral, RustDesk, Teleport, Guacamole, TacticalRMM | Screen, terminal output, files | Keyboard and mouse, commands, file transfers |
+| **Security, SIEM and EDR** | Wazuh, OSSEC, Velociraptor, Falco, Lynis-style auditors | Security events, file integrity, process and login data, scan results | Detection rules, hunt queries, response actions (isolate, kill, quarantine) |
+| **Network intrusion sensor** | Suricata, Zeek, CrowdSec remote agent | Alerts and flow records | Rule sets and block lists |
+| **Vulnerability scanning** | OpenVAS remote scanner, Trivy node scanner | Findings | Scan targets, schedules, signatures |
+| **Container orchestration** | Kubelet, Nomad client, Swarm worker, Portainer agent | Workload status, resource use, container logs | Workload specs, deploy, scale, stop |
+| **Virtualization node** | Proxmox-style node, libvirt host manager | Host and guest state | Guest lifecycle, console, snapshots |
+| **Backup** | Bacula file daemon, Veeam agent, restic or Borg wrappers | Status, file metadata, progress, data | Schedules, retention, restore requests |
+| **Configuration (push)** | Salt minion, Ansible with callback | Execution results and state reports | State definitions, ad-hoc commands |
+| **Workflow and automation worker** | Automation engines' remote runners | Step results | Steps to run |
+| **Build, render and compute worker** | Render farm node, transcoder, GPU inference worker | Progress and results | Work items and model or asset versions |
+| **Game and application hosting** | Pterodactyl Wings, hosting panel nodes | Server state and console output | Create, start, stop, console input |
+| **Edge computing** | Azure IoT Edge, AWS Greengrass | Telemetry and processed data | Deployment manifests and models |
+| **Device management** | Fleet, MDM-style desktop agents | Posture and compliance | Policies, lock, wipe, software install |
+| **Database replica manager** | Replication and failover agents | Lag and health | Promote, repoint, rebuild |
+
+#### What a command-capable agent must add
+
+An agent that runs jobs, commands or remote sessions is remote code execution by design, so SPEC.md defines all of these before any code:
+
+| Requirement | Rule |
+|-------------|------|
+| **Opt in on the host** | The capability is off until the host's administrator enables it in `agent.yml`; the server cannot switch it on |
+| **Authorization** | A permission separate from agent management; fresh authentication for a shell, a response action, a wipe or a restore |
+| **Signed work** | Every job, command and session start is a signed instruction with an expiry and a sequence number; session traffic belongs to one such instruction |
+| **Limits** | An allow-list of actions or paths where the product allows one; the least privilege, a timeout, resource caps and a sandbox or container for job code |
+| **Secrets** | Job secrets are scoped to one job, never written to disk or logs, and gone when it ends |
+| **Audit** | Who asked, what ran, where, when and the outcome, recorded by the server and by the agent; remote sessions are visible to a user present at the machine |
+| **Kill switch** | The host administrator can stop the service or revoke the token and all access ends at once |
 
 ### Agent identity in project tables
 
@@ -74365,7 +74427,7 @@ make docker
 - [ ] Config: `/etc/{internal_org}/{internal_name}/agent.yml`
 - [ ] Connects to central server
 - [ ] Same flags as the server; `--port` and `--address` exist only for a declared listener ("Agent listeners")
-- [ ] No remote shell, no task queue, no command strings from the server
+- [ ] No remote shell, no task queue, no command strings from the server, unless SPEC.md defines a command-capable agent with every requirement of "What a command-capable agent must add"
 - [ ] Shape and direction documented in IDEA.md `### Agent`:
   - [ ] `send`: reports only
   - [ ] `receive`: applies signed settings, minimal outcome back
