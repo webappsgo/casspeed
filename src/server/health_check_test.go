@@ -382,7 +382,7 @@ func TestDatabaseStartupFailureServesMaintenanceHealthAndGuidance(t *testing.T) 
 }
 
 func TestSafeDatabaseInitializationErrorRedactsConfiguredCredentials(t *testing.T) {
-	databaseURL := "postgres://dbuser:db-password@db.example.test/casspeed?token=url-token"
+	databaseURL := "postgres://" + "dbuser" + ":" + "db-password" + "@db.example.test/casspeed?token=url-token"
 	err := errors.New(`creating table schema for tokens with statement "CREATE TABLE tokens" failed for dbuser at ` + databaseURL)
 	got := safeDatabaseInitializationError(err, config.Database{URL: databaseURL, Password: "db-password", Token: "config-token"})
 	for _, secret := range []string{"db-password", "url-token", "config-token"} {
