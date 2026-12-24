@@ -40,7 +40,8 @@ func (s *Server) blocklistHealthChecks() (map[string]string, []string) {
 			order = append(order, name)
 		}
 	}
-	checks["cve_nvd"] = securityDatasetHealth(filepath.Join(s.DataDir, "security", "cve", "nvd.json"), filepath.Join(s.DataDir, "security", "cve", ".last_updated"))
+	cveDirectory := filepath.Join(s.DataDir, "security", "cve")
+	checks["cve_nvd"] = securityDatasetHealth(filepath.Join(cveDirectory, "nvd.json"), filepath.Join(cveDirectory, ".last_updated"), filepath.Join(cveDirectory, ".last_error"))
 	order = append(order, "cve_nvd")
 	s.configMu.RLock()
 	trivyEnabled := s.Config.Data.Trivy.Enabled
@@ -57,10 +58,20 @@ func (s *Server) blocklistHealthChecks() (map[string]string, []string) {
 	return checks, order
 }
 
-func securityDatasetHealth(dataPath, markerPath string) string {
+func securityDatasetHealth(dataPath, markerPath string, errorPaths ...string) string {
 	data, err := os.ReadFile(dataPath)
 	if err != nil || len(data) == 0 {
 		return "error"
+	}
+	if len(errorPaths) > 0 {
+		if failure, readErr := os.ReadFile(errorPaths[0]); readErr == nil {
+			switch strings.TrimSpace(string(failure)) {
+			case "gone", "configuration":
+				return "error"
+			case "transient":
+				return "degraded"
+			}
+		}
 	}
 	if strings.HasSuffix(dataPath, ".json") {
 		var records []json.RawMessage

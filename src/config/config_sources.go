@@ -576,7 +576,7 @@ func configSecretPath(path string) bool {
 		"server.token", "server.security.encryption_key", "server.security.encryption_key_version",
 		"server.notifications.email.smtp.password", "server.database.password", "server.database.token",
 		"server.cache.password", "server.builds.egress_proxy_token", "server.pages.contact.captcha_secret_key",
-		"server.ssl.letsencrypt.dns_credentials", "data.cve.api_key", "server.backup.encryption_password",
+		"server.ssl.letsencrypt.dns_credentials", "server.backup.encryption_password",
 		"server.metrics.auth.tokens.", "server.logs.remote.loki.auth.",
 	} {
 		if strings.HasSuffix(prefix, ".") && strings.HasPrefix(path, prefix) || path == prefix || strings.HasPrefix(path, prefix+".") {

@@ -594,9 +594,9 @@ func (s *Server) updateScheduledCVEDatabases(ctx context.Context) error {
 		Directory: filepath.Join(s.DataDir, "security", "cve"),
 		Source:    s.Config.Data.CVE.Source,
 	}
-	s.nvdAPIKeyMu.RLock()
-	updater.APIKey = s.nvdAPIKey
-	s.nvdAPIKeyMu.RUnlock()
+	if s.Logger != nil && s.Logger.Server != nil {
+		updater.Warnf = s.Logger.Server.Printf
+	}
 	if err := updater.Update(ctx); err != nil {
 		if s.Logger != nil && s.Logger.Server != nil {
 			s.Logger.Server.Printf("WARN: NVD security database update failed: %v", err)

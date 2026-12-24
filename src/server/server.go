@@ -325,9 +325,7 @@ type Server struct {
 	buildDate                      string
 	operatorTokenHash              [32]byte
 	operatorTokenInvalid           bool
-	nvdAPIKey                      string
 	operatorTokenMu                sync.RWMutex
-	nvdAPIKeyMu                    sync.RWMutex
 	metricsTokenHashes             map[string][32]byte
 	metricsTokenMu                 sync.RWMutex
 	metricsLogDir                  string
@@ -647,15 +645,6 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	if secrets.ServerTokenInvalid && logger.Error != nil {
 		logger.Error.Printf("invalid configuration value server.token; operator authentication is disabled")
 	}
-	nvdAPIKey := strings.TrimSpace(secrets.NVDAPIKey)
-	if !secrets.SecretsUnreadable && nvdAPIKey == "" && strings.TrimSpace(cfg.Data.CVE.APIKey) != "" {
-		nvdAPIKey = strings.TrimSpace(cfg.Data.CVE.APIKey)
-		if err := config.SaveNVDAPIKey(filepath.Join(configDir, "secrets.yml"), nvdAPIKey); err != nil {
-			_ = dbStore.Close()
-			return nil, fmt.Errorf("persist NVD API key in secrets: %w", err)
-		}
-	}
-	cfg.Data.CVE.APIKey = ""
 	if !secrets.SecretsUnreadable {
 		if err := config.LoadExternalAuthSecrets(cfg, secretsPath, secrets.EncryptionKey); err != nil {
 			_ = dbStore.Close()
@@ -844,7 +833,6 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 		appSecretVersions:          appSecretVersions,
 		operatorTokenHash:          sha256.Sum256([]byte(secrets.ServerToken)),
 		operatorTokenInvalid:       secrets.ServerTokenInvalid || secrets.SecretsUnreadable,
-		nvdAPIKey:                  nvdAPIKey,
 		metricsTokenHashes: map[string][32]byte{
 			"prometheus": sha256.Sum256([]byte(secrets.MetricsTokens["prometheus"])),
 			"grafana":    sha256.Sum256([]byte(secrets.MetricsTokens["grafana"])),

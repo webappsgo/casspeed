@@ -269,9 +269,7 @@ type SecurityDataConfig struct {
 
 // CVEDatabaseConfig configures the NVD CVE feed.
 type CVEDatabaseConfig struct {
-	Source      string `yaml:"source"`
-	FilterByCPE bool   `yaml:"filter_by_cpe"`
-	APIKey      string `yaml:"api_key"`
+	Source string `yaml:"source"`
 }
 
 // TrivyDatabaseConfig configures the optional Trivy OCI database.
@@ -1299,7 +1297,7 @@ func Default() *Config {
 
 	return &Config{
 		Data: SecurityDataConfig{
-			CVE:   CVEDatabaseConfig{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"},
+			CVE:   CVEDatabaseConfig{Source: "https://nvd.nist.gov/feeds/json/cve/2.0"},
 			Trivy: TrivyDatabaseConfig{Source: "ghcr.io/aquasecurity/trivy-db:2"},
 		},
 		Output: OutputConfig{Color: "auto"},
@@ -4787,7 +4785,6 @@ type Secrets struct {
 	EncryptionKey            []byte
 	EncryptionKeyVersion     int
 	ServerToken              string
-	NVDAPIKey                string
 	BackupEncryptionPassword string
 	BackupPasswordUnreadable bool
 	MetricsTokens            map[string]string
@@ -4822,9 +4819,6 @@ func LoadOrCreateSecrets(path string) (*Secrets, error) {
 		values["server"] = serverConfig
 	}
 	serverToken, _ := serverConfig["token"].(string)
-	dataConfig, _ := values["data"].(map[string]any)
-	cveConfig, _ := dataConfig["cve"].(map[string]any)
-	nvdAPIKey, _ := cveConfig["api_key"].(string)
 	generatedToken := false
 	if serverToken == "" {
 		const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -4947,7 +4941,7 @@ func LoadOrCreateSecrets(path string) (*Secrets, error) {
 	} else if err := os.Chmod(path, 0600); err != nil {
 		return nil, fmt.Errorf("secure secrets file permissions: %w", err)
 	}
-	return &Secrets{EncryptionKey: key, EncryptionKeyVersion: version, ServerToken: serverToken, NVDAPIKey: nvdAPIKey, BackupEncryptionPassword: resolvedBackupPassword, BackupPasswordUnreadable: backupPasswordUnreadable, MetricsTokens: resolvedMetricsTokens, ServerTokenGenerated: generatedToken, ServerTokenInvalid: serverTokenInvalid, EncryptionKeyGenerated: keyGenerated, MetricsTokensGenerated: generatedMetricsTokens}, nil
+	return &Secrets{EncryptionKey: key, EncryptionKeyVersion: version, ServerToken: serverToken, BackupEncryptionPassword: resolvedBackupPassword, BackupPasswordUnreadable: backupPasswordUnreadable, MetricsTokens: resolvedMetricsTokens, ServerTokenGenerated: generatedToken, ServerTokenInvalid: serverTokenInvalid, EncryptionKeyGenerated: keyGenerated, MetricsTokensGenerated: generatedMetricsTokens}, nil
 }
 
 // ReadSecrets loads existing credentials without generating or persisting any values.
@@ -5006,38 +5000,11 @@ func ReadSecrets(path string) (*Secrets, error) {
 	if value, ok := security["encryption_key_version"].(int); ok {
 		version = value
 	}
-	dataConfig, _ := values["data"].(map[string]any)
-	cve, _ := dataConfig["cve"].(map[string]any)
-	nvdAPIKey, _ := cve["api_key"].(string)
 	return &Secrets{
 		EncryptionKey: key, EncryptionKeyVersion: version, ServerToken: token, ServerTokenInvalid: token != "" && !validOperatorToken(token),
-		NVDAPIKey: nvdAPIKey, BackupEncryptionPassword: backupPassword, BackupPasswordUnreadable: backupPasswordUnreadable, MetricsTokens: metrics,
+		BackupEncryptionPassword: backupPassword, BackupPasswordUnreadable: backupPasswordUnreadable, MetricsTokens: metrics,
 		SecretsFilePresent: true,
 	}, nil
-}
-
-// SaveNVDAPIKey writes the NVD credential to the private secrets file.
-func SaveNVDAPIKey(path, apiKey string) error {
-	values := map[string]any{}
-	if content, err := os.ReadFile(path); err == nil {
-		if err := yaml.Unmarshal(content, &values); err != nil {
-			return fmt.Errorf("parse secrets file: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("read secrets file: %w", err)
-	}
-	data, ok := values["data"].(map[string]any)
-	if !ok {
-		data = map[string]any{}
-		values["data"] = data
-	}
-	cve, ok := data["cve"].(map[string]any)
-	if !ok {
-		cve = map[string]any{}
-		data["cve"] = cve
-	}
-	cve["api_key"] = strings.TrimSpace(apiKey)
-	return writeSecretsAtomic(path, values)
 }
 
 // SaveBackupEncryptionPassword stores an unattended-backup password encrypted under the installation encryption key.
@@ -6184,7 +6151,7 @@ func (c *Config) validate(validateDatabase bool) error {
 		return err
 	}
 	if strings.TrimSpace(c.Data.CVE.Source) == "" {
-		c.Data.CVE.Source = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+		c.Data.CVE.Source = "https://nvd.nist.gov/feeds/json/cve/2.0"
 	}
 	nvdURL, nvdErr := url.Parse(c.Data.CVE.Source)
 	if nvdErr != nil || nvdURL.Scheme != "https" || nvdURL.Host == "" {

@@ -32,6 +32,22 @@ func TestSecurityDatasetHealth(t *testing.T) {
 	if status := securityDatasetHealth(dataPath, markerPath); status != "ok" {
 		t.Fatalf("fresh dataset status = %q, want ok", status)
 	}
+	errorPath := filepath.Join(directory, ".last_error")
+	if err := os.WriteFile(errorPath, []byte("transient\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := securityDatasetHealth(dataPath, markerPath, errorPath); status != "degraded" {
+		t.Fatalf("transient failure status = %q, want degraded", status)
+	}
+	if err := os.WriteFile(errorPath, []byte("gone\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := securityDatasetHealth(dataPath, markerPath, errorPath); status != "error" {
+		t.Fatalf("gone source status = %q, want error", status)
+	}
+	if err := os.Remove(errorPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(dataPath, []byte(`[{"description":"no id"}]`), 0600); err != nil {
 		t.Fatal(err)
 	}

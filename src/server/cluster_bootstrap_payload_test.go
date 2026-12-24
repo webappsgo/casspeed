@@ -25,7 +25,6 @@ func TestBootstrapSecretsContainOnlySharedSecretClasses(t *testing.T) {
 			"metrics":       map[string]any{"auth": map[string]any{"tokens": map[string]any{"prometheus": "metrics-token"}}},
 			"notifications": map[string]any{"webhooks": map[string]any{"alerts_secret": "webhook-secret"}},
 		},
-		"data": map[string]any{"cve": map[string]any{"api_key": "unrelated-secret"}},
 	}
 	encoded, err := marshalBootstrapSecrets(context.Background(), database, values)
 	if err != nil {
@@ -43,11 +42,6 @@ func TestBootstrapSecretsContainOnlySharedSecretClasses(t *testing.T) {
 	} {
 		if shared[key] != want {
 			t.Errorf("shared secret %s = %q, want %q", key, shared[key], want)
-		}
-	}
-	for _, excluded := range []string{"data.cve.api_key"} {
-		if _, ok := shared[excluded]; ok {
-			t.Errorf("non-shared secret %s was included", excluded)
 		}
 	}
 	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {

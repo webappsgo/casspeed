@@ -26,13 +26,13 @@ Regular-user provisioning follows each provider's `auto_register` setting and ro
 
 ## Secrets and logs
 
-Keep the configuration, data, and log directories private. `secrets.yml` is created with mode `0600`; it stores the operator token, optional NVD API key, security-report encryption key, and other generated secrets. Never include tokens, passwords, private keys, or report contents in logs or support requests. Operational security events may include the resolved client IP where AI.md requires it, but do not include credentials, request bodies, or submitted report contents.
+Keep the configuration, data, and log directories private. `secrets.yml` is created with mode `0600`; it stores the operator token, security-report encryption key, and other generated secrets. Never include tokens, passwords, private keys, or report contents in logs or support requests. Operational security events may include the resolved client IP where AI.md requires it, but do not include credentials, request bodies, or submitted report contents.
 
 ## Vulnerability databases
 
-The daily `cve_update` task downloads NVD CVE records to `{data_dir}/security/cve/nvd.json`. It uses paginated full downloads on first run and incremental updates afterward. An optional NVD API key belongs in `secrets.yml` as `data.cve.api_key`; the server migrates a legacy `data.cve.api_key` value from configuration into that private file. The task has a one-hour deadline and retries transient NVD failures up to three times after the initial attempt. A failed update leaves the last valid database in place.
+The daily `cve_update` task downloads NVD JSON 2.0 data feeds to `{data_dir}/security/cve/nvd.json`; it never calls the rate-limited NVD API and needs no API key. A first load resumes from individually verified year feeds and the `modified` feed. Daily runs apply changed `modified` records, and refresh changed year feeds after a gap longer than seven days. Each gzip feed is verified against the SHA-256 in its `.meta` file before it is stored. The task has a one-hour deadline and retries transient NVD failures up to three times after the initial attempt. A failed update leaves the last valid database in place.
 
-The optional Trivy OCI database is disabled by default. When enabled with `data.trivy.enabled`, the same task pulls the configured registry image and atomically replaces `{data_dir}/security/cve/trivy/`. It skips a pull while the stored metadata `NextUpdate` is still in the future. NVD and enabled Trivy freshness appear as `cve_nvd` and `trivy_db` in health checks; missing data reports `error`, stale data reports `degraded`, and neither check prevents startup.
+The optional Trivy OCI database is disabled by default. When enabled with `data.trivy.enabled`, the same task pulls the configured registry image and atomically replaces `{data_dir}/security/cve/trivy/`. It skips a pull while the stored metadata `NextUpdate` is still in the future. NVD and enabled Trivy freshness appear as `cve_nvd` and `trivy_db` in health checks; missing data or a gone/misconfigured source reports `error`, a transient failure or stale data reports `degraded`, and neither check prevents startup.
 
 ## GeoIP
 

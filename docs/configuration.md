@@ -94,9 +94,7 @@ CasSpeed has no arbitrary `.well-known` settings or per-entry enable switches. I
 
 | Key | Type | Default | Restart | Meaning |
 |---|---|---|---|---|
-| `data.cve.api_key` | `string` | `""` | No | API credential used by the CVE database feed; keep it in `secrets.yml`. |
-| `data.cve.filter_by_cpe` | `bool` | `false` | No | Whether the CVE feed is filtered to entries with a matching CPE. |
-| `data.cve.source` | `string` | `"https://services.nvd.nist.gov/rest/json/cves/2.0"` | No | URL from which the server downloads CVE records. |
+| `data.cve.source` | `string` | `"https://nvd.nist.gov/feeds/json/cve/2.0"` | No | Base URL for the NVD JSON 2.0 data feeds. |
 | `data.trivy.enabled` | `bool` | `false` | No | Whether the Trivy vulnerability database is enabled. |
 | `data.trivy.source` | `string` | `"ghcr.io/aquasecurity/trivy-db:2"` | No | Container image reference for the Trivy vulnerability database. |
 

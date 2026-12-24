@@ -145,7 +145,6 @@ func (s *Server) ApplyConfigReload(next *config.Config) ([]string, error) {
 			preserveExternalAuthSecrets(currentConfig, next)
 		}
 	}
-	next.Data.CVE.APIKey = ""
 	defer s.invalidateHealthSnapshot()
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
@@ -228,7 +227,6 @@ func (s *Server) ApplyConfigReload(next *config.Config) ([]string, error) {
 		retentionStore.SetAdminNotificationRetentionDays(current.Server.Notifications.RetentionDays)
 	}
 	if loadedSecrets != nil {
-		current.Data.CVE.APIKey = ""
 		if loadedSecrets.ServerToken != "" {
 			s.operatorTokenMu.Lock()
 			wasInvalid := s.operatorTokenInvalid
@@ -261,9 +259,6 @@ func (s *Server) ApplyConfigReload(next *config.Config) ([]string, error) {
 			}
 			s.metricsTokenMu.Unlock()
 		}
-		s.nvdAPIKeyMu.Lock()
-		s.nvdAPIKey = loadedSecrets.NVDAPIKey
-		s.nvdAPIKeyMu.Unlock()
 		current.Server.Backup.Encryption.Password = loadedSecrets.BackupEncryptionPassword
 		current.Server.Backup.Encryption.PasswordUnreadable = loadedSecrets.BackupPasswordUnreadable
 		current.Server.Backup.Encryption.Enabled = loadedSecrets.BackupEncryptionPassword != "" || loadedSecrets.BackupPasswordUnreadable
