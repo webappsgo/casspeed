@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -130,6 +131,28 @@ func TestAPITextSerializerUsesDeclaredResponseModelOrder(t *testing.T) {
 	want := "OK: Retrieved successfully\nsecond: b\nstats.last: 2\nstats.first: 1\nitems[0].last: 4\nitems[0].first: 3\nfirst: a\n"
 	if response.Code != http.StatusOK || response.Body.String() != want {
 		t.Fatalf("declared model text response = (%d, %q), want (%d, %q)", response.Code, response.Body.String(), http.StatusOK, want)
+	}
+}
+
+func TestAPITextSerializerAcceptsEveryRegisteredResponseModel(t *testing.T) {
+	for _, route := range swagger.OperationRegistry() {
+		if route.Response == nil || route.Binary != "" {
+			continue
+		}
+		route := route
+		t.Run(route.Method+" "+route.Path, func(t *testing.T) {
+			body, err := json.Marshal(route.Response)
+			if err != nil {
+				t.Fatalf("marshal response model %T: %v", route.Response, err)
+			}
+			text := serializeAPIResponse(body, http.StatusOK, route.Method, route.Primary, route.Message, route.Response)
+			if len(text) == 0 || text[len(text)-1] != '\n' || (len(text) > 1 && text[len(text)-2] == '\n') {
+				t.Fatalf("text response must end in exactly one newline: %q", text)
+			}
+			if route.Primary == "" && !strings.HasPrefix(string(text), "OK: ") {
+				t.Fatalf("object response must start with its success message: %q", text)
+			}
+		})
 	}
 }
 
