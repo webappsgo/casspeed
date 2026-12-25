@@ -370,6 +370,9 @@ func TestRouteRegistryKeepsOIDCBackchannelLogoutInOpenAPI(t *testing.T) {
 	if !ok || registered.Kind != "api" || registered.Auth != "signed" {
 		t.Fatalf("back-channel route = %#v, %t; want signed API route", registered, ok)
 	}
+	if auth := routeAuthentication("/server/auth/oidc/{provider}/backchannel-logout", http.MethodPost, "administration"); auth != "signed" {
+		t.Fatalf("back-channel fallback auth = %q, want signed", auth)
+	}
 	content, contentOK := registered.RequestBody["content"].(map[string]any)
 	if !contentOK || content["application/x-www-form-urlencoded"] == nil {
 		t.Fatalf("back-channel request body = %#v; want form-encoded logout_token", registered.RequestBody)

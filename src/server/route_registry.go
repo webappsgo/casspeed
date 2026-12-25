@@ -598,6 +598,8 @@ func routeAuthentication(path, method, adminPath string) string {
 	switch {
 	case isMetricsScrapeRoute(path):
 		return "service"
+	case path == "/server/auth/oidc/{provider}/backchannel-logout":
+		return "signed"
 	case path == "/server/mcp" || path == "/api/mcp" || path == "/mcp":
 		return "token"
 	case strings.HasPrefix(path, "/server/"+adminPath+"/setup/"):
