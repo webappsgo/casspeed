@@ -59538,7 +59538,7 @@ func TestAccessibility(t *testing.T) {
 
 # PART 32: OVERLAY NETWORKS (TOR & I2P)
 
-> **This PART covers two overlay-network integrations:** **PART 32.1 (Tor Hidden Service)** — REQUIRED, enabled by `tor.enabled` (default `true`) and started when the `tor` binary is found — and **PART 32.2 (I2P Eepsite)** — OPTIONAL: off by default on bare metal and in a VM, on by default in an application container. Both serve the app over an anonymity network at an `http://` address that is itself the cryptographic identity; neither ever uses HTTPS, HSTS, or an upgrade redirect (see PART 12 → overlay HTTP semantics). The dedicated backend port for each is allocated smartly — only after a provider is confirmed available, so "no provider → no port, no generated config."
+> **This PART covers two overlay-network integrations:** **PART 32.1 (Tor Hidden Service)** — REQUIRED, enabled by `tor.enabled` (default `true`) and started when the `tor` binary is found — and **PART 32.2 (I2P Eepsite)** — REQUIRED in the build (code, image and tests), activated by `i2p.enabled` (off by default on bare metal and in a VM, on by default in an application container) and started when an I2P provider is found. Both serve the app over an anonymity network at an `http://` address that is itself the cryptographic identity; neither ever uses HTTPS, HSTS, or an upgrade redirect (see PART 12 → overlay HTTP semantics). The dedicated backend port for each is allocated smartly — only after a provider is confirmed available, so "no provider → no port, no generated config."
 
 ## PART 32.1: Tor Hidden Service
 
@@ -62685,7 +62685,7 @@ cli:
 | `cli.update_checksum_invalid` | CLI | The SHA-256 did not match the published checksum (versions, OS-arch) |
 | `cli.update_forced` | CLI | The CLI is below `cli_min_version` and refuses further requests (current version, minimum) |
 
-**Where they are recorded:** server events go to the server audit log (PART 11). CLI events are written to the CLI's own `cli.log` as audit-format lines (timestamp, event, the fields above) and printed to stderr. The CLI sends no telemetry and no endpoint exists to report them, so the server audit log never contains them.
+**Where they are recorded:** server events go to the server audit log (PART 11). CLI events are written to the CLI's own log file (`log.file`; empty is `{log_dir}/cli.log`) as audit-format lines (timestamp, event, the fields above) and printed to stderr. The CLI sends no telemetry and no endpoint exists to report them, so the server audit log never contains them.
 
 ## User/Org Context (Smart Detection, NON-NEGOTIABLE)
 
