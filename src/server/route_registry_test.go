@@ -156,6 +156,37 @@ func TestMountedPageRouteKeepsTemplateInventoryAndConcretePageAudience(t *testin
 	}
 }
 
+func TestMountedGeoIPPageRoutesKeepDeclarationsAndPageInventory(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
+	root := chi.NewRouter()
+	router := newRouteRecorder(root, registry, "")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	routes := []swagger.Route{
+		{Method: http.MethodGet, Kind: "page", Path: "/server/{adminPath}/network/geoip", RuntimePath: "/server/administration/network/geoip", Summary: "View GeoIP settings and database status", Auth: "operator", OperatorOnly: true},
+		{Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/network/geoip", RuntimePath: "/server/administration/network/geoip", Summary: "Update GeoIP settings", Auth: "operator", OperatorOnly: true, Listed: false},
+		{Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/network/geoip/update", RuntimePath: "/server/administration/network/geoip/update", Summary: "Update GeoIP databases", Auth: "operator", OperatorOnly: true, Listed: false},
+	}
+	for _, route := range routes {
+		registry.Mount(router, route, handler)
+	}
+
+	for _, want := range routes {
+		registered, ok := registry.Match(want.Method, want.RuntimePath)
+		if !ok || registered.Path != want.Path || registered.Summary != want.Summary || registered.Auth != want.Auth || !registered.OperatorOnly {
+			t.Errorf("route %s %s did not retain its declaration: %#v, matched=%t", want.Method, want.RuntimePath, registered, ok)
+		}
+		response := httptest.NewRecorder()
+		root.ServeHTTP(response, httptest.NewRequest(want.Method, want.RuntimePath, nil))
+		if response.Code != http.StatusNoContent {
+			t.Errorf("route %s %s returned %d, want %d", want.Method, want.RuntimePath, response.Code, http.StatusNoContent)
+		}
+	}
+	pages := registry.Pages()
+	if len(pages) != 1 || pages[0].Path != "/server/administration/network/geoip" || pages[0].Audience != "admin" {
+		t.Fatalf("registered pages = %#v; want only the concrete GeoIP page", pages)
+	}
+}
+
 func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
 	root := chi.NewRouter()

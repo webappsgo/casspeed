@@ -2499,9 +2499,9 @@ func (s *Server) setupRoutes() {
 	// Network config
 	s.routeRegistry.Mount(s.Router, swagger.Route{Method: http.MethodGet, Kind: "page", Path: "/server/{adminPath}/url", RuntimePath: "/server/" + adminPath + "/url", Summary: "Read URL detection settings", Auth: "operator", OperatorOnly: true}, s.AdminHandler.RequireAuth(s.handleAdminURLDetectionPage))
 	s.routeRegistry.Mount(s.Router, swagger.Route{Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/url", RuntimePath: "/server/" + adminPath + "/url", Summary: "Update URL detection settings", Auth: "operator", OperatorOnly: true, Listed: false}, s.AdminHandler.RequireAuth(s.handleAdminURLDetectionPage))
-	s.Router.Get("/server/"+adminPath+"/network/geoip", s.AdminHandler.RequireAuth(s.handleAdminGeoIPPage))
-	s.Router.Post("/server/"+adminPath+"/network/geoip", s.AdminHandler.RequireAuth(s.handleAdminGeoIPPage))
-	s.Router.Post("/server/"+adminPath+"/network/geoip/update", s.AdminHandler.RequireAuth(s.handleAdminGeoIPUpdatePage))
+	s.routeRegistry.Mount(s.Router, swagger.Route{Method: http.MethodGet, Kind: "page", Path: "/server/{adminPath}/network/geoip", RuntimePath: "/server/" + adminPath + "/network/geoip", Summary: "View GeoIP settings and database status", Auth: "operator", OperatorOnly: true}, s.AdminHandler.RequireAuth(s.handleAdminGeoIPPage))
+	s.routeRegistry.Mount(s.Router, swagger.Route{Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/network/geoip", RuntimePath: "/server/" + adminPath + "/network/geoip", Summary: "Update GeoIP settings", Auth: "operator", OperatorOnly: true, Listed: false}, s.AdminHandler.RequireAuth(s.handleAdminGeoIPPage))
+	s.routeRegistry.Mount(s.Router, swagger.Route{Method: http.MethodPost, Kind: "page", Path: "/server/{adminPath}/network/geoip/update", RuntimePath: "/server/" + adminPath + "/network/geoip/update", Summary: "Update GeoIP databases", Auth: "operator", OperatorOnly: true, Listed: false}, s.AdminHandler.RequireAuth(s.handleAdminGeoIPUpdatePage))
 	s.Router.Get("/server/"+adminPath+"/network/blocklists", s.AdminHandler.RequireAuth(s.handleAdminBlocklistsPage))
 	s.Router.Post("/server/"+adminPath+"/network/blocklists", s.AdminHandler.RequireAuth(s.handleAdminBlocklistsPage))
 	s.Router.Post("/server/"+adminPath+"/network/blocklists/sources", s.AdminHandler.RequireAuth(s.handleAdminBlocklistSourceAddPage))
