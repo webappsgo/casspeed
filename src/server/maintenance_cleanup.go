@@ -10,6 +10,7 @@ import (
 )
 
 const maintenanceCleanupInterval = time.Hour
+const maintenanceTempFilePrefix = "casspeed-"
 
 func (s *Server) runMaintenanceCleanup(now time.Time) error {
 	if s == nil || s.Config == nil {
@@ -36,8 +37,8 @@ func (s *Server) runMaintenanceCleanup(now time.Time) error {
 			failures = append(failures, fmt.Errorf("clean rotated logs: %w", err))
 		}
 	}
-	if s.DataDir != "" {
-		freedFromTemp, err := removeExpiredFiles(filepath.Join(s.DataDir, "tmp"), now.Add(-24*time.Hour))
+	if s.Config.Runtime.CacheDir != "" {
+		freedFromTemp, err := removeExpiredFiles(filepath.Join(s.Config.Runtime.CacheDir, "tmp"), now.Add(-24*time.Hour))
 		freed += freedFromTemp
 		if err != nil {
 			failures = append(failures, fmt.Errorf("clean temporary files: %w", err))
@@ -127,6 +128,10 @@ func removeExpiredFiles(directory string, cutoff time.Time) (int64, error) {
 		return 0, fmt.Errorf("temporary path: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	return removeExpiredPrefixedFiles(root, maintenanceTempFilePrefix, cutoff)
+}
+
+func removeExpiredPrefixedFiles(root *os.Root, prefix string, cutoff time.Time) (int64, error) {
 	entries, err := maintenanceRootReadDir(root)
 	if err != nil {
 		return 0, err
@@ -134,19 +139,40 @@ func removeExpiredFiles(directory string, cutoff time.Time) (int64, error) {
 	var freed int64
 	var failures []error
 	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		name := entry.Name()
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if entry.IsDir() {
+			child, err := root.OpenRoot(name)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("open temporary directory %s: %w", name, err))
+				continue
+			}
+			childFreed, childErr := removeExpiredPrefixedFiles(child, prefix, cutoff)
+			closeErr := child.Close()
+			freed += childFreed
+			if childErr != nil {
+				failures = append(failures, fmt.Errorf("clean temporary directory %s: %w", name, childErr))
+			}
+			if closeErr != nil {
+				failures = append(failures, fmt.Errorf("close temporary directory %s: %w", name, closeErr))
+			}
+			continue
+		}
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		fileInfo, err := entry.Info()
 		if err != nil {
-			failures = append(failures, fmt.Errorf("inspect %s: %w", entry.Name(), err))
+			failures = append(failures, fmt.Errorf("inspect %s: %w", name, err))
 			continue
 		}
 		if !fileInfo.Mode().IsRegular() || !fileInfo.ModTime().Before(cutoff) {
 			continue
 		}
-		if err := root.Remove(entry.Name()); err != nil {
-			failures = append(failures, fmt.Errorf("remove %s: %w", entry.Name(), err))
+		if err := root.Remove(name); err != nil {
+			failures = append(failures, fmt.Errorf("remove %s: %w", name, err))
 			continue
 		}
 		freed += fileInfo.Size()

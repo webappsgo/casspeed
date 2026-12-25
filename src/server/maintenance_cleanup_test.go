@@ -49,29 +49,67 @@ func TestMaintenanceCleanupRemovesOnlyExpiredScopedFiles(t *testing.T) {
 	if err := os.Mkdir(tempDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	oldTemp := filepath.Join(tempDir, "old.tmp")
-	recentTemp := filepath.Join(tempDir, "recent.tmp")
+	oldTemp := filepath.Join(tempDir, "casspeed-old.tmp")
+	recentTemp := filepath.Join(tempDir, "casspeed-recent.tmp")
+	unrelatedTemp := filepath.Join(tempDir, "old.tmp")
+	nestedDir := filepath.Join(tempDir, "nested")
+	if err := os.Mkdir(nestedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nestedTemp := filepath.Join(nestedDir, "casspeed-nested.tmp")
 	if err := os.WriteFile(oldTemp, []byte("temporary"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(recentTemp, []byte("recent"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(unrelatedTemp, []byte("operator data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedTemp, []byte("nested"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chtimes(oldTemp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(unrelatedTemp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(nestedTemp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	tempLink := filepath.Join(tempDir, "casspeed-link.tmp")
+	if err := os.Symlink(oldTemp, tempLink); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	outsideTemp := filepath.Join(outsideDir, "casspeed-outside.tmp")
+	if err := os.WriteFile(outsideTemp, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(outsideTemp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	directoryLink := filepath.Join(nestedDir, "linked")
+	if err := os.Symlink(outsideDir, directoryLink); err != nil {
 		t.Fatal(err)
 	}
 	freed, err = removeExpiredFiles(tempDir, now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if freed != int64(len("temporary")) {
-		t.Fatalf("freed temporary bytes = %d, want %d", freed, len("temporary"))
+	if want := int64(len("temporary") + len("nested")); freed != want {
+		t.Fatalf("freed temporary bytes = %d, want %d", freed, want)
 	}
-	if _, err := os.Lstat(oldTemp); !os.IsNotExist(err) {
-		t.Errorf("expired temp file remains: %v", err)
+	for _, path := range []string{oldTemp, nestedTemp} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("expired scoped temp file remains at %s: %v", path, err)
+		}
 	}
-	if _, err := os.Stat(recentTemp); err != nil {
-		t.Errorf("recent temp file was removed: %v", err)
+	for _, path := range []string{recentTemp, unrelatedTemp, tempLink, directoryLink, outsideTemp} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("recent, unrelated, or symlink entry was removed at %s: %v", path, err)
+		}
 	}
 }
 
@@ -91,14 +129,16 @@ func TestRunMaintenanceCleanupUsesConfiguredRetentionAndCooldown(t *testing.T) {
 	root := t.TempDir()
 	logDir := filepath.Join(root, "logs")
 	dataDir := filepath.Join(root, "data")
+	cacheDir := filepath.Join(root, "cache")
 	backupDir := filepath.Join(root, "backups")
-	for _, directory := range []string{logDir, filepath.Join(dataDir, "tmp"), backupDir} {
+	for _, directory := range []string{logDir, filepath.Join(dataDir, "tmp"), filepath.Join(cacheDir, "tmp"), backupDir} {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cfg := config.Default()
 	cfg.Runtime.BackupDir = backupDir
+	cfg.Runtime.CacheDir = cacheDir
 	cfg.Server.Backup.Retention.MaxBackups = 1
 	cfg.Server.Backup.Retention.KeepWeekly = 0
 	cfg.Server.Backup.Retention.KeepMonthly = 0
@@ -108,7 +148,7 @@ func TestRunMaintenanceCleanupUsesConfiguredRetentionAndCooldown(t *testing.T) {
 	oldBackup := filepath.Join(backupDir, "backup-20261110-000000.tar.gz")
 	middleBackup := filepath.Join(backupDir, "backup-20261120-000000.tar.gz")
 	latestBackup := filepath.Join(backupDir, "backup-20261130-000000.tar.gz")
-	for _, path := range []string{oldBackup, middleBackup, latestBackup, filepath.Join(logDir, "server.log.2026-11-01"), filepath.Join(dataDir, "tmp", "old.tmp")} {
+	for _, path := range []string{oldBackup, middleBackup, latestBackup, filepath.Join(logDir, "server.log.2026-11-01"), filepath.Join(cacheDir, "tmp", "casspeed-old.tmp"), filepath.Join(dataDir, "tmp", "casspeed-outside-cache.tmp")} {
 		if err := os.WriteFile(path, []byte("temporary data"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +159,10 @@ func TestRunMaintenanceCleanupUsesConfiguredRetentionAndCooldown(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(logDir, "server.log.2026-11-01"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(filepath.Join(dataDir, "tmp", "old.tmp"), old, old); err != nil {
+	if err := os.Chtimes(filepath.Join(cacheDir, "tmp", "casspeed-old.tmp"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dataDir, "tmp", "casspeed-outside-cache.tmp"), old, old); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -134,12 +177,15 @@ func TestRunMaintenanceCleanupUsesConfiguredRetentionAndCooldown(t *testing.T) {
 			t.Errorf("backup within configured retention was removed: %v", err)
 		}
 	}
-	for _, path := range []string{filepath.Join(logDir, "server.log.2026-11-01"), filepath.Join(dataDir, "tmp", "old.tmp")} {
+	for _, path := range []string{filepath.Join(logDir, "server.log.2026-11-01"), filepath.Join(cacheDir, "tmp", "casspeed-old.tmp")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expired cleanup file remains at %s: %v", path, err)
 		}
 	}
-	newOldFile := filepath.Join(dataDir, "tmp", "cooldown.tmp")
+	if _, err := os.Stat(filepath.Join(dataDir, "tmp", "casspeed-outside-cache.tmp")); err != nil {
+		t.Errorf("temporary file outside cache directory was removed: %v", err)
+	}
+	newOldFile := filepath.Join(cacheDir, "tmp", "casspeed-cooldown.tmp")
 	if err := os.WriteFile(newOldFile, []byte("preserve during cooldown"), 0600); err != nil {
 		t.Fatal(err)
 	}
