@@ -217,6 +217,54 @@ func TestMountedAdminAgentEnrollmentRoutesKeepDeclarationsAndPageInventory(t *te
 	}
 }
 
+func TestMountedContactRoutesKeepDeclarationsAndPageInventory(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	root := chi.NewRouter()
+	pageRouter := newRouteRecorder(root, registry, "")
+	pageHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	registry.Mount(pageRouter, swagger.Route{
+		Method: http.MethodGet, Kind: "page", Path: "/server/contact",
+		OperationID: "getContactPage", Summary: "Render the contact form", Auth: "none",
+	}, pageHandler)
+	registry.Mount(pageRouter, swagger.Route{
+		Method: http.MethodPost, Kind: "page", Path: "/server/contact",
+		OperationID: "submitContactPage", Summary: "Submit the contact form", Auth: "none", Listed: false,
+	}, pageHandler)
+	root.Route("/api/v1", func(api chi.Router) {
+		router := newRouteRecorder(api, registry, "/api/v1")
+		apiHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		registry.MountOperationID(router, "getContactFormDescription", apiHandler)
+		registry.MountOperationID(router, "submitContactForm", apiHandler)
+	})
+
+	for _, route := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/server/contact"},
+		{http.MethodPost, "/server/contact"},
+		{http.MethodGet, "/api/v1/server/contact"},
+		{http.MethodPost, "/api/v1/server/contact"},
+	} {
+		registered, ok := registry.Match(route.method, route.path)
+		if !ok {
+			t.Errorf("route %s %s is not registered", route.method, route.path)
+		} else if registered.Auth != "none" || registered.OperationID == "" {
+			t.Errorf("route %s %s declaration = %#v", route.method, route.path, registered)
+		}
+		response := httptest.NewRecorder()
+		root.ServeHTTP(response, httptest.NewRequest(route.method, route.path, nil))
+		if response.Code != http.StatusNoContent {
+			t.Errorf("route %s %s returned %d, want %d", route.method, route.path, response.Code, http.StatusNoContent)
+		}
+	}
+
+	pages := registry.Pages()
+	if len(pages) != 1 || pages[0].Path != "/server/contact" || pages[0].Audience != "public" {
+		t.Fatalf("registered pages = %#v; want only the public contact form page", pages)
+	}
+}
+
 func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
 	root := chi.NewRouter()

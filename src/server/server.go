@@ -1751,8 +1751,16 @@ func (s *Server) setupRoutes() {
 	s.Router.Post("/server/auth/password/change-required", s.handlePasswordChangeRequired)
 	s.Router.Method(http.MethodGet, "/server/auth/username/forgot", s.pageShellHandler(http.HandlerFunc(authHandler.UsernameForgotPage)))
 	s.Router.Method(http.MethodPost, "/server/auth/username/forgot", s.pageShellHandler(http.HandlerFunc(authHandler.UsernameReminderRequest)))
-	s.Router.HandleFunc("/server/contact", s.ContactHandler.ServeHTTP)
-	s.Router.HandleFunc("/api/v1/server/contact", s.ContactHandler.API)
+	s.routeRegistry.Mount(s.Router, swagger.Route{
+		Method: http.MethodGet, Kind: "page", Path: "/server/contact",
+		OperationID: "getContactPage", Summary: "Render the contact form",
+		Auth: "none", Listed: false,
+	}, http.HandlerFunc(s.ContactHandler.ServeHTTP))
+	s.routeRegistry.Mount(s.Router, swagger.Route{
+		Method: http.MethodPost, Kind: "page", Path: "/server/contact",
+		OperationID: "submitContactPage", Summary: "Submit the contact form",
+		Auth: "none", Listed: false,
+	}, http.HandlerFunc(s.ContactHandler.ServeHTTP))
 	s.Router.Get("/api/autodiscover", s.handleAPIAutodiscover)
 	s.Router.Get("/api/v1/server/swagger", s.handleSwaggerSpec)
 	s.Router.Get("/api/swagger", s.handleSwaggerSpec)
@@ -1874,6 +1882,8 @@ func (s *Server) setupRoutes() {
 	s.Router.HandleFunc("/api/mcp", s.handleMCP)
 	s.Router.HandleFunc("/mcp", s.handleMCP)
 	s.Router.Route("/api/v1", func(r chi.Router) {
+		s.routeRegistry.MountOperationID(r, "getContactFormDescription", http.HandlerFunc(s.ContactHandler.API))
+		s.routeRegistry.MountOperationID(r, "submitContactForm", http.HandlerFunc(s.ContactHandler.API))
 		r.Get("/server/cluster/identity", s.handleClusterIdentityAPI)
 		s.routeRegistry.MountOperationID(r, "getAPIRoot", s.handleAPIRoot)
 		r.Get("/cli/binaries/{filename}", s.handleCLIBinaryDownload)

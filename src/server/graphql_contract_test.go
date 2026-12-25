@@ -66,7 +66,7 @@ func TestIDEAGraphQLFieldInventoryMatchesPublicReadDerivation(t *testing.T) {
 			}
 			continue
 		}
-		publicJSON := operation.Auth == "none" && operation.Binary == "" && !operation.Internal && !operation.DebugOnly && operation.MountedWhen == ""
+		publicJSON := operation.Auth == "none" && operation.Binary == "" && !operation.Internal && !operation.DebugOnly && operation.MountedWhen == "" && operation.GraphQLExcluded == ""
 		if publicJSON {
 			want := graphQLFieldName(operation.OperationID)
 			if field != want {

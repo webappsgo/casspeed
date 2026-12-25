@@ -103,6 +103,8 @@ The API version is `v1`. There is no external-service compatibility API.
 | `GET /api/v1/shares/{code}` | Public | Retrieve fields allowed on a shared result | Share code; returns public result data | `sharedSpeedTest` | `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/png` | Public | Export a shared result image | Share code; returns PNG image bytes | - Binary | Linked from `GET /shares/{code}` |
 | `GET /api/v1/shares/{code}/images/svg` | Public | Export a shared result image | Share code; returns SVG image bytes | - Binary | Linked from `GET /shares/{code}` |
+| `GET /api/v1/server/contact` | Public | Describe the public contact form and issue a fresh challenge | Contact form fields, CAPTCHA challenge, security URL, and abuse contact | - Stateful | `GET /server/contact` |
+| `POST /api/v1/server/contact` | Public | Submit or confirm a rate-limited contact report | Contact report fields and review token for confirmation | - Write | `GET /server/contact` |
 | `POST /api/v1/server/{admin_path}/network/tor/restart` | Server administrator bearer token | Restart the managed Tor process while the server continues serving requests | Empty request; returns `202` when accepted or `503` when Tor is unavailable | - Write | `POST /server/{admin_path}/network/tor/restart` |
 | `GET /api/v1/users/agents` | Authenticated user account token | List the current user's machines and latest agent status | Paginated agent summaries; never returns token material | - Authenticated | `GET /users/agents` |
 | `POST /api/v1/users/agents` | Authenticated user account token | Create an agent credential and connection instructions | Agent name and registration-window choice; returns the token once | - Write | Add-agent form on `GET /users/agents` |
@@ -122,6 +124,8 @@ The authentication, profile, device, token, and remaining server-administration 
 
 | Path | Method | Description |
 |---|---|---|
+| `/server/contact` | GET | Render the public contact form and issue a form challenge |
+| `/server/contact` | POST | Submit or confirm a public contact report; uses Post/Redirect/Get |
 | `/users/agents` | GET | List the signed-in user's agents, latest measurements, and connection status |
 | `/users/agents` | POST | Create an agent credential and show it once; paired API `POST /api/v1/users/agents` |
 | `/users/agents/{name}` | GET | Show an owned agent's details and measurement history |
