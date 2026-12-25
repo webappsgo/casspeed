@@ -374,12 +374,24 @@ func TestRouteRegistryKeepsOIDCBackchannelLogoutInOpenAPI(t *testing.T) {
 	if !contentOK || content["application/x-www-form-urlencoded"] == nil {
 		t.Fatalf("back-channel request body = %#v; want form-encoded logout_token", registered.RequestBody)
 	}
-	for _, route := range registry.OpenAPIRoutes() {
-		if route.Method == http.MethodPost && route.Path == "/server/auth/oidc/{provider}/backchannel-logout" {
-			return
+	if !routeInventoryContains(registry.OpenAPIRoutes(), http.MethodPost, "/server/auth/oidc/{provider}/backchannel-logout") {
+		t.Fatal("OIDC back-channel logout is missing from the runtime OpenAPI route inventory")
+	}
+	if routeInventoryContains(registry.OpenAPIRoutesWhen(func(string) bool { return false }), http.MethodPost, "/server/auth/oidc/{provider}/backchannel-logout") {
+		t.Fatal("disabled OIDC back-channel logout remained in runtime OpenAPI")
+	}
+	if !routeInventoryContains(registry.OpenAPIRoutesWhen(func(condition string) bool { return condition == "provider.backchannel_logout == true" }), http.MethodPost, "/server/auth/oidc/{provider}/backchannel-logout") {
+		t.Fatal("enabled OIDC back-channel logout is missing from runtime OpenAPI")
+	}
+}
+
+func routeInventoryContains(routes []swagger.Route, method, path string) bool {
+	for _, route := range routes {
+		if route.Method == method && route.Path == path {
+			return true
 		}
 	}
-	t.Fatal("OIDC back-channel logout is missing from the runtime OpenAPI route inventory")
+	return false
 }
 
 func TestAdminMetricsSettingsRoutesAreNotInternalScrapes(t *testing.T) {
