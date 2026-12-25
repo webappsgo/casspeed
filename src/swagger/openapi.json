@@ -249,7 +249,7 @@
         "x-authentication": "none",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "API discovery information"
       }
     },
     "/api/graphql": {
@@ -622,7 +622,7 @@
         "x-authentication": "none",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Health status retrieved"
       }
     },
     "/api/mcp": {
@@ -3316,7 +3316,7 @@
         "x-authentication": "none",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Health status retrieved"
       }
     },
     "/server/healthz.json": {
@@ -8839,7 +8839,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "I2P status and settings retrieved"
       },
       "patch": {
         "description": "Validate and save the complete I2P settings object, including its opt-in enabled toggle.",
@@ -9027,7 +9027,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Updated successfully"
+        "x-text-message": "I2P settings updated"
       }
     },
     "/server/{adminPath}/network/i2p/regenerate": {
@@ -9097,7 +9097,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "I2P address regenerated"
       }
     },
     "/server/{adminPath}/network/i2p/restart": {
@@ -9167,7 +9167,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "I2P provider restart accepted"
       }
     },
     "/server/{adminPath}/network/i2p/validate": {
@@ -9290,7 +9290,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "I2P settings validated"
       }
     },
     "/server/{adminPath}/network/tor": {
@@ -9439,7 +9439,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Tor status and settings retrieved"
       },
       "patch": {
         "description": "Validate and save the complete Tor settings object, then apply it to the managed process. A 200 response contains either the success status or validation errors.",
@@ -9641,7 +9641,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Updated successfully"
+        "x-text-message": "Tor settings updated"
       }
     },
     "/server/{adminPath}/network/tor/import": {
@@ -9758,7 +9758,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Tor hidden-service keys imported"
       }
     },
     "/server/{adminPath}/network/tor/regenerate": {
@@ -9817,7 +9817,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Tor address regenerated"
       }
     },
     "/server/{adminPath}/network/tor/restart": {
@@ -9887,7 +9887,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Tor provider restart accepted"
       }
     },
     "/server/{adminPath}/network/tor/validate": {
@@ -10063,7 +10063,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Tor settings validated"
       }
     },
     "/server/{adminPath}/network/tor/vanity": {
@@ -10133,7 +10133,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Deleted successfully"
+        "x-text-message": "Tor vanity generation cancellation accepted"
       },
       "get": {
         "description": "Return the in-process vanity search state and persisted candidate addresses.",
@@ -10226,7 +10226,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Tor vanity generation status retrieved"
       },
       "post": {
         "description": "Start one background v3 onion-address search using a 1–6 character base32 prefix and an optional worker count.",
@@ -10365,7 +10365,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "Created successfully"
+        "x-text-message": "Tor vanity generation started"
       }
     },
     "/server/{adminPath}/network/tor/vanity/apply": {
@@ -10456,7 +10456,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": false,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Tor vanity address application started"
       }
     },
     "/server/{adminPath}/nodes": {
@@ -14328,7 +14328,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Administrator tokens retrieved"
       }
     },
     "/server/{adminPath}/security/tokens/{id}": {
@@ -14508,7 +14508,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
-        "x-text-message": "OK"
+        "x-text-message": "Administrator token rotated"
       }
     },
     "/server/{adminPath}/settings": {
@@ -18418,7 +18418,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Administrator profile token metadata retrieved"
       },
       "post": {
         "description": "Create the named profile token with 201 or regenerate it in place with 200, preserving scope and expiry. The secret is returned once; other named tokens are unchanged. The request body is empty and responses are not stored.",
@@ -18626,7 +18626,7 @@
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
-        "x-text-message": "Created successfully"
+        "x-text-message": "Administrator profile token created or rotated"
       }
     },
     "/shares/{code}": {
@@ -18717,7 +18717,7 @@
         "x-authentication": "none",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Shared speed-test result retrieved"
       }
     },
     "/shares/{code}/images/png": {
@@ -20988,7 +20988,7 @@
         "x-authentication": "owner",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Retrieved successfully"
+        "x-text-message": "Consent history retrieved"
       },
       "patch": {
         "description": "Append accepted preference and analytics choices to the authenticated user's consent history. Only those optional boolean categories are accepted; essential, policy version, source, and owner are server-controlled.",
@@ -21195,7 +21195,7 @@
         "x-authentication": "owner",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "Updated successfully"
+        "x-text-message": "Consent preferences updated"
       }
     },
     "/users/consents/import": {
@@ -21394,7 +21394,7 @@
         "x-authentication": "owner",
         "x-mcp-excluded": false,
         "x-operator-only": false,
-        "x-text-message": "OK"
+        "x-text-message": "Consent snapshot imported"
       }
     },
     "/users/data/delete": {

@@ -220,7 +220,14 @@ fi
 __request_ok "health alias" http://127.0.0.1:64580/api/healthz
 __request_ok "OpenAPI document" http://127.0.0.1:64580/api/v1/server/swagger
 for page in about privacy contact help help/mcp terms dpo security security/policy security/thanks docs/graphql docs/swagger; do
-  __request_ok "public page /server/$page" "http://127.0.0.1:64580/server/$page"
+  label="public page /server/$page"
+  if __curl --retry 1 --retry-delay 1 --retry-all-errors -fsS "http://127.0.0.1:64580/server/$page" >/dev/null; then
+    echo "PASS: $label"
+  else
+    __fail "$label"
+    echo "Recent server log (credentials redacted):" >&2
+    tail -n 80 "$TEST_ROOT/server.log" | sed -E 's/(Setup Token: ).*/\1[redacted]/; s/(adm_|usr_)[A-Za-z0-9_-]+/[token-redacted]/g' >&2
+  fi
 done
 for asset in \
   vendor/graphiql/graphiql.min.js \
