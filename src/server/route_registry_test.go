@@ -358,6 +358,30 @@ func TestRouteKindKeepsMetricsInternalAcrossAliases(t *testing.T) {
 	}
 }
 
+func TestRouteRegistryKeepsOIDCBackchannelLogoutInOpenAPI(t *testing.T) {
+	registry := &routeRegistry{adminPath: "administration"}
+	root := chi.NewRouter()
+	router := newRouteRecorder(root, registry, "")
+	router.Post("/server/auth/oidc/{provider}/backchannel-logout", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	registered, ok := registry.Match(http.MethodPost, "/server/auth/oidc/acme/backchannel-logout")
+	if !ok || registered.Kind != "api" || registered.Auth != "signed" {
+		t.Fatalf("back-channel route = %#v, %t; want signed API route", registered, ok)
+	}
+	content, contentOK := registered.RequestBody["content"].(map[string]any)
+	if !contentOK || content["application/x-www-form-urlencoded"] == nil {
+		t.Fatalf("back-channel request body = %#v; want form-encoded logout_token", registered.RequestBody)
+	}
+	for _, route := range registry.OpenAPIRoutes() {
+		if route.Method == http.MethodPost && route.Path == "/server/auth/oidc/{provider}/backchannel-logout" {
+			return
+		}
+	}
+	t.Fatal("OIDC back-channel logout is missing from the runtime OpenAPI route inventory")
+}
+
 func TestAdminMetricsSettingsRoutesAreNotInternalScrapes(t *testing.T) {
 	for _, path := range []string{"/server/administration/metrics", "/api/v1/server/administration/metrics"} {
 		if got := routeKind(path, false); got == "internal" {

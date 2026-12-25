@@ -124,6 +124,9 @@ func routeKind(path string, internal bool) string {
 	if internal || isMetricsScrapeRoute(path) || strings.Contains(path, "/debug/") || strings.Contains(path, "/tor/control") || strings.Contains(path, "/cli/control") {
 		return "internal"
 	}
+	if path == "/server/auth/oidc/{provider}/backchannel-logout" {
+		return "api"
+	}
 	if strings.HasPrefix(path, "/api/") || path == "/mcp" || path == "/api/mcp" {
 		return "api"
 	}
@@ -315,7 +318,7 @@ func (registry *routeRegistry) OpenAPIRoutesWhen(enabled func(string) bool) []sw
 			path = strings.TrimPrefix(path, registry.apiBasePath)
 		} else if path == registry.apiBasePath && registry.apiBasePath != "" {
 			path = "/"
-		} else if !strings.HasPrefix(path, "/api/") && path != "/mcp" {
+		} else if route.Kind != "api" {
 			continue
 		}
 		route.Path = path

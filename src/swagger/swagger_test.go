@@ -377,7 +377,7 @@ func TestOperationRegistryDrivesOpenAPISpec(t *testing.T) {
 }
 
 func TestOperationAuthenticationUsesRouteContractClasses(t *testing.T) {
-	allowed := map[string]bool{"none": true, "owner": true, "operator": true, "token": true, "service": true}
+	allowed := map[string]bool{"none": true, "owner": true, "operator": true, "token": true, "service": true, "signed": true}
 	for _, operation := range OperationRegistry() {
 		if !allowed[operation.Auth] {
 			t.Errorf("%s %s has unsupported auth class %q", operation.Method, operation.Path, operation.Auth)
