@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612230353-git
+##@Version           :  202612250405-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, December 23, 2026 03:52 EST
 # @@File             :  docker-aio-contract.sh
 # @@Description      :  Verify the all-in-one Docker image contract
-# @@Changelog        :  Add AIO service readiness and lifecycle checks
+# @@Changelog        :  Report Tor logs on bootstrap readiness failures
 # @@TODO             :  None
 # @@Other            :  REQUIRE_OVERLAY=1 requires Tor bootstrap to become healthy
 # @@Resource         :  Docker, curl, jq
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612230353-git"
+VERSION="202612250405-git"
 RUN_USER="${USER:-$(id -un)}"
 SET_UID="${UID}"
 SCRIPT_SRC_DIR="${BASH_SOURCE%/*}"
@@ -55,9 +55,21 @@ docker image inspect "$image" --format '{{json .Config.ExposedPorts}}' | jq -e '
 __cleanup() {
   if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f -- "$name" >/dev/null; fi
 }
+__log_tor_diagnostics() {
+  docker logs "$name" >&2
+  docker exec "$name" sh -c '
+    tor_log=/data/log/casspeed/tor.log
+    if [ -f "$tor_log" ]; then
+      printf "%s\n" "--- $tor_log ---" >&2
+      tail -n 120 "$tor_log" >&2
+    fi
+  ' || true
+}
 trap __cleanup EXIT INT TERM
 
-docker run --rm --no-healthcheck --name "$image_check_name" --memory=1g --cpus=1 --cpu-shares=256 --entrypoint sh "$image" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done' >/dev/null || {
+docker run --rm --no-healthcheck --name "$image_check_name" \
+  --memory=1g --cpus=1 --cpu-shares=256 --entrypoint sh "$image" \
+  -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done' >/dev/null || {
   echo 'ERROR: AIO image is missing a required runtime command' >&2
   exit 1
 }
@@ -90,23 +102,30 @@ done
 
 if [ "$database_ready" -ne 1 ] || [ "$cache_ready" -ne 1 ] || [ "$http_ready" -ne 1 ]; then
   docker logs "$name" >&2
-  docker exec "$name" sh -c 'for f in /data/log/app.log /data/log/postgres/postgresql.log /data/log/valkey/valkey.log; do if [ -f "$f" ]; then printf "%s\n" "--- $f ---" >&2; tail -n 80 "$f" >&2; fi; done' || true
+  docker exec "$name" sh -c '
+    for log in /data/log/app.log /data/log/postgres/postgresql.log /data/log/valkey/valkey.log; do
+      if [ -f "$log" ]; then
+        printf "%s\n" "--- $log ---" >&2
+        tail -n 80 "$log" >&2
+      fi
+    done
+  ' || true
   echo 'ERROR: AIO database, cache, or HTTP readiness failed' >&2
   exit 1
 fi
 if [ "$tor_ready" -ne 1 ]; then
   if [ "$tor_status" = error ] || { [ "$tor_status" != starting ] && [ "$tor_status" != unavailable ]; }; then
-    docker logs "$name" >&2
+    __log_tor_diagnostics
     echo "ERROR: unexpected Tor health status '$tor_status'" >&2
     exit 1
   fi
   if [ "$required_overlay" = 1 ]; then
-    docker logs "$name" >&2
+    __log_tor_diagnostics
     echo "ERROR: Tor did not become healthy within 180 seconds (status '$tor_status')" >&2
     exit 1
   fi
   if docker exec "$name" curl -q -fsS --connect-timeout 5 --max-time 8 https://example.com/ >/dev/null 2>&1; then
-    docker logs "$name" >&2
+    __log_tor_diagnostics
     echo "ERROR: outbound network is available but Tor did not become healthy (status '$tor_status')" >&2
     exit 1
   fi
