@@ -956,7 +956,7 @@ CI workflows reference the image directly: `container: image: casjaysdev/go:late
 
 **GitHub Actions job ordering (`needs:`):**
 - `ci.yml`: `lint`, `test`, `secret-scan`, `workflow-policy`, `vuln-scan` in parallel → `build` (needs lint + test); coverage collection and the 60% enforcement are steps of the `test` job, never a separate job; `image-scan` has no `needs` (it builds its own image, so the weekly schedule still runs it); every job except `secret-scan` and `image-scan` runs inside `container: image: casjaysdev/go:latest` (those two are host-runner jobs: they need the host Docker daemon); security jobs also run on weekly schedule via `if:` conditions
-- `licenses.yml`: the one `check-licenses` job, independent of `ci.yml` (on GitLab and Jenkins a project that automates the check runs the same `scripts/verify-licenses.sh` in the `security` stage and the `Security` stage); it is the GitHub, Gitea and Forgejo form of the check
+- `licenses.yml` (recommended, not required): the one `check-licenses` job, independent of `ci.yml` (on GitLab and Jenkins a project that automates the check runs the same `scripts/verify-licenses.sh` in the `security` stage and the `Security` stage); it is the GitHub, Gitea and Forgejo form of the check
 - `release.yml`: `build` → `release` (needs: build); all build jobs run inside `container: image: casjaysdev/go:latest`
 - Cross-workflow ordering via branch protection; never `workflow_run`
 
@@ -6169,7 +6169,7 @@ Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
 ### Automated License Checking
 
-**Projects SHOULD automate license verification:**
+**Projects SHOULD automate license verification (recommended, not required: a project without `licenses.yml` is compliant, and the license rules apply either way):**
 
 ```yaml
 # .github/workflows/licenses.yml
@@ -6492,6 +6492,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   └── workflows/
 │       ├── ci.yml          # Build, test, lint, coverage, security jobs
 │       ├── release.yml     # Stable releases
+│       ├── licenses.yml    # License check (recommended)
 │       ├── beta.yml        # Beta releases
 │       ├── devel.yml       # Devel builds
 │       ├── docker.yml      # Docker images
@@ -6500,6 +6501,7 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   └── workflows/
 │       ├── ci.yml          # Build, test, lint, coverage, security jobs
 │       ├── release.yml     # Stable releases
+│       ├── licenses.yml    # License check (recommended)
 │       ├── beta.yml        # Beta releases
 │       ├── devel.yml       # Devel builds
 │       └── docker.yml      # Docker images
@@ -46884,7 +46886,7 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 5. Tests all packages (`./...`)
 6. Container removed after completion (`--rm`)
 7. Then runs `./tests/run_tests.sh` (the basic tier of Phase 2): it builds the local-platform debug binaries and checks that the server starts without errors and that `--help`, `--version` and the CLI work
-8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
+8. A green `make test` proves the code-quality gates CI runs (vet, static analysis, vulnerability and shell checks, tests, coverage) for the same commit. The CI-only checks (the license check, which, where the project automates it, is its own workflow `licenses.yml` of "Automated License Checking" and not a job of `ci.yml`, secret scan, workflow policy, image scan, browser E2E) are not part of `make test`: each has its own local command (PART 28 and the testing part), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
 
 **When to use (Local Development - NOT CI/CD):**
 
@@ -48867,6 +48869,7 @@ networks:
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
 | `docker-aio.yml` | Eligible code-changing push to `main` (documentation-only pushes filtered), version tags and `*-beta` tags | All-in-one Docker image (`-aio` tags) — the only image type with its own dedicated workflow file |
 | `docs.yml` | Push to `main` that changes `docs/**`, `mkdocs.yml` or the workflow itself, and `workflow_dispatch` (GitHub only) | MkDocs build; GitHub Pages deploy while the repository variable `DOCS_PAGES` is `true` (PART 30) |
+| `licenses.yml` | Code-changing push and pull request (documentation-only filtered), `workflow_dispatch` | Dependency license check (recommended, not required) |
 **Branch push auto-cancel policy:** Any workflow triggered by pushes to `main` MUST use workflow concurrency to cancel older in-progress runs for the same ref. This applies to branch-based CI (for example `devel.yml`, `docker.yml`, and any project-specific branch-push workflow; `release.yml` and `beta.yml` run on tags and follow the tag policy below, not this one).
 
 **Tag release auto-cancel policy:** Tag-only release workflows like `release.yml` and `beta.yml` MUST also use workflow concurrency, but only per exact tag ref. A newer run for `refs/tags/v1.2.3` should cancel the older `refs/tags/v1.2.3` run. A run for `v1.2.4` must NOT cancel `v1.2.3`.
@@ -50324,6 +50327,7 @@ For self-hosted runners, change `runs-on: ubuntu-26.04` to your runner label.
 | `devel.yml` | Daily at 3am UTC + eligible code-changing push to main (documentation-only pushes filtered) | Devel builds |
 | `docker.yml` | Eligible code-changing push to `main`, version tags, `*-beta` tags and daily at 4am UTC | Standard Docker image (`build-standard` job) + development image (`build-devel` job, `:devel`) |
 | `docker-aio.yml` | Eligible code-changing push to `main` (documentation-only pushes filtered), version tags and `*-beta` tags | All-in-one Docker image (`-aio` tags) — the only image type with its own dedicated workflow file |
+| `licenses.yml` | Code-changing push and pull request (documentation-only filtered), `workflow_dispatch` | Dependency license check (recommended, not required) |
 
 ## CI Workflow (Gitea/Forgejo Actions)
 
@@ -74510,6 +74514,7 @@ make docker
 - [ ] `.github/workflows/ci.yml` — build, test, lint, coverage, and all security jobs (uses `container: image: casjaysdev/go:latest` — no `build-toolchain.yml`)
 - [ ] release.yml - Stable releases
 - [ ] beta.yml - Beta releases
+- [ ] licenses.yml - License check (recommended, not required)
 - [ ] devel.yml - Daily builds and eligible code-changing pushes to `main`; documentation-only pushes are filtered
 - [ ] docker.yml - Docker image builds
 - [ ] docker-aio.yml - All-in-one Docker image builds (`-aio` tags)
