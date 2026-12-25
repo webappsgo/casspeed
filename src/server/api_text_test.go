@@ -105,6 +105,52 @@ func TestAPITextContentNegotiation(t *testing.T) {
 	}
 }
 
+func TestAPITextSerializerUsesDeclaredResponseModelOrder(t *testing.T) {
+	type statsModel struct {
+		Last  int `json:"last"`
+		First int `json:"first"`
+	}
+	type responseModel struct {
+		Second string       `json:"second"`
+		Stats  statsModel   `json:"stats"`
+		Items  []statsModel `json:"items"`
+		First  string       `json:"first"`
+	}
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	registry.Add(swagger.Route{Method: http.MethodGet, Path: "/api/v1/items", Response: responseModel{}})
+	server := &Server{Config: config.Default(), routeRegistry: registry}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"first":"a","stats":{"first":1,"last":2},"items":[{"first":3,"last":4}],"second":"b"}`)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/items", nil)
+	request.Header.Set("Accept", "text/plain")
+	response := httptest.NewRecorder()
+	server.apiTextMiddleware(next).ServeHTTP(response, request)
+	want := "OK: Retrieved successfully\nsecond: b\nstats.last: 2\nstats.first: 1\nitems[0].last: 4\nitems[0].first: 3\nfirst: a\n"
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("declared model text response = (%d, %q), want (%d, %q)", response.Code, response.Body.String(), http.StatusOK, want)
+	}
+}
+
+func TestAPITextSerializerSortsDeclaredMapResponseKeys(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	registry.Add(swagger.Route{Method: http.MethodGet, Path: "/api/v1/items", Response: map[string]any{}})
+	server := &Server{Config: config.Default(), routeRegistry: registry}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"zebra":1,"alpha":2}`)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/items", nil)
+	request.Header.Set("Accept", "text/plain")
+	response := httptest.NewRecorder()
+	server.apiTextMiddleware(next).ServeHTTP(response, request)
+	want := "OK: Retrieved successfully\nalpha: 2\nzebra: 1\n"
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("declared map text response = (%d, %q), want (%d, %q)", response.Code, response.Body.String(), http.StatusOK, want)
+	}
+}
+
 func TestAPIHealthTextFormatUsesCanonicalFieldsAndStatusBody(t *testing.T) {
 	server := &Server{Config: config.Default(), routeRegistry: &routeRegistry{apiBasePath: "/api/v1"}}
 	body := `{"project":{"name":"CasSpeed"},"status":"degraded","features":{"tor":{"enabled":true,"running":false,"state":"error","status":"unavailable","hostname":"","provider":"none"},"i2p":{"enabled":true,"running":true,"state":"running","status":"healthy","hostname":"node.b32.i2p","provider":"i2pd"},"geoip":"active","multi_user":false},"checks":{"database":"ok"},"stats":{"requests_total":5}}`

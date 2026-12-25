@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -101,7 +103,7 @@ func (s *Server) apiTextMiddleware(next http.Handler) http.Handler {
 		if isAPIHealthPath(request.URL.Path, s.Config.APIBasePath()) {
 			textBody = serializeAPIHealthResponse(buffer.body.Bytes(), status)
 		} else {
-			textBody = serializeAPIResponse(buffer.body.Bytes(), status, request.Method, route.Primary, route.Message)
+			textBody = serializeAPIResponse(buffer.body.Bytes(), status, request.Method, route.Primary, route.Message, route.Response)
 		}
 		for name := range w.Header() {
 			if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Content-Encoding") {
@@ -301,7 +303,7 @@ func (w *apiResponseBuffer) ReadFrom(reader io.Reader) (int64, error) {
 
 func (w *apiResponseBuffer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func serializeAPIResponse(data []byte, status int, method, primary, message string) []byte {
+func serializeAPIResponse(data []byte, status int, method, primary, message string, responseModels ...any) []byte {
 	if strings.TrimSpace(string(data)) == "" {
 		if status >= 400 {
 			return formatTextError(status, "", "")
@@ -321,6 +323,9 @@ func serializeAPIResponse(data []byte, status int, method, primary, message stri
 	if status >= 400 {
 		code, detail := responseErrorFields(value)
 		return formatTextError(status, code, detail)
+	}
+	if len(responseModels) > 0 {
+		value = orderAPIResponseByModel(value, reflect.TypeOf(responseModels[0]))
 	}
 	if object, ok := value.(orderedJSONObject); ok {
 		if primary != "" {
@@ -361,6 +366,80 @@ func serializeAPIResponse(data []byte, status int, method, primary, message stri
 		return ensureOneNewline("OK: " + message + "\nvalue: " + scalar)
 	}
 	return ensureOneNewline("OK: " + message)
+}
+
+func orderAPIResponseByModel(value any, modelType reflect.Type) any {
+	for modelType != nil && modelType.Kind() == reflect.Pointer {
+		modelType = modelType.Elem()
+	}
+	if modelType == nil {
+		return value
+	}
+	if modelType.Kind() == reflect.Interface {
+		modelType = reflect.TypeOf(map[string]any{})
+	}
+	switch typed := value.(type) {
+	case orderedJSONObject:
+		values := make(map[string]any, len(typed))
+		for _, field := range typed {
+			values[field.name] = field.value
+		}
+		ordered := make(orderedJSONObject, 0, len(typed))
+		appendField := func(name string, fieldType reflect.Type) {
+			fieldValue, exists := values[name]
+			if !exists {
+				return
+			}
+			ordered = append(ordered, orderedJSONField{name: name, value: orderAPIResponseByModel(fieldValue, fieldType)})
+			delete(values, name)
+		}
+		switch modelType.Kind() {
+		case reflect.Struct:
+			for index := 0; index < modelType.NumField(); index++ {
+				field := modelType.Field(index)
+				if field.PkgPath != "" {
+					continue
+				}
+				name := strings.Split(field.Tag.Get("json"), ",")[0]
+				if name == "-" {
+					continue
+				}
+				if name == "" {
+					name = field.Name
+				}
+				appendField(name, field.Type)
+			}
+		case reflect.Map:
+			keys := make([]string, 0, len(values))
+			for name := range values {
+				keys = append(keys, name)
+			}
+			sort.Strings(keys)
+			for _, name := range keys {
+				appendField(name, modelType.Elem())
+			}
+		}
+		extra := make([]string, 0, len(values))
+		for name := range values {
+			extra = append(extra, name)
+		}
+		sort.Strings(extra)
+		for _, name := range extra {
+			ordered = append(ordered, orderedJSONField{name: name, value: values[name]})
+		}
+		return ordered
+	case []any:
+		if modelType.Kind() != reflect.Slice && modelType.Kind() != reflect.Array {
+			return typed
+		}
+		ordered := make([]any, len(typed))
+		for index, item := range typed {
+			ordered[index] = orderAPIResponseByModel(item, modelType.Elem())
+		}
+		return ordered
+	default:
+		return value
+	}
 }
 
 func serializeAPIHealthResponse(data []byte, status int) []byte {
