@@ -816,3 +816,14 @@ func TestRegisteredTypedModelsPreserveDeclaredErrorResponses(t *testing.T) {
 	}
 	t.Fatal("shared result route did not appear in generated OpenAPI operations")
 }
+
+func TestOperationRegistryTypedResponsesHaveRouteMessages(t *testing.T) {
+	for _, operation := range OperationRegistry() {
+		if operation.Response == nil {
+			continue
+		}
+		if strings.TrimSpace(operation.Message) == "" {
+			t.Errorf("typed response %s %s has no route message", operation.Method, operation.Path)
+		}
+	}
+}
