@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612250405-git
+##@Version           :  202612251652-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, December 23, 2026 03:52 EST
 # @@File             :  docker-aio-contract.sh
 # @@Description      :  Verify the all-in-one Docker image contract
-# @@Changelog        :  Report Tor logs on bootstrap readiness failures
+# @@Changelog        :  Report Tor bootstrap, hostname, and app state on readiness failures
 # @@TODO             :  None
 # @@Other            :  REQUIRE_OVERLAY=1 requires Tor bootstrap to become healthy
 # @@Resource         :  Docker, curl, jq
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612250405-git"
+VERSION="202612251652-git"
 RUN_USER="${USER:-$(id -un)}"
 SET_UID="${UID}"
 SCRIPT_SRC_DIR="${BASH_SOURCE%/*}"
@@ -62,6 +62,22 @@ __log_tor_diagnostics() {
     if [ -f "$tor_log" ]; then
       printf "%s\n" "--- $tor_log ---" >&2
       tail -n 120 "$tor_log" >&2
+    fi
+    printf "%s\n" "--- Tor hidden-service files ---" >&2
+    for path in /data/casspeed/tor/site /data/casspeed/tor/site/hostname /data/casspeed/tor/site/hs_ed25519_secret_key /data/casspeed/tor/site/hs_ed25519_public_key; do
+      if [ -e "$path" ]; then ls -ld "$path" >&2; else printf "missing: %s\n" "$path" >&2; fi
+    done
+    if [ -f /data/casspeed/tor/site/hostname ]; then
+      printf "%s\n" "--- Tor hostname ---" >&2
+      cat /data/casspeed/tor/site/hostname >&2
+    fi
+    if [ -f /config/casspeed/tor/torrc ]; then
+      printf "%s\n" "--- effective Tor paths ---" >&2
+      grep -E "^(DataDirectory|HiddenServiceDir|ControlPortWriteToFile) " /config/casspeed/tor/torrc >&2
+    fi
+    if [ -f /data/log/app.log ]; then
+      printf "%s\n" "--- app Tor messages ---" >&2
+      grep -iE "tor|onion" /data/log/app.log | tail -n 80 >&2 || true
     fi
   ' || true
 }
@@ -114,6 +130,7 @@ if [ "$database_ready" -ne 1 ] || [ "$cache_ready" -ne 1 ] || [ "$http_ready" -n
   exit 1
 fi
 if [ "$tor_ready" -ne 1 ]; then
+  printf 'Final health payload: %s\n' "$body" >&2
   if [ "$tor_status" = error ] || { [ "$tor_status" != starting ] && [ "$tor_status" != unavailable ]; }; then
     __log_tor_diagnostics
     echo "ERROR: unexpected Tor health status '$tor_status'" >&2
