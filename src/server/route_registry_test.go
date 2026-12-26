@@ -265,6 +265,41 @@ func TestMountedContactRoutesKeepDeclarationsAndPageInventory(t *testing.T) {
 	}
 }
 
+func TestMountedGraphQLRoutesKeepDeclarationsAndDispatch(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	root := chi.NewRouter()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	rootRouter := newRouteRecorder(root, registry, "")
+	registry.MountOperationID(rootRouter, "executeGraphQLAlias", handler)
+	registry.MountOperationID(rootRouter, "executeGraphQLQueryAlias", handler)
+	root.Route("/api/v1", func(api chi.Router) {
+		router := newRouteRecorder(api, registry, "/api/v1")
+		registry.MountOperationID(router, "executeGraphQL", handler)
+		registry.MountOperationID(router, "executeGraphQLQuery", handler)
+	})
+
+	for _, route := range []struct {
+		method    string
+		path      string
+		operation string
+	}{
+		{http.MethodPost, "/api/v1/server/graphql", "executeGraphQL"},
+		{http.MethodGet, "/api/v1/server/graphql", "executeGraphQLQuery"},
+		{http.MethodPost, "/api/graphql", "executeGraphQLAlias"},
+		{http.MethodGet, "/api/graphql", "executeGraphQLQueryAlias"},
+	} {
+		registered, ok := registry.Match(route.method, route.path)
+		if !ok || registered.OperationID != route.operation || registered.Auth != "none" || !registered.MCPExcluded {
+			t.Errorf("route %s %s declaration = %#v, matched=%t", route.method, route.path, registered, ok)
+		}
+		response := httptest.NewRecorder()
+		root.ServeHTTP(response, httptest.NewRequest(route.method, route.path, nil))
+		if response.Code != http.StatusNoContent {
+			t.Errorf("route %s %s returned %d, want %d", route.method, route.path, response.Code, http.StatusNoContent)
+		}
+	}
+}
+
 func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
 	root := chi.NewRouter()

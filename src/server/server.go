@@ -1835,8 +1835,8 @@ func (s *Server) setupRoutes() {
 			}, nil
 		},
 	})
-	s.Router.Handle("/api/v1/server/graphql", graphqlHandler)
-	s.Router.Handle("/api/graphql", graphqlHandler)
+	s.routeRegistry.MountOperationID(s.Router, "executeGraphQLAlias", http.HandlerFunc(graphqlHandler.ServeHTTP))
+	s.routeRegistry.MountOperationID(s.Router, "executeGraphQLQueryAlias", http.HandlerFunc(graphqlHandler.ServeHTTP))
 	s.Router.Get("/api/healthz", s.handleHealth)
 
 	// Well-known files (PART 11 - NON-NEGOTIABLE)
@@ -1882,6 +1882,8 @@ func (s *Server) setupRoutes() {
 	s.Router.HandleFunc("/api/mcp", s.handleMCP)
 	s.Router.HandleFunc("/mcp", s.handleMCP)
 	s.Router.Route("/api/v1", func(r chi.Router) {
+		s.routeRegistry.MountOperationID(r, "executeGraphQL", http.HandlerFunc(graphqlHandler.ServeHTTP))
+		s.routeRegistry.MountOperationID(r, "executeGraphQLQuery", http.HandlerFunc(graphqlHandler.ServeHTTP))
 		s.routeRegistry.MountOperationID(r, "getContactFormDescription", http.HandlerFunc(s.ContactHandler.API))
 		s.routeRegistry.MountOperationID(r, "submitContactForm", http.HandlerFunc(s.ContactHandler.API))
 		r.Get("/server/cluster/identity", s.handleClusterIdentityAPI)
