@@ -5641,7 +5641,7 @@ sudo mv {project_name}-cli-linux-amd64 /usr/local/bin/{project_name}-cli
 Configuration is auto-generated on first run. Edit via admin panel at `{proto}://{fqdn}/server/{admin_path}` (admin_path defaults to "administration").
 
 Key settings:
-- `server.port` - Listen port (default: random 64xxx). `0` is NOT a valid value: it is replaced like any invalid port, and there is no OS-assigned-port mode
+- `server.port` - Listen port (default: random 64xxx). `0` on its own is NOT a valid value: it is replaced like any invalid port, and there is no OS-assigned-port mode (as the HTTP half of a dual value it means HTTPS only)
 - `server.mode` - `production`, `development` or `debug` (`debug` is a persisted mode, explicit opt-in only, PART 6; validation accepts all three)
 
 ## API
@@ -8713,7 +8713,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `TERM` | Terminal type; `TERM=dumb` forces CLI mode and blocks configured ANSI color and all emojis. On a TTY, only explicit CLI `--color=on` restores ANSI color (never under a non-empty `NO_COLOR`); it never enables emojis or other terminal features |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution; a comma-separated list names every domain, the first being the primary) |
 | `HOSTNAME` | Set by the operating system or the container runtime, never by the operator for this app: read only as the hostname fallback after `os.Hostname()` ("URL Variable Resolution"), never stored |
-| `PORT` | Listen port (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form |
+| `PORT` | Listen port (same format as `--port`): precedence is the `--port` flag, then `PORT`, then the early config peek of `server.port`, then the context default. In a container this is the one listener override: one value that is a single port or the dual `{http},{https}` form (`:` also separates; a falsey `{http}` means HTTPS only) |
 | `LISTEN` | Listen address: precedence is the `--address` flag, then `LISTEN`, then the early config peek of `server.address`, then `[::]` |
 | `MODE` | `production` (default; shortcut `prod`) · `development` (shortcuts `dev`, `devel`) · `debug` (explicit opt-in only) |
 | `DEBUG` | Truthy value turns the debug flag on (`--debug` wins; precedence and the `/debug/*` endpoints are defined in PART 6 → Debug Flag). Independent of `MODE`: `MODE=debug` only defaults the flag on |
@@ -8903,7 +8903,7 @@ metrics:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
+| `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it; `0:{https}` or `none:{https}` serves HTTPS only |
 | `server.address` | `"[::]"` | Listen address; quote it, a bare `[::]` is a YAML list (default dual-stack) |
 | `server.mode` | `production` | `production`, `development` or `debug` (explicit opt-in) |
 | `server.fqdn` | `{hostname}` | Host name detected at first run, informational: `DOMAIN` fixes the public host |
@@ -9926,7 +9926,7 @@ These values are constants in code, never settings. A key of this name in a conf
 |------|------------------|
 | `80` | Enable Let's Encrypt HTTP-01 challenge |
 | `443` | Enable Let's Encrypt TLS-ALPN-01 challenge, auto-enable SSL |
-| `0` | Not valid: replaced like any invalid port (a random port in 64000-64999) with a warning; there is no OS-assigned mode |
+| `0` | On its own not valid: replaced like any invalid port (a random port in 64000-64999) with a warning; there is no OS-assigned mode. As the HTTP half of a dual value it means HTTPS only |
 | `64000-64999` | Default range for random selection |
 
 ### Privileged Port Binding (<1024)
@@ -10610,7 +10610,10 @@ A user service always runs with the per-user paths of "User (non-privileged)" fo
 | Format | Description | Example |
 |--------|-------------|---------|
 | Single | One port (HTTP; exception: port 443 = HTTPS-only; `ssl.enabled` overrides) | `8090` |
-| Dual | HTTP port, HTTPS port (comma-separated) | `8090,8443` |
+| Dual | HTTP port, HTTPS port (separated by `,` or `:`) | `8090,8443` |
+| HTTPS only | No HTTP port (`0`, `none` or any falsey word), then the HTTPS port | `0:8443`, `none:8443` |
+
+**HTTPS only.** A dual value whose HTTP half is falsey opens no HTTP listener and sends no redirect. The HTTPS listener behaves as in the single-port-`443` case: it serves TLS whatever `ssl.enabled` says. That case and this one are what "HTTPS-only mode" means everywhere in this document. The HTTPS half must be a port from 1 to 65535, and `0` or `none` on its own is invalid. Overlay listeners are separate and unaffected. With no HTTP listener HTTP-01 cannot be answered: a configured `http-01` is replaced by `tls-alpn-01` with one WARN, and `dns-01` works as configured.
 
 **Dual Port Behavior:**
 
@@ -10643,7 +10646,8 @@ server:
   # - Omit or empty: Random port in 64000-64999 range
   # - Single number: Use that exact port
   # - Dual (HTTP,HTTPS): "8090,8443" format
-  # - 0: not valid, replaced by a random port in 64000-64999 with a warning
+  # - HTTPS only: "0:8443" or "none:8443" (no HTTP listener)
+  # - 0 on its own: not valid, replaced by a random port in 64000-64999 with a warning
   # Illustration only: 64580 stands for the random port the first run picked and wrote here; it is not a default
   port: 64580
 ```
@@ -12990,7 +12994,8 @@ PHASE 5: Server startup (actual server start)
       │   └─ If ssl.enabled is true in the full config (step 13) → that listener serves HTTPS (the socket is already bound and TLS is layered on it after the privilege drop, so the early peek does not need ssl.enabled)
       ├─ Format 2: --port {http},{https} (dual port)
       │   ├─ First port = HTTP
-      │   └─ Second port = HTTPS
+      │   ├─ Second port = HTTPS
+      │   └─ Falsey first value (0, none) → no HTTP listener, HTTPS only
       ├─ No --port? → check PORT env var (same format)
       ├─ No env var? → EARLY CONFIG PEEK: read ONLY `server.port`, `server.address`, `server.daemonize` and `server.pid` (plus every raw-protocol listener's `{proto}.enabled`, `{proto}.address` and `{proto}.port`, with the `{PROTO}_PORT` override) from the merged view of {config_dir}/server.yml and the ordered {config_dir}/server.d/* drop-ins (same file selection, order, replace-whole-value and fall-through rules as PART 5 → "Configuration Files"; read-only, as root, after the step 8d permission fix; no other bind-selection key is read or validated here; the separate system-mode permission-only read of `log.audit.group` and `log.audit.file` occurs at step 8d2 and the one DNS key file path read at step 8d4, and neither affects binding, and a file that does not parse is skipped for these three keys, its error is reported by the full load at step 13)
       └─ No file, or no `server.port` in it? → the default for the context: port `80` in an application container (it starts as root, so step 8f binds it before the drop), otherwise a random port in 64000-64999 (a system container or any host; single, HTTP); step 13 writes it to the new config
@@ -15929,7 +15934,7 @@ Validation is the same everywhere: an absolute origin of scheme, host and option
 
 **Scheme without a request.** `DOMAIN=mydom.tld` carries no scheme, and a link built outside a page request (an activation email, a background notification, the startup banner) has no `X-Forwarded-Proto` of its own to read. The scheme is then the first of:
 1. the scheme of `server.public_origin`, when set;
-2. `https` when the server itself serves HTTPS: `ssl.enabled`, the single port `443`, or the HTTPS listener of a dual port. The app knows its own listeners, so no guessing is involved;
+2. `https` when the server itself serves HTTPS: `ssl.enabled`, HTTPS-only mode, or the HTTPS listener of a dual port. The app knows its own listeners, so no guessing is involved;
 3. the scheme a trusted proxy last reported (`X-Forwarded-Proto`, `X-Forwarded-Ssl` or `X-Url-Scheme` on a request from a trusted peer, PART 12 "Trusted Proxies"), stored in `learned_origins.scheme` with the learned proxy hosts (the row with the newest `observed_at` whose `scheme` is not NULL wins; NULL means no report, so an upgraded row is never taken for an HTTPS observation; a project that stored a reported scheme elsewhere before this table existed moves it once, at the first start after the upgrade, into the newest row; a project with no such older store migrates nothing, and the next trusted-proxy request records the scheme) and so kept across restarts, so a proxy that terminates TLS is detected once its host has reached `min_samples` (until then step 4 applies);
 4. otherwise `http`: the proxy is expected to redirect to HTTPS, and a link that arrives as `http` is upgraded by it. The admin panel shows one notice ("Links are built as http: set `server.public_origin` to your https origin if your proxy terminates TLS") until a trusted proxy has reported `https` or an origin is set.
 
@@ -21372,7 +21377,7 @@ CREATE TABLE IF NOT EXISTS compliance_reports (
 // validateConfig is the last check of the MERGED values (after every layer has fallen through): a value still invalid, such as a port or a cross-field rule, takes its built-in default
 func validateConfig(cfg *Config) {
     // Example: server.port is a STRING holding one port ("8090") or two ("{http},{https}", "80,443"); a YAML integer is accepted
-    // and read as its decimal string. Every number must be 1-65535 and there are at most two (PART 5 "Dual Port Support")
+    // and read as its decimal string. Every number must be 1-65535 and there are at most two, except that the HTTP half may be a falsey word (`0`, `none`) for HTTPS only (PART 5 "Dual Port Support")
     if _, err := ParsePortSpec(cfg.Server.Port); err != nil {
         // 64000-64999 range
         randomPort := getRandomAvailablePort()
@@ -26892,11 +26897,13 @@ Displayed immediately after the header line, before URLs. Shows current mode and
 | Single HTTPS | `--port 443` | None | 443 |
 | Dual | `--port 80,443` | 80 | 443 |
 | Dual | `--port 8080,8443` | 8080 | 8443 |
+| HTTPS only | `--port 0:8443` | None | 8443 |
 
 **Rules:**
 - Single port: HTTP by default
 - **Exception: If single port is 443 → HTTPS-only mode**
-- Dual ports: First = HTTP, Second = HTTPS
+- Dual ports: First = HTTP, Second = HTTPS; `,` and `:` both separate them
+- A falsey first value (`0:8443`, `none:8443`) → HTTPS-only mode on the second port
 - **Override: `CONFIG(ssl.enabled)` can override HTTP → HTTPS on any port** (read by the full config load at startup step 13, not by the early peek: the bound socket is the same either way)
 
 **URL Format Rule:**
@@ -27136,7 +27143,7 @@ at the appropriate level — a healthy server prints nothing.
 
 ### Certificate Lookup Order
 
-**When this runs.** The lookup and any issuance happen only when HTTPS is active for a listener: `ssl.enabled` is `true`, the single port is `443` (HTTPS-only mode), or `server.port` is the dual form (`{http},{https}`, whose second listener is always HTTPS, whatever `ssl.enabled` says). With the defaults (`ssl.enabled: false`, a single port other than `443`) the server serves plain HTTP, looks for no certificate and requests none. Startup never turns `ssl.enabled` or `ssl.letsencrypt.enabled` on by itself, not even from a configured port or hostname.
+**When this runs.** The lookup and any issuance happen only when HTTPS is active for a listener: `ssl.enabled` is `true`, the server is in HTTPS-only mode (single port `443`, or no HTTP port), or `server.port` is the dual form (`{http},{https}`, whose second listener is always HTTPS, whatever `ssl.enabled` says). With the defaults (`ssl.enabled: false`, a single port other than `443`) the server serves plain HTTP, looks for no certificate and requests none. Startup never turns `ssl.enabled` or `ssl.letsencrypt.enabled` on by itself, not even from a configured port or hostname.
 
 **On startup, check for existing certificates in this order:**
 
@@ -37931,7 +37938,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 
 | Setting | Control | Default | Restart | Description |
 |---------|---------|---------|---------|-------------|
-| `server.port` | Text | random `64000-64999` saved at the first run (`80` in a container) | ⚠️ Yes | Listen port: one port or `"http,https"`; the saved value is shown, and `64580` in the examples is only an example |
+| `server.port` | Text | random `64000-64999` saved at the first run (`80` in a container) | ⚠️ Yes | Listen port: one port, `"http,https"`, or `"0:https"` for HTTPS only; the saved value is shown, and `64580` in the examples is only an example |
 | `server.mode` | Dropdown | `production` | ⚠️ Yes | `production` / `development` / `debug` |
 | `server.fqdn` | Text | (auto) | No | Host name detected at first run (informational; `DOMAIN` fixes the public host) |
 | `server.address` | Text | `[::]` | ⚠️ Yes | Listen address (`[::]` dual-stack, `0.0.0.0` IPv4 only) |
