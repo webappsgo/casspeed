@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -96,6 +97,40 @@ func TestRouteRecorderRejectsUndeclaredSubrouterMounts(t *testing.T) {
 		}
 	}()
 	router.Mount("/static/*", http.NotFoundHandler())
+}
+
+func TestMountedStaticAssetRoutePreservesGETAndContentType(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	root := chi.NewRouter()
+	server := &Server{Router: newRouteRecorder(root, registry, ""), routeRegistry: registry}
+	staticRoot, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		t.Fatalf("open embedded static root: %v", err)
+	}
+	server.mountStaticAssets(http.StripPrefix("/static", http.FileServer(http.FS(staticRoot))))
+
+	route, ok := registry.Match(http.MethodGet, "/static/css/common.css")
+	if !ok || route.Kind != "page" || route.OperationID != "getStaticAsset" {
+		t.Fatalf("static route declaration = %#v, matched=%t", route, ok)
+	}
+	if _, ok := registry.Match(http.MethodPost, "/static/*"); ok {
+		t.Fatal("static asset route unexpectedly declares POST")
+	}
+
+	response := httptest.NewRecorder()
+	root.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/static/css/common.css", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("static asset status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if contentType := response.Header().Get("Content-Type"); !strings.HasPrefix(contentType, "text/css") {
+		t.Fatalf("static asset Content-Type = %q, want text/css", contentType)
+	}
+
+	response = httptest.NewRecorder()
+	root.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/static/css/common.css", nil))
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("static POST status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
 }
 
 func TestRegisteredAPIRoutesUseCuratedOperations(t *testing.T) {

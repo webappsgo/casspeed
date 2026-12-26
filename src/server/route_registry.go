@@ -255,10 +255,13 @@ func (registry *routeRegistry) internalPath(path string) string {
 func registeredPathMatches(pattern, path string) bool {
 	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
 	pathParts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(patternParts) != len(pathParts) {
-		return false
-	}
 	for index, part := range patternParts {
+		if part == "*" {
+			return index < len(pathParts)
+		}
+		if index >= len(pathParts) {
+			return false
+		}
 		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
 			continue
 		}
@@ -266,7 +269,7 @@ func registeredPathMatches(pattern, path string) bool {
 			return false
 		}
 	}
-	return true
+	return len(patternParts) == len(pathParts)
 }
 
 func canonicalRoutePrefix(prefix, adminPath string) string {

@@ -70,6 +70,21 @@ var templateFS embed.FS
 //go:embed static/*
 var staticFS embed.FS
 
+var staticAssetRoute = swagger.Route{
+	Method: http.MethodGet, Kind: "page", Path: "/static/*",
+	OperationID: "getStaticAsset", Summary: "Serve an embedded static asset",
+	Auth: "none", Listed: false,
+}
+
+func (s *Server) resetRouteRegistry(cfg *config.Config) {
+	s.routeRegistry = &routeRegistry{apiBasePath: cfg.APIBasePath(), adminPath: configuredAdminPath(cfg)}
+	s.Router = newRouteRecorder(chi.NewRouter(), s.routeRegistry, "")
+}
+
+func (s *Server) mountStaticAssets(handler http.Handler) {
+	s.routeRegistry.Mount(s.Router, staticAssetRoute, handler)
+}
+
 func timeoutUnlessWebSocket(timeout time.Duration) func(http.Handler) http.Handler {
 	withTimeout := middleware.Timeout(timeout)
 	return func(next http.Handler) http.Handler {
@@ -1104,7 +1119,7 @@ func newStartupMaintenanceServer(cfg *config.Config, appMode *mode.State, config
 	}, func(r *http.Request, path string) string {
 		return prefixPagePath(requestPathPrefix(r), path)
 	})
-	s.Router = chi.NewRouter()
+	s.resetRouteRegistry(cfg)
 	s.Router.Use(middleware.RequestID)
 	s.Router.Use(securityHeaders(s))
 	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
@@ -1126,7 +1141,7 @@ func newStartupMaintenanceServer(cfg *config.Config, appMode *mode.State, config
 	adminPath := configuredAdminPath(cfg)
 	s.Router.Get("/server/"+adminPath+"/maintenance", s.maintenancePageAccess(s.handleAdminMaintenancePage))
 	staticHandler := http.FileServer(http.FS(staticFS))
-	s.Router.Handle("/static/*", staticHandler)
+	s.mountStaticAssets(staticHandler)
 	s.refreshHealthSnapshot()
 	return s
 }
@@ -1145,7 +1160,7 @@ func newStartupReadOnlyServer(cfg *config.Config, appMode *mode.State, configDir
 	s.UserHandler = handler.NewUserHandler(nil)
 	s.startupSharedConfig = sharedConfig
 	s.startupRecoveryDone = make(chan struct{})
-	s.Router = chi.NewRouter()
+	s.resetRouteRegistry(cfg)
 	s.Router.Use(middleware.RequestID)
 	s.Router.Use(securityHeaders(s))
 	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
@@ -1186,7 +1201,7 @@ func newStartupReadOnlyServer(cfg *config.Config, appMode *mode.State, configDir
 	staticRoot, err := fs.Sub(staticFS, "static")
 	if err == nil {
 		staticHandler := http.FileServer(http.FS(staticRoot))
-		s.Router.Handle("/static/*", http.StripPrefix("/static", staticHandler))
+		s.mountStaticAssets(http.StripPrefix("/static", staticHandler))
 	}
 	s.Router.NotFound(s.startupUnavailableRoute)
 	s.Router.MethodNotAllowed(s.startupUnavailableRoute)
@@ -1688,7 +1703,7 @@ func (s *Server) setupRoutes() {
 		panic(err)
 	}
 	staticHandler := http.FileServer(http.FS(staticRoot))
-	s.Router.Handle("/static/*", http.StripPrefix("/static", staticHandler))
+	s.mountStaticAssets(http.StripPrefix("/static", staticHandler))
 	s.Router.Get("/locales/{lang}.json", s.serveLocale)
 
 	// Root / public routes
