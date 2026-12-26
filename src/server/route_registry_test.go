@@ -300,6 +300,38 @@ func TestMountedGraphQLRoutesKeepDeclarationsAndDispatch(t *testing.T) {
 	}
 }
 
+func TestMountedMPCRoutesKeepDeclarationsAndDispatch(t *testing.T) {
+	registry := &routeRegistry{apiBasePath: "/api/v1"}
+	root := chi.NewRouter()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	rootRouter := newRouteRecorder(root, registry, "")
+	registry.MountOperationID(rootRouter, "mcpEndpointAlias", handler)
+	registry.MountOperationID(rootRouter, "mcpEndpointRootAlias", handler)
+	root.Route("/api/v1", func(api chi.Router) {
+		router := newRouteRecorder(api, registry, "/api/v1")
+		registry.MountOperationID(router, "mcpEndpoint", handler)
+	})
+
+	for _, route := range []struct {
+		path      string
+		operation string
+	}{
+		{"/api/v1/server/mcp", "mcpEndpoint"},
+		{"/api/mcp", "mcpEndpointAlias"},
+		{"/mcp", "mcpEndpointRootAlias"},
+	} {
+		registered, ok := registry.Match(http.MethodPost, route.path)
+		if !ok || registered.OperationID != route.operation || registered.Auth != "token" || !registered.MCPExcluded {
+			t.Errorf("route POST %s declaration = %#v, matched=%t", route.path, registered, ok)
+		}
+		response := httptest.NewRecorder()
+		root.ServeHTTP(response, httptest.NewRequest(http.MethodPost, route.path, nil))
+		if response.Code != http.StatusNoContent {
+			t.Errorf("route POST %s returned %d, want %d", route.path, response.Code, http.StatusNoContent)
+		}
+	}
+}
+
 func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
 	root := chi.NewRouter()

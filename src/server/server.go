@@ -1878,10 +1878,10 @@ func (s *Server) setupRoutes() {
 	}
 
 	// API v1 routes
-	s.Router.HandleFunc("/api/v1/server/mcp", s.handleMCP)
-	s.Router.HandleFunc("/api/mcp", s.handleMCP)
-	s.Router.HandleFunc("/mcp", s.handleMCP)
+	s.routeRegistry.MountOperationID(s.Router, "mcpEndpointAlias", s.handleMCP)
+	s.routeRegistry.MountOperationID(s.Router, "mcpEndpointRootAlias", s.handleMCP)
 	s.Router.Route("/api/v1", func(r chi.Router) {
+		s.routeRegistry.MountOperationID(r, "mcpEndpoint", s.handleMCP)
 		s.routeRegistry.MountOperationID(r, "executeGraphQL", http.HandlerFunc(graphqlHandler.ServeHTTP))
 		s.routeRegistry.MountOperationID(r, "executeGraphQLQuery", http.HandlerFunc(graphqlHandler.ServeHTTP))
 		s.routeRegistry.MountOperationID(r, "getContactFormDescription", http.HandlerFunc(s.ContactHandler.API))
