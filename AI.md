@@ -9632,7 +9632,6 @@ The `compliance.*` keys are exactly the switches above. An option of one standar
 | `features.custom_domains.max_domains_per_org` | `20` | Domains per organization (0 = unlimited) |
 | `features.custom_domains.require_ssl` | `true` | Require TLS on every custom domain |
 | `features.custom_domains.allow_apex` | `true` | Allow apex domains |
-| `features.custom_domains.allow_subdomain` | `true` | Allow subdomains |
 | `features.custom_domains.allow_wildcard` | `false` | Allow wildcard domains |
 | `features.custom_domains.verification_ttl` | `24h` | Verification token lifetime |
 | `features.custom_domains.reserved` | `["localhost", "*.local", "*.test", "*.example", "*.invalid"]` | Domains that cannot be used (list) |
@@ -72826,9 +72825,6 @@ features:
     # Allow apex domains (example.com)
     allow_apex: true
 
-    # Allow subdomains (sub.example.com)
-    allow_subdomain: true
-
     # Allow wildcard domains (*.example.com)
     allow_wildcard: false
 
@@ -72879,6 +72875,8 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     is_wildcard         INTEGER NOT NULL DEFAULT 0,
     -- Whether the name serves the web UI and API ("Domain Uses")
     web_enabled         INTEGER NOT NULL DEFAULT 1,
+    -- Whether the owner lets this verified name cover the names under it ("Covered Subdomains")
+    cover_subdomains    INTEGER NOT NULL DEFAULT 1,
     -- The verified domain covering this subdomain; NULL when the name is verified itself
     parent_id           INTEGER,
 
@@ -72937,7 +72935,7 @@ CREATE TABLE IF NOT EXISTS custom_domain_audit (
     domain_id       INTEGER REFERENCES custom_domains(id) ON DELETE NO ACTION,
     -- snapshot of the domain name taken when the row is written, so a row stays readable after the domain is gone
     domain_name     TEXT NOT NULL,
-    -- created, verified, ssl_issued, target_changed, suspended, deleted
+    -- created, verified, ssl_issued, target_changed, subdomains_changed, suspended, deleted
     action          TEXT NOT NULL,
     -- user, org, admin, system
     actor_type      TEXT NOT NULL,
@@ -72974,11 +72972,12 @@ Stored as `target_type` (empty = main namespace) and `target_id`; given in reque
 - `{fqdn}` and names under it, reserved names and blocked patterns
 - A name another account verified with its own TXT record, and everything under it (the most specific verified domain wins)
 - What IDEA.md excludes for a use, with the reason
-- Any name at all while `allow_subdomain` is `false`
+- Every name under a domain whose owner switched `cover_subdomains` off; each then needs its own TXT record
 
 | Rule | Behavior |
 |------|----------|
 | **Owner and state** | A covered name belongs to the verified domain's owner and follows it: suspended, unverified or deleted takes every covered name with it |
+| **Owner setting** | `cover_subdomains` belongs to each verified domain, on by default; the user, or an organization owner or admin, changes it at any time. Switching it off suspends the covered names (`suspended_reason` `covering_off`) with their targets kept; switching it on restores them |
 | **Adding** | The owner adds the name like any domain and switches on the uses it needs; it is created already verified |
 | **Web serving** | In order: the target the owner assigned to that name; else, on a web-enabled domain, for a resource type IDEA.md declares name-addressable, the owner's resource whose slug is the label directly under it (`repo.example.com` serves `repo`); else `404` |
 | **Storage** | A `custom_domains` row with `parent_id` set and an empty verification token, created when the owner adds the name, or at the first request or TLS handshake for a name-addressable resource. It does not count against `max_domains_per_user` or `max_domains_per_org` |
@@ -73115,6 +73114,7 @@ Every `POST` row is a CSRF-protected form that calls the same service as its pai
 | `/users/domains/add` | POST | Add the domain (`POST /api/{api_version}/users/domains`) |
 | `/users/domains/{domain}` | GET | Domain details and management |
 | `/users/domains/{domain}/target` | POST | Choose what the domain serves (`POST /api/{api_version}/users/domains/{domain}/target`) |
+| `/users/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`POST /api/{api_version}/users/domains/{domain}/subdomains`) |
 | `/users/domains/{domain}/dns` | GET | DNS configuration instructions |
 | `/users/domains/{domain}/ssl` | GET | SSL configuration |
 | `/users/domains/{domain}/ssl` | POST | Configure SSL with the provider and credential fields (`POST /api/{api_version}/users/domains/{domain}/ssl`) |
@@ -73134,6 +73134,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/orgs/{slug}/domains/add` | POST | Add the domain (`POST /api/{api_version}/orgs/{slug}/domains`) |
 | `/orgs/{slug}/domains/{domain}` | GET | Domain details and management |
 | `/orgs/{slug}/domains/{domain}/target` | POST | Choose what the domain serves (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/target`) |
+| `/orgs/{slug}/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/subdomains`) |
 | `/orgs/{slug}/domains/{domain}/dns` | GET | DNS configuration instructions |
 | `/orgs/{slug}/domains/{domain}/ssl` | GET | SSL configuration |
 | `/orgs/{slug}/domains/{domain}/ssl` | POST | Configure SSL (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/ssl`) |
@@ -73162,6 +73163,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/api/{api_version}/users/domains` | POST | Add new domain |
 | `/api/{api_version}/users/domains/{domain}` | GET | Get domain details |
 | `/api/{api_version}/users/domains/{domain}/target` | POST | Choose what the domain serves (`{"target": ...}`) |
+| `/api/{api_version}/users/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`{"cover_subdomains": false}`) |
 | `/api/{api_version}/users/domains/{domain}` | DELETE | Remove domain |
 | `/api/{api_version}/users/domains/{domain}/verify` | POST | Trigger verification |
 | `/api/{api_version}/users/domains/{domain}/dns` | GET | Get DNS records to configure |
@@ -73177,6 +73179,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/api/{api_version}/orgs/{slug}/domains` | POST | Org owner/admin | Add a domain using the user-domain create request; returns the created domain |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}` | GET | Org owner/admin | Get domain details; same response schema as user domains |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}/target` | POST | Org owner/admin | Choose what the domain serves; same request and response as user domains |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/subdomains` | POST | Org owner/admin | Switch subdomain covering on or off; same request and response as user domains |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}` | DELETE | Org owner/admin | Remove the domain; same response as user-domain deletion |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}/verify` | POST | Org owner/admin | Trigger TXT verification; same request/response as user-domain verification |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}/dns` | GET | Org owner/admin | Get DNS records to configure; same response schema as user domains |
@@ -73223,6 +73226,7 @@ Response:
     "id": 123,
     "domain": "api.mycompany.com",
     "target": {"type": "profile", "id": 123},
+    "cover_subdomains": true,
     "status": "pending",
     "verification_status": "pending",
     "verification_token": "verify_abc123def456",
@@ -73835,6 +73839,7 @@ When implementing custom domains for a project:
 - [ ] Implement TXT record ownership verification
 - [ ] Let the owner choose what each domain serves ("Domain Target")
 - [ ] Serve subdomains of a verified domain without re-verification, for every use ("Covered Subdomains")
+- [ ] Let each owner switch subdomain covering per domain (`cover_subdomains`)
 - [ ] Implement SSL issuance via ACME (HTTP-01, TLS-ALPN-01, or DNS-01)
 - [ ] Add scheduled tasks (verification retry, SSL renewal, cleanup)
 - [ ] Add domain caching
