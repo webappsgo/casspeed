@@ -10,6 +10,8 @@ The server binary also accepts maintenance operations. `--maintenance backup tes
 
 Restore authorization follows the server restore policy: first-run restore and root restore are allowed, while the installed service account must authenticate an enabled administrator interactively. Other local users are denied. Typed confirmation is still required after authorization, and non-interactive restore is refused.
 
+After a successful restore, the primary administrator must verify access with a one-time setup token before signing in. A single instance stores only the token hash in `setup_token.txt`; a cluster stores it in shared recovery state. The CLI displays the token once on an interactive terminal. If it cannot display the token, root can rotate it with `--maintenance setup-token`.
+
 Encryption-key rotation uses the same service as the administrator security page. It requires root or the operator token, the typed confirmation `encryption_key`, and a 10–500 character reason. In a terminal, the confirmation and reason can be entered at prompts; non-interactive runs must supply them as flags.
 
 ```sh
