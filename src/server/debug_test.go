@@ -1,9 +1,11 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -75,6 +77,69 @@ func TestDebugRouteRegistrationRequiresDebugMode(t *testing.T) {
 				t.Fatalf("debug=%t status = %d, want %d", debug, response.Code, want)
 			}
 		})
+	}
+}
+
+func TestDebugRoutesMatchDeclaredMethods(t *testing.T) {
+	server := minimalServer()
+	server.Mode = &mode.State{Mode: mode.AppModeProduction, Debug: true}
+	operatorToken := "adm_" + strings.Repeat("a", 32)
+	server.operatorTokenHash = sha256.Sum256([]byte(operatorToken))
+	registry := &routeRegistry{apiBasePath: "/api/v1", adminPath: "administration"}
+	root := chi.NewRouter()
+	server.Router = newRouteRecorder(root, registry, "")
+	server.routeRegistry = registry
+	server.registerDebugRoutes(server.Router)
+
+	getOnly := []string{
+		"/debug/pprof", "/debug/pprof/heap", "/debug/pprof/goroutine", "/debug/pprof/allocs",
+		"/debug/pprof/block", "/debug/pprof/mutex", "/debug/pprof/threadcreate", "/debug/pprof/cmdline",
+		"/debug/pprof/profile", "/debug/pprof/trace", "/debug/vars", "/debug/config", "/debug/routes",
+		"/debug/cache", "/debug/db", "/debug/scheduler", "/debug/memory", "/debug/goroutines",
+		"/debug/error500", "/debug/components",
+	}
+	for _, path := range getOnly {
+		route, ok := registry.Match(http.MethodGet, path)
+		if !ok || !route.Internal {
+			t.Errorf("GET %s is missing from internal route inventory: %#v, matched=%t", path, route, ok)
+		}
+		if _, ok := registry.Match(http.MethodPost, path); ok {
+			t.Errorf("POST %s is unexpectedly registered", path)
+		}
+		request := httptest.NewRequest(http.MethodPost, path, nil)
+		request.Header.Set("Authorization", "Bearer "+operatorToken)
+		response := httptest.NewRecorder()
+		root.ServeHTTP(response, request)
+		if response.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s status = %d, want %d", path, response.Code, http.StatusMethodNotAllowed)
+		}
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if _, ok := registry.Match(method, "/debug/pprof/symbol"); !ok {
+			t.Errorf("%s /debug/pprof/symbol is missing from route inventory", method)
+		}
+	}
+}
+
+func TestDebugProcessArgumentsAreNotExposed(t *testing.T) {
+	originalArgs := os.Args
+	os.Args = []string{"casspeed", "debug-credential-marker"}
+	defer func() { os.Args = originalArgs }()
+
+	server := minimalServer()
+	commandResponse := httptest.NewRecorder()
+	server.handleDebugCmdline(commandResponse, httptest.NewRequest(http.MethodGet, "/debug/pprof/cmdline", nil))
+	if commandResponse.Body.String() != "casspeed" {
+		t.Fatalf("sanitized cmdline response = %q, want executable name only", commandResponse.Body.String())
+	}
+
+	varsResponse := httptest.NewRecorder()
+	server.handleDebugVars(varsResponse, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
+	if !json.Valid(varsResponse.Body.Bytes()) {
+		t.Fatalf("debug vars response is invalid JSON: %s", varsResponse.Body.String())
+	}
+	if strings.Contains(varsResponse.Body.String(), "debug-credential-marker") || strings.Contains(varsResponse.Body.String(), `"cmdline"`) {
+		t.Fatalf("debug vars exposed process arguments: %s", varsResponse.Body.String())
 	}
 }
 

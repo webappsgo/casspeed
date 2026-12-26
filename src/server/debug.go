@@ -2,9 +2,12 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"expvar"
 	"net/http"
 	"net/http/pprof"
+	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/go-chi/chi/v5"
@@ -24,20 +27,21 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 	r.Route("/debug", func(r chi.Router) {
 		r.Use(s.requireOperatorDebug)
 		// pprof endpoints
-		r.HandleFunc("/pprof/", pprof.Index)
-		r.HandleFunc("/pprof/cmdline", pprof.Cmdline)
-		r.HandleFunc("/pprof/profile", pprof.Profile)
-		r.HandleFunc("/pprof/symbol", pprof.Symbol)
-		r.HandleFunc("/pprof/trace", pprof.Trace)
-		r.Handle("/pprof/heap", pprof.Handler("heap"))
-		r.Handle("/pprof/goroutine", pprof.Handler("goroutine"))
-		r.Handle("/pprof/allocs", pprof.Handler("allocs"))
-		r.Handle("/pprof/block", pprof.Handler("block"))
-		r.Handle("/pprof/mutex", pprof.Handler("mutex"))
-		r.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
+		r.Get("/pprof", pprof.Index)
+		r.Get("/pprof/cmdline", s.handleDebugCmdline)
+		r.Get("/pprof/profile", pprof.Profile)
+		r.Get("/pprof/symbol", pprof.Symbol)
+		r.Post("/pprof/symbol", pprof.Symbol)
+		r.Get("/pprof/trace", pprof.Trace)
+		r.Method(http.MethodGet, "/pprof/heap", pprof.Handler("heap"))
+		r.Method(http.MethodGet, "/pprof/goroutine", pprof.Handler("goroutine"))
+		r.Method(http.MethodGet, "/pprof/allocs", pprof.Handler("allocs"))
+		r.Method(http.MethodGet, "/pprof/block", pprof.Handler("block"))
+		r.Method(http.MethodGet, "/pprof/mutex", pprof.Handler("mutex"))
+		r.Method(http.MethodGet, "/pprof/threadcreate", pprof.Handler("threadcreate"))
 
 		// expvar
-		r.Handle("/vars", expvar.Handler())
+		r.Get("/vars", s.handleDebugVars)
 
 		// Custom debug endpoints
 		r.Get("/config", s.handleDebugConfig)
@@ -52,6 +56,27 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Get("/memory", s.handleDebugMemory)
 		r.Get("/goroutines", s.handleDebugGoroutines)
 	})
+}
+
+// handleDebugCmdline returns only the executable name, never its arguments.
+func (s *Server) handleDebugCmdline(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(filepath.Base(os.Args[0])))
+}
+
+// handleDebugVars returns runtime variables without the process argument list.
+func (s *Server) handleDebugVars(w http.ResponseWriter, _ *http.Request) {
+	variables := make(map[string]json.RawMessage)
+	expvar.Do(func(value expvar.KeyValue) {
+		if value.Key == "cmdline" {
+			return
+		}
+		variables[value.Key] = json.RawMessage(value.Value.String())
+	})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(variables); err != nil {
+		http.Error(w, "unable to encode runtime variables", http.StatusInternalServerError)
+	}
 }
 
 // handleDebugConfig returns sanitized configuration.
