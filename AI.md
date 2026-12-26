@@ -72906,7 +72906,7 @@ CREATE TABLE IF NOT EXISTS custom_domains (
 
     -- What the domain serves ("Domain Target"): '' and NULL are the owner's main namespace
     target_type         TEXT NOT NULL DEFAULT '',
-    target_id           INTEGER,
+    target_id           TEXT,
 
     -- Domain info
     -- The custom domain
@@ -73003,7 +73003,7 @@ CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain
 | **Target removed** | A deleted or transferred target returns its domains to the main namespace, audited the same way |
 | **Serving** | `/` on the domain is the target; paths below it are the target's own |
 
-Stored as `target_type` (empty = main namespace) and `target_id`; given in requests and responses as `"target": null` or `"target": {"type": "profile", "id": 123}`.
+Stored as `target_type` (empty = main namespace) and `target_id`; given in requests and responses as `"target": null` or `"target": {"type": "profile", "id": "123"}`. `target_id` holds the resource's own identifier as text, whatever its type (a number in decimal, a UUID, an opaque string), and `id` is always a JSON string.
 
 ## Covered Subdomains
 
@@ -73262,7 +73262,7 @@ Each route is scoped by both authenticated organization membership and `{slug}`;
 POST /api/{api_version}/users/domains
 {
   "domain": "api.mycompany.com",
-  "target": {"type": "profile", "id": 123}
+  "target": {"type": "profile", "id": "123"}
 }
 
 Response:
@@ -73271,7 +73271,7 @@ Response:
   "data": {
     "id": 123,
     "domain": "api.mycompany.com",
-    "target": {"type": "profile", "id": 123},
+    "target": {"type": "profile", "id": "123"},
     "web_enabled": true,
     "cover_subdomains": true,
     "status": "pending",
