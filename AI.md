@@ -72792,6 +72792,21 @@ Does your app serve public-facing content for users?
 - **E-commerce**: `shop.mybrand.com` → merchant's storefront
 - **Status page**: `status.company.com` → company's status page
 
+## Web Domains Only
+
+**A custom domain in this PART serves the web UI and API over HTTP(S), and nothing else. Any other use of a domain is a separate feature, declared in IDEA.md, with its own claim.**
+
+| Use | Separate claim for |
+|-----|--------------------|
+| Web (this PART) | Serving pages and API requests on the name |
+| Email | Sending and receiving mail for the name (MX, SPF, DKIM, DMARC) |
+| DNS hosting | Managing the zone's records (A, AAAA, CNAME and the rest) |
+
+- Each claim has its own storage, verification token, status, limits and settings. Verifying, suspending or deleting one never changes another
+- "Domain Target" and "Covered Subdomains" apply to web domains only
+- The A, AAAA and CNAME records in this PART only point web traffic at the server; adding a web domain manages no zone and accepts no mail
+- Several claims on one name each publish their own TXT value at `_verify.{domain}`; the values coexist
+
 ## Feature Configuration
 
 **Configure custom domains in `server.yml`** (the feature itself is activated by the project's SPEC.md declaration, never by a flag; these keys only set limits and rules):
