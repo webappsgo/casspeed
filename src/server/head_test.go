@@ -125,6 +125,30 @@ func TestRouterServesHeadThroughGetPageRoute(t *testing.T) {
 	}
 }
 
+func TestLLMSRoutesUseImplicitHeadWithoutExplicitRegistrations(t *testing.T) {
+	server := newRouteDriftServer(t)
+	for _, path := range []string{"/llms.txt", "/.well-known/llms.txt"} {
+		for _, route := range server.routeRegistry.routes {
+			if route.Method == http.MethodHead && route.RuntimePath == path {
+				t.Fatalf("%s has an explicit HEAD route registration", path)
+			}
+		}
+		getResponse := httptest.NewRecorder()
+		server.Router.ServeHTTP(getResponse, httptest.NewRequest(http.MethodGet, "http://casspeed.example"+path, nil))
+		headResponse := httptest.NewRecorder()
+		server.Router.ServeHTTP(headResponse, httptest.NewRequest(http.MethodHead, "http://casspeed.example"+path, nil))
+		if headResponse.Code != getResponse.Code || headResponse.Code != http.StatusOK {
+			t.Fatalf("GET/HEAD %s status = %d/%d", path, getResponse.Code, headResponse.Code)
+		}
+		if headResponse.Body.Len() != 0 {
+			t.Fatalf("HEAD %s body has %d bytes", path, headResponse.Body.Len())
+		}
+		if headResponse.Header().Get("Content-Type") != getResponse.Header().Get("Content-Type") {
+			t.Fatalf("GET/HEAD %s content type = %q/%q", path, getResponse.Header().Get("Content-Type"), headResponse.Header().Get("Content-Type"))
+		}
+	}
+}
+
 func TestHeadDoesNotSetSessionOrCSRFState(t *testing.T) {
 	server := newRouteDriftServer(t)
 	request := httptest.NewRequest(http.MethodHead, "http://casspeed.example/", nil)

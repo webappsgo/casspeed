@@ -1860,9 +1860,7 @@ func (s *Server) setupRoutes() {
 	s.Router.Get("/branding-assets/{name}", s.handleBrandingAsset)
 	s.Router.Get("/robots.txt", s.handleRobotsTxt)
 	s.Router.Get("/llms.txt", s.handleLLMS)
-	s.Router.Head("/llms.txt", s.handleLLMS)
 	s.Router.Get("/.well-known/llms.txt", s.handleLLMS)
-	s.Router.Head("/.well-known/llms.txt", s.handleLLMS)
 	s.Router.Get("/sitemap.xml", s.handleSitemap)
 	s.Router.Get("/feed.xml", s.handleAtomFeed)
 	s.Router.Get("/rss.xml", s.handleRSSFeed)
@@ -1948,9 +1946,6 @@ func (s *Server) setupRoutes() {
 			})
 			r.Post("/server/auth/oidc/{provider}/callback", func(w http.ResponseWriter, req *http.Request) {
 				s.handleOIDCLoginExchange(w, req, chi.URLParam(req, "provider"))
-			})
-			r.Post("/server/auth/oidc/{provider}/backchannel-logout", func(w http.ResponseWriter, req *http.Request) {
-				s.handleOIDCBackchannelLogout(w, req, chi.URLParam(req, "provider"))
 			})
 		}
 		if configuredExternalProviderEnabled(s.Config, "oidc", "") || configuredExternalProviderEnabled(s.Config, "ldap", "") || configuredExternalProviderEnabled(s.Config, "saml", "") {

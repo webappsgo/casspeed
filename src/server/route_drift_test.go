@@ -135,7 +135,7 @@ func TestProjectAPIRoutesMatchRouterAndOpenAPI(t *testing.T) {
 				internalRouterRoutes[key] = route
 				continue
 			}
-			if strings.HasPrefix(path, "/api/") || path == "/mcp" {
+			if strings.HasPrefix(path, "/api/") || path == "/mcp" || route.Path == "/server/auth/oidc/{}/backchannel-logout" {
 				route.Class = "API"
 				routerRoutes[key] = route
 			} else {
@@ -738,6 +738,36 @@ func newRouteDriftServer(t *testing.T) *Server {
 	return server
 }
 
+func TestOIDCBackchannelLogoutIsMountedOnlyOutsideVersionedAPI(t *testing.T) {
+	server := newRouteDriftServer(t)
+	path := "/server/auth/oidc/oidc/backchannel-logout"
+	versionedPath := "/api/v1" + path
+
+	rootResponse := httptest.NewRecorder()
+	server.Router.ServeHTTP(rootResponse, httptest.NewRequest(http.MethodPost, path, nil))
+	if rootResponse.Code == http.StatusNotFound {
+		t.Fatal("root OIDC back-channel logout route is not mounted")
+	}
+
+	versionedResponse := httptest.NewRecorder()
+	server.Router.ServeHTTP(versionedResponse, httptest.NewRequest(http.MethodPost, versionedPath, nil))
+	if versionedResponse.Code != http.StatusNotFound {
+		t.Fatalf("versioned OIDC back-channel route status = %d, want %d", versionedResponse.Code, http.StatusNotFound)
+	}
+
+	rootMount, versionedMount := false, false
+	for _, route := range server.routeRegistry.routes {
+		if route.Method != http.MethodPost || route.Path != "/server/auth/oidc/{provider}/backchannel-logout" {
+			continue
+		}
+		rootMount = rootMount || route.RuntimePath == "/server/auth/oidc/{provider}/backchannel-logout"
+		versionedMount = versionedMount || route.RuntimePath == "/api/v1/server/auth/oidc/{provider}/backchannel-logout"
+	}
+	if !rootMount || versionedMount {
+		t.Fatalf("back-channel route mounts: root=%t versioned=%t", rootMount, versionedMount)
+	}
+}
+
 func routeDriftSAMLMetadata(t *testing.T) string {
 	t.Helper()
 	certificatePEM, _, err := generateExternalSAMLKeypair(time.Now().UTC(), 365*24*time.Hour)
@@ -1040,7 +1070,7 @@ func templateRouteClass(originalPath, canonicalPath string) string {
 	if isInternalContractPath(canonicalPath) {
 		return "INTERNAL"
 	}
-	if strings.HasPrefix(originalPath, "/api/") || originalPath == "/mcp" {
+	if strings.HasPrefix(originalPath, "/api/") || originalPath == "/mcp" || canonicalPath == "/server/auth/oidc/{}/backchannel-logout" {
 		return "API"
 	}
 	return "PAGE"
