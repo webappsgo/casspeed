@@ -64579,6 +64579,23 @@ func resolveYamlExtension(path string) string {
 - Every flag with a stored default has a key here ("Flag Defaults from Config"); the exceptions are the flags that name a file, a profile or a one-run action (`--config`, `--user`, `--admin`, `--shell`, `--help`, `--version`).
 - The client never writes `auth.token`, `server.primary` or any other key silently, except the documented cases: the flag rule in the rows above, and `server.cluster`.
 
+**Pager (`output.pager`):** a pager is never used when stdout is not a terminal, nor for `json` output under `auto`.
+
+- `auto`: page `table` and `plain` output taller than the terminal, only when stdin and stdout are terminals and `TERM` is not `dumb`
+- `always`: page all command output that goes to a terminal; `never`: print directly
+- The command is `PAGER` when set and not empty (split on spaces, run without a shell), else `less`, else `more`; when `less` is used and `LESS` is unset, it gets `LESS=FRX`
+- A pager that is missing or does not start: the output is printed directly, with no error. A pager the user quits early is not an error, and the command keeps its own exit code
+
+**Response cache (`cache.*`):** the client is a private HTTP cache as RFC 9111 defines it.
+
+- Only a `200` answer to a `GET` is stored, and never one marked `no-store`
+- Freshness is the response's own lifetime; a response that gives none lasts `cache.ttl`
+- The key is the method, the full URL, `Accept`, `Accept-Language` and the SHA-256 of the token in use, so one token never reads another's entry
+- An expired entry is revalidated with `If-None-Match` or `If-Modified-Since`; it is never served stale, so a network error is reported as an error
+- A successful request that is not `GET` or `HEAD` drops every entry of that server and token
+- Entries are files (`0600`, directory `0700`) under `{cache_dir}/http/`, each named by the SHA-256 of its key and written atomically; an unreadable entry is deleted and fetched again; over `cache.max_size` the least recently used go first
+- With `cache.enabled` falsey nothing is read from or written to the cache
+
 ### cli.yml Configuration
 
 **EVERYTHING must be configurable via cli.yml. Sane defaults match server where applicable.**
@@ -64620,7 +64637,7 @@ output:
   color: auto
   # true or false forces emojis, only while NO_COLOR is unset and never under TERM=dumb; leave unset for automatic
   # emoji: true
-  # auto, always, never (use less/more for long output)
+  # auto, always, never ("Pager")
   pager: auto
   # Suppress non-essential output
   quiet: false
