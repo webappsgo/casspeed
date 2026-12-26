@@ -10619,11 +10619,11 @@ A user service always runs with the per-user paths of "User (non-privileged)" fo
 
 | HTTP Port | HTTPS Port | Behavior |
 |-----------|------------|----------|
-| Any | Any | Both ports active; the HTTP port redirects to HTTPS ("HTTP redirect" below) |
+| A port | A port | Both ports active; the HTTP port redirects to HTTPS ("HTTP redirect" below) |
 | 80 | 443 | Let's Encrypt challenges enabled, standard web ports |
 | 64xxx | 64xxx+1 | Common pattern for random ports |
 
-**HTTP redirect.** In the dual form the HTTP listener has no setting and no off switch: it answers every request with `308 Permanent Redirect` (the method and body are kept on replay) to the same path and query on `https://{host}[:{https_port}]`, where the port is omitted when it is `443`. `{host}` is the request's host name when it is an own host (the request `Host` rule of "Resolution Order"), otherwise the resolved `{fqdn}`, so a forged `Host` header never makes an open redirect. Three kinds of request are never redirected and are served as plain HTTP: the ACME HTTP-01 challenge path (`/.well-known/acme-challenge/*`), a request whose peer is a loopback address (the local health query of `--status` and a container health check), and a request detected as a Tor or I2P request (an overlay address stays `http://`, never receives an HTTPS redirect and never gets HSTS, "overlay HTTP semantics"). An operator who needs plain HTTP uses the single-port form. The HTTPS listener adds HSTS as usual.
+**HTTP redirect.** In a dual form that has an HTTP port the HTTP listener (HTTPS only has none, so it sends no redirect) has no setting and no off switch: it answers every request with `308 Permanent Redirect` (the method and body are kept on replay) to the same path and query on `https://{host}[:{https_port}]`, where the port is omitted when it is `443`. `{host}` is the request's host name when it is an own host (the request `Host` rule of "Resolution Order"), otherwise the resolved `{fqdn}`, so a forged `Host` header never makes an open redirect. Three kinds of request are never redirected and are served as plain HTTP: the ACME HTTP-01 challenge path (`/.well-known/acme-challenge/*`), a request whose peer is a loopback address (the local health query of `--status` and a container health check), and a request detected as a Tor or I2P request (an overlay address stays `http://`, never receives an HTTPS redirect and never gets HSTS, "overlay HTTP semantics"). An operator who needs plain HTTP uses the single-port form. The HTTPS listener adds HSTS as usual.
 
 **`8090` and `8443` below are example values only, never defaults: the default is the random 64xxx port (`80` in an application container), see "Port Selection Logic".**
 
@@ -26690,7 +26690,7 @@ func isDevTLD(host, projectName string) bool {
 | 1 | `{app_name}: {project_version}` | Always, except in the small layout (it prints the name and the first URL only); the version is never replaced by any other text |
 | 2 | `mode: {app_mode}` | Always; `{app_mode}` is `GetAppModeString()`: `production`, `development` or `debug`, with ` [debugging]` appended when debugging is on, never a separate line |
 | 3 | `running as: {user} {group}` | Always; the effective user and group of the process AFTER the privilege drop (the numeric ID when a name does not resolve; on Windows the account name and no group) |
-| 4 | `listening on: {global_ip}:{port}` | The server's global (public) address ("Public IP" refresh) and the bound port of its HTTP listener, ONE line (an IPv6 literal in brackets); another protocol listener has its own row below, never a second `listening on` line; omitted when no global address is known |
+| 4 | `listening on: {global_ip}:{port}` | The server's global (public) address ("Public IP" refresh) and the bound port of its HTTP listener (the HTTPS listener in HTTPS-only mode), ONE line (an IPv6 literal in brackets); another protocol listener has its own row below, never a second `listening on` line; omitted when no global address is known |
 | 5 | `http://{onion_address}` | Only while the hidden service runs and its address is known |
 | 6 | `http://{i2p_address}` | Only while I2P runs and its address is known |
 | 7 | `smtp: {smtp_address}:{smtp_port}` | Only while the project's SMTP listener runs |
