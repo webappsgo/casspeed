@@ -72792,20 +72792,20 @@ Does your app serve public-facing content for users?
 - **E-commerce**: `shop.mybrand.com` → merchant's storefront
 - **Status page**: `status.company.com` → company's status page
 
-## Web Domains Only
+## Domain Uses
 
-**A custom domain in this PART serves the web UI and API over HTTP(S), and nothing else. Any other use of a domain is a separate feature, declared in IDEA.md, with its own claim.**
+**Ownership is proven once; each use of the name is switched on separately.** A custom domain here serves the web UI and API over HTTP(S). Email, DNS hosting and any other use of a domain are separate features, declared in IDEA.md.
 
-| Use | Separate claim for |
-|-----|--------------------|
+| Use | What it covers |
+|-----|----------------|
 | Web (this PART) | Serving pages and API requests on the name |
 | Email | Sending and receiving mail for the name (MX, SPF, DKIM, DMARC) |
 | DNS hosting | Managing the zone's records (A, AAAA, CNAME and the rest) |
 
-- Each claim has its own storage, verification token, status, limits and settings. Verifying, suspending or deleting one never changes another
-- "Domain Target" and "Covered Subdomains" apply to web domains only
-- The A, AAAA and CNAME records in this PART only point web traffic at the server; adding a web domain manages no zone and accepts no mail
-- Several claims on one name each publish their own TXT value at `_verify.{domain}`; the values coexist
+- One verified name serves every use its owner switches on, with no second TXT record: `example.com` verified for DNS hosting lets `panel.example.com` serve the web UI
+- Each use has its own on/off state, status, limits and settings. Switching one on, suspending or removing it never changes another: a web domain manages no zone and accepts no mail
+- For web that state is `web_enabled`; a name verified for another use only is a `custom_domains` row with it off
+- "Domain Target" is a web setting
 
 ## Feature Configuration
 
@@ -72877,6 +72877,8 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     is_apex             INTEGER NOT NULL DEFAULT 0,
     -- Is wildcard (*.example.com)
     is_wildcard         INTEGER NOT NULL DEFAULT 0,
+    -- Whether the name serves the web UI and API ("Domain Uses")
+    web_enabled         INTEGER NOT NULL DEFAULT 1,
     -- The verified domain covering this subdomain; NULL when the name is verified itself
     parent_id           INTEGER,
 
@@ -72965,17 +72967,22 @@ Stored as `target_type` (empty = main namespace) and `target_id`; given in reque
 
 ## Covered Subdomains
 
-**Verifying a domain covers every name under it: with `example.com` verified, `profile.example.com` needs no TXT record of its own, only DNS that points it at the server.** A repository host, for example, has one verified domain per user or organization and a subdomain per repository.
+**Verifying a domain covers every name under it, for every use: `profile.example.com` needs no TXT record of its own.** A repository host has one verified domain per user or organization and a subdomain per repository; a hosting service gives `example.com` its mail and zone and `panel.example.com` its web panel.
+
+**Every name under a verified domain is covered, except:**
+
+- `{fqdn}` and names under it, reserved names and blocked patterns
+- A name another account verified with its own TXT record, and everything under it (the most specific verified domain wins)
+- What IDEA.md excludes for a use, with the reason
+- Any name at all while `allow_subdomain` is `false`
 
 | Rule | Behavior |
 |------|----------|
-| **Owner and state** | A covered subdomain belongs to the verified domain's owner and follows it: suspended, unverified or deleted takes every covered subdomain with it |
-| **Serving** | In order: the target the owner assigned to that name; else, for a resource type IDEA.md declares name-addressable, the owner's resource whose slug is the label directly under the domain (`repo.example.com` serves `repo`); else `404` |
-| **Assigning** | The owner adds the name like any domain and picks its target ("Domain Target"); it is created already verified and active |
+| **Owner and state** | A covered name belongs to the verified domain's owner and follows it: suspended, unverified or deleted takes every covered name with it |
+| **Adding** | The owner adds the name like any domain and switches on the uses it needs; it is created already verified |
+| **Web serving** | In order: the target the owner assigned to that name; else, on a web-enabled domain, for a resource type IDEA.md declares name-addressable, the owner's resource whose slug is the label directly under it (`repo.example.com` serves `repo`); else `404` |
 | **Storage** | A `custom_domains` row with `parent_id` set and an empty verification token, created when the owner adds the name, or at the first request or TLS handshake for a name-addressable resource. It does not count against `max_domains_per_user` or `max_domains_per_org` |
 | **Certificates** | Issued only for a name that serves something, never for an arbitrary label, so random names cannot use up the CA's rate limits. A wildcard certificate (DNS-01) covers every label directly under the domain |
-| **Other owners** | Another account gets a name under a verified domain only by verifying that name with its own TXT record; the most specific verified domain wins |
-| **Never covered** | `{fqdn}` and names under it, reserved names and blocked patterns. `allow_subdomain: false` turns covering off |
 
 ## Domain Resolution Flow
 
@@ -73031,7 +73038,7 @@ func (r *DomainResolver) Resolve(host string) (*CustomDomain, error) {
         SELECT id, owner_type, owner_id, target_type, target_id, domain, status, ssl_enabled,
                ssl_cert_pem, ssl_key_pem, ssl_expires_at
         FROM custom_domains
-        WHERE domain = ? AND status = 'active'
+        WHERE domain = ? AND status = 'active' AND web_enabled = 1
     `, host).Scan(
         &domain.ID, &domain.OwnerType, &domain.OwnerID, &domain.TargetType, &domain.TargetID, &domain.Domain,
         &domain.Status, &domain.SSLEnabled, &domain.SSLCertPEM,
@@ -73194,9 +73201,9 @@ Each route is scoped by both authenticated organization membership and `{slug}`;
 
 **Ownership is proven with a TXT record: the server issues a verification token and the owner publishes it at `_verify.{domain}`. TXT verification proves control of the domain and works behind CDNs and proxies.** Routing records (CNAME or A/AAAA) direct traffic to the server but are not the ownership proof.
 
-**A name under an already verified domain of the same owner needs no TXT record ("Covered Subdomains").**
+**A name under an already verified domain of the same owner needs no TXT record, for any use ("Covered Subdomains").**
 
-**Every project feature that proves domain ownership** (for example a hosting-domain claim declared in IDEA.md) uses this same TXT contract: the `_verify.{domain}` record, the issued token, the lookup and the failure answers. No other proof method (an HTTP file, an e-mail) is added.
+**Every project feature that proves domain ownership** (for example a hosting-domain claim declared in IDEA.md) uses this same TXT contract: the `_verify.{domain}` record, the issued token, the lookup and the failure answers. A name verified once is verified for all of them, its subdomains included. No other proof method (an HTTP file, an e-mail) is added.
 
 ### Step 1: User Adds Domain
 
@@ -73825,7 +73832,7 @@ When implementing custom domains for a project:
 - [ ] Create admin management routes
 - [ ] Implement TXT record ownership verification
 - [ ] Let the owner choose what each domain serves ("Domain Target")
-- [ ] Serve subdomains of a verified domain without re-verification ("Covered Subdomains")
+- [ ] Serve subdomains of a verified domain without re-verification, for every use ("Covered Subdomains")
 - [ ] Implement SSL issuance via ACME (HTTP-01, TLS-ALPN-01, or DNS-01)
 - [ ] Add scheduled tasks (verification retry, SSL renewal, cleanup)
 - [ ] Add domain caching
