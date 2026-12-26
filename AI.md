@@ -4412,7 +4412,7 @@ ls -la docker/
 
 **PART 34: Multi-User**
 - [ ] `POST /api/{api_version}/server/auth/login` takes `username` (a username or an email), the field of the web form
-- [ ] The `202` of `POST /users/data/delete` ends the requesting session and carries `Clear-Site-Data` while `web.headers.clear_site_data_on_account_delete` is true
+- [ ] The `202` of `POST /users/data/delete` ends the requesting session and carries `Clear-Site-Data` while `web.headers.clear_site_data_on_account_delete` is true (PART 34 only)
 
 | Include | Skip | Reason |
 |---------|------|--------|
@@ -8511,7 +8511,7 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | Store | Tables (SQLite name; the remote name adds the store's prefix) |
 |-------|--------|
 | Server list (`srv_`) | `delivery_views`, `security_allowlist`, `app_secrets`, `app_secret_revocations`, `learned_origins`, `update_check_state`, `security_reports`, `security_thanks`, `security_pgp_key_metadata`, `compliance_breaches`, `compliance_breach_events`, `compliance_reports`, `captcha_challenges`, `agents`, `agent_metrics`, `agent_instructions`; the cluster tables `nodes`, `cluster_join_tokens`, `cluster_state`, `outbox` and `replica_acks` exist only in a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database and have only the remote names `srv_nodes`, `srv_cluster_join_tokens`, `srv_cluster_state`, `srv_outbox` and `srv_replica_acks` (PART 34); a libSQL/Turso database never holds them (it is a Single Instance database, never a cluster database), and the features that need them (node join, node list, config sync, the primary election) do not exist there |
-| User list (`usr_`) | `invites` (PART 17 "Invites Table": the Regular User and Server Admin invitations, in `users.db` so that accepting one and creating the account are one transaction), `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects`, `privacy_cleanup_outbox`, `user_activations`, `user_activity` (only when the project has user accounts: the login events of regular accounts), and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
+| User list (`usr_`) | `invites` (PART 17 "Invites Table": the Regular User and Server Admin invitations, in `users.db` so that accepting one and creating the account are one transaction), `admin_preferences`, `user_preferences`, `user_consents`, `privacy_requests`, `privacy_subjects` and `privacy_cleanup_outbox` (these four only when the project implements PART 34), `user_activations`, `user_activity` (only when the project has user accounts: the login events of regular accounts), and, only when the project implements PART 35, `orgs`, `org_members` and `org_preferences` |
 
 ## Boolean Handling
 
@@ -9414,10 +9414,10 @@ metrics:
 | `scheduler.health_probe.schedule` | `"@every 30s"` | Cron expression or `@every {duration}` |
 | `scheduler.i2p_health.enabled` | `true` | Run the i2p health task |
 | `scheduler.i2p_health.schedule` | `"@every 10m"` | Cron expression or `@every {duration}` |
-| `scheduler.privacy_request_worker.enabled` | `true` | Run the privacy request worker task |
-| `scheduler.privacy_request_worker.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
-| `scheduler.privacy_request_cleanup.enabled` | `true` | Run the privacy request cleanup task |
-| `scheduler.privacy_request_cleanup.schedule` | `"45 3 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.privacy_request_worker.enabled` | `true` | Run the privacy request worker task (PART 34 only) |
+| `scheduler.privacy_request_worker.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` (PART 34 only) |
+| `scheduler.privacy_request_cleanup.enabled` | `true` | Run the privacy request cleanup task (PART 34 only) |
+| `scheduler.privacy_request_cleanup.schedule` | `"45 3 * * *"` | Cron expression or `@every {duration}` (PART 34 only) |
 | `scheduler.cluster_heartbeat.enabled` | `true` | Run the cluster heartbeat task (cluster mode only) |
 | `scheduler.cluster_heartbeat.schedule` | `"@every 30s"` | Cron expression or `@every {duration}` |
 | `scheduler.cluster_prune.enabled` | `true` | Run the cluster prune task (cluster mode only) |
@@ -14725,6 +14725,7 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_preferences_user ON user_preferences(user_id);
 
 -- Append-only account consent history; anonymous cookie values are not stored here.
+-- PART 34 only: user_consents and the privacy_* tables below exist only with user accounts.
 CREATE TABLE IF NOT EXISTS user_consents (
     id              TEXT PRIMARY KEY,
     user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE NO ACTION,
@@ -20365,7 +20366,7 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 
 ### Compliance-Specific Behaviors
 
-**This section is a controls map, not a feature list.** Every control of a standard is one of two kinds: **Server** (the product provides or enforces it, and the detail names the setting, command or event) or **Operator** (a procedure the operator runs outside the product: the server has no feature, record, form or notification for it, and this specification defines none). An Operator control is a reminder of what the standard expects of the operator, never behavior to implement. A control that does not apply to a project that does not process the named data is simply not relevant to it.
+**This section is a controls map, not a feature list.** Every control of a standard is one of two kinds: **Server** (the product provides or enforces it, and the detail names the setting, command or event) or **Operator** (a procedure the operator runs outside the product: the server has no feature, record, form or notification for it, and this specification defines none). An Operator control is a reminder of what the standard expects of the operator, never behavior to implement. A control that does not apply to a project that does not process the named data is simply not relevant to it. The data export and deletion controls exist only when the project implements PART 34: without user accounts the server holds no account data, so they do not apply.
 
 #### GDPR (gdpr: true)
 
@@ -20520,6 +20521,8 @@ When GDPR/CCPA (right to erasure) conflicts with HIPAA/SOC2 (retention requireme
 
 ### Compliance Routes
 
+**The `/users/*` rows of the two route tables below, the data request lifecycle and its tables and tasks exist only when the project implements PART 34; the `/server/*` rows exist in every project.**
+
 | Route | Method | Description |
 |-------|--------|-------------|
 | `/users/data/export` | GET | Render the signed-in user's export request/status page; no state change |
@@ -20610,7 +20613,7 @@ Requests live in the `privacy_requests` table of `users.db` (its schema follows 
 | Enabled Standards | Toggle switches for each standard |
 | Compliance Score | Per-standard compliance percentage |
 | Issues | Outstanding compliance issues |
-| Data Requests | Pending export/deletion requests |
+| Data Requests | Pending export/deletion requests (PART 34 only) |
 | Breach Log | Data breach history |
 | Reports | Generate/download compliance reports |
 | Upcoming | Scheduled audits, certificate renewals |
@@ -37608,7 +37611,7 @@ Admin Panel Header:
 | `/server/{admin_path}/branding` | GET | Branding | Title, logo, favicon, colors, SEO fields and site verification codes |
 | `/server/{admin_path}/billing` | GET | Billing | Plans, invoices, and provider status (when billing is enabled) |
 | `/server/{admin_path}/network` | GET | Network | Network settings and listener status |
-| `/server/{admin_path}/privacy` | GET | Privacy | Consent, data requests, and privacy controls |
+| `/server/{admin_path}/privacy` | GET | Privacy | Consent, data requests (PART 34 only), and privacy controls |
 | `/server/{admin_path}/security` | GET | Security | Security overview and policy controls |
 | `/server/{admin_path}/security/settings` | GET | Security Settings | The security settings form; its `POST` action is the same path and pairs with `PATCH /api/{api_version}/server/{admin_path}/security/settings` |
 | `/server/{admin_path}/users` | GET | Users | User account management (when multi-user is enabled) |
@@ -41227,7 +41230,7 @@ because the built-in scheduler provides:
 
 ### Built-in Tasks (Required)
 
-Every project MUST include these scheduled tasks:
+Every project MUST include these scheduled tasks; a task marked "PART 34 only" exists, like its routes and tables, only in a project that implements PART 34:
 
 | Task | Default Schedule | Purpose | Skippable |
 |------|-----------------|---------|-----------|
@@ -41240,8 +41243,8 @@ Every project MUST include these scheduled tasks:
 | `cookie_key_rotation` | Daily at 03:20 (`scheduler.cookie_key_rotation.schedule`) | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
 | `update_check` | Daily, random 03:00-05:59 | Check release channel for a newer version — notify-only unless `update.auto_install: true` (default false); honors `update.defer_days` | Yes |
 | `session_cleanup` | Every 15 minutes | Remove expired sessions | No |
-| `privacy_request_worker` | Every minute | Claim and process queued export/deletion jobs; one global lease across the cluster, retry transient failures with bounded exponential backoff up to 24 hours | No |
-| `privacy_request_cleanup` | Daily at 03:45 | Expire ready export files after seven days and remove terminal request metadata after 30 days | No |
+| `privacy_request_worker` | Every minute | Claim and process queued export/deletion jobs; one global lease across the cluster, retry transient failures with bounded exponential backoff up to 24 hours (PART 34 only) | No |
+| `privacy_request_cleanup` | Daily at 03:45 | Expire ready export files after seven days and remove terminal request metadata after 30 days (PART 34 only) | No |
 | `public_ip_refresh` | On startup and every 12 hours (`@every 12h`) | Refresh the server's public addresses used for URL display when no higher-priority host source resolves: one address per family by external lookup over that family (containers and NAT hide the real address): `ifcfg.us` is the default, then `ifconfig.co`, `ifconfig.me`, `api.ipify.org`, `icanhazip.com` and `checkip.amazonaws.com`, the first that answers with a 200 and a bare address wins (a service that refuses automated clients, as `ifconfig.co` does from some hosts with a 403, is skipped); the interfaces' global unicast IPv6 address is used only when no lookup answers over IPv6 | Yes |
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
 | `database_check` | Every minute (`@every 1m`; `scheduler.database_check.schedule`) | Database connection probe, the same as `checks.database` in `/server/healthz`; drives the `database_error` notification ("Database Connection Problem") and, with a remote database, the switch to the local mirror (PART 8 → "Local SQLite Mirror") | No |
@@ -41447,8 +41450,8 @@ In cluster mode, tasks are distributed to prevent duplicate execution:
 - `saml_cert_rotation` (the SP certificates are shared settings in `srv_config` and the keys are shared secrets in `srv_secrets`, so one pass per cluster)
 - `ip_block_cleanup`
 - `security_cleanup` (the reports and the IP-block history it deletes are in the shared database, so one pass per cluster)
-- `privacy_request_worker`
-- `privacy_request_cleanup`
+- `privacy_request_worker` (PART 34 only)
+- `privacy_request_cleanup` (PART 34 only)
 - `cluster_prune` (removes nodes past `cluster.prune_after`; "Automatic Node Removal")
 - `update_check` (the check and notification run once; with `auto_install: true` the install is rolled out node-by-node — never all nodes at once, so the cluster stays available)
 - `keyserver_retry` (its retry state is ONE shared record per cluster, the row `pgp.keyservers` of `srv_cluster_state`, so each due submission is made once and survives the loss of the node that began it; PART 11 → "GPG Keypair Management", Cluster Mode)
