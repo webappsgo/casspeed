@@ -1314,7 +1314,7 @@ Quick reference: Accept `yes/no`, `true/false`, `1/0`, `on/off`, `enable/disable
 | Use external cron for scheduling | Use internal scheduler (PART 19) |
 | Add comments to JSON files | JSON has no comment syntax |
 | Use `-musl` suffix in binary names | Alpine builds are not musl-specific |
-| Store tokens/passwords in plaintext | Passwords: Argon2id; Tokens: SHA-256 hash |
+| Store tokens/passwords in plaintext | Passwords: Argon2id; Tokens: SHA-256 hash (credentials; a DNS verification token is a published challenge, PART 36 → "Verification Flow") |
 | Implement usage limits/quotas | Rate limits protect servers; usage limits extract money |
 | Create enterprise/premium tiers | All features free for all users, always |
 | Use plural directory names | Use singular: `handler/`, `model/`, not `handlers/` (the fixed exceptions are `src/paths/`, because its singular `path` would collide with the standard library `path` package, and `src/server/metrics/`, the established name of the Prometheus subject) |
@@ -73202,6 +73202,8 @@ Each route is scoped by both authenticated organization membership and `{slug}`;
 **Ownership is proven with a TXT record: the server issues a verification token and the owner publishes it at `_verify.{domain}`. TXT verification proves control of the domain and works behind CDNs and proxies.** Routing records (CNAME or A/AAAA) direct traffic to the server but are not the ownership proof.
 
 **A name under an already verified domain of the same owner needs no TXT record, for any use ("Covered Subdomains").**
+
+**The verification token is a public challenge, not a credential:** it is published in DNS and grants nothing by itself. It is stored as issued, returned to the owner every time the domain or its DNS instructions are read, and the token rules for hashing, one-time display and redaction do not apply to it. Only the owner (and the admin) reads it through the app, and it is never used as authentication.
 
 **Every project feature that proves domain ownership** (for example a hosting-domain claim declared in IDEA.md) uses this same TXT contract: the `_verify.{domain}` record, the issued token, the lookup and the failure answers. A name verified once is verified for all of them, its subdomains included. No other proof method (an HTTP file, an e-mail) is added.
 
