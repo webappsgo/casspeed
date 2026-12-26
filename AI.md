@@ -72862,6 +72862,8 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     is_apex             INTEGER NOT NULL DEFAULT 0,
     -- Is wildcard (*.example.com)
     is_wildcard         INTEGER NOT NULL DEFAULT 0,
+    -- The verified domain covering this subdomain; NULL when the name is verified itself
+    parent_id           INTEGER,
 
     -- Verification (TXT record ownership verification)
     -- pending, verified, failed
@@ -72946,6 +72948,20 @@ CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain
 
 Stored as `target_type` (empty = main namespace) and `target_id`; given in requests and responses as `"target": null` or `"target": {"type": "profile", "id": 123}`.
 
+## Covered Subdomains
+
+**Verifying a domain covers every name under it: with `example.com` verified, `profile.example.com` needs no TXT record of its own, only DNS that points it at the server.** A repository host, for example, has one verified domain per user or organization and a subdomain per repository.
+
+| Rule | Behavior |
+|------|----------|
+| **Owner and state** | A covered subdomain belongs to the verified domain's owner and follows it: suspended, unverified or deleted takes every covered subdomain with it |
+| **Serving** | In order: the target the owner assigned to that name; else, for a resource type IDEA.md declares name-addressable, the owner's resource whose slug is the label directly under the domain (`repo.example.com` serves `repo`); else `404` |
+| **Assigning** | The owner adds the name like any domain and picks its target ("Domain Target"); it is created already verified and active |
+| **Storage** | A `custom_domains` row with `parent_id` set and an empty verification token, created when the owner adds the name, or at the first request or TLS handshake for a name-addressable resource. It does not count against `max_domains_per_user` or `max_domains_per_org` |
+| **Certificates** | Issued only for a name that serves something, never for an arbitrary label, so random names cannot use up the CA's rate limits. A wildcard certificate (DNS-01) covers every label directly under the domain |
+| **Other owners** | Another account gets a name under a verified domain only by verifying that name with its own TXT record; the most specific verified domain wins |
+| **Never covered** | `{fqdn}` and names under it, reserved names and blocked patterns. `allow_subdomain: false` turns covering off |
+
 ## Domain Resolution Flow
 
 **How incoming requests are routed to custom domains:**
@@ -72957,7 +72973,7 @@ Incoming Request: https://api.customer.com/path
    │
    ├─► Check custom_domains table for matching domain
    │   │
-   │   ├─► Not found → 404 or redirect to main domain
+   │   ├─► Not found → under a verified domain? ("Covered Subdomains"), else 404 or redirect to main domain
    │   │
    │   ├─► Found but status != 'active' → Show domain status page
    │   │
@@ -73007,8 +73023,9 @@ func (r *DomainResolver) Resolve(host string) (*CustomDomain, error) {
         &domain.SSLKeyPEM, &domain.SSLExpiresAt,
     )
 
+    // A name with no row of its own may be covered by a verified parent ("Covered Subdomains")
     if err == sql.ErrNoRows {
-        return nil, ErrDomainNotFound
+        return r.resolveCovered(host)
     }
     if err != nil {
         return nil, err
@@ -73058,7 +73075,7 @@ func CustomDomainMiddleware(resolver *DomainResolver) func(http.Handler) http.Ha
 | Case | Rule |
 |------|------|
 | **With a request** | The host the request was accepted on is the host of EVERY absolute URL of that response (except a link to something a targeted domain does not serve, which uses `{fqdn}`; "Domain Target"): links, forms, redirects, the canonical link, the sitemap and feed entries. That host is the primary host (`{fqdn}`) or an ACTIVE custom domain of the resolution flow above; an active custom domain is an own host ("Own-origin trust", PART 8), so a `Host` that is neither is never copied into a URL. A page requested on the primary host never links to a custom domain, and a page requested through one custom domain never links to another domain of the same owner |
-| **No request** (an email, a background notification, a feed or export built by the scheduler) | A link to a resource that belongs to an owner (an article, a subscription, a profile) uses that owner's CANONICAL domain: among the owner's domains that serve the resource (its own target or the main namespace, "Domain Target") with `status = 'active'` the one with the earliest `verified_at` (the lowest `id` breaks a tie). The owner has none: the link uses the primary host (`server.public_origin` when set, else `{fqdn}`). An email about the recipient's own account (verification, password, security, activation) never uses a custom domain: it uses `server.public_origin` or `{fqdn}` |
+| **No request** (an email, a background notification, a feed or export built by the scheduler) | A link to a resource that belongs to an owner (an article, a subscription, a profile) uses that owner's CANONICAL domain: among the owner's domains that serve the resource (those targeting it first, then those serving the main namespace, "Domain Target") with `status = 'active'` the one with the earliest `verified_at` (the lowest `id` breaks a tie). The owner has none: the link uses the primary host (`server.public_origin` when set, else `{fqdn}`). An email about the recipient's own account (verification, password, security, activation) never uses a custom domain: it uses `server.public_origin` or `{fqdn}` |
 | **Scheme and port** | `https` and the default port for a custom domain (`features.custom_domains.require_ssl` is `true` by default); the primary host keeps the rules of "Scheme without a request" |
 | **Changes** | A domain that stops being `active` (suspended, failed verification, removed) leaves the selection at the next URL built; the next domain takes over by the same rule, and with none the link uses the primary host. A link already sent keeps pointing at the old domain, which answers its status page ("Domain Resolution Flow"); the same resource stays reachable on the primary host |
 | **Tests** | An owner with two active domains: a request through the second links only to the second; a request on the primary host links only to the primary host; an email about the owner's resource uses the domain with the earliest `verified_at`; suspending that domain moves the next email to the other domain, and suspending both moves it to the primary host; an account email never uses a custom domain |
@@ -73161,6 +73178,8 @@ Each route is scoped by both authenticated organization membership and `{slug}`;
 ## Verification Flow
 
 **Ownership is proven with a TXT record: the server issues a verification token and the owner publishes it at `_verify.{domain}`. TXT verification proves control of the domain and works behind CDNs and proxies.** Routing records (CNAME or A/AAAA) direct traffic to the server but are not the ownership proof.
+
+**A name under an already verified domain of the same owner needs no TXT record ("Covered Subdomains").**
 
 **Every project feature that proves domain ownership** (for example a hosting-domain claim declared in IDEA.md) uses this same TXT contract: the `_verify.{domain}` record, the issued token, the lookup and the failure answers. No other proof method (an HTTP file, an e-mail) is added.
 
@@ -73791,6 +73810,7 @@ When implementing custom domains for a project:
 - [ ] Create admin management routes
 - [ ] Implement TXT record ownership verification
 - [ ] Let the owner choose what each domain serves ("Domain Target")
+- [ ] Serve subdomains of a verified domain without re-verification ("Covered Subdomains")
 - [ ] Implement SSL issuance via ACME (HTTP-01, TLS-ALPN-01, or DNS-01)
 - [ ] Add scheduled tasks (verification retry, SSL renewal, cleanup)
 - [ ] Add domain caching
