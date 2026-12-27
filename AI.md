@@ -16764,7 +16764,7 @@ type APIResponse struct {
     Data    any             `json:"data,omitempty"`
     Error   string          `json:"error,omitempty"`
     Message string          `json:"message,omitempty"`
-    // The canonical error object carries "details" (PART 14); empty when the error has none
+    // The canonical error object carries structured "details" only when present (PART 14)
     Details map[string]any  `json:"details,omitempty"`
 }
 
