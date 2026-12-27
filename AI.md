@@ -14646,7 +14646,7 @@ CREATE TABLE IF NOT EXISTS org_preferences (
     -- Visibility Settings
     -- Show member list publicly
     show_members    INTEGER NOT NULL DEFAULT 1,
-    -- Show org activity publicly
+    -- Show org activity publicly (only when IDEA.md defines organization activity)
     show_activity   INTEGER NOT NULL DEFAULT 1,
 
     -- Notification Settings
@@ -37287,7 +37287,7 @@ On first run, a one-time setup token is generated and displayed once only to an 
 
 During setup, the no-JavaScript TOTP enrollment forms post to `/server/{admin_path}/setup/totp/setup`, `/server/{admin_path}/setup/totp/verify`, and `/server/{admin_path}/setup/totp/recovery-keys/ack`. Each is CSRF-protected, carries the setup token in its hidden field, and validates that token on every request. These setup-scoped handlers call the same enrollment, verification, and acknowledgement services as the profile security handlers, but do not require a current password because the account is being enrolled before setup completes. Their API counterparts are the `/api/{api_version}/server/{admin_path}/setup/totp/...` routes and require the setup Bearer token.
 
-**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered, CSRF-protected form that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
+**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered form, CSRF-protected except the token entry form (it carries only `setup_token`: the token is the credential and no cookie exists yet), that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
 
 **Setup Wizard Steps (`/server/{admin_path}/setup`):**
 
@@ -70237,7 +70237,7 @@ Organizations - only for projects with multi-user collaboration.
 | `POST /orgs/{slug}/transfer` | `member_id`, `password`, `confirm` (the slug typed; owner only, CSRF) | `POST /api/{api_version}/orgs/{slug}/transfer` |
 | `POST /orgs/{slug}/tokens/{token_id}/rotate` | none (CSRF only; owner or `admin`) | `POST /api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` |
 | `POST /orgs/new` | `name`, `slug`, optional `description`, optional `visibility` (`public` or `private`) | `POST /api/{api_version}/orgs`; `303` to the new organization |
-| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the first three and `PATCH /api/{api_version}/orgs/{slug}/settings` for the rest; `303` back |
+| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and, only when IDEA.md defines organization activity, `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the first three and `PATCH /api/{api_version}/orgs/{slug}/settings` for the rest; `303` back |
 | `POST /orgs/{slug}/delete` | `confirm` (the slug, typed; owner only, CSRF) | `DELETE /api/{api_version}/orgs/{slug}` |
 | `POST /orgs/{slug}/members` | `user_id`, optional `role` (the rules of the paired API row) | `POST /api/{api_version}/orgs/{slug}/members` |
 | `POST /orgs/{slug}/members/{member_id}/role` | `role` (`member` or `admin`) | `PATCH /api/{api_version}/orgs/{slug}/members/{member_id}` |
@@ -72544,6 +72544,8 @@ Organization Email Settings (/orgs/acme-corp/email)
 | **Members** (default_role, require_2fa, allow_invites) | `org_preferences` table |
 | **Visibility** (show_members, show_activity) | `org_preferences` table |
 | **Notifications** (`notify_*`, `use_owner_email`; see "Organization notification preferences") | `org_preferences` table |
+
+`show_activity` is an organization setting only when IDEA.md defines organization activity (which public, organization-owned resources count); otherwise no form or API response carries it and the column stays unused. It exposes only the organization's own recent, explicitly public resources of those kinds, never private, unlisted, deleted, draft or test resources, member activity, audit events, IP addresses or inferred behavior.
 
 **Preferences are created on first access (lazy initialization):**
 ```go
