@@ -8530,6 +8530,12 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | `user_sessions` / `usr_user_sessions` | User web sessions |
 | `custom_domains` / `usr_custom_domains` | User/org custom domains with SSL (optional) |
 | `custom_domain_audit` / `usr_custom_domain_audit` | Custom domain audit log (optional) |
+| `user_login_failures` / `usr_user_login_failures` | Failed logins of users and admins, for the lockout windows |
+| `user_account_locks` / `usr_user_account_locks` | Permanent account locks of users and admins |
+| `push_subscriptions` / `usr_push_subscriptions` | Browser push subscriptions (optional) |
+| `admin_notifications` / `usr_admin_notifications` | Server Admin WebUI notifications |
+| `user_notifications` / `usr_user_notifications` | Regular User WebUI notifications |
+| `user_api_daily_counts` / `usr_user_api_daily_counts` | Daily API request count per user |
 
 **Other persistent tables (the rest of the registry).** Every persistent table of this template is registered here, in the list of its owner's store, and has exactly the two names of "Table names" (the SQLite name, and the prefix plus that name in a remote database): a table defined by a later part takes the store of its owner and nothing else decides the prefix. A project table not listed follows "Project-owned tables".
 
@@ -11456,6 +11462,7 @@ func FromEnv() {
 | Dependencies | None at runtime |
 | Build | **CGO_ENABLED=0** |
 | Libraries | Pure Go only (no CGO) |
+| One exception | The optional `gui` build of the client ("GUI build separation"): an extra artifact that depends on the system loader, never one of the required binaries |
 
 ## Default Behavior
 
@@ -14812,6 +14819,94 @@ CREATE INDEX IF NOT EXISTS idx_user_activity_user ON user_activity(user_id, even
 -- DELETE FROM user_activity WHERE event_type = 'login' AND created_at < strftime('%s', 'now', '-90 days');
 
 -- ----------------------------------------------------------------------------
+-- Account Lockout (Regular Users and Server Admins, "Account Lockout")
+-- ----------------------------------------------------------------------------
+-- One row per failed login of an existing account; the rows give the rolling windows
+CREATE TABLE IF NOT EXISTS user_login_failures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or admin
+    account_kind TEXT NOT NULL,
+    -- users.id or admins.id
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_login_failures_account ON user_login_failures(account_kind, account_id, created_at);
+
+-- Permanent locks only; a timed lock is the account row's locked_until
+CREATE TABLE IF NOT EXISTS user_account_locks (
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    PRIMARY KEY (account_kind, account_id)
+);
+
+-- Retention (security_cleanup): failures older than the longest lockout window are deleted;
+-- a successful login, a password reset or an admin unlock deletes the account's rows in both tables
+
+-- ----------------------------------------------------------------------------
+-- Browser Push Subscriptions (ONLY if IDEA.md requires closed-app notifications)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint     TEXT NOT NULL UNIQUE,
+    p256dh       TEXT NOT NULL,
+    auth         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
+
+-- ----------------------------------------------------------------------------
+-- WebUI Notifications ("Notification Storage")
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_notifications (
+    -- "notif_" plus a ULID
+    id         TEXT PRIMARY KEY,
+    admin_id   INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    type       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    link       TEXT,
+    read       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_notifications_admin ON admin_notifications(admin_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_notifications (
+    -- "notif_" plus a ULID
+    id         TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    link       TEXT,
+    read       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notifications_user ON user_notifications(user_id, created_at DESC);
+
+-- Retention (security_cleanup): rows older than notify.retention_days, and beyond the newest 100 of an account
+
+-- ----------------------------------------------------------------------------
+-- Daily API Request Counts (read by the moderation detail)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_api_daily_counts (
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- UTC date, YYYY-MM-DD
+    day      TEXT NOT NULL,
+    -- authenticated API requests of this user on that day; buffered writes are allowed
+    requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
+-- Retention (security_cleanup): rows older than 13 months
+
+-- ----------------------------------------------------------------------------
 -- Passkeys (WebAuthn/FIDO2 credentials)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS passkeys (
@@ -17960,7 +18055,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 **Rule:** when implementing a feature, walk every layer. Don't assume "the input validator caught it" or "the output template will escape it" — write the code as if every other layer is broken.
 
-**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: it is a fixed, short set of writes with no other I/O. A success inserts its token or session row, sets the account row's `last_login`, resets `failed_attempts` and, for a regular account, inserts one `user_activity` row (`login`, `success`); a failure updates the account row's `failed_attempts` and `locked_until` and, for a regular account that exists, inserts one `user_activity` row (`login`, `failure`). The writes to one database file are ONE transaction (one commit). A regular account's rows are all in `users.db`, so its outcome is one commit. An admin's session row is in `server.db` and its account row in `users.db` (PART 10), and SQLite cannot commit two files as one transaction, so an admin success is two commits in this order: the `users.db` account update first, then the `server.db` session insert, and the login is complete only after the second (when the second fails the answer is `500`, no session exists and only the reset counter remains); an admin failure writes only `users.db`; in one shared remote database every outcome is one transaction. Each outcome then appends ONE audit event to `audit.log` (`admin.login`, `admin.login_failed`, `user.login` or `user.login_failed`). An identifier that matches no account has no row to write: it only counts the failure in the `limit.auth_failures` counters and appends its audit event. The outcomes therefore differ by a few short single-row writes, and the 25 ms bound below is the test that this difference stays hidden. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
+**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: it is a fixed, short set of writes with no other I/O. A success inserts its token or session row, sets the account row's `last_login`, resets `failed_attempts` and, for a regular account, inserts one `user_activity` row (`login`, `success`); a failure updates the account row's `failed_attempts` and `locked_until`, inserts one `user_login_failures` row (and a `user_account_locks` row at the permanent threshold) and, for a regular account that exists, inserts one `user_activity` row (`login`, `failure`). The writes to one database file are ONE transaction (one commit). A regular account's rows are all in `users.db`, so its outcome is one commit. An admin's session row is in `server.db` and its account row in `users.db` (PART 10), and SQLite cannot commit two files as one transaction, so an admin success is two commits in this order: the `users.db` account update first, then the `server.db` session insert, and the login is complete only after the second (when the second fails the answer is `500`, no session exists and only the reset counter remains); an admin failure writes only `users.db`; in one shared remote database every outcome is one transaction. Each outcome then appends ONE audit event to `audit.log` (`admin.login`, `admin.login_failed`, `user.login` or `user.login_failed`). An identifier that matches no account has no row to write: it only counts the failure in the `limit.auth_failures` counters and appends its audit event. The outcomes therefore differ by a few short single-row writes, and the 25 ms bound below is the test that this difference stays hidden. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
 
 ### Output Sanitization Pipeline
 
@@ -20885,7 +20980,7 @@ security:
 **Unlock Methods:**
 | Method | Who Can Do | When |
 |--------|------------|------|
-| Wait | System | Soft/hard lock expiry |
+| Wait | System | Soft/hard lock expiry (`locked_until` on the account row); a permanent lock is its `user_account_locks` row and never expires |
 | Password reset | User | Any lockout |
 | Admin unlock | Server admin | Any lockout |
 | Allowlisted IP | System | Never locked from trusted IPs |
@@ -41322,7 +41417,7 @@ Every project MUST include these scheduled tasks; a task marked "PART 34 only" e
 | `ssl_renewal` | Daily at 03:00 | Renew `{config_dir}/ssl/letsencrypt/{fqdn}/` certs when 30 days or fewer remain (the 30-day window is fixed; the run time is `scheduler.ssl_renewal.schedule`) | No |
 | `geoip_update` | Weekly (Sunday, random 03:00-05:59) | Download/update ip-location-db GeoIP databases | Yes |
 | `blocklist_update` | Daily, random 03:00-05:59 | Download/update IP/domain blocklists | Yes |
-| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete `user_activity` login rows older than 90 days | No |
+| `security_cleanup` | Daily at 03:30 | Delete expired rows of `user_login_failures`, `admin_notifications`, `user_notifications`, `user_api_daily_counts` and `user_activity` ("Full Database Schema Summary"); Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete `user_activity` login rows older than 90 days | No |
 | `keyserver_retry` | Every 15 minutes | Retry only persisted pending submissions whose `next_attempt` has passed (PGP publishing, PART 11); skip without a public key or pending publish state, and do nothing when no attempt is due | No |
 | `cve_update` | Daily, random 03:00-05:59 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 (`scheduler.cookie_key_rotation.schedule`) | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
