@@ -73146,7 +73146,7 @@ CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain
 
 | Rule | Behavior |
 |------|----------|
-| **Targets** | The owner's main namespace, or one of the owner's resources of a type that IDEA.md declares domain-targetable (a profile, a site, a blog). With no such type declared, every domain serves the main namespace and no target control is shown |
+| **Targets** | The owner's main namespace, or one of the owner's resources of a type that IDEA.md declares domain-targetable (a profile, a site, a blog). With no such type declared, every domain serves the main namespace, its `target` is null, and target controls and target-change routes are not mounted |
 | **One per domain** | A domain serves exactly one target; several domains may serve the same one. An owner with several profiles picks the profile for each domain |
 | **Choosing** | Optional when the domain is added (default: main namespace) and changeable at any time, by the user, or by an organization owner or admin. The target must belong to the domain's owner; anything else answers `404` |
 | **Effect** | Immediate: the resolver cache entry is dropped, no new verification or certificate is needed, and the change is audited as `target_changed` |
@@ -73306,7 +73306,7 @@ Every `POST` row is a CSRF-protected form that calls the same service as its pai
 | `/users/domains/add` | GET | Add new custom domain form |
 | `/users/domains/add` | POST | Add the domain (`POST /api/{api_version}/users/domains`) |
 | `/users/domains/{domain}` | GET | Domain details and management |
-| `/users/domains/{domain}/target` | POST | Choose what the domain serves (`POST /api/{api_version}/users/domains/{domain}/target`) |
+| `/users/domains/{domain}/target` | POST | Choose what the domain serves; this action exists only when IDEA.md declares a domain-targetable resource type (`POST /api/{api_version}/users/domains/{domain}/target`) |
 | `/users/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`POST /api/{api_version}/users/domains/{domain}/subdomains`) |
 | `/users/domains/{domain}/web` | POST | Switch web use on or off (`POST /api/{api_version}/users/domains/{domain}/web`) |
 | `/users/domains/{domain}/dns` | GET | DNS configuration instructions |
@@ -73327,7 +73327,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/orgs/{slug}/domains/add` | GET | Add new custom domain form |
 | `/orgs/{slug}/domains/add` | POST | Add the domain (`POST /api/{api_version}/orgs/{slug}/domains`) |
 | `/orgs/{slug}/domains/{domain}` | GET | Domain details and management |
-| `/orgs/{slug}/domains/{domain}/target` | POST | Choose what the domain serves (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/target`) |
+| `/orgs/{slug}/domains/{domain}/target` | POST | Choose what the domain serves; this action exists only when IDEA.md declares a domain-targetable resource type (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/target`) |
 | `/orgs/{slug}/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/subdomains`) |
 | `/orgs/{slug}/domains/{domain}/web` | POST | Switch web use on or off (`POST /api/{api_version}/orgs/{slug}/domains/{domain}/web`) |
 | `/orgs/{slug}/domains/{domain}/dns` | GET | DNS configuration instructions |
@@ -73357,7 +73357,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/api/{api_version}/users/domains` | GET | List user's domains |
 | `/api/{api_version}/users/domains` | POST | Add new domain |
 | `/api/{api_version}/users/domains/{domain}` | GET | Get domain details |
-| `/api/{api_version}/users/domains/{domain}/target` | POST | Choose what the domain serves (`{"target": ...}`) |
+| `/api/{api_version}/users/domains/{domain}/target` | POST | Choose what the domain serves (`{"target": ...}`); only when IDEA.md declares a domain-targetable resource type |
 | `/api/{api_version}/users/domains/{domain}/subdomains` | POST | Switch subdomain covering on or off (`{"cover_subdomains": false}`) |
 | `/api/{api_version}/users/domains/{domain}/web` | POST | Switch web use on or off (`{"web_enabled": false}`) |
 | `/api/{api_version}/users/domains/{domain}` | DELETE | Remove domain |
@@ -73374,7 +73374,7 @@ The same rows and rules as the user domains, scoped by `{slug}` and restricted t
 | `/api/{api_version}/orgs/{slug}/domains` | GET | Org owner/admin | List that organization's domains; same pagination and response schema as user domains |
 | `/api/{api_version}/orgs/{slug}/domains` | POST | Org owner/admin | Add a domain using the user-domain create request; returns the created domain |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}` | GET | Org owner/admin | Get domain details; same response schema as user domains |
-| `/api/{api_version}/orgs/{slug}/domains/{domain}/target` | POST | Org owner/admin | Choose what the domain serves; same request and response as user domains |
+| `/api/{api_version}/orgs/{slug}/domains/{domain}/target` | POST | Org owner/admin | Choose what the domain serves; same request and response as user domains; only when IDEA.md declares a domain-targetable resource type |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}/subdomains` | POST | Org owner/admin | Switch subdomain covering on or off; same request and response as user domains |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}/web` | POST | Org owner/admin | Switch web use on or off; same request and response as user domains |
 | `/api/{api_version}/orgs/{slug}/domains/{domain}` | DELETE | Org owner/admin | Remove the domain; same response as user-domain deletion |
