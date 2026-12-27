@@ -17185,7 +17185,7 @@ func runScheduledBackup(ctx context.Context) error {
 | Schema changes | Idempotent `ALTER TABLE` on startup |
 | No migrations table | Keep it simple |
 
-See **Database Schema for Configuration** section in PART 5 for full table definitions.
+Table names and their stores are listed in **Full Database Schema Summary** (PART 5); each table is defined in the PART that owns it.
 
 ### Schema Updates (Idempotent Approach)
 
