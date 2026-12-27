@@ -5,7 +5,7 @@ CasSpeed is a self-hosted, privacy-respecting internet speed testing service. It
 [![CI](https://github.com/webappsgo/casspeed/actions/workflows/ci.yml/badge.svg)](https://github.com/webappsgo/casspeed/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/webappsgo/casspeed)](https://github.com/webappsgo/casspeed/releases)
 [![License](https://img.shields.io/github/license/webappsgo/casspeed)](LICENSE.md)
-[![Documentation](https://readthedocs.org/projects/casapps-casspeed/badge/?version=latest)](https://casapps-casspeed.readthedocs.io)
+[![Documentation](https://img.shields.io/badge/docs-repository-blue.svg)](https://github.com/webappsgo/casspeed/tree/main/docs)
 
 ## About
 
@@ -98,17 +98,17 @@ casspeed-cli --server https://YOUR_SERVER --format json test
 casspeed-cli --server https://YOUR_SERVER api GET /api/v1/server/about
 ```
 
-The `api METHOD PATH [JSON]` command sends authenticated JSON API requests to the configured server for operations without a dedicated CLI command. See the [CLI guide](https://casapps-casspeed.readthedocs.io/en/latest/cli/) for available commands and options.
+The `api METHOD PATH [JSON]` command sends authenticated JSON API requests to the configured server for operations without a dedicated CLI command. See the [CLI guide](docs/cli.md) for available commands and options.
 
 ## Agent
 
-Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](https://casapps-casspeed.readthedocs.io/en/latest/agent/) for enrollment, configuration, and service commands.
+Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](docs/agent.md) for enrollment, configuration, and service commands.
 
 ## Configuration
 
-The server creates its configuration in the operating system's configuration directory. On first run, the one-time administrator setup credential is displayed only on an interactive operator terminal. If no terminal is available, root can rotate the pending credential with `casspeed --maintenance setup-token` from an interactive terminal. Runtime configuration is managed through the server settings and administration interface. See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/).
+The server creates its configuration in the operating system's configuration directory. On first run, the one-time administrator setup credential is displayed only on an interactive operator terminal. If no terminal is available, root can rotate the pending credential with `casspeed --maintenance setup-token` from an interactive terminal. Runtime configuration is managed through the server settings and administration interface. See the [configuration guide](docs/configuration.md).
 
-Cluster deployments can use `CLUSTER_API_KEY` and `CLUSTER_API_SERVER` for unattended node joins. Stopped nodes are pruned by the primary every minute according to the shared `server.cluster.prune_after` setting (default `1h`; set `0` to disable). See the [configuration guide](https://casapps-casspeed.readthedocs.io/en/latest/configuration/) for key handling and pruning details.
+Cluster deployments can use `CLUSTER_API_KEY` and `CLUSTER_API_SERVER` for unattended node joins. Stopped nodes are pruned by the primary every minute according to the shared `server.cluster.prune_after` setting (default `1h`; set `0` to disable). See the [configuration guide](docs/configuration.md) for key handling and pruning details.
 
 ## API
 
@@ -124,13 +124,13 @@ AI agent discovery is available at `/.well-known/llms.txt` and `/llms.txt`; the 
 | `POST /api/v1/speed-tests/{id}/shares` | Explicitly share an owned result |
 | `GET /api/v1/shares/{code}` | Read a public shared result |
 
-Unshared results require their originating anonymous browser session or owning account. See the [API guide](https://casapps-casspeed.readthedocs.io/en/latest/api/) for authentication, ownership, and response details.
+Unshared results require their originating anonymous browser session or owning account. See the [API guide](docs/api.md) for authentication, ownership, and response details.
 
 ## Other
 
-Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, per-machine agent history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](https://casapps-casspeed.readthedocs.io/en/latest/integrations/).
+Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, per-machine agent history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](docs/integrations.md).
 
-See the [translation guide](https://casapps-casspeed.readthedocs.io/en/latest/translating/) to contribute interface translations.
+See the [translation guide](docs/translating.md) to contribute interface translations.
 
 ## Disclaimer
 
@@ -162,10 +162,10 @@ make release   # Build release artifacts
 
 Run the separately started 500,000-connection acceptance check with
 `CASPEED_CAPACITY_DURATION=2m bash tests/run_tests.sh capacity`. It is not part
-of `make test`; see the [development guide](https://casapps-casspeed.readthedocs.io/en/latest/development/)
+of `make test`; see the [development guide](docs/development.md)
 for its resource limits and other settings.
 
-See the [development guide](https://casapps-casspeed.readthedocs.io/en/latest/development/) for source layout and contribution workflow.
+See the [development guide](docs/development.md) for source layout and contribution workflow.
 
 ## License
 

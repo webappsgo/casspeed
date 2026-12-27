@@ -50,7 +50,7 @@ An unshared result is visible only to the originating anonymous session or ownin
 ## Links
 
 - [Source repository](https://github.com/webappsgo/casspeed)
-- [Read the Docs](https://casapps-casspeed.readthedocs.io)
+- [Documentation source](https://github.com/webappsgo/casspeed/tree/main/docs)
 - API documentation route: `/server/docs/swagger` (available as a link only when a deployment URL is supplied)
 - GraphiQL route: `/server/docs/graphql` (available as a link only when a deployment URL is supplied)
 

@@ -310,7 +310,7 @@ permission rules, business invariants. The HOW lives in AI.md PARTS 0-36; PART 3
 - **ALL sections are NON-NEGOTIABLE** (unless marked OPTIONAL)
 - If the spec says X, you do X - not Y, not "improved X", not "X but slightly different"
 
-**If something seems wrong or suboptimal in this spec, follow it anyway and flag it for review. Do NOT silently "fix" it.**
+**If a requirement is clear but seems suboptimal, follow it and flag the concern for review. If it remains ambiguous or contradictory after reading its owning PART and applicable IDEA.md/SPEC.md sections, follow "If Spec Seems Wrong": stop the affected work, tell the user what conflicts and ask how to proceed. Never invent an interpretation or silently deviate.**
 
 ## ⚠️ CRITICAL: Align the Form, Keep the Function ⚠️
 
@@ -27899,7 +27899,7 @@ fi
 |------|--------|
 | **Written literally** | A media query cannot read a custom property, so the four widths are written literally, always as `min-width` in `px`, in this order inside a file (`sm` before `md` before `lg` before `xl`). The name appears in a comment on the line above each query (`/* md */`), never on the same line, and in the tests |
 | **Container queries first for components** | A component adapts to the width of its container, not of the viewport: the card or section that holds it declares `container-type: inline-size` and the component answers with `@container`. Named container widths: `cq-sm` 20 rem, `cq-md` 30 rem, `cq-lg` 40 rem, `cq-xl` 60 rem. A tile grid in a narrow card and in a wide card therefore both look right without a page rule |
-| **Page layout uses viewport queries** | Only page-level layout (the header drawer, the number of columns of the page grid, the container width) answers to `sm`, `md`, `lg` and `xl`; everything inside a card answers to its container |
+| **Page layout uses viewport queries** | Page-level layout (the header drawer, page-grid columns and container width) answers to `sm`, `md`, `lg` and `xl`; components inside a card answer to their container. The one viewport-size exception is the `-sm` interactive-control rule in "Size Scale": it stays at the 44 px `md` touch target below `md` and uses `--size-sm` from `md` up |
 | **Tested at the edges** | The layout tests run at 320 px and at both sides of every name (639 and 640, 767 and 768, 1023 and 1024, 1279 and 1280) plus 1920 px, in both themes |
 
 ### Size Scale (sm, md, lg, xl)
@@ -28839,6 +28839,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 | `<dialog>` open, backdrop click, confirm | "Modals" |
 | Service worker registration and the update banner | "Update and Restart Behavior (Frontend)" |
 | Install prompt and offline indicator | Progressive enhancement |
+| Client watchdog | Boot timer, one service-worker/cache recovery attempt and the translated recovery panel ("Client watchdog") |
 | Navigation overflow (`.nav-collapsed`) | The drawer itself is CSS |
 | Consent banner enhancement | Optional: submits the banner and preferences forms in the background (the same POST, CSRF field included) and opens the preferences `<dialog>`; every form works without it, and the server alone sets `cookie_consent` ("Cookie Consent") |
 | Theme switch without a reload | An optional enhancement of the theme form: it sends the SAME form POST in the background and sets the class from the server's answer ("Theme Toggle"); the no-JS path is the form itself |
@@ -45324,6 +45325,8 @@ ON --service --disable:
 ```
 
 ## Service Help Output
+
+The output blocks in this section are the English default-locale renderings. At runtime, every human-readable heading, description, status label and explanatory phrase in service, maintenance, shell and update help is resolved through the `cli.*` translation keys in PART 31. Command syntax, flags, subcommands, paths, configuration keys and exit codes stay literal.
 
 ```bash
 $ {project_name} --service --help
@@ -70237,11 +70240,11 @@ Organizations - only for projects with multi-user collaboration.
 | `POST /orgs/{slug}/transfer` | `member_id`, `password`, `confirm` (the slug typed; owner only, CSRF) | `POST /api/{api_version}/orgs/{slug}/transfer` |
 | `POST /orgs/{slug}/tokens/{token_id}/rotate` | none (CSRF only; owner or `admin`) | `POST /api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` |
 | `POST /orgs/new` | `name`, `slug`, optional `description`, optional `visibility` (`public` or `private`) | `POST /api/{api_version}/orgs`; `303` to the new organization |
-| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and, only when IDEA.md defines organization activity, `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the first three and `PATCH /api/{api_version}/orgs/{slug}/settings` for the rest; `303` back |
-| `POST /orgs/{slug}/delete` | `confirm` (the slug, typed; owner only, CSRF) | `DELETE /api/{api_version}/orgs/{slug}` |
+| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `website`, `location`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and, only when IDEA.md defines organization activity, `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the five profile fields and `PATCH /api/{api_version}/orgs/{slug}/settings` for the preferences; `303` back |
+| `POST /orgs/{slug}/delete` | `password`, `confirm` (the slug, typed; owner only, CSRF) | `DELETE /api/{api_version}/orgs/{slug}` |
 | `POST /orgs/{slug}/members` | `user_id`, optional `role` (the rules of the paired API row) | `POST /api/{api_version}/orgs/{slug}/members` |
 | `POST /orgs/{slug}/members/{member_id}/role` | `role` (`member` or `admin`) | `PATCH /api/{api_version}/orgs/{slug}/members/{member_id}` |
-| `POST /orgs/{slug}/members/{member_id}/remove` | none (CSRF only; the member's own removal is `members/leave`) | `DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` |
+| `POST /orgs/{slug}/members/{member_id}/remove` | optional `reason` (at most 200 characters; CSRF; the member's own removal is `members/leave`) | `DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` with optional `reason` |
 | `POST /orgs/{slug}/avatar` | `type` (`gravatar` or `upload`) and, for `upload`, the image file (`multipart/form-data`) | `POST` (upload) or `PATCH` (type) `/api/{api_version}/orgs/{slug}/avatar` |
 | `POST /orgs/{slug}/avatar/reset` | none (CSRF only) | `DELETE /api/{api_version}/orgs/{slug}/avatar` |
 | `POST /orgs/{slug}/tokens` | the same fields as `POST /users/tokens` (`name`, `scope`, `expires_in`; the token is shown once on the page that follows) | `POST /api/{api_version}/orgs/{slug}/tokens` |
@@ -70539,8 +70542,8 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/orgs` | GET | Own orgs (user) or list all (admin) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs` | POST | Create organization | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}` | GET | Get organization details | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}` | PATCH | Update organization | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}` | DELETE | Delete organization | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}` | PATCH | Update `name`, `description`, `website`, `location` and `visibility` | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}` | DELETE | Delete organization; body `{ "password", "confirm" }` | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/settings` | GET | Get org settings | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/settings` | PATCH | Update org settings | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/tokens` | GET | List org API tokens | PART 35 Organizations enabled |
@@ -70552,7 +70555,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/orgs/{slug}/members` | POST | Add existing active regular user. JSON body `{ "user_id": 123, "role": "member" }`; `user_id` is required numeric `user.id`, `role` is optional and defaults to the organization's `default_member_role` (see "Organization preference rules"; allowed: `member`, `admin`; ownership transfer uses its dedicated flow). Requires an authenticated org `owner` or `admin`; admins may add only `member`, owners may add `member` or `admin`. Unknown/inactive user → `404`, duplicate membership → `409`, insufficient role → `403`; success → `201` with the created membership `{id, org_id, user_id, role, created_at}`. Email invitations use `POST /orgs/{slug}/invites`, not this endpoint | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | GET | Get member details | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/{member_id}` | PATCH | Update member role | PART 35 Organizations enabled |
-| `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member | PART 35 Organizations enabled |
+| `/api/{api_version}/orgs/{slug}/members/{member_id}` | DELETE | Remove member; optional body `{ "reason" }` (at most 200 characters) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/members/me` | DELETE | Leave the organization (`409 LAST_OWNER` for the last owner) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | DELETE | End one member session (owner or admin; an admin cannot end an owner's session) | PART 35 Organizations enabled |
 | `/api/{api_version}/orgs/invite/accept/{token}` | POST | Accept an organization invitation (signed-in invited account) | PART 35 Organizations enabled |
@@ -71423,7 +71426,7 @@ Generate Token                              │
 |------|----------|
 | **Format** | 64 to 512 characters, printable ASCII only (`!` to `~`, no spaces or control characters), for example the output of `openssl rand -hex 64` (128 characters) up to `openssl rand -hex 256` (512). Any other value logs ONE startup ERROR naming the variable and the rule (never the value), and the key stays unset |
 | **When it is read** | INIT-ONLY ("Environment Variables"). On the node that initializes the cluster, the first run stores its SHA-256 hash in the shared database (`srv_cluster_state`, key `cluster.api_key_hash`) when no key is stored yet; a later change of the variable has no effect. On a joining node it is the credential for the join and is read on every start until the node has joined; it is never written to any file or database there |
-| **Change or remove** | On `/server/{admin_path}/nodes/settings` (Replace or Remove, through the Sensitive Operations flow) and `PUT`/`DELETE /api/{api_version}/server/{admin_path}/nodes/api-key` (`PUT` body `{ "key": "…" }` with the same format rule, `422` otherwise). Audit events `cluster.api_key_set` and `cluster.api_key_removed`; removing it never affects nodes that already joined |
+| **Change or remove** | The CSRF-protected Nodes page offers `POST /server/{admin_path}/nodes/api-key` (replace; fields `key`, `password`, `confirm` exactly `SET CLUSTER API KEY`, and `reason` of 10–500 characters) and `POST /server/{admin_path}/nodes/api-key/remove` (remove; fields `password`, `confirm` exactly `REMOVE CLUSTER API KEY`, and `reason` of 10–500 characters). Both use the Sensitive Operations fresh-auth and second-factor rules. The API has `PUT` with body `{ "key": "…", "confirm": "SET CLUSTER API KEY", "reason": "…" }` and `DELETE` with body `{ "confirm": "REMOVE CLUSTER API KEY", "reason": "…" }`; `key` follows the format rule (`422` otherwise), and neither response returns the secret. Audit events `cluster.api_key_set` and `cluster.api_key_removed`; removing it never affects nodes that already joined |
 | **Use** | `Authorization: Bearer {key}`. A bearer value that is not a valid catalogued token is compared with the stored hash in constant time; on a match the request is a Server Admin request with actor `cluster_api_key` in the audit log. Failed attempts count against the authentication rate limit like any bad token |
 | **Warning** | While a key is stored, every start logs ONE WARN: `CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it.` The admin Nodes page shows the same notice |
 | **Never exposed** | Like every secret: never logged, never printed by `--maintenance config show`, never returned by an API; only the hash is stored |
@@ -71829,8 +71832,8 @@ Back on /server/{admin_path}/nodes/add:
 | `/api/{api_version}/server/{admin_path}/nodes/{node}` | GET | Get node details |
 | `/api/{api_version}/server/{admin_path}/nodes/settings` | GET | Get node identity settings |
 | `/api/{api_version}/server/{admin_path}/nodes/settings` | PATCH | Update node identity |
-| `/api/{api_version}/server/{admin_path}/nodes/api-key` | PUT | Set or replace the cluster API key ("Automated Join") |
-| `/api/{api_version}/server/{admin_path}/nodes/api-key` | DELETE | Remove the cluster API key |
+| `/api/{api_version}/server/{admin_path}/nodes/api-key` | PUT | Set or replace the cluster API key; body `{ "key": "…", "confirm": "SET CLUSTER API KEY", "reason": "…" }` (key 64–512 printable ASCII; reason 10–500 characters); answers without the secret |
+| `/api/{api_version}/server/{admin_path}/nodes/api-key` | DELETE | Remove the cluster API key; body `{ "confirm": "REMOVE CLUSTER API KEY", "reason": "…" }`; answers without the secret |
 | `/api/{api_version}/server/cluster/identity` | GET | This node's identity for an automated join; answers only the cluster API key ("Automated Join") |
 
 **Node page web actions (HTML, no JavaScript).** Each is a CSRF-protected admin-session form `POST` that answers `303` back to the page.
@@ -71840,6 +71843,8 @@ Back on /server/{admin_path}/nodes/add:
 | `POST /server/{admin_path}/nodes/add` | `hostname` (the node that will join), `label` (optional) | `POST /api/{api_version}/server/{admin_path}/nodes/tokens`: the join token is shown ONCE on the redirected page load (the one-use delivery record of "One-use delivery records") |
 | `POST /server/{admin_path}/nodes/add/join` | `primary_url`, `primary_admin_path` (optional, default `administration`: the existing node's configurable `{admin_path}`, which no discovery endpoint reveals), `join_token` (the joining node's own page: it sends the node's `POST /api/{api_version}/server/{primary_admin_path}/nodes/join` request to the existing node, with the `{api_version}` of its own binary: nodes of one cluster run the same release, and the existing node's `version` check refuses any other; the page that shows a new token on the existing node also shows the `primary_url` and `primary_admin_path` to enter) | `POST /api/{api_version}/server/{admin_path}/nodes/join` |
 | `POST /server/{admin_path}/nodes/settings` | `display_name`, `public_url`, and `node_id` (only before the first join) | `PATCH /api/{api_version}/server/{admin_path}/nodes/settings` |
+| `POST /server/{admin_path}/nodes/api-key` | `key` (64–512 printable ASCII), `password`, `confirm` (exactly `SET CLUSTER API KEY`), and `reason` (10–500 characters), plus the Sensitive Operations fresh-auth and second-factor fields | `PUT /api/{api_version}/server/{admin_path}/nodes/api-key` |
+| `POST /server/{admin_path}/nodes/api-key/remove` | `password`, `confirm` (exactly `REMOVE CLUSTER API KEY`), and `reason` (10–500 characters), plus the Sensitive Operations fresh-auth and second-factor fields | `DELETE /api/{api_version}/server/{admin_path}/nodes/api-key` |
 | `POST /server/{admin_path}/nodes/remove` | `confirm` (the typed word `LEAVE`) | `POST /api/{api_version}/server/{admin_path}/nodes/leave` |
 
 **Cluster API contracts:** All routes require Server Admin authorization (the cluster API key counts as one, "Automated Join") and use the standard JSON envelope, with ONE exception: `POST /api/{api_version}/server/{admin_path}/nodes/join` is authenticated by the one-time join token itself (or by the cluster API key, which replaces the token there), because a first-run joining node has no admin credential or shared database yet. That token is an enrollment secret, never a bearer credential: it is accepted only on that route, over TLS, once (consumed atomically), before its `expires_at`, with the hostname it was requested for, and the route is rate limited like a failed authentication. `POST /api/{api_version}/server/{admin_path}/nodes/tokens` accepts `{ "hostname": "node2.example.com", "label": "optional operator label" }`: `hostname` is required and names the node that will join (an RFC 1123 host name, lowercased, 1–253 characters, without port or scheme; a missing or invalid value is `422`), `label` is trimmed, 1–80 Unicode characters (omitted label is empty). It returns `201` with `{ "token": "node_<secret>", "hostname": "node2.example.com", "label": "...", "expires_at": "<RFC3339 UTC>" }`. The plaintext token is returned once and never stored or logged; only its SHA-256 hash is stored, with the bound `hostname`, the label, `expires_at`, `used_at` and the creating admin, in the `cluster_join_tokens` table of the database. `POST /api/{api_version}/server/{admin_path}/nodes/join` compares its `hostname` with the bound one case-insensitively; a mismatch answers the same `401` as an unknown or used token, and the token stays unused. A single-node deployment first validates and commits remote database/cache settings and completes the local-data migration; token creation happens only after that transaction succeeds. Failed prerequisites return `409` with a stable `cluster_not_ready` error and leave standalone mode intact. Concurrent generation is serialized; at most one unused token per requested join operation is accepted.
@@ -72541,7 +72546,7 @@ Organization Email Settings (/orgs/acme-corp/email)
 |------------------|------------------|
 | **Creation Policy** (`org.creation.mode`) | Server config / server settings |
 | **General** (name, slug, description, website, location, visibility) | `orgs` table |
-| **Members** (default_role, require_2fa, allow_invites) | `org_preferences` table |
+| **Members** (`default_member_role`, `require_2fa`, `allow_invites`) | `org_preferences` table |
 | **Visibility** (show_members, show_activity) | `org_preferences` table |
 | **Notifications** (`notify_*`, `use_owner_email`; see "Organization notification preferences") | `org_preferences` table |
 
@@ -72579,7 +72584,7 @@ GET /api/{api_version}/orgs/acme-corp/settings
         "visibility": "public"
     },
     "members": {
-        "default_role": "member",
+        "default_member_role": "member",
         "require_2fa": false,
         "member_count": 15
     },
