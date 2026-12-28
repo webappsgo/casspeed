@@ -59,36 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&showHelp, "help", false, "Show help")
 	flags.BoolVar(&showHelp, "h", false, "Show help (short)")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintf(stdout, `%s - CasSpeed CLI Client
-
-Usage: %s [options] [command]
-
-Commands:
-  test                 Run a speed test
-  health               Show server health
-  history              List your saved test results
-  share TEST_ID        Create a public share link for a saved result
-  login                Save an API token for later commands
-  api METHOD PATH      Call a versioned JSON API route
-  --admin server config set KEY VALUE  Set server configuration through the admin API
-
-Options:
-  -h, --help           Show this help
-  -v, --version        Show version
-  --shell ACTION       Print shell completions or init command
-  --debug              Enable debug output
-  --color MODE         Color output: auto, on, off
-  --server URL         Server URL (or set CASSPEED_SERVER_PRIMARY)
-  --config FILE        Load a CLI config file or named profile
-  --lang CODE          Language for output (en, es, fr, de, it, ar)
-  --token TOKEN        API token
-  --token-file FILE    Read API token from file
-  --admin              Use the server administrator command namespace (requires adm_ token)
-  --user NAME          Target a user's URL-scoped API resources
-  --format FORMAT      table, json, or plain
-  --update [ACTION]    check for a CLI update or request one (check, yes)
-
-`, binaryName, binaryName)
+		writeClientUsage(stdout, binaryName)
 	}
 	if command, ok := clientCommandHelp(args, "shell"); ok {
 		printClientCommandHelp(stdout, binaryName, command)
@@ -648,12 +619,12 @@ func normalizeUpdateArgument(args []string) []string {
 }
 
 func isClientCommand(value string) bool {
-	switch value {
-	case "test", "health", "history", "share", "login", "api":
-		return true
-	default:
-		return false
+	for _, command := range clientCompletionCommands {
+		if value == command.name {
+			return true
+		}
 	}
+	return false
 }
 
 func truthy(value string) bool {
@@ -680,6 +651,10 @@ func printClientCommandHelp(stdout io.Writer, binaryName, command string) {
 }
 
 func printClientShell(stdout, stderr io.Writer, binaryName, action string, args []string) int {
+	if action == "complete" {
+		writeClientCompletionCandidates(stdout, args)
+		return 0
+	}
 	shellName := ""
 	if len(args) > 1 {
 		_, _ = fmt.Fprintln(stderr, "error: --shell accepts at most one shell name")
@@ -715,16 +690,13 @@ func printClientShell(stdout, stderr io.Writer, binaryName, action string, args 
 	}
 	switch shellName {
 	case "bash":
-		_, _ = fmt.Fprintf(stdout, "_%s_complete() { COMPREPLY=( $(compgen -W '-h -v --help --version --shell --debug --color --lang --config --server --token --token-file --user --format --update --admin test health history share login api server config set' -- \"${COMP_WORDS[COMP_CWORD]}\") ); }\ncomplete -F _%s_complete %s\n", binaryName, binaryName, binaryName)
+		_, _ = fmt.Fprint(stdout, generateClientBashCompletion(binaryName))
 	case "zsh":
-		_, _ = fmt.Fprintf(stdout, "#compdef %s\n_arguments '*:command:(test health history share login api server config set)' '-h[Show help]' '-v[Show version]' '--help[Show help]' '--version[Show version]' '--shell[Shell integration]' '--debug[Enable debug output]' '--color[Color output]:mode:(auto on off)' '--lang[Language]:code:' '--config[CLI config profile or file]:file:_files' '--server[Server URL]:url:' '--token[API token]' '--token-file[Token file]:file:_files' '--user[User context]:username:' '--admin[Server admin commands]' '--format[Output format]:format:(table json plain)' '--update[Update action]:action:(check yes)'\n", binaryName)
+		_, _ = fmt.Fprint(stdout, generateClientZshCompletion(binaryName))
 	case "fish":
-		_, _ = fmt.Fprintf(stdout, "complete -c %s -f -a 'test health history share login api server config set' -l user -d 'User context'\n", binaryName)
-		for _, flag := range []string{"help", "version", "shell", "debug", "color", "lang", "config", "server", "token", "token-file", "admin", "format", "update"} {
-			_, _ = fmt.Fprintf(stdout, "complete -c %s -l %s\n", binaryName, flag)
-		}
+		_, _ = fmt.Fprint(stdout, generateClientFishCompletion(binaryName))
 	case "powershell", "pwsh":
-		_, _ = fmt.Fprintf(stdout, "Register-ArgumentCompleter -CommandName %s -ScriptBlock { param($wordToComplete) 'test','health','history','share','login','api','server','config','set','-h','-v','--help','--version','--shell','--debug','--color','--lang','--config','--server','--token','--token-file','--user','--admin','--format','--update' | Where-Object { $_ -like \"$wordToComplete*\" } }\n", binaryName)
+		_, _ = fmt.Fprint(stdout, generateClientPowerShellCompletion(binaryName))
 	default:
 		_, _ = fmt.Fprintf(stderr, "error: unsupported shell %q (supported: bash, zsh, fish, powershell, pwsh; sh, dash and ksh init only)\n", shellName)
 		return 2

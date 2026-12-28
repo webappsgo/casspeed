@@ -39,6 +39,8 @@ Successful manual and scheduled checks are stored locally. `casspeed --status` r
 
 Both binaries provide shell integration without separate completion files. Bash, zsh, fish, PowerShell, and pwsh support completions. `sh`, `dash`, and `ksh` support only `init`, which prints a comment that is safe to evaluate.
 
+The completion scripts ask the running binary for candidates at each completion request. They use the same command and flag definitions as `--help`, offer values for flags and nested commands in either argument order, avoid repeating flags already present, and load named config profiles dynamically. Path-valued options ask the binary for matching files and directories.
+
 ```sh
 casspeed --shell completions bash
 casspeed --shell init zsh
@@ -108,6 +110,6 @@ update:
   auto: false
 ```
 
-When a request returns `401 TOKEN_REVOKED` or `401 TOKEN_EXPIRED`, the CLI prints a re-login instruction and exits with code `77`. It clears the token from the selected config, its standalone token file, the default token file, and any explicitly selected `--token-file` so later invocations do not reuse the rejected credential.
+When a request returns `401 TOKEN_INVALID` (a revoked, expired, or unknown bearer token) or `401 TOKEN_EXPIRED` (a browser session or one-shot link), the CLI prints a re-login instruction and exits with code `77`. It clears the token from the selected config, its standalone token file, the default token file, and any explicitly selected `--token-file` so later invocations do not reuse the rejected credential.
 
 The default configuration file is `~/.config/casapps/casspeed/cli.yml`; the CLI follows the release channel published by the server and has no channel setting. If the installed CLI and published release use different channels, the published release is treated as an update; a cross-channel `cli_min_version` also requires an update. CLI update audit events are appended to `~/.local/log/casapps/casspeed/cli.log` and printed to stderr. If the server's `cli_min_version` is newer than the running CLI, ordinary commands stop until a compatible release is installed; use `--update yes` or ask the operator to publish a release meeting the required minimum.

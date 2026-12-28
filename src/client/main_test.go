@@ -227,6 +227,11 @@ func TestRunHelpListsProjectCommands(t *testing.T) {
 			t.Errorf("help output does not list %q: %s", command, stdout.String())
 		}
 	}
+	for _, usage := range []string{"share TEST_ID", "login [TOKEN]", "api METHOD PATH [JSON]"} {
+		if !strings.Contains(stdout.String(), usage) {
+			t.Errorf("help output does not include %q: %s", usage, stdout.String())
+		}
+	}
 	if !strings.Contains(stdout.String(), "--user NAME") {
 		t.Fatalf("help output does not document user context: %s", stdout.String())
 	}
@@ -402,12 +407,101 @@ func TestRunShellCompletionsCoverClientFlags(t *testing.T) {
 			if code := run([]string{"--shell", "completions", shell}, &stdout, &stderr); code != 0 {
 				t.Fatalf("completion exit code = %d: %s", code, stderr.String())
 			}
-			for _, flag := range []string{"config", "server", "format", "update", "api"} {
+			for _, flag := range []string{"--shell complete"} {
 				if !strings.Contains(stdout.String(), flag) {
 					t.Errorf("%s completions omit %s", shell, flag)
 				}
 			}
 		})
+	}
+}
+
+func TestClientCompletionOrderValuesAndNoRepeats(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell", "pwsh"} {
+		t.Run(shell, func(t *testing.T) {
+			complete := func(words []string) []string {
+				args := []string{"--shell", "complete", "--"}
+				args = append(args, words...)
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr); code != 0 {
+					t.Fatalf("completion for %q exited %d: %s", words, code, stderr.String())
+				}
+				return strings.Fields(stdout.String())
+			}
+			for _, words := range [][]string{{"test", "--fo"}, {"--fo"}} {
+				got := strings.Join(complete(words), " ")
+				if !strings.Contains(got, "--format") {
+					t.Errorf("%s completion for %q omitted --format: %q", shell, words, got)
+				}
+			}
+			for _, words := range [][]string{{"--format", "j"}, {"test", "--format", "j"}} {
+				got := strings.Join(complete(words), " ")
+				if got != "json" {
+					t.Errorf("%s completion for %q = %q, want json", shell, words, got)
+				}
+			}
+			got := complete([]string{"--format", "json", "test", "--fo"})
+			if strings.Contains(strings.Join(got, " "), "--format") {
+				t.Errorf("%s offered a repeated flag: %q", shell, got)
+			}
+			got = complete([]string{"api", "H"})
+			if strings.Join(got, ",") != "HEAD" {
+				t.Errorf("%s API method completion = %q, want HEAD", shell, got)
+			}
+		})
+	}
+}
+
+func TestClientCompletionDynamicShellsAndProfiles(t *testing.T) {
+	root := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("APPDATA", filepath.Join(root, "Roaming"))
+	} else {
+		t.Setenv("XDG_CONFIG_HOME", root)
+	}
+	configPath, err := cliConfigPath("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cli.yml", "dev.yml", "staging.yaml", "ignored.json"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(configPath), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nestedConfigDir := filepath.Join(filepath.Dir(configPath), "testing")
+	if err := os.MkdirAll(nestedConfigDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedConfigDir, "qa.yml"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	profiles := clientCompletionCandidates([]string{"--config", "s"})
+	if strings.Join(profiles, ",") != "staging,staging.yaml" {
+		t.Fatalf("dynamic profile and path completion = %q, want staging profiles and files", profiles)
+	}
+	nestedProfiles := clientCompletionCandidates([]string{"--config", filepath.Join("testing", "q")})
+	wantNestedProfiles := []string{filepath.Join("testing", "qa"), filepath.Join("testing", "qa.yml")}
+	if strings.Join(nestedProfiles, ",") != strings.Join(wantNestedProfiles, ",") {
+		t.Fatalf("nested profile completion = %q, want nested profile and file", nestedProfiles)
+	}
+	shells := clientCompletionCandidates([]string{"--shell", "completions", "p"})
+	if strings.Join(shells, ",") != "powershell,pwsh" {
+		t.Fatalf("dynamic shell completion = %q, want PowerShell shells", shells)
+	}
+	pathPrefix := filepath.Join(root, "asset")
+	if err := os.WriteFile(pathPrefix+"-file", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pathPrefix+"-dir", 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths := clientPathCandidates(pathPrefix)
+	wantPaths := []string{pathPrefix + "-dir" + string(filepath.Separator), pathPrefix + "-file"}
+	if strings.Join(paths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("path completion = %q, want files and directories", paths)
 	}
 }
 
