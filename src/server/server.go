@@ -368,6 +368,9 @@ type Server struct {
 	maintenanceSince               time.Time
 	maintenanceReason              string
 	maintenanceEpisodeID           string
+	maintenanceEpisodePhase        string
+	maintenanceRecoveryCause       string
+	maintenanceEntryRecorded       bool
 	maintenanceAttempts            int
 	maintenanceLastTry             time.Time
 	maintenanceNextTry             time.Time
@@ -860,11 +863,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 		},
 		metricsLogDir: logDir,
 	}
-	if episode, episodeErr := readMaintenanceEpisode(dataDir); episodeErr == nil {
-		s.maintenanceEpisodeID = episode.EpisodeID
-		s.maintenanceReason = episode.Reason
-		s.maintenanceSince = episode.Since.UTC()
-	} else if !errors.Is(episodeErr, os.ErrNotExist) && logger.Error != nil {
+	if episodeErr := restoreMaintenanceEpisode(s, true); episodeErr != nil && logger.Error != nil {
 		logger.Error.Printf("maintenance state could not be restored: %v", episodeErr)
 	}
 	if clusterSecretSnapshot != nil {
@@ -1121,11 +1120,7 @@ func newStartupMaintenanceServer(cfg *config.Config, appMode *mode.State, config
 		maintenanceSince: time.Now().UTC(), maintenanceReason: "database_connection",
 		torState: tor.State{Status: "disabled"}, i2pState: i2p.State{Status: "disabled"},
 	}
-	if episode, err := readMaintenanceEpisode(dataDir); err == nil {
-		s.maintenanceEpisodeID = episode.EpisodeID
-		s.maintenanceReason = episode.Reason
-		s.maintenanceSince = episode.Since.UTC()
-	} else if !errors.Is(err, os.ErrNotExist) && logger != nil && logger.Error != nil {
+	if err := restoreMaintenanceEpisode(s, false); err != nil && logger != nil && logger.Error != nil {
 		logger.Error.Printf("maintenance state could not be restored: %v", err)
 	}
 	s.AdminHandler = admin.NewHandler(nil)
@@ -3189,42 +3184,66 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	}
 	if reason == "" {
 		if !s.maintenanceSince.IsZero() {
+			if s.maintenanceEpisodeID == "" {
+				if s.Logger != nil && s.Logger.Error != nil {
+					s.Logger.Error.Printf("maintenance recovery blocked because the episode state is not durable")
+				}
+				return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery state is unavailable", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+			}
 			reason := s.maintenanceReason
 			episodeID := s.maintenanceEpisodeID
 			duration := time.Since(s.maintenanceSince).String()
-			if episodeID != "" {
+			cause := s.maintenanceRecoveryCause
+			if cause == "" {
+				cause = "self_healing"
+			}
+			if s.maintenanceEpisodePhase == "open" {
 				if s.Logger == nil {
-					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery audit is unavailable", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+					return &healthMaintenance{Reason: reason, Message: "Maintenance recovery audit is unavailable", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
 				}
-				filename := s.Config.Server.Logs.Audit.Filename
-				if filename == "" {
-					filename = "audit.log"
+				filename := "audit.log"
+				if s.Config != nil && s.Config.Server.Logs.Audit.Filename != "" {
+					filename = s.Config.Server.Logs.Audit.Filename
 				}
 				recorded, err := maintenanceExitRecorded(s.LogDir, filename, episodeID)
 				if err == nil && !recorded {
-					err = s.Logger.AuditLogError("server.maintenance_exited", map[string]interface{}{"reason": reason, "duration": duration, "episode_id": episodeID})
+					err = s.Logger.AuditLogError("server.maintenance_exited", map[string]interface{}{"reason": reason, "duration": duration, "episode_id": episodeID, "cause": cause})
 				}
 				if err != nil {
 					if s.Logger.Error != nil {
 						s.Logger.Error.Printf("maintenance recovery audit append failed: %v", err)
 					}
-					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery audit failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+					return &healthMaintenance{Reason: reason, Message: "Maintenance recovery audit failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
 				}
-			}
-			if s.Config.Server.Maintenance.Notify.OnExit {
-				s.notifyMaintenanceRecovery(duration)
-			}
-			if episodeID != "" {
-				if err := removeMaintenanceEpisode(s.DataDir); err != nil {
-					if s.Logger != nil && s.Logger.Error != nil {
-						s.Logger.Error.Printf("maintenance state cleanup failed: %v", err)
+				notify := s.Config != nil && s.Config.Server.Maintenance.Notify.OnExit && s.EmailService != nil && s.EmailService.Available() && strings.TrimSpace(s.Config.Server.Contact.Admin.Email) != ""
+				phase := "notification_suppressed"
+				if notify {
+					phase = "notification_attempted"
+				}
+				episode := maintenanceEpisode{EpisodeID: episodeID, Reason: reason, Since: s.maintenanceSince, Phase: phase, Cause: cause}
+				if err := writeMaintenanceEpisode(s.DataDir, episode); err != nil {
+					if s.Logger.Error != nil {
+						s.Logger.Error.Printf("maintenance recovery state write failed: %v", err)
 					}
-					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery state cleanup failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+					return &healthMaintenance{Reason: reason, Message: "Maintenance recovery state write failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
 				}
+				s.maintenanceEpisodePhase = phase
+				if notify {
+					s.notifyMaintenanceRecovery(duration)
+				}
+			}
+			if err := removeMaintenanceEpisode(s.DataDir); err != nil {
+				if s.Logger != nil && s.Logger.Error != nil {
+					s.Logger.Error.Printf("maintenance state cleanup failed: %v", err)
+				}
+				return &healthMaintenance{Reason: reason, Message: "Maintenance recovery state cleanup failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
 			}
 			s.maintenanceSince = time.Time{}
 			s.maintenanceReason = ""
 			s.maintenanceEpisodeID = ""
+			s.maintenanceEpisodePhase = ""
+			s.maintenanceRecoveryCause = ""
+			s.maintenanceEntryRecorded = false
 			s.maintenanceAttempts = 0
 			s.maintenanceLastTry = time.Time{}
 			s.maintenanceNextTry = time.Time{}
@@ -3236,17 +3255,14 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 		}
 		return nil
 	}
-	if s.maintenanceSince.IsZero() || s.maintenanceReason != reason {
+	newEpisode := s.maintenanceSince.IsZero() || s.maintenanceReason != reason
+	if newEpisode {
 		s.maintenanceSince = time.Now().UTC().Truncate(time.Second)
 		s.maintenanceReason = reason
-		episodeID, idErr := uuid.NewV7()
-		if idErr == nil {
-			s.maintenanceEpisodeID = episodeID.String()
-		}
-		durable := idErr == nil && writeMaintenanceEpisode(s.DataDir, maintenanceEpisode{EpisodeID: s.maintenanceEpisodeID, Reason: reason, Since: s.maintenanceSince, Phase: "open"}) == nil
-		if !durable && s.Logger != nil && s.Logger.Error != nil {
-			s.Logger.Error.Printf("maintenance episode could not be made durable; remaining in maintenance mode")
-		}
+		s.maintenanceEpisodeID = ""
+		s.maintenanceEpisodePhase = ""
+		s.maintenanceRecoveryCause = ""
+		s.maintenanceEntryRecorded = false
 		s.maintenanceAttempts = 0
 		s.maintenanceLastTry = time.Time{}
 		s.maintenanceExhausted = false
@@ -3255,7 +3271,25 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("critical %s failure detected; entering read-only maintenance mode", reason)
 		}
-		if durable && s.Logger != nil && s.Logger.Audit != nil {
+	}
+	durable := s.maintenanceEpisodeID != ""
+	if !durable {
+		episodeID, idErr := uuid.NewV7()
+		if idErr == nil {
+			candidate := maintenanceEpisode{EpisodeID: episodeID.String(), Reason: s.maintenanceReason, Since: s.maintenanceSince, Phase: "open"}
+			if writeErr := writeMaintenanceEpisode(s.DataDir, candidate); writeErr == nil {
+				s.maintenanceEpisodeID = candidate.EpisodeID
+				s.maintenanceEpisodePhase = candidate.Phase
+				durable = true
+			} else if s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("maintenance episode could not be made durable: %v", writeErr)
+			}
+		} else if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("maintenance episode ID could not be generated: %v", idErr)
+		}
+	}
+	if durable && !s.maintenanceEntryRecorded {
+		if s.Logger != nil && s.Logger.Audit != nil {
 			if err := s.Logger.AuditLogError("server.maintenance_entered", map[string]interface{}{"reason": reason, "episode_id": s.maintenanceEpisodeID}); err != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("maintenance entry audit append failed: %v", err)
 			}
@@ -3263,6 +3297,7 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 		if durable && s.Config.Server.Maintenance.Notify.OnEnter {
 			s.notifyMaintenance("Server entered maintenance mode", "The server detected a critical infrastructure failure ("+reason+") and entered read-only maintenance mode.")
 		}
+		s.maintenanceEntryRecorded = true
 	}
 	status := healthSelfHealingStatus{Enabled: !s.maintenanceExhausted, Exhausted: s.maintenanceExhausted, Attempts: s.maintenanceAttempts}
 	if !s.maintenanceLastTry.IsZero() {

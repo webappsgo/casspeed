@@ -152,6 +152,69 @@ func TestMaintenanceExitAuditLookupFindsEpisodeID(t *testing.T) {
 	}
 }
 
+func TestMaintenanceRecoveryPersistsPhaseBeforeRemovingEpisode(t *testing.T) {
+	dataDir := t.TempDir()
+	logDir := t.TempDir()
+	logger, err := logging.New(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close(context.Background())
+	cfg := config.Default()
+	cfg.Server.Maintenance.Notify.OnExit = false
+	server := &Server{Config: cfg, DataDir: dataDir, LogDir: logDir, Logger: logger}
+	if maintenance := server.observeMaintenance("database_connection"); maintenance == nil {
+		t.Fatal("maintenance entry was not reported")
+	}
+	episodeID := server.maintenanceEpisodeID
+	if maintenance := server.observeMaintenance(""); maintenance != nil {
+		t.Fatalf("maintenance remained active after recovery: %#v", maintenance)
+	}
+	if _, err := os.Stat(maintenanceStatePath(dataDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("maintenance state remains after recovery: %v", err)
+	}
+	recorded, err := maintenanceExitRecorded(logDir, "audit.log", episodeID)
+	if err != nil || !recorded {
+		t.Fatalf("maintenance exit was not recorded: recorded=%t error=%v", recorded, err)
+	}
+}
+
+func TestRestoreMaintenanceEpisodeDoesNotRetryTerminalNotification(t *testing.T) {
+	dataDir := t.TempDir()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	episode := maintenanceEpisode{
+		EpisodeID: id.String(), Reason: "database_connection", Since: time.Now().UTC(),
+		Phase: "notification_attempted", Cause: "operator_restart",
+	}
+	if err := writeMaintenanceEpisode(dataDir, episode); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{DataDir: dataDir}
+	if err := restoreMaintenanceEpisode(server, true); err != nil {
+		t.Fatalf("restore terminal maintenance state: %v", err)
+	}
+	if !server.maintenanceSince.IsZero() || server.maintenanceEpisodeID != "" {
+		t.Fatalf("terminal episode was restored as active: %#v", server)
+	}
+	if _, err := os.Stat(maintenanceStatePath(dataDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("terminal maintenance state was not removed: %v", err)
+	}
+}
+
+func TestMaintenanceDoesNotExitWhenDurableStateCannotBeWritten(t *testing.T) {
+	server := &Server{Config: config.Default()}
+	if maintenance := server.observeMaintenance("filesystem_failure"); maintenance == nil {
+		t.Fatal("maintenance entry was not reported")
+	}
+	maintenance := server.observeMaintenance("")
+	if maintenance == nil || maintenance.Reason != "filesystem_failure" {
+		t.Fatalf("maintenance exited without durable state: %#v", maintenance)
+	}
+}
+
 func TestMaintenanceSelfHealingUnlimitedAttemptsContinue(t *testing.T) {
 	server := newMaintenanceRetryTestServer(0)
 	ctx, cancel := context.WithCancel(context.Background())

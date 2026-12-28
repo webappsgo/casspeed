@@ -20,6 +20,7 @@ type maintenanceEpisode struct {
 	Reason    string    `json:"reason"`
 	Since     time.Time `json:"since"`
 	Phase     string    `json:"phase"`
+	Cause     string    `json:"cause,omitempty"`
 }
 
 func maintenanceStatePath(dataDir string) string {
@@ -36,10 +37,43 @@ func readMaintenanceEpisode(dataDir string) (maintenanceEpisode, error) {
 		return episode, fmt.Errorf("decode maintenance state: %w", err)
 	}
 	id, err := uuid.Parse(episode.EpisodeID)
-	if err != nil || id.Version() != uuid.Version(7) || episode.Reason == "" || episode.Since.IsZero() || episode.Phase != "open" {
+	if err != nil || id.Version() != uuid.Version(7) || episode.Reason == "" || episode.Since.IsZero() || !validMaintenanceEpisodePhase(episode) {
 		return maintenanceEpisode{}, errors.New("maintenance state is invalid")
 	}
 	return episode, nil
+}
+
+func validMaintenanceEpisodePhase(episode maintenanceEpisode) bool {
+	switch episode.Phase {
+	case "open":
+		return episode.Cause == ""
+	case "notification_suppressed", "notification_attempted":
+		return episode.Cause == "self_healing" || episode.Cause == "operator_restart"
+	default:
+		return false
+	}
+}
+
+func restoreMaintenanceEpisode(server *Server, operatorRestart bool) error {
+	episode, err := readMaintenanceEpisode(server.DataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if episode.Phase != "open" {
+		return removeMaintenanceEpisode(server.DataDir)
+	}
+	server.maintenanceEpisodeID = episode.EpisodeID
+	server.maintenanceEpisodePhase = episode.Phase
+	server.maintenanceReason = episode.Reason
+	server.maintenanceSince = episode.Since.UTC()
+	if operatorRestart {
+		server.maintenanceRecoveryCause = "operator_restart"
+	}
+	server.maintenanceEntryRecorded = true
+	return nil
 }
 
 func writeMaintenanceEpisode(dataDir string, episode maintenanceEpisode) error {
