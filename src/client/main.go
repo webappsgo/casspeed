@@ -188,12 +188,7 @@ Options:
 	if !debugFlagSet {
 		debugEnabled = config.Debug
 		if env, exists := os.LookupEnv("CASSPEED_DEBUG"); exists {
-			parsed, parseErr := projectconfig.ParseBool(env, debugEnabled)
-			if parseErr != nil {
-				_, _ = fmt.Fprintln(stderr, "warning: invalid CASSPEED_DEBUG; using configured default")
-			} else {
-				debugEnabled = parsed
-			}
+			debugEnabled = projectconfig.ParseBoolOrDefault("CASSPEED_DEBUG", env, debugEnabled)
 		}
 	}
 	outputFormat := strings.ToLower(strings.TrimSpace(resolveCLIStringSetting(*output, outputFlagSet, os.Getenv("CASSPEED_OUTPUT_FORMAT"), config.Output.Format, "table")))

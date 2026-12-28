@@ -178,6 +178,65 @@
 
   if (typeof window.fetch === 'function') {
     var nativeFetch = window.fetch.bind(window);
+    var renderedBuildNode = document.querySelector('meta[name="build-stamp"]');
+    var renderedBuild = renderedBuildNode ? renderedBuildNode.content : '';
+    var buildLabels = {};
+    try { buildLabels = JSON.parse((document.getElementById('toast-container') || {}).dataset.offlineStrings || '{}'); } catch (_) {}
+    var buildUpdateButton = null;
+    var pendingBuild = '';
+    var buildReloading = false;
+
+    function hasDirtyPageForm() {
+      return Array.prototype.some.call(document.forms, function (form) {
+        if (form.classList.contains('theme-toggle-form') || /\/server\/consent(?:\?|$)/.test(form.action || '')) return false;
+        return Array.prototype.some.call(form.elements, function (control) {
+          if (control.disabled || control.type === 'button' || control.type === 'submit' || control.type === 'reset') return false;
+          if (control.type === 'checkbox' || control.type === 'radio') return control.checked !== control.defaultChecked;
+          if (control.tagName === 'SELECT') return Array.prototype.some.call(control.options, function (option) { return option.selected !== option.defaultSelected; });
+          return control.value !== control.defaultValue;
+        });
+      });
+    }
+
+    function showBuildUpdate(stamp) {
+      pendingBuild = stamp;
+      if (!buildUpdateButton) {
+        var slot = document.getElementById('site-banner-slot') || document.body;
+        var banner = document.createElement('div');
+        banner.className = 'site-banner site-banner-info';
+        banner.setAttribute('role', 'status');
+        var label = document.createElement('span');
+        label.textContent = buildLabels.update_available || 'A new version is available.';
+        buildUpdateButton = document.createElement('button');
+        buildUpdateButton.className = 'btn btn-primary btn-sm';
+        buildUpdateButton.type = 'button';
+        buildUpdateButton.textContent = buildLabels.reload || buildLabels.update_now || 'Reload';
+        buildUpdateButton.addEventListener('click', reloadForBuild);
+        banner.append(label, buildUpdateButton);
+        slot.prepend(banner);
+      }
+      buildUpdateButton.hidden = !hasDirtyPageForm();
+    }
+
+    function reloadForBuild() {
+      if (!pendingBuild || buildReloading) return;
+      try { window.sessionStorage.setItem('casspeed_recovered', pendingBuild); } catch (_) {}
+      buildReloading = true;
+      window.location.reload();
+    }
+
+    document.addEventListener('input', function () {
+      if (pendingBuild && hasDirtyPageForm()) buildUpdateButton.hidden = false;
+    }, true);
+    document.addEventListener('change', function () {
+      if (pendingBuild && hasDirtyPageForm()) buildUpdateButton.hidden = false;
+    }, true);
+    document.addEventListener('DOMContentLoaded', function () {
+      try {
+        if (window.sessionStorage.getItem('casspeed_recovered') === renderedBuild) window.sessionStorage.removeItem('casspeed_recovered');
+      } catch (_) {}
+    });
+
     window.fetch = function (input, init) {
       var requestURL;
       var authorization = '';
@@ -187,6 +246,18 @@
         authorization = requestHeaders.get('Authorization') || '';
       } catch (_) {}
       return nativeFetch(input, init).then(function (response) {
+        var responseBuild = response.headers.get('X-Build');
+        if (renderedBuild && responseBuild && responseBuild !== renderedBuild) {
+          var recovered = '';
+          try { recovered = window.sessionStorage.getItem('casspeed_recovered') || ''; } catch (_) {}
+          if (recovered !== responseBuild) {
+            if (hasDirtyPageForm()) showBuildUpdate(responseBuild);
+            else {
+              try { window.sessionStorage.setItem('casspeed_recovered', responseBuild); } catch (_) {}
+              if (!buildReloading) { buildReloading = true; window.setTimeout(function () { window.location.reload(); }, 0); }
+            }
+          }
+        }
         if (sessionProtectedPage() && requestURL && requestURL.origin === window.location.origin && !authorization && response.status === 401 && response.headers.get('X-Session-Expired') === 'true') {
           showSessionExpiryDialog();
         }
@@ -1017,6 +1088,18 @@
   window.showToast = showToast;
   window.dismissToast = dismissToast;
   window.dismissAllToasts = dismissAllToasts;
+
+  var pageToast = document.querySelector('[data-toast-message]');
+  if (pageToast && toastRegion) {
+    showToast(pageToast.dataset.toastMessage, pageToast.dataset.toastType);
+    var pageURL = new URL(window.location.href);
+    var flashParams = ['saved', 'started', 'address_ready'];
+    var hasFlashParam = flashParams.some(function (param) { return pageURL.searchParams.has(param); });
+    if (hasFlashParam) {
+      flashParams.forEach(function (param) { pageURL.searchParams.delete(param); });
+      window.history.replaceState(window.history.state, '', pageURL.pathname + pageURL.search + pageURL.hash);
+    }
+  }
 
 }());
 

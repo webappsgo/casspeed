@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,13 +46,15 @@ var setupAPIDrafts = struct {
 	items map[string]*setupAPIDraft
 }{items: make(map[string]*setupAPIDraft)}
 
-func setupAPIKey(r *http.Request) (string, bool) {
+var setupRecoveryMu sync.Mutex
+
+func (s *Server) setupAPIKey(r *http.Request) (string, bool) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
 		return "", false
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-	if !admin.ValidateSetupToken(token) {
+	if !s.validateFirstRunSetupToken(r.Context(), token) {
 		return "", false
 	}
 	hash := sha256.Sum256([]byte(token))
@@ -149,6 +151,10 @@ func setupPendingSteps(draft *setupAPIDraft) []string {
 
 func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
+		if _, ok := s.setupAPIKey(r); !ok {
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+			return
+		}
 		completed, err := s.Store.GetSetupComplete(r.Context())
 		if err != nil {
 			if s.Logger != nil && s.Logger.Error != nil {
@@ -157,41 +163,39 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
-		step := 0
 		var draft *setupAPIDraft
-		if key, ok := setupAPIKey(r); ok {
+		if key, ok := s.setupAPIKey(r); ok {
 			var loadErr error
 			draft, loadErr = s.loadSetupAPIDraft(r, key)
 			if loadErr != nil {
 				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 				return
 			}
-			if draft != nil {
-				step = draft.CurrentStep
+		}
+		status := map[string]string{"account": "pending", "token": "pending", "config": "pending", "security": "pending", "services": "pending"}
+		if draft != nil {
+			if draft.CurrentStep >= 1 {
+				status["account"] = "done"
 			}
-		}
-		status := map[string]string{"account": "pending", "token": "pending", "config": "pending", "security": "pending", "services": "pending", "complete": "pending"}
-		for index, name := range []string{"account", "token", "config", "security", "services"} {
-			if step > index {
-				status[name] = "done"
+			if draft.TokenIssued && draft.TokenAcknowledged {
+				status["token"] = "done"
 			}
-		}
-		if draft != nil && draft.TokenIssued && !draft.TokenAcknowledged {
-			status["token"] = "pending"
-		}
-		if draft != nil && draft.Enable2FA && !draft.RecoveryKeysAcknowledged {
-			status["security"] = "pending"
+			if draft.CurrentStep >= 3 {
+				status["config"] = "done"
+			}
+			if draft.CurrentStep >= 4 && (!draft.Enable2FA || draft.RecoveryKeysAcknowledged) {
+				status["security"] = "done"
+			}
+			if draft.CurrentStep >= 5 {
+				status["services"] = "done"
+			}
 		}
 		if completed {
 			for name := range status {
 				status[name] = "done"
 			}
 		}
-		writeUserJSON(w, http.StatusOK, map[string]any{"is_complete": completed, "current_step": step, "steps": status})
-		return
-	}
-	if admin.IsSetupComplete() {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"steps": status}})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -205,7 +209,15 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleSetupAPIVerify(w, r)
 		return
 	}
-	key, ok := setupAPIKey(r)
+	if action == "recovery" {
+		s.handleSetupAPIRecovery(w, r)
+		return
+	}
+	if admin.IsSetupComplete() {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
+		return
+	}
+	key, ok := s.setupAPIKey(r)
 	if !ok {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
@@ -290,6 +302,45 @@ func (s *Server) handleAdminSetupAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetupAPIVerify(w http.ResponseWriter, r *http.Request) {
+	if recovery, pending := admin.CurrentSetupRecoveryState(); pending {
+		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if !admin.ValidateSetupToken(token) {
+			writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+			return
+		}
+		if recovery.Scope == "credentials" {
+			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "scope": "credentials"})
+			return
+		}
+		if s.Logger == nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			return
+		}
+		releaseClaim, claimErr := s.claimSetupRecovery(r.Context())
+		if claimErr != nil {
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER"})
+			return
+		}
+		account, accountErr := s.primaryAdminAccountByStore(r.Context())
+		if accountErr != nil || account == nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			return
+		}
+		if err := s.Logger.AuditLogError("admin.restore_verified", map[string]any{"username": account.Username, "recovery_ref": hex.EncodeToString(recovery.Hash)[:12]}); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			return
+		}
+		if err := s.clearSetupRecoveryMarker(r.Context(), recovery); err != nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+			return
+		}
+		if err := releaseClaim(); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			return
+		}
+		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "scope": "restore"})
+		return
+	}
 	completed, err := s.Store.GetSetupComplete(r.Context())
 	if err != nil {
 		if s.Logger != nil && s.Logger.Error != nil {
@@ -302,22 +353,151 @@ func (s *Server) handleSetupAPIVerify(w http.ResponseWriter, r *http.Request) {
 		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if !admin.ValidateSetupToken(token) {
+	setupToken := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if !s.validateFirstRunSetupToken(r.Context(), setupToken) {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
-	keyHash := sha256.Sum256([]byte(token))
+	keyHash := sha256.Sum256([]byte(setupToken))
 	draft, err := s.loadSetupAPIDraft(r, hex.EncodeToString(keyHash[:]))
 	if err != nil {
 		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 		return
 	}
 	step := 0
+	username := ""
+	email := ""
+	tokenAcknowledged := false
 	if draft != nil {
 		step = draft.CurrentStep
+		username = draft.Data.AdminUsername
+		email = draft.Data.AdminEmail
+		tokenAcknowledged = draft.TokenAcknowledged
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "current_step": step})
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "current_step": step, "admin_username": username, "admin_email": email, "token_acknowledged": tokenAcknowledged})
+}
+
+func (s *Server) primaryAdminAccountByStore(ctx context.Context) (*model.Admin, error) {
+	recoveryStore, ok := s.Store.(store.PrimaryAdminRecoveryStore)
+	if !ok {
+		return nil, fmt.Errorf("primary admin recovery storage is unavailable")
+	}
+	return recoveryStore.GetPrimaryAdmin(ctx)
+}
+
+func (s *Server) handleSetupAPIRecovery(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	setupRecoveryMu.Lock()
+	defer setupRecoveryMu.Unlock()
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})
+		return
+	}
+	recovery, pending := admin.CurrentSetupRecoveryState()
+	if !pending || recovery.Scope != "credentials" {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER"})
+		return
+	}
+	recoveryToken := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if !admin.ValidateSetupToken(recoveryToken) {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+		return
+	}
+	var input struct {
+		Password string `json:"password"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+		return
+	}
+	if err := s.validateUserPassword(input.Password); err != nil {
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+		return
+	}
+	account, err := s.primaryAdminAccountByStore(r.Context())
+	if err != nil || account == nil {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER"})
+		return
+	}
+	if s.Logger == nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	recoveryStore, ok := s.Store.(store.PrimaryAdminRecoveryStore)
+	if !ok {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	sessions, ok := s.Store.(store.AdminSessionRevocationStore)
+	if !ok {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	if admin.VerifyPassword(input.Password, account.Password) {
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+		return
+	}
+	if lifecycle, ok := s.Store.(interface {
+		PasswordHistory(context.Context, string, string) ([]string, error)
+	}); ok {
+		history, historyErr := lifecycle.PasswordHistory(r.Context(), "admin", strconv.Itoa(account.ID))
+		if historyErr != nil || passwordMatchesHistory(input.Password, history, true) {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+			return
+		}
+	}
+	secret, err := rotateTokenSecret("adm_")
+	if err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	digest := sha256.Sum256([]byte(secret))
+	now := time.Now().UTC()
+	expiresAt := s.defaultTokenExpiry(now)
+	if expiresAt != nil {
+		_, maxExpiry := s.tokenExpiryDurations()
+		maximum := now.Add(maxExpiry)
+		if expiresAt.After(maximum) {
+			expiresAt = &maximum
+		}
+	}
+	replacementToken := &model.APIToken{OwnerType: "admin", OwnerID: strconv.Itoa(account.ID), Name: "profile", Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Scope: "global", ExpiresAt: expiresAt, CreatedAt: now}
+	releaseClaim, claimErr := s.claimSetupRecovery(r.Context())
+	if claimErr != nil {
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict), "error_code": "SETUP_STEP_ORDER"})
+		return
+	}
+	if err := recoveryStore.RecoverPrimaryAdminCredentials(r.Context(), account.ID, admin.HashPassword(input.Password), now, s.passwordHistoryCount(), replacementToken); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	if sessions.DeleteAdminSessionsByAdminID(r.Context(), account.ID) != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	recoveryRef := hex.EncodeToString(recovery.Hash)[:12]
+	if err := s.Logger.AuditLogError("admin.credentials_recovered", map[string]any{"username": account.Username, "recovery_ref": recoveryRef}); err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	if recovery.ReplacesRestore {
+		if err := s.Logger.AuditLogError("admin.restore_verified", map[string]any{"username": account.Username, "recovery_ref": recoveryRef}); err != nil {
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			return
+		}
+	}
+	if err := s.clearSetupRecoveryMarker(r.Context(), recovery); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	if err := releaseClaim(); err != nil {
+		writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+		return
+	}
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"token": secret}})
 }
 
 func (s *Server) setupAPIAccount(r *http.Request, draft *setupAPIDraft) error {
@@ -405,12 +585,9 @@ func (s *Server) setupAPIConfig(r *http.Request, draft *setupAPIDraft) error {
 	if draft.AdminPasswordHash != "" {
 		passwordForValidation = "validated"
 	}
-	data := admin.SetupWizardData{AdminUsername: draft.Data.AdminUsername, AdminEmail: draft.Data.AdminEmail, AdminPassword: passwordForValidation, AdminAPIToken: draft.Data.AdminAPIToken, AppName: input.AppName, Domain: input.Domain, Mode: input.Mode, Timezone: input.Timezone}
+	data := admin.SetupWizardData{AdminUsername: draft.Data.AdminUsername, AdminEmail: draft.Data.AdminEmail, AdminPassword: passwordForValidation, AdminAPIToken: draft.Data.AdminAPIToken, AppName: input.AppName, Domain: input.Domain, Mode: input.Mode}
 	if err := admin.ValidateSetupData(&data); err != nil {
 		return err
-	}
-	if _, err := time.LoadLocation(data.Timezone); err != nil {
-		return fmt.Errorf("invalid timezone")
 	}
 	if data.Domain != "" && !validHostname(data.Domain) {
 		return fmt.Errorf("domain must be a valid hostname")
@@ -430,7 +607,6 @@ func (s *Server) setupAPIConfig(r *http.Request, draft *setupAPIDraft) error {
 		s.Config.Server.FQDN = data.Domain
 	}
 	s.Config.Server.Mode = data.Mode
-	s.Config.Server.Scheduler.Timezone = data.Timezone
 	if err := s.Config.Validate(); err != nil {
 		*s.Config = previous
 		s.configMu.Unlock()
@@ -442,7 +618,7 @@ func (s *Server) setupAPIConfig(r *http.Request, draft *setupAPIDraft) error {
 		return fmt.Errorf("unable to save server configuration")
 	}
 	s.configMu.Unlock()
-	draft.Data.AppName, draft.Data.Domain, draft.Data.Mode, draft.Data.Timezone = data.AppName, data.Domain, data.Mode, data.Timezone
+	draft.Data.AppName, draft.Data.Domain, draft.Data.Mode = data.AppName, data.Domain, data.Mode
 	if draft.CurrentStep < 3 {
 		draft.CurrentStep = 3
 	}
@@ -454,26 +630,36 @@ func (s *Server) setupAPISecurity(r *http.Request, draft *setupAPIDraft) error {
 		return fmt.Errorf("security settings step is out of sequence")
 	}
 	var input struct {
-		BackupEncryptionPassword string `json:"backup_encryption_password"`
-		Enable2FA                bool   `json:"enable_2fa"`
+		BackupPassword       string `json:"backup_password"`
+		ConfirmPassword      string `json:"confirm_password"`
+		TwoFactor            bool   `json:"two_factor"`
+		LegacyBackupPassword string `json:"backup_encryption_password"`
+		LegacyTwoFactor      bool   `json:"enable_2fa"`
 	}
 	if err := decodeSetupJSON(nil, r, &input); err != nil {
 		return fmt.Errorf("invalid security settings")
 	}
-	if input.Enable2FA && (draft.TOTPEncryptedSecret == "" || len(draft.RecoveryCodeHashes) == 0 || !draft.RecoveryKeysAcknowledged) {
+	if input.BackupPassword == "" {
+		input.BackupPassword = input.LegacyBackupPassword
+	}
+	if input.ConfirmPassword != "" && input.ConfirmPassword != input.BackupPassword {
+		return fmt.Errorf("backup encryption passwords do not match")
+	}
+	enable2FA := input.TwoFactor || input.LegacyTwoFactor
+	if enable2FA && (draft.TOTPEncryptedSecret == "" || len(draft.RecoveryCodeHashes) == 0 || !draft.RecoveryKeysAcknowledged) {
 		return fmt.Errorf("complete TOTP enrollment and recovery-key acknowledgment before enabling 2FA")
 	}
 	s.configMu.Lock()
 	previousPassword := s.Config.Server.Backup.Encryption.Password
 	previousEnabled := s.Config.Server.Backup.Encryption.Enabled
 	previousUnreadable := s.Config.Server.Backup.Encryption.PasswordUnreadable
-	if err := config.SaveBackupEncryptionPassword(filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml"), s.currentEncryptionKey(), input.BackupEncryptionPassword); err != nil {
+	if err := config.SaveBackupEncryptionPassword(filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml"), s.currentEncryptionKey(), input.BackupPassword); err != nil {
 		s.configMu.Unlock()
 		return fmt.Errorf("unable to save backup encryption password")
 	}
-	s.Config.Server.Backup.Encryption.Password = input.BackupEncryptionPassword
+	s.Config.Server.Backup.Encryption.Password = input.BackupPassword
 	s.Config.Server.Backup.Encryption.PasswordUnreadable = false
-	s.Config.Server.Backup.Encryption.Enabled = input.BackupEncryptionPassword != ""
+	s.Config.Server.Backup.Encryption.Enabled = input.BackupPassword != ""
 	if err := config.Save(s.Config, s.ConfigPath); err != nil {
 		_ = config.SaveBackupEncryptionPassword(filepath.Join(filepath.Dir(s.ConfigPath), "secrets.yml"), s.currentEncryptionKey(), previousPassword)
 		s.Config.Server.Backup.Encryption.Password = previousPassword
@@ -483,7 +669,7 @@ func (s *Server) setupAPISecurity(r *http.Request, draft *setupAPIDraft) error {
 		return fmt.Errorf("unable to save backup encryption settings")
 	}
 	s.configMu.Unlock()
-	draft.Enable2FA = input.Enable2FA
+	draft.Enable2FA = enable2FA
 	if draft.CurrentStep < 4 {
 		draft.CurrentStep = 4
 	}
@@ -564,23 +750,12 @@ func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, 
 		writeUserJSON(w, http.StatusConflict, map[string]any{"error": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
-	sessionBytes := make([]byte, 32)
-	if _, err := rand.Read(sessionBytes); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
-		return
-	}
-	sessionID := base64.RawURLEncoding.EncodeToString(sessionBytes)
-	expires, _ := s.sessionExpiry(true, now)
-	if err := s.Store.CreateAdminSession(r.Context(), &model.AdminSession{ID: sessionID, AdminID: account.ID, IPAddress: peerIP(r.RemoteAddr), UserAgent: r.UserAgent(), CreatedAt: now, ExpiresAt: expires}); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
-		return
-	}
-	if err := s.Store.UpdateAdminLastLogin(r.Context(), account.ID); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"error": localizedHTTPMessage(r, http.StatusInternalServerError)})
-		return
+	if stateStore, ok := s.Store.(admin.SharedSetupTokenDeleteStore); ok {
+		if err := s.deleteSharedFirstRunSetupToken(r.Context(), stateStore); err != nil && s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("completed setup token cleanup failed: %v", err)
+		}
 	}
 	admin.MarkSetupComplete()
-	s.setSessionCookie(w, r, true, sessionID, expires)
 	if progressStore, ok := s.Store.(store.SetupProgressStore); ok {
 		_ = progressStore.DeleteSetupProgress(r.Context(), "active")
 	} else {
@@ -588,7 +763,7 @@ func (s *Server) handleSetupAPIComplete(w http.ResponseWriter, r *http.Request, 
 		delete(setupAPIDrafts.items, key)
 		setupAPIDrafts.Unlock()
 	}
-	writeUserJSON(w, http.StatusOK, map[string]any{"success": true, "message": serverAdminText(r, "setup.completed_successfully")})
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"message": serverAdminText(r, "setup.completed_successfully")}})
 }
 
 func decodeSetupJSON(w http.ResponseWriter, r *http.Request, destination any) error {

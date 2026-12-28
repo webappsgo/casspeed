@@ -792,7 +792,7 @@ func TestAdditionalInitSystemsInstallAndStart(t *testing.T) {
 			}
 			if initSystem == "openrc" {
 				contents, err := os.ReadFile(filepath.Join(root, "etc/init.d/casspeed-test"))
-				if err != nil || !strings.HasPrefix(string(contents), "#!/sbin/openrc-run") {
+				if err != nil || !strings.HasPrefix(string(contents), "#!/sbin/openrc-run") || !strings.Contains(string(contents), `export HOME="/var/lib/casapps/casspeed-test"`) {
 					t.Fatalf("OpenRC service file = %q, %v", contents, err)
 				}
 			}
@@ -802,6 +802,31 @@ func TestAdditionalInitSystemsInstallAndStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSystemdUnitUsesServiceDataHomeAndCanonicalDocsURL(t *testing.T) {
+	root := t.TempDir()
+	manager := New("casspeed-test", "/usr/bin/casspeed", "casspeed")
+	manager.platform, manager.initSystem, manager.rootDir = "linux", "systemd", root
+	manager.serviceDir = filepath.Join(root, "etc/systemd/system")
+	manager.runner = &fakeRunner{results: map[string]commandResult{}}
+	if err := manager.installLinux(); err != nil {
+		t.Fatalf("installLinux() error = %v", err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/casspeed-test.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"Documentation=" + serviceDocumentationURL,
+		`Environment="HOME=/var/lib/casapps/casspeed-test"`,
+		"ExecStartPre=+/usr/bin/install -d -m 0755 /etc/casapps/casspeed-test /var/lib/casapps/casspeed-test /var/cache/casapps/casspeed-test /var/log/casapps/casspeed-test /var/run/casapps/casspeed-test",
+		"ReadWritePaths=-/var/lib/casapps/casspeed-test",
+	} {
+		if !strings.Contains(string(contents), expected) {
+			t.Errorf("systemd unit is missing %q: %s", expected, contents)
+		}
 	}
 }
 

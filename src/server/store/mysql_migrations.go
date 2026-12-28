@@ -131,6 +131,10 @@ func mysqlRewritePartialIndex(statement string) string {
 }
 
 func mysqlSchemaTypes(statement string) string {
+	statement = regexp.MustCompile(`(?i)\bINTEGER\b`).ReplaceAllString(statement, "BIGINT")
+	statement = regexp.MustCompile(`(?i)\bdevice_id\s+TEXT\b`).ReplaceAllString(statement, "device_id VARCHAR(191)")
+	statement = regexp.MustCompile(`(?i)\b(owner_type|user_type|breach_id|preference_key|name|node_id|provider_kind|provider_name|status|set_id|fingerprint|request_id|occurred_at|account_kind|account_id|kind)\s+TEXT\b`).ReplaceAllString(statement, "$1 VARCHAR(191)")
+	statement = regexp.MustCompile(`(?i)\b(user_id|ip_hash|device_hash|activity_date)\s+TEXT\b`).ReplaceAllString(statement, "$1 VARCHAR(255)")
 	statement = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\s+(NOT\s+NULL\s+)?UNIQUE`).ReplaceAllString(statement, "$1 VARCHAR(191) $2UNIQUE")
 	statement = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\s+UNIQUE\s+(NOT\s+NULL)`).ReplaceAllString(statement, "$1 VARCHAR(191) $2 UNIQUE")
 	statement = regexp.MustCompile(`(?i)\bTEXT\s+NOT\s+NULL\s+DEFAULT\s+`).ReplaceAllString(statement, "VARCHAR(255) NOT NULL DEFAULT ")

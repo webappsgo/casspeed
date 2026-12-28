@@ -10,6 +10,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Use a dedicated least-privilege service identity, create/validate owned runtime paths, drop privileges, and verify the drop.
+- Generated systemd and OpenRC configs set `HOME` to the resolved data directory and retain it through privilege drop; the service account owns that directory.
 - Implement OS-specific install, start, stop, restart, reload, disable, uninstall, and status behavior as specified.
 - Distinguish explicitly requested system services from documented user-service fallback; report unsupported operations clearly.
 - Handle signals and graceful shutdown, including child processes and scheduler/listener cleanup.
@@ -20,6 +21,7 @@
 - The service process remains unprivileged after startup; preserve documented ownership and graceful shutdown for listeners, scheduler jobs, and child processes.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Trace privilege and ownership from process start through service operation and shutdown on each supported OS.
 
 ---

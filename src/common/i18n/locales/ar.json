@@ -337,7 +337,8 @@
             "username_reminder_message": "إذا كان هناك حساب مرتبط بهذا البريد وكان إرسال البريد مهيأً، فسيتم إرسال تذكير باسم المستخدم.",
             "send_username_reminder": "إرسال تذكير باسم المستخدم",
             "keypair_rotate_warning": "يستبدل التدوير زوج المفاتيح النشط وبصمته العامة. أعد نشر المفتاح الجديد بعد التدوير.",
-            "keypair_delete_warning": "حذف زوج المفاتيح نهائي ويزيل المفتاح العام المنشور. لا يمكن التراجع عن هذا الإجراء."
+            "keypair_delete_warning": "حذف زوج المفاتيح نهائي ويزيل المفتاح العام المنشور. لا يمكن التراجع عن هذا الإجراء.",
+            "keypair_description": "إدارة مفتاح الخادم المستخدم لتشفير بلاغات الباحثين."
         },
         "external_username": {
             "title": "اختر اسم المستخدم",
@@ -426,6 +427,155 @@
         "degraded_reasons": "أسباب الحالة المتدهورة",
         "server_token_invalid": "رمز المشغل غير صالح",
         "secrets_unreadable": "ملف الأسرار غير قابل للقراءة"
+    },
+    "health": {
+        "section": {
+            "version": "الإصدار",
+            "runtime": "وقت التشغيل",
+            "cluster": "العنقود",
+            "features": "الميزات",
+            "checks": "حالة المكونات",
+            "stats": "إحصاءات الخادم"
+        },
+        "page": {
+            "last_checked": "آخر فحص",
+            "refresh": "تحديث",
+            "unknown": "غير معروف",
+            "nodes": {
+                "zero": "{count} عقدة",
+                "one": "عقدة",
+                "two": "{count} عقدتان",
+                "few": "{count} عقد",
+                "many": "{count} عقدة",
+                "other": "{count} عقدة"
+            }
+        },
+        "field": {
+            "version": "الإصدار",
+            "go_version": "إصدار Go",
+            "commit": "معرّف البناء",
+            "build_date": "تاريخ البناء",
+            "uptime": "مدة التشغيل",
+            "mode": "الوضع",
+            "checked": "وقت الفحص",
+            "cluster_status": "حالة العنقود",
+            "node_count": "عدد العقد",
+            "cluster_role": "دور العقدة",
+            "primary": "عنوان العقدة الأساسية",
+            "nodes": "عناوين العقد",
+            "check": "المكوّن",
+            "status": "الحالة"
+        },
+        "status": {
+            "healthy": "كل الأنظمة تعمل",
+            "degraded": "الأداء متدهور",
+            "restart_required": "إعادة التشغيل مطلوبة",
+            "unhealthy": "الأنظمة غير سليمة",
+            "maintenance": "الصيانة جارية",
+            "shutting_down": "جارٍ إيقاف التشغيل"
+        },
+        "mode": {
+            "production": "الإنتاج",
+            "development": "التطوير",
+            "debug": "التصحيح"
+        },
+        "cluster": {
+            "disabled": "مستقل",
+            "connected": "متصل",
+            "degraded": "متدهور",
+            "primary": "أساسي",
+            "member": "عضو"
+        },
+        "feature": {
+            "geoip": "🌍 GeoIP",
+            "cache": "⚡ بديل الذاكرة المؤقتة",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P"
+        },
+        "geoip": {
+            "active": "نشط",
+            "degraded": "متدهور",
+            "error": "غير متاح"
+        },
+        "cache": {
+            "fallback": "البديل المحلي نشط",
+            "normal": "الذاكرة المؤقتة الخارجية نشطة"
+        },
+        "overlay": {
+            "healthy": "سليم",
+            "starting": "قيد البدء",
+            "disabled": "معطّل",
+            "unavailable": "غير متاح"
+        },
+        "check": {
+            "database": "🗄️ قاعدة البيانات",
+            "cache": "⚡ الذاكرة المؤقتة",
+            "disk": "💾 القرص",
+            "scheduler": "⏱️ المجدول",
+            "cluster": "🌐 العنقود",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P",
+            "geoip_country": "🌍 دولة GeoIP",
+            "cve_nvd": "🛡️ بيانات CVE",
+            "unknown": "الفحص: {key}"
+        },
+        "check_kind": {
+            "blocklist": "🛡️ قائمة الحظر: {id}",
+            "data": "📄 البيانات: {id}",
+            "geoip": "🌍 GeoIP: {id}",
+            "cve": "🛡️ CVE: {id}"
+        },
+        "check_status": {
+            "ok": "سليم",
+            "degraded": "متدهور",
+            "error": "خطأ"
+        },
+        "stat": {
+            "requests_total": "📥 إجمالي الطلبات",
+            "requests_24h": "📅 الطلبات (24 ساعة)",
+            "active_connections": "🔌 الاتصالات النشطة"
+        },
+        "duration": {
+            "days": {
+                "zero": "{count} يوم",
+                "one": "يوم واحد",
+                "two": "{count} يومان",
+                "few": "{count} أيام",
+                "many": "{count} يوماً",
+                "other": "{count} يوم"
+            },
+            "hours": {
+                "zero": "{count} ساعة",
+                "one": "ساعة واحدة",
+                "two": "{count} ساعتان",
+                "few": "{count} ساعات",
+                "many": "{count} ساعة",
+                "other": "{count} ساعة"
+            },
+            "minutes": {
+                "zero": "{count} دقيقة",
+                "one": "دقيقة واحدة",
+                "two": "{count} دقيقتان",
+                "few": "{count} دقائق",
+                "many": "{count} دقيقة",
+                "other": "{count} دقيقة"
+            },
+            "seconds": {
+                "zero": "{count} ثانية",
+                "one": "ثانية واحدة",
+                "two": "{count} ثانيتان",
+                "few": "{count} ثوانٍ",
+                "many": "{count} ثانية",
+                "other": "{count} ثانية"
+            }
+        },
+        "degraded_reasons_title": "أسباب الحالة المتدهورة",
+        "degraded_reasons": {
+            "server_token_invalid": "رمز المشغل غير صالح",
+            "secrets_unreadable": "ملف الأسرار غير قابل للقراءة",
+            "config_conflict": "تعارض في الإعدادات",
+            "config_migration_failed": "فشل ترحيل الإعدادات"
+        }
     },
     "errors": {
         "http_400_title": "طلب غير صالح",
@@ -734,6 +884,7 @@
         "active": "نشط",
         "disabled": "معطّل",
         "pending_approval": "بانتظار الموافقة",
+        "pending_verification": "بانتظار التفعيل",
         "suspend": "تعليق",
         "unsuspend": "إعادة التفعيل",
         "revoke_sessions": "إبطال الجلسات",
@@ -1009,6 +1160,7 @@
             "error_no_search": "لا يوجد بحث عن عنوان قيد التشغيل.",
             "error_action": "إجراء عنوان Tor المخصص غير معروف.",
             "error_restart": "تعذر إعادة تشغيل Tor.",
+            "address_ready": "عنوان onion الجديد جاهز.",
             "error_number": "أدخل إعدادات Tor رقمية صالحة.",
             "error_config": "إعدادات Tor غير صالحة.",
             "error_apply": "تعذر تطبيق إعدادات Tor."
@@ -1085,6 +1237,54 @@
         "share_copied": "تم نسخ رابط المشاركة إلى الحافظة."
     },
     "admin": {
+        "backup_page": {
+            "title": "النسخ الاحتياطية",
+            "description": "إنشاء نسخ الخادم الاحتياطية والتحقق منها واستعادتها وإدارتها.",
+            "saved": "تم حفظ إعدادات النسخ الاحتياطي.",
+            "created": "تم إنشاء النسخة الاحتياطية بنجاح.",
+            "backup_started": "بدأ النسخ الاحتياطي.",
+            "restoring": "بدأت الاستعادة. يعاد تشغيل الخادم.",
+            "action_failed": "تعذر إكمال الإجراء. راجع القيم والسجلات.",
+            "settings": "الجدولة والاحتفاظ",
+            "daily_enabled": "تفعيل النسخ اليومية المجدولة",
+            "hourly_enabled": "تفعيل النسخ التزايدية كل ساعة",
+            "daily_schedule": "الجدول اليومي (تعبير cron من خمسة حقول)",
+            "max_backups": "عدد النسخ اليومية الكاملة المحتفظ بها",
+            "keep_weekly": "النسخ الأسبوعية المحتفظ بها",
+            "keep_monthly": "النسخ الشهرية المحتفظ بها",
+            "keep_yearly": "النسخ السنوية المحتفظ بها",
+            "max_total_size": "الحد الأقصى للحجم الإجمالي",
+            "save_settings": "حفظ الإعدادات",
+            "encryption": "تشفير النسخ الاحتياطية",
+            "encryption_enabled": "تشفير النسخ الاحتياطية مفعّل.",
+            "encryption_disabled": "النسخ الاحتياطية غير مشفرة.",
+            "password_unreadable": "تعذرت قراءة كلمة مرور التشفير المحفوظة. عيّن كلمة مرور جديدة قبل إنشاء نسخ مشفرة.",
+            "current_password": "كلمة مرور المسؤول الحالية",
+            "new_password": "كلمة مرور تشفير جديدة",
+            "confirm_password": "تأكيد كلمة مرور التشفير",
+            "set_password": "تعيين كلمة المرور أو تغييرها",
+            "remove_password": "إزالة كلمة مرور التشفير",
+            "remove_password_confirm": "أكد باستخدام كلمة مرور المسؤول الحالية",
+            "manual_backup": "إنشاء نسخة الآن",
+            "optional_password": "كلمة مرور اختيارية للأرشيف (اتركها فارغة لاستخدام كلمة المرور المجدولة)",
+            "create_backup": "إنشاء نسخة احتياطية",
+            "inventory": "النسخ المتاحة",
+            "empty": "لا توجد نسخ متاحة بعد.",
+            "name": "الملف",
+            "created_at": "تاريخ الإنشاء",
+            "size": "الحجم",
+            "actions": "الإجراءات",
+            "download": "تنزيل",
+            "test": "التحقق من النسخة",
+            "archive_password": "كلمة مرور الأرشيف إذا كان مشفرًا",
+            "restore": "استعادة النسخة",
+            "scheduled_password": "كلمة المرور المجدولة الجديدة للاستعادة المشفرة",
+            "restore_confirmation": "اكتب RESTORE لاستبدال بيانات الخادم الحالية",
+            "delete_confirmation": "اكتب اسم الملف لحذف هذه النسخة",
+            "delete": "حذف النسخة",
+            "loading": "جارٍ التنفيذ…",
+            "backup_list_unavailable": "تعذر تحميل قائمة النسخ الاحتياطية."
+        },
         "ssl_expiring_banner": "ستنتهي صلاحية شهادة TLS للنطاق {domain} خلال {count} يومًا.",
         "ssl": {
             "manage_certificate": "إدارة الشهادة"
@@ -1328,7 +1528,8 @@
             "rotate": "إنشاء رمز مشغّل جديد",
             "one_time_notice": "انسخ هذا الرمز الآن. لن يظهر مرة أخرى.",
             "invalid": "تعذرت مصادقة الطلب.",
-            "rotation_failed": "تعذر إنشاء رمز مشغّل جديد."
+            "rotation_failed": "تعذر إنشاء رمز مشغّل جديد.",
+            "rotate_encryption_key": "تدوير مفتاح التشفير"
         },
         "restart": {
             "title": "إعادة تشغيل الخادم",
@@ -1661,7 +1862,15 @@
                 "error_fathom_id": "Fathom requires a site ID.",
                 "error_plausible_id": "Plausible requires a site ID.",
                 "error_invalid": "The tracking settings are invalid."
-            }
+            },
+            "logs_access_format": "تنسيق سجل الوصول",
+            "logs_custom_access_format": "تنسيق مخصص لسجل الوصول",
+            "logs_kind": "فئة السجل",
+            "logs_format": "تنسيق السجل",
+            "logs_custom_format": "تنسيق مخصص للسجل",
+            "logs_save_settings": "حفظ إعدادات السجلات",
+            "logs_test_format": "اختبار التنسيق",
+            "logs_clear_prompt": "اكتب CLEAR لتأكيد مسح هذا السجل."
         },
         "blocklists_page": {
             "title": "قوائم الحظر",
@@ -2412,6 +2621,50 @@
             "invalid_origin": "قيمة server.public_origin غير صالحة. استخدم أصلاً مطلقاً دون مسار أو استعلام أو جزء أو معلومات مستخدم؛ وتتطلب عناوين الإنترنت العام HTTPS.",
             "save_failed": "تعذر حفظ إعدادات URL. تحقق من صحة الخادم وحاول مجدداً.",
             "csrf_error": "تعذر التحقق من هذا الطلب. أعد تحميل الصفحة وأرسل النموذج مجدداً."
+        },
+        "cluster": {
+            "title": "إضافة عقدة",
+            "actions_heading": "إجراءات المجموعة",
+            "lead": "أنشئ رمز انضمام لمرة واحدة أو أضف هذه العقدة إلى مجموعة موجودة.",
+            "global_key_warning_before": "CLUSTER_API_KEY مفعّل:",
+            "global_key_warning_after": "مفتاح مسؤول عام لا تنتهي صلاحيته ولا حد لاستخدامه. لا يُنصح به؛ أزله عندما لا تعود الأتمتة بحاجة إليه.",
+            "token_once": "يظهر رمز الانضمام هذا مرة واحدة. انسخه الآن إلى العقدة المنضمّة.",
+            "generate_heading": "إنشاء رمز انضمام",
+            "hostname": "اسم مضيف العقدة المنضمّة",
+            "label_optional": "التسمية (اختيارية)",
+            "generate_token": "إنشاء الرمز",
+            "api_key_heading": "مفتاح الأتمتة العام",
+            "api_key_set_label": "تعيين المفتاح أو استبداله",
+            "api_key_set": "تعيين المفتاح",
+            "api_key_remove_heading": "إزالة المفتاح العام",
+            "api_key_remove_warning": "لا تؤثر إزالة هذا المفتاح في العقد المنضمّة بالفعل. ستتوقف الأتمتة التي تستخدمه عن العمل.",
+            "api_key_remove": "إزالة المفتاح",
+            "join_heading": "الانضمام إلى مجموعة موجودة",
+            "primary_url": "عنوان HTTPS للعقدة الموجودة",
+            "join_token": "رمز انضمام لمرة واحدة",
+            "join": "انضمام إلى المجموعة",
+            "request_invalid": "تعذّر التحقق من الطلب. راجع النموذج ثم حاول مرة أخرى.",
+            "cluster_unavailable": "خدمات المجموعة غير متاحة أو غير جاهزة.",
+            "token_failed": "تعذّر إنشاء رمز الانضمام. يُرجى المحاولة مرة أخرى.",
+            "join_complete": "انضمت هذه العقدة إلى المجموعة. سيُعاد تشغيل الخادم لتطبيق إعدادات المجموعة.",
+            "join_failed": "تعذّر ضم هذه العقدة إلى المجموعة. تحقق من عنوان العقدة الرئيسية ورمز الانضمام ثم حاول مرة أخرى.",
+            "api_key_invalid": "يجب أن يتكون المفتاح من 64 إلى 512 حرف ASCII قابلًا للطباعة ومن دون مسافات.",
+            "api_key_failed": "تعذّر تحديث مفتاح واجهة برمجة التطبيقات للمجموعة. يُرجى المحاولة مرة أخرى."
+        },
+        "encryption_key": {
+            "title": "تدوير مفتاح التشفير",
+            "lead": "دوّر مفتاح التشفير الرئيسي المستخدم لحماية الأسرار المخزّنة.",
+            "description": "تعيد هذه العملية تشفير الأسرار المخزّنة وتبطل المفتاح السابق.",
+            "current_password": "كلمة مرور المسؤول الرئيسي الحالية",
+            "confirm_prompt": "اكتب ROTATE للتأكيد",
+            "reason": "سبب التدوير",
+            "rotate": "تدوير مفتاح التشفير",
+            "request_invalid": "تعذّر التحقق من الطلب.",
+            "password_invalid": "كلمة المرور الحالية غير صحيحة.",
+            "confirm_invalid": "اكتب ROTATE تمامًا لتأكيد هذه العملية.",
+            "reason_invalid": "أدخل سببًا يتراوح بين 10 و500 حرف.",
+            "rotation_failed": "تعذّر تدوير مفتاح التشفير.",
+            "rotation_success": "تم تدوير مفتاح التشفير بنجاح."
         }
     },
     "contact": {

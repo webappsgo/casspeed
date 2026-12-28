@@ -142,6 +142,8 @@ EOF
 lang: en
 server:
   mode: production
+  i2p:
+    enabled: false
   users:
     enabled: true
     registration:
@@ -177,7 +179,7 @@ EOF
     go build -o /e2e-run/bin/casspeed ./src
     /e2e-run/bin/casspeed --config /e2e-run/config --data /e2e-run/data \
       --cache /e2e-run/cache --log /e2e-run/log --backup /e2e-run/backup \
-      --address 0.0.0.0 --port "$port" --debug --i2p=false \
+      --address 0.0.0.0 --port "$port" --debug \
       > /e2e-run/server.log 2>&1 &
     server_pid=$!
     __cleanup_server() {

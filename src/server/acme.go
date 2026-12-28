@@ -301,6 +301,21 @@ func (s *Server) tlsCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 	if settings.Cert != "" && settings.Key != "" {
 		candidatePairs = append(candidatePairs, [2]string{settings.Cert, settings.Key})
 	}
+	host := strings.TrimSuffix(strings.ToLower(hello.ServerName), ".")
+	if host != "" {
+		systemHosts := []string{host, strings.TrimSuffix(strings.ToLower(startupFQDN()), ".")}
+		seen := make(map[string]bool, len(systemHosts))
+		for _, systemHost := range systemHosts {
+			if systemHost == "" || seen[systemHost] {
+				continue
+			}
+			seen[systemHost] = true
+			for _, certificate := range []string{"fullchain.pem", "cert.pem"} {
+				directory := filepath.Join("/etc/letsencrypt/live", systemHost)
+				candidatePairs = append(candidatePairs, [2]string{filepath.Join(directory, certificate), filepath.Join(directory, "privkey.pem")})
+			}
+		}
+	}
 	domainSetting := strings.Join(requestDomains(), ",")
 	if domainSetting == "" {
 		domainSetting, _ = os.Hostname()
@@ -316,13 +331,11 @@ func (s *Server) tlsCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 		}
 		candidatePairs = append(candidatePairs, [2]string{filepath.Join(directory, "fullchain.pem"), filepath.Join(directory, "privkey.pem")})
 	}
-	host := strings.TrimSuffix(strings.ToLower(hello.ServerName), ".")
 	if host != "" {
 		for _, directory := range []string{
 			filepath.Join(configDir, "ssl", "letsencrypt", host),
 			filepath.Join(configDir, "ssl", "letsencrypt", "staging", host),
 			filepath.Join(configDir, "ssl", "local", host),
-			filepath.Join("/etc/letsencrypt/live", host),
 		} {
 			candidatePairs = append(candidatePairs, [2]string{filepath.Join(directory, "fullchain.pem"), filepath.Join(directory, "privkey.pem")})
 			candidatePairs = append(candidatePairs, [2]string{filepath.Join(directory, "cert.pem"), filepath.Join(directory, "privkey.pem")})
@@ -330,11 +343,36 @@ func (s *Server) tlsCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 	}
 	for _, pair := range candidatePairs {
 		certificate, err := tls.LoadX509KeyPair(pair[0], pair[1])
-		if err == nil {
+		if err == nil && certificateMatchesTLSHost(&certificate, host, time.Now()) {
 			return &certificate, nil
 		}
 	}
 	return nil, errors.New("no usable TLS certificate is configured")
+}
+
+func certificateMatchesTLSHost(certificate *tls.Certificate, host string, now time.Time) bool {
+	if certificate == nil || len(certificate.Certificate) == 0 || host == "" {
+		return false
+	}
+	leaf := certificate.Leaf
+	if leaf == nil {
+		var err error
+		leaf, err = x509.ParseCertificate(certificate.Certificate[0])
+		if err != nil {
+			return false
+		}
+	}
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return false
+	}
+	if err := leaf.VerifyHostname(host); err == nil {
+		return true
+	}
+	if len(leaf.DNSNames) == 0 && leaf.Subject.CommonName != "" {
+		commonNameCertificate := x509.Certificate{DNSNames: []string{leaf.Subject.CommonName}}
+		return commonNameCertificate.VerifyHostname(host) == nil
+	}
+	return false
 }
 
 func (s *Server) validateACMEDNSAtStartup() error {

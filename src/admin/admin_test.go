@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,6 +194,76 @@ func TestLoadOrCreateSetupTokenPersistsOnlyHash(t *testing.T) {
 	SetSetupComplete(false)
 }
 
+func TestSharedSetupTokenInitializationRotationAndCompletion(t *testing.T) {
+	SetSetupComplete(false)
+	SetExternalSetupTokenHash(nil, false)
+	t.Cleanup(func() {
+		SetSetupComplete(false)
+		SetExternalSetupTokenHash(nil, false)
+	})
+	stateStore := &setupTokenStateTestStore{values: make(map[string]string)}
+
+	token, created, err := InitializeSharedSetupToken(context.Background(), stateStore, false)
+	if err != nil || !created || len(token) != 32 || !ValidateSetupToken(token) {
+		t.Fatalf("initialize shared token = (%q, %t, %v), token_valid=%t", token, created, err, ValidateSetupToken(token))
+	}
+	stored, err := stateStore.GetClusterState(context.Background(), SharedSetupTokenKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := sha256.Sum256([]byte(token))
+	if stored != hex.EncodeToString(expected[:]) || strings.Contains(stored, token) {
+		t.Fatal("shared setup state did not store only the SHA-256 token hash")
+	}
+
+	secondToken, secondCreated, err := InitializeSharedSetupToken(context.Background(), stateStore, false)
+	if err != nil || secondCreated || secondToken != "" || !ValidateSetupToken(token) {
+		t.Fatalf("existing shared token initialization = (%q, %t, %v)", secondToken, secondCreated, err)
+	}
+	rotated, err := RotateSharedSetupToken(context.Background(), stateStore)
+	if err != nil || rotated == token || !ValidateSetupToken(rotated) || ValidateSetupToken(token) {
+		t.Fatalf("shared token rotation = (%q, %v), new_valid=%t old_valid=%t", rotated, err, ValidateSetupToken(rotated), ValidateSetupToken(token))
+	}
+	if _, _, err := InitializeSharedSetupToken(context.Background(), stateStore, true); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = stateStore.GetClusterState(context.Background(), SharedSetupTokenKey)
+	if err != nil || stored != "" || ValidateSetupToken(rotated) {
+		t.Fatalf("completed shared token state = %q, err=%v, token_valid=%t", stored, err, ValidateSetupToken(rotated))
+	}
+}
+
+type setupTokenStateTestStore struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (s *setupTokenStateTestStore) GetClusterState(_ context.Context, key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.values[key], nil
+}
+
+func (s *setupTokenStateTestStore) CompareAndSwapClusterState(_ context.Context, key, expected, value string, _ *string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.values[key] != expected {
+		return false, nil
+	}
+	s.values[key] = value
+	return true, nil
+}
+
+func (s *setupTokenStateTestStore) DeleteClusterState(_ context.Context, key, expected string, _ *string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.values[key] != expected {
+		return false, nil
+	}
+	delete(s.values, key)
+	return true, nil
+}
+
 func TestSetupTokenRemainsValidUntilCompletion(t *testing.T) {
 	SetSetupComplete(false)
 	t.Cleanup(func() { SetSetupComplete(false) })
@@ -235,6 +306,59 @@ func TestRotatePendingSetupTokenReplacesHashAndInvalidatesPreviousToken(t *testi
 		t.Fatal("rotated setup token file does not contain only the new hash")
 	}
 	SetSetupComplete(false)
+}
+
+func TestRecoverySetupTokenSurvivesCompleteStartupAndRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup_token.txt")
+	SetSetupComplete(false)
+	t.Cleanup(func() { SetSetupComplete(false) })
+	restoreToken, err := CreateSetupRecoveryToken(path, "restore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentialsToken, err := CreateSetupRecoveryToken(path, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReadSetupRecoveryState(path)
+	if err != nil || state.Scope != "credentials" || !state.ReplacesRestore {
+		t.Fatalf("recovery state = %#v, err=%v", state, err)
+	}
+	latestCredentialsToken, err := CreateSetupRecoveryToken(path, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = ReadSetupRecoveryState(path)
+	if err != nil || state.Scope != "credentials" || !state.ReplacesRestore {
+		t.Fatalf("reissued recovery state = %#v, err=%v", state, err)
+	}
+	SetSetupComplete(true)
+	if _, created, err := LoadOrCreateSetupToken(path); err != nil || created {
+		t.Fatalf("recovery token startup load = created %t, err=%v", created, err)
+	}
+	if ValidateSetupToken(restoreToken) || ValidateSetupToken(credentialsToken) || !ValidateSetupToken(latestCredentialsToken) {
+		t.Fatal("recovery startup did not retain only the replacement token")
+	}
+	rotatedToken, err := RotatePendingSetupToken(path)
+	if err != nil || ValidateSetupToken(latestCredentialsToken) || !ValidateSetupToken(rotatedToken) {
+		t.Fatalf("recovery token rotation = %v", err)
+	}
+	state, err = ReadSetupRecoveryState(path)
+	if err != nil || state.Scope != "credentials" || !state.ReplacesRestore {
+		t.Fatalf("rotated recovery state = %#v, err=%v", state, err)
+	}
+}
+
+func TestReadLegacyRestoreRecoveryMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup_token.txt")
+	hash := sha256.Sum256([]byte("legacy-restore-token"))
+	if err := os.WriteFile(path, []byte("recovery:"+hex.EncodeToString(hash[:])+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReadSetupRecoveryState(path)
+	if err != nil || state.Scope != "restore" || state.ReplacesRestore {
+		t.Fatalf("legacy recovery state = %#v, err=%v", state, err)
+	}
 }
 
 func TestSaveSettingsPersistsValidatedValues(t *testing.T) {
@@ -288,10 +412,10 @@ func TestSettingsAPIAndFormHandlers(t *testing.T) {
 		t.Fatalf("settings update response = %d %s", updateResponse.Code, updateResponse.Body.String())
 	}
 
-	pageRequest := httptest.NewRequest(http.MethodGet, "/server/admin/settings", nil)
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/admin/settings?saved=1", nil)
 	pageResponse := httptest.NewRecorder()
 	h.ServerSettings(pageResponse, pageRequest)
-	if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), `name="csrf_token"`) {
+	if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), `name="csrf_token"`) || !strings.Contains(pageResponse.Body.String(), `data-toast-type="success"`) {
 		t.Fatalf("settings page response = %d %s", pageResponse.Code, pageResponse.Body.String())
 	}
 	badCSRF := httptest.NewRequest(http.MethodPost, "/server/admin/settings", strings.NewReader("port=65432"))
@@ -300,6 +424,15 @@ func TestSettingsAPIAndFormHandlers(t *testing.T) {
 	h.ServerSettings(badCSRFResponse, badCSRF)
 	if badCSRFResponse.Code != http.StatusForbidden {
 		t.Fatalf("settings invalid CSRF status = %d", badCSRFResponse.Code)
+	}
+	invalidForm := "csrf_token=session&port=70000&mode=production&max_threads=4&duration=10&max_concurrent=2"
+	invalidRequest := httptest.NewRequest(http.MethodPost, "/server/admin/settings", strings.NewReader(invalidForm))
+	invalidRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalidRequest.AddCookie(&http.Cookie{Name: "admin_session", Value: "session"})
+	invalidFormResponse := httptest.NewRecorder()
+	h.ServerSettings(invalidFormResponse, invalidRequest)
+	if invalidFormResponse.Code != http.StatusBadRequest || !strings.Contains(invalidFormResponse.Body.String(), `data-toast-type="error"`) || !strings.Contains(invalidFormResponse.Body.String(), `id="port-error"`) || !strings.Contains(invalidFormResponse.Body.String(), `aria-invalid="true"`) || !strings.Contains(invalidFormResponse.Body.String(), `value="70000"`) {
+		t.Fatalf("settings invalid form response = %d %s, want a 400 page with error toast metadata", invalidFormResponse.Code, invalidFormResponse.Body.String())
 	}
 	form := "csrf_token=session&port=65432&mode=production&max_threads=4&duration=10&max_concurrent=2"
 	goodCSRF := httptest.NewRequest(http.MethodPost, "/server/admin/settings", strings.NewReader(form))

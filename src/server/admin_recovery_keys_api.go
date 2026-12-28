@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Server) handleAdminRecoveryKeysAck(w http.ResponseWriter, r *http.Request) {
-	if key, ok := setupAPIKey(r); ok {
+	if key, ok := s.setupAPIKey(r); ok {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})

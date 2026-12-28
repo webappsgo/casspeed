@@ -64,3 +64,17 @@ func TestParseAdminReportTime(t *testing.T) {
 		t.Fatal("invalid time was accepted")
 	}
 }
+
+func TestAdminRecentReportsFilterHasExplicitAction(t *testing.T) {
+	var body strings.Builder
+	page := adminReportsPage{
+		Action: "/server/administration/reports", Lang: "en", Loading: "Loading",
+		Filter: adminReportFilter{}, CountLabel: "0 reports",
+	}
+	if err := adminRecentReportsTemplate.Execute(&body, page); err != nil {
+		t.Fatalf("render recent reports page: %v", err)
+	}
+	if !strings.Contains(body.String(), `method="get" action="/server/administration/reports"`) {
+		t.Fatalf("report filter form has no explicit action: %s", body.String())
+	}
+}

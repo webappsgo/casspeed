@@ -79,7 +79,7 @@ var RemoteMirrorTables = []MirrorTable{
 	{Name: "webhook_outbox", PrimaryKey: []string{"id"}, UpdatedAt: "updated_at", SensitiveColumns: []string{"payload"}},
 	{Name: "password_reset_tokens", PrimaryKey: []string{"user_id"}, SensitiveColumns: []string{"token_hash"}},
 	{Name: "email_verifications", PrimaryKey: []string{"token_hash"}, SensitiveColumns: []string{"token_hash", "email"}},
-	{Name: "user_activation_tokens", PrimaryKey: []string{"user_id"}, SensitiveColumns: []string{"token_hash"}},
+	{Name: "user_activations", PrimaryKey: []string{"id"}, SensitiveColumns: []string{"token_hash"}},
 	{Name: "security_reports", PrimaryKey: []string{"tracking_id"}, UpdatedAt: "updated_at", SensitiveColumns: []string{"body_enc", "contact_enc", "token_hash"}},
 	{Name: "captcha_challenges", PrimaryKey: []string{"id"}, SensitiveColumns: []string{"answer_hash"}},
 	{Name: "security_thanks", PrimaryKey: []string{"tracking_id"}},

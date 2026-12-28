@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,9 @@ import (
 )
 
 type UserHandler struct {
+	tokenPolicyMu         sync.RWMutex
+	tokenDefaultExpiry    time.Duration
+	tokenMaxExpiry        time.Duration
 	store                 store.Store
 	buildURL              func(*http.Request, string) string
 	registerPageRenderer  func(http.ResponseWriter, *http.Request, string, string, int)
@@ -54,7 +58,21 @@ var registerPageTemplate = template.Must(template.New("register").Parse(`<!docty
 <body><a class="skip-link" href="#main-content">{{.Skip}}</a><main id="main-content" class="container container-sm"><header class="page-header"><h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p></header><section class="section-card">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.BasePath}}/server/auth/register"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><div class="form-group"><label for="username">{{.Username}}</label><input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" required></div><div class="form-group"><label for="email">{{.Email}}</label><input id="email" name="email" type="email" autocomplete="email" required></div><div class="form-group"><label for="password">{{.Password}}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></div><button class="btn" type="submit" data-loading-text="{{.Loading}}">{{.Submit}}</button></form><p><a href="{{.BasePath}}/server/auth/login">{{.Login}}</a></p></section></main></body></html>`))
 
 func NewUserHandler(st store.Store) *UserHandler {
-	return &UserHandler{store: st, defaultRole: "user"}
+	return &UserHandler{store: st, defaultRole: "user", tokenMaxExpiry: 365 * 24 * time.Hour}
+}
+
+// SetTokenExpiryPolicy applies the configured default and maximum token lifetime.
+func (h *UserHandler) SetTokenExpiryPolicy(defaultExpiry, maxExpiry time.Duration) {
+	h.tokenPolicyMu.Lock()
+	h.tokenDefaultExpiry = defaultExpiry
+	h.tokenMaxExpiry = maxExpiry
+	h.tokenPolicyMu.Unlock()
+}
+
+func (h *UserHandler) tokenExpiryPolicy() (time.Duration, time.Duration) {
+	h.tokenPolicyMu.RLock()
+	defer h.tokenPolicyMu.RUnlock()
+	return h.tokenDefaultExpiry, h.tokenMaxExpiry
 }
 
 // SetDefaultRole applies the configured role to newly registered users.
@@ -687,6 +705,7 @@ func (h *UserHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UserHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	userID, ok := h.requireUser(w, r)
 	if !ok {
 		return
@@ -709,6 +728,7 @@ func (h *UserHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	userID, ok := h.requireUser(w, r)
 	if !ok {
 		return
@@ -716,7 +736,16 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	var req model.CreateUserTokenRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(req.Name)) > 64 {
+	if err := decoder.Decode(&req); err != nil {
+		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
+		return
+	}
+	if strings.EqualFold(name, "login") || strings.HasPrefix(strings.ToLower(name), "login-") {
 		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
 		return
 	}
@@ -724,7 +753,7 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_NAME", handlerCatalog(r).T("home.api_errors.token_name_invalid", nil))
 		return
 	}
-	scope := "read"
+	scope := "global"
 	if req.Scope != nil {
 		scope = *req.Scope
 	}
@@ -732,15 +761,11 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_SCOPE", handlerCatalog(r).T("home.api_errors.token_scope_invalid", nil))
 		return
 	}
-	var expiresAt *time.Time
-	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
-		parsedExpiry, err := time.Parse(time.RFC3339, *req.ExpiresAt)
-		if err != nil || !parsedExpiry.After(time.Now()) {
-			writeUserError(w, http.StatusBadRequest, "INVALID_TOKEN_EXPIRY", handlerCatalog(r).T("home.api_errors.token_expiry_invalid", nil))
-			return
-		}
-		parsedExpiry = parsedExpiry.UTC()
-		expiresAt = &parsedExpiry
+	defaultExpiry, maxExpiry := h.tokenExpiryPolicy()
+	expiresAt, validExpiry := userTokenExpiry(req, time.Now().UTC(), defaultExpiry, maxExpiry)
+	if !validExpiry {
+		writeUserError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", handlerCatalog(r).T("home.api_errors.token_expiry_invalid", nil))
+		return
 	}
 	id, err := randomHex(16)
 	if err != nil {
@@ -762,14 +787,64 @@ func (h *UserHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	if err := h.createUserNotification(r.Context(), userID, "success", "notifications.api_token_created", "notifications.api_token_created_message", "/users/tokens"); err != nil {
 		log.Printf("persist user notification: %v", err)
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeUserJSON(w, http.StatusCreated, model.OneTimeUserTokenEnvelope{OK: true, Data: model.OneTimeUserTokenData{
 		ID: token.ID, Name: token.Name, TokenPrefix: token.TokenPrefix, Scope: token.Scope,
 		ExpiresAt: token.ExpiresAt, Token: secret, CreatedAt: token.CreatedAt,
 	}})
 }
 
+func userTokenExpiry(request model.CreateUserTokenRequest, now time.Time, defaultExpiry, maxExpiry time.Duration) (*time.Time, bool) {
+	expiresIn := "default"
+	if request.ExpiresIn != nil && strings.TrimSpace(*request.ExpiresIn) != "" {
+		expiresIn = strings.TrimSpace(*request.ExpiresIn)
+	}
+	if expiresIn == "default" {
+		if request.ExpiresAt != nil && strings.TrimSpace(*request.ExpiresAt) != "" {
+			return nil, false
+		}
+		if defaultExpiry == 0 {
+			return nil, true
+		}
+		expires := now.Add(defaultExpiry)
+		return &expires, defaultExpiry <= maxExpiry
+	}
+	switch expiresIn {
+	case "never":
+		return nil, request.ExpiresAt == nil || strings.TrimSpace(*request.ExpiresAt) == ""
+	case "7d", "1m", "6m", "1y":
+		if request.ExpiresAt != nil && strings.TrimSpace(*request.ExpiresAt) != "" {
+			return nil, false
+		}
+		lifetime := map[string]time.Duration{"7d": 7 * 24 * time.Hour, "1m": 30 * 24 * time.Hour, "6m": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour}[expiresIn]
+		if maxExpiry <= 0 {
+			return nil, false
+		}
+		if lifetime > maxExpiry {
+			lifetime = maxExpiry
+		}
+		expires := now.Add(lifetime)
+		return &expires, true
+	case "custom":
+		if request.ExpiresAt == nil || strings.TrimSpace(*request.ExpiresAt) == "" {
+			return nil, false
+		}
+		expires, err := time.Parse(time.RFC3339, strings.TrimSpace(*request.ExpiresAt))
+		if err != nil {
+			return nil, false
+		}
+		_, offset := expires.Zone()
+		if offset != 0 || !expires.After(now) || expires.Sub(now) > maxExpiry {
+			return nil, false
+		}
+		expires = expires.UTC()
+		return &expires, true
+	default:
+		return nil, false
+	}
+}
+
 func (h *UserHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	userID, ok := h.requireUser(w, r)
 	if !ok {
 		return
@@ -783,8 +858,18 @@ func (h *UserHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if err := h.store.DeleteAPIToken(r.Context(), token.ID); err != nil {
+	tokenStore, ok := h.store.(store.UnifiedAPITokenStore)
+	if !ok {
+		writeUserError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", handlerCatalog(r).T("home.api_errors.token_revoke_failed", nil))
+		return
+	}
+	deleted, err := tokenStore.DeleteOwnedAPIToken(r.Context(), "user", userID, token.ID)
+	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "SERVER_ERROR", handlerCatalog(r).T("home.api_errors.token_revoke_failed", nil))
+		return
+	}
+	if !deleted {
+		http.NotFound(w, r)
 		return
 	}
 	if err := h.createUserNotification(r.Context(), userID, "success", "notifications.api_token_revoked", "notifications.api_token_revoked_message", "/users/tokens"); err != nil {

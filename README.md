@@ -1,13 +1,13 @@
 # CasSpeed
 
-CasSpeed is a self-hosted, privacy-respecting internet speed testing service. It measures download and upload throughput, latency, jitter, and packet loss without advertisements or paid features. Optional analytics can be configured by the server administrator and is sent only when a visitor consents.
-
 [![CI](https://github.com/webappsgo/casspeed/actions/workflows/ci.yml/badge.svg)](https://github.com/webappsgo/casspeed/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/webappsgo/casspeed)](https://github.com/webappsgo/casspeed/releases)
-[![License](https://img.shields.io/github/license/webappsgo/casspeed)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
 [![Documentation](https://img.shields.io/badge/docs-repository-blue.svg)](https://github.com/webappsgo/casspeed/tree/main/docs)
 
 ## About
+
+CasSpeed is a self-hosted, privacy-respecting internet speed testing service. It measures download and upload throughput, latency, jitter, and packet loss without advertisements or paid features. Optional analytics can be configured by the server administrator and is sent only when a visitor consents.
 
 Run the server on your own infrastructure and test against that server. Anonymous visitors can test without creating an account. Results stay private until their owner creates a share link.
 
@@ -39,6 +39,12 @@ docker run -d --name casspeed --restart unless-stopped \
 ```
 
 The repository also provides `docker/docker-compose.yml`. Review its environment and volume settings before deploying it, then start it with `docker compose -f docker/docker-compose.yml up -d`.
+
+### Docker Compose
+
+The Compose file is [docker/docker-compose.yml](docker/docker-compose.yml). The default listener is bound to `172.17.0.1:64580`; configure a trusted reverse proxy to expose the service and provide HTTPS.
+
+Set `server.public_origin` in the server configuration or at `/server/{admin_path}/url` when activation links need a fixed external origin. The setting rejects paths and requires HTTPS for clearnet hosts. See [URL detection configuration](docs/configuration.md#serverpublic_origin-and-serverurl_detection).
 
 ### Server binary
 
@@ -73,12 +79,6 @@ The installer creates the service account, enables and starts the service. On
 systems without a supported service manager, run `casspeed --service --help` to
 see the available user service options.
 
-### Docker Compose
-
-The Compose file is [docker/docker-compose.yml](docker/docker-compose.yml). The default listener is bound to `172.17.0.1:64580`; configure a trusted reverse proxy to expose the service and provide HTTPS.
-
-Set `server.public_origin` in the server configuration or at `/server/{admin_path}/url` when activation links need a fixed external origin. The setting rejects paths and requires HTTPS for clearnet hosts. See [URL detection configuration](docs/configuration.md#serverpublic_origin-and-serverurl_detection).
-
 ## Client
 
 The `casspeed-cli` client supports the same eight OS and architecture combinations as the server. Release assets are named `casspeed-cli-{os}-{arch}` (with `.exe` on Windows).
@@ -99,10 +99,6 @@ casspeed-cli --server https://YOUR_SERVER api GET /api/v1/server/about
 ```
 
 The `api METHOD PATH [JSON]` command sends authenticated JSON API requests to the configured server for operations without a dedicated CLI command. See the [CLI guide](docs/cli.md) for available commands and options.
-
-## Agent
-
-Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](docs/agent.md) for enrollment, configuration, and service commands.
 
 ## Configuration
 
@@ -130,17 +126,11 @@ Unshared results require their originating anonymous browser session or owning a
 
 Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, per-machine agent history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](docs/integrations.md).
 
+### Agent
+
+Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](docs/agent.md) for enrollment, configuration, and service commands.
+
 See the [translation guide](docs/translating.md) to contribute interface translations.
-
-## Disclaimer
-
-CasSpeed measurements are estimates affected by the client device, network path, server capacity, and other traffic. They do not guarantee the performance a service provider delivers. This software is provided "as is" without warranty of any kind. By using it, you acknowledge the following:
-
-- **No warranty:** The project provides no guarantee that the software will meet your needs or operate without interruption.
-- **No professional advice:** Measurements and reports are informational and are not professional advice.
-- **Third-party services:** If you configure email, DNS, cache, or identity services, their terms and privacy practices apply separately.
-- **Security:** The project follows security practices, but no software can be guaranteed free of vulnerabilities.
-- **Production use:** Review the configuration, protect credentials, and keep independent backups before deploying it.
 
 ## Development
 
@@ -167,6 +157,16 @@ for its resource limits and other settings.
 
 See the [development guide](docs/development.md) for source layout and contribution workflow.
 
+## Disclaimer
+
+CasSpeed measurements are estimates affected by the client device, network path, server capacity, and other traffic. They do not guarantee the performance a service provider delivers. This software is provided "as is" without warranty of any kind. By using it, you acknowledge the following:
+
+- **No warranty:** The project provides no guarantee that the software will meet your needs or operate without interruption.
+- **No professional advice:** Measurements and reports are informational and are not professional advice.
+- **Third-party services:** If you configure email, DNS, cache, or identity services, their terms and privacy practices apply separately.
+- **Security:** The project follows security practices, but no software can be guaranteed free of vulnerabilities.
+- **Production use:** Review the configuration, protect credentials, and keep independent backups before deploying it.
+
 ## License
 
-CasSpeed is distributed under the MIT License. See [LICENSE.md](LICENSE.md).
+Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md).

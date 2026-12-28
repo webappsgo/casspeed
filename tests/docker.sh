@@ -315,7 +315,7 @@ else
     "$API_BASE/account" -o "$TEST_ROOT/setup-account.json" &&
     __setup_api_step token __api_curl -fsS -b "$TEST_ROOT/cookies.txt" -H "Authorization: Bearer $SETUP_TOKEN" -X POST "$API_BASE/token" -o "$TEST_ROOT/setup-token.json" &&
     __setup_api_step config __api_curl -fsS -b "$TEST_ROOT/cookies.txt" -H "Authorization: Bearer $SETUP_TOKEN" -H 'Content-Type: application/json' \
-    -d '{"app_name":"CasSpeed Test","domain":"localhost","mode":"development","timezone":"UTC"}' "$API_BASE/config" -o "$TEST_ROOT/setup-config.json" &&
+    -d '{"app_name":"CasSpeed Test","domain":"localhost","mode":"development"}' "$API_BASE/config" -o "$TEST_ROOT/setup-config.json" &&
     __setup_api_step security __api_curl -fsS -b "$TEST_ROOT/cookies.txt" -H "Authorization: Bearer $SETUP_TOKEN" -H 'Content-Type: application/json' \
     -d '{"enable_2fa":false,"backup_encryption_password":""}' "$API_BASE/security" -o "$TEST_ROOT/setup-security.json" &&
     __setup_api_step services __api_curl -fsS -b "$TEST_ROOT/cookies.txt" -H "Authorization: Bearer $SETUP_TOKEN" -H 'Content-Type: application/json' \
@@ -324,7 +324,7 @@ else
     -H "Authorization: Bearer $SETUP_TOKEN" -X POST \
     "$API_BASE/complete" -o "$TEST_ROOT/setup-complete.json"; then
     ADMIN_TOKEN="$(jq -er '.api_token' "$TEST_ROOT/setup-token.json")" || ADMIN_TOKEN=""
-    if [ -n "$ADMIN_TOKEN" ] && jq -e '.success == true' "$TEST_ROOT/setup-complete.json" >/dev/null; then
+    if [ -n "$ADMIN_TOKEN" ] && jq -e '.ok == true' "$TEST_ROOT/setup-complete.json" >/dev/null; then
       echo "PASS: administrator setup and one-time API token issuance"
     else
       __fail "administrator setup completion response"

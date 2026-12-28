@@ -400,16 +400,18 @@ func TestMountedInternalRouteKeepsDeclarationAndStaysOutOfPublicInventories(t *t
 func TestRouteRegistryMountsDiscoveryAndHealthByOperationID(t *testing.T) {
 	registry := &routeRegistry{apiBasePath: "/api/v1"}
 	root := chi.NewRouter()
+	rootRecorder := newRouteRecorder(root, registry, "")
+	handler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	registry.MountOperationID(rootRecorder, "getHealthAlias", handler)
 	root.Route("/api/v1", func(api chi.Router) {
 		router := newRouteRecorder(api, registry, "/api/v1")
-		handler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 		registry.MountOperationID(router, "getAPIRoot", handler)
 		registry.MountOperationID(router, "getHealth", handler)
 		registry.MountOperationID(router, "getHealthJSON", handler)
 		registry.MountOperationID(router, "getHealthText", handler)
 	})
 
-	for _, path := range []string{"/api/v1/", "/api/v1/server/healthz", "/api/v1/server/healthz.json", "/api/v1/server/healthz.txt"} {
+	for _, path := range []string{"/api/healthz", "/api/v1/", "/api/v1/server/healthz", "/api/v1/server/healthz.json", "/api/v1/server/healthz.txt"} {
 		response := httptest.NewRecorder()
 		root.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusNoContent {
@@ -422,6 +424,7 @@ func TestRouteRegistryMountsDiscoveryAndHealthByOperationID(t *testing.T) {
 		response         any
 		graphqlExclusion string
 	}{
+		"GET /api/healthz":         {operationID: "getHealthAlias", response: model.HealthResponse{}, graphqlExclusion: "Health alias"},
 		"GET /":                    {operationID: "getAPIRoot", response: model.APIDiscoveryEnvelope{}},
 		"GET /server/healthz":      {operationID: "getHealth", response: model.HealthResponse{}, graphqlExclusion: "Health alias"},
 		"GET /server/healthz.json": {operationID: "getHealthJSON", graphqlExclusion: "Health alias"},

@@ -206,6 +206,17 @@ func (s *Service) CreateSnapshotWithTimestamp(sources []SnapshotSource, snapshot
 	return s.createSnapshot(sources, snapshotAt, false)
 }
 
+// CreateSnapshotWithPassword creates one snapshot using the supplied archive password.
+func (s *Service) CreateSnapshotWithPassword(sources []SnapshotSource, snapshotAt time.Time, password string) (string, error) {
+	if strings.TrimSpace(password) == "" {
+		return "", fmt.Errorf("backup password is empty")
+	}
+	config := *s.config
+	config.EncryptionPassword = password
+	config.PasswordUnreadable = false
+	return NewService(&config).createSnapshot(sources, snapshotAt, false)
+}
+
 func (s *Service) createSnapshot(sources []SnapshotSource, snapshotAt time.Time, dateOnly bool) (string, error) {
 	if len(sources) == 0 {
 		return "", fmt.Errorf("backup snapshot requires at least one source")

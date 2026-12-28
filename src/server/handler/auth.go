@@ -451,10 +451,15 @@ func (h *AuthHandler) issueUserAPILoginToken(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	expiresAt := time.Now().UTC().Add(24 * time.Hour)
+	loginSuffix, err := randomHex(4)
+	if err != nil {
+		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")
+		return false
+	}
 	token := &model.APIToken{
 		ID: hex.EncodeToString(id), UserID: model.UserIDString(user.ID),
 		Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:],
-		Name: "login", Scope: "read-write", ExpiresAt: &expiresAt, CreatedAt: time.Now().UTC(),
+		Name: "login-" + loginSuffix, Scope: "read-write", ExpiresAt: &expiresAt, CreatedAt: time.Now().UTC(),
 	}
 	if err := h.store.CreateAPIToken(r.Context(), token); err != nil {
 		localizedHTTPError(w, r, http.StatusInternalServerError, "auth.pages.session_create_failed")

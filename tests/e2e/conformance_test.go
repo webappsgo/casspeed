@@ -49,6 +49,131 @@ func TestAnnouncementsPageFitsNarrowViewport(t *testing.T) {
 	checkPageConformance(t, tab)
 }
 
+func TestAdminSettingsSavedToastIsOneShot(t *testing.T) {
+	tab, _ := newBrowserWithTimeout(t, false, 2*time.Minute)
+	if err := loginWithBrowser(tab, adminUser, adminPassword); err != nil {
+		t.Fatalf("log in before settings toast check: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Navigate(browserURL+"/server/administration/settings?saved=1"),
+		chromedp.WaitVisible("#toast-container .toast-success .toast-message"),
+	); err != nil {
+		t.Fatalf("open saved settings page and wait for success toast: %v", err)
+	}
+	var state struct {
+		ToastText string `json:"toast_text"`
+		URL       string `json:"url"`
+	}
+	if err := chromedp.Run(tab, chromedp.Evaluate(`(() => ({
+		toast_text: document.querySelector("#toast-container .toast-success .toast-message")?.textContent || "",
+		url: window.location.href
+	}))()`, &state)); err != nil {
+		t.Fatalf("read settings toast state: %v", err)
+	}
+	if state.ToastText == "" || strings.Contains(state.URL, "saved=") {
+		t.Fatalf("settings toast state = %#v, want a visible toast and cleared saved query", state)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Navigate(state.URL),
+		chromedp.WaitReady("body"),
+	); err != nil {
+		t.Fatalf("reload settings after consuming saved query: %v", err)
+	}
+	var toastCount int
+	if err := chromedp.Run(tab, chromedp.Evaluate(`document.querySelectorAll("#toast-container .toast-success").length`, &toastCount)); err != nil {
+		t.Fatalf("check reloaded settings page for repeated toast: %v", err)
+	}
+	if toastCount != 0 {
+		t.Fatalf("reloaded settings page has %d success toasts, want none", toastCount)
+	}
+}
+
+func TestAdminSettingsValidationErrorShowsToast(t *testing.T) {
+	tab, _ := newBrowserWithTimeout(t, false, 2*time.Minute)
+	if err := loginWithBrowser(tab, adminUser, adminPassword); err != nil {
+		t.Fatalf("log in before settings validation toast check: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Navigate(browserURL+"/server/administration/settings"),
+		chromedp.WaitReady("body"),
+		chromedp.Evaluate(`(() => {
+			const port = document.querySelector('input[name="port"]');
+			port.removeAttribute("max");
+			port.value = "70000";
+		})()`, nil),
+		chromedp.Submit(`form[action="/server/administration/settings"]`),
+		chromedp.WaitVisible("#toast-container .toast-error .toast-message"),
+	); err != nil {
+		t.Fatalf("submit invalid settings and wait for error toast: %v", err)
+	}
+	var message string
+	if err := chromedp.Run(tab, chromedp.Text("#toast-container .toast-error .toast-message", &message)); err != nil {
+		t.Fatalf("read settings validation toast: %v", err)
+	}
+	if strings.TrimSpace(message) == "" {
+		t.Fatal("settings validation error toast has an empty message")
+	}
+}
+
+func TestAdminBackupPageExposesProtectedNoJavaScriptActions(t *testing.T) {
+	tab, _ := newBrowserWithTimeout(t, false, 2*time.Minute)
+	if err := loginWithBrowser(tab, adminUser, adminPassword); err != nil {
+		t.Fatalf("log in before backup page check: %v", err)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.Navigate(browserURL+"/server/administration/backup"),
+		chromedp.WaitReady("body"),
+	); err != nil {
+		t.Fatalf("open admin backup page: %v", err)
+	}
+	for _, action := range []string{"/server/administration/backup/settings", "/server/administration/backup/password", "/server/administration/backup"} {
+		var count int
+		selector := `form[action="` + action + `"]`
+		if err := chromedp.Run(tab, chromedp.Evaluate(`document.querySelectorAll(`+strconv.Quote(selector)+`).length`, &count)); err != nil {
+			t.Fatalf("count backup page form action %s: %v", action, err)
+		}
+		if count != 1 {
+			t.Errorf("backup page has %d forms for %s, want one", count, action)
+		}
+	}
+	if err := chromedp.Run(tab,
+		chromedp.SetValue("#backup-current-password", adminPassword),
+		chromedp.SetValue("#backup-new-password", "e2e scheduled backup password"),
+		chromedp.SetValue("#backup-confirm-password", "e2e scheduled backup password"),
+		chromedp.Submit(`form[action="/server/administration/backup/password"]`),
+		chromedp.WaitReady("body"),
+	); err != nil {
+		t.Fatalf("set scheduled backup password: %v", err)
+	}
+	var removeFormCount int
+	if err := chromedp.Run(tab, chromedp.Evaluate(`document.querySelectorAll('form[action="/server/administration/backup/password/remove"]').length`, &removeFormCount)); err != nil {
+		t.Fatalf("check backup password removal form: %v", err)
+	}
+	if removeFormCount != 1 {
+		t.Fatalf("backup password removal form count = %d, want one after enabling encryption", removeFormCount)
+	}
+	if err := chromedp.Run(tab,
+		chromedp.SetValue("#backup-remove-current-password", adminPassword),
+		chromedp.Submit(`form[action="/server/administration/backup/password/remove"]`),
+		chromedp.WaitReady("body"),
+	); err != nil {
+		t.Fatalf("remove scheduled backup password: %v", err)
+	}
+	if err := chromedp.Run(tab, chromedp.Evaluate(`document.querySelectorAll('form[action="/server/administration/backup/password/remove"]').length`, &removeFormCount)); err != nil {
+		t.Fatalf("check removed backup password form state: %v", err)
+	}
+	if removeFormCount != 0 {
+		t.Fatalf("backup password removal form count = %d after removal, want zero", removeFormCount)
+	}
+	var csrfCount int
+	if err := chromedp.Run(tab, chromedp.Evaluate(`Array.from(document.querySelectorAll('form')).filter(form => form.method.toLowerCase() === 'post' && !form.querySelector('input[name="csrf_token"]')).length`, &csrfCount)); err != nil {
+		t.Fatalf("check backup page forms for CSRF tokens: %v", err)
+	}
+	if csrfCount != 0 {
+		t.Fatalf("backup page has %d POST forms without CSRF tokens", csrfCount)
+	}
+}
+
 func TestSubmitButtonsBlockDuplicatesAndRestoreAfterHistoryNavigation(t *testing.T) {
 	tab, _ := newBrowser(t, false)
 	if err := navigateAndWaitForPath(tab, browserURL+"/server/about", "/server/about"); err != nil {
@@ -647,7 +772,7 @@ func isUUIDPathSegment(value string) bool {
 		if index == 8 || index == 13 || index == 18 || index == 23 {
 			continue
 		}
-		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f' || char >= 'A' && char <= 'F') {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') && (char < 'A' || char > 'F') {
 			return false
 		}
 	}
@@ -841,7 +966,7 @@ func readSitemapPageInventory(t *testing.T) []string {
 	if err != nil {
 		t.Fatalf("load public page registry sitemap: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("public page registry sitemap returned HTTP %d", response.StatusCode)
 	}

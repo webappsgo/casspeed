@@ -329,10 +329,25 @@ func runWithConfigLoader(ctx context.Context, seed config.Config, startup config
 			return fmt.Errorf("record update startup result: %w", err)
 		}
 	}
-	setupToken, generated, err := admin.LoadOrCreateSetupToken(filepath.Join(appPaths.Config, "setup_token.txt"))
-	if err != nil {
-		_ = srv.Shutdown()
-		return fmt.Errorf("initialize setup token: %w", err)
+	var setupToken string
+	generated := false
+	if !sharedSetupStateEnabled(&cfg) {
+		setupToken, generated, err = admin.LoadOrCreateSetupToken(filepath.Join(appPaths.Config, "setup_token.txt"))
+		if err != nil {
+			_ = srv.Shutdown()
+			return fmt.Errorf("initialize setup token: %w", err)
+		}
+	} else {
+		sharedSetupStore, ok := srv.Store.(admin.SharedSetupTokenStore)
+		if !ok {
+			_ = srv.Shutdown()
+			return fmt.Errorf("initialize shared setup token: shared cluster state is unavailable")
+		}
+		setupToken, generated, err = admin.InitializeSharedSetupToken(ctx, sharedSetupStore, admin.IsSetupComplete())
+		if err != nil {
+			_ = srv.Shutdown()
+			return fmt.Errorf("initialize shared setup token: %w", err)
+		}
 	}
 	if !admin.IsSetupComplete() && generated {
 		srv.SetStartupSetupToken(setupToken)
@@ -353,6 +368,18 @@ func runWithConfigLoader(ctx context.Context, seed config.Config, startup config
 		return serve(signals.Context, ready)
 	}
 	return serveWithUpdateReadiness(signals.Context, serve, ready, appPaths.Data, updateResult.AttemptedVersion, updateAttemptDeadline, listener, httpsListener)
+}
+
+func sharedSetupStateEnabled(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	switch config.NormalizeDatabaseDriver(cfg.Server.Database.Driver) {
+	case "postgres", "mysql", "mssql", "libsql":
+		return true
+	default:
+		return false
+	}
 }
 
 func listenerAddress(address string, port int) string {

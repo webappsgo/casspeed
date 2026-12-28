@@ -11,11 +11,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/admin"
 	"github.com/casapps/casspeed/src/backup"
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 )
+
+func TestManualBackupRejectsNewJobsAfterShutdownBegins(t *testing.T) {
+	server := &Server{manualBackupShuttingDown: true}
+	request := httptest.NewRequest(http.MethodPost, "/server/administration/backup", nil)
+	err := server.createAdminBackupFromForm(request)
+	refusal, ok := err.(backupWebError)
+	if !ok || refusal.Status != http.StatusServiceUnavailable {
+		t.Fatalf("backup start after shutdown = %#v, want service unavailable", err)
+	}
+}
 
 func TestAdminBackupAPICreateListDownloadAndDelete(t *testing.T) {
 	server, dataDir, backupDir := newAdminBackupAPITestServer(t)
@@ -179,6 +190,10 @@ func TestAdminBackupAPIRestoreVerificationAndGuards(t *testing.T) {
 		t.Fatal("restore workflow did not reach its restart step")
 	}
 	server.restoreInProgress.Store(false)
+	recoveryState, recoveryErr := admin.ReadSetupRecoveryState(filepath.Join(filepath.Dir(server.ConfigPath), "setup_token.txt"))
+	if recoveryErr != nil || recoveryState.Scope != "restore" {
+		t.Fatalf("restore recovery marker = %#v, err=%v", recoveryState, recoveryErr)
+	}
 	if content, err := os.ReadFile(original); err != nil || string(content) != "original data" {
 		t.Fatalf("restored data = %q, err=%v", content, err)
 	}
@@ -278,13 +293,13 @@ func TestAdminBackupSettingsAPIPersistsValidatedValues(t *testing.T) {
 
 	get := httptest.NewRecorder()
 	server.handleAdminBackupSettings(get, httptest.NewRequest(http.MethodGet, "/backup/settings", nil))
-	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"max_backups":1`) {
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"max_backups":1`) || !strings.Contains(get.Body.String(), `"encryption":{"enabled":false}`) {
 		t.Fatalf("default backup settings = %d %s", get.Code, get.Body.String())
 	}
 
 	patch := httptest.NewRecorder()
-	server.handleAdminBackupSettings(patch, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"retention":{"max_backups":8,"keep_weekly":4,"keep_monthly":6,"keep_yearly":2},"hourly_enabled":true}`, ""))
-	if patch.Code != http.StatusOK || !strings.Contains(patch.Body.String(), `"hourly_enabled":true`) {
+	server.handleAdminBackupSettings(patch, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"backup":{"enabled":true,"hourly_enabled":true,"schedule":"0 3 * * *","retention":{"max_backups":8,"keep_weekly":4,"keep_monthly":6,"keep_yearly":2}}}`, ""))
+	if patch.Code != http.StatusOK || !strings.Contains(patch.Body.String(), `"hourly_enabled":true`) || !strings.Contains(patch.Body.String(), `"schedule":"0 3 * * *"`) {
 		t.Fatalf("update backup settings = %d %s", patch.Code, patch.Body.String())
 	}
 	settingsPath := server.ConfigPath
@@ -294,14 +309,120 @@ func TestAdminBackupSettingsAPIPersistsValidatedValues(t *testing.T) {
 	}
 
 	invalid := httptest.NewRecorder()
-	server.handleAdminBackupSettings(invalid, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"retention":{"unknown":4}}`, ""))
+	server.handleAdminBackupSettings(invalid, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"backup":{"retention":{"unknown":4}}}`, ""))
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("unknown backup setting status = %d %s", invalid.Code, invalid.Body.String())
+	}
+	readOnly := httptest.NewRecorder()
+	server.handleAdminBackupSettings(readOnly, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"backup":{"encryption":{"enabled":true}}}`, ""))
+	if readOnly.Code != http.StatusBadRequest {
+		t.Fatalf("derived encryption setting status = %d %s", readOnly.Code, readOnly.Body.String())
+	}
+	invalidSchedule := httptest.NewRecorder()
+	server.handleAdminBackupSettings(invalidSchedule, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"backup":{"schedule":"not a cron"}}`, ""))
+	if invalidSchedule.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid schedule status = %d %s", invalidSchedule.Code, invalidSchedule.Body.String())
 	}
 	get = httptest.NewRecorder()
 	server.handleAdminBackupSettings(get, httptest.NewRequest(http.MethodGet, "/backup/settings", nil))
 	if !strings.Contains(get.Body.String(), `"max_backups":8`) {
 		t.Fatalf("invalid settings changed persisted value: %s", get.Body.String())
+	}
+}
+
+func TestAdminBackupSettingsAPIUsesSchedulerTaskState(t *testing.T) {
+	server, _, _ := newAdminBackupAPITestServer(t)
+	patch := httptest.NewRecorder()
+	server.handleAdminBackupSettings(patch, adminBackupAPIRequest(http.MethodPatch, "/backup/settings", `{"backup":{"enabled":false,"schedule":"15 4 * * MON","hourly_enabled":true}}`, ""))
+	if patch.Code != http.StatusOK {
+		t.Fatalf("backup task settings update = %d %s", patch.Code, patch.Body.String())
+	}
+	daily := server.Config.Server.Scheduler.Tasks["backup_daily"]
+	hourly := server.Config.Server.Scheduler.Tasks["backup_hourly"]
+	if daily.Enabled || daily.Schedule != "15 4 * * MON" || !hourly.Enabled {
+		t.Fatalf("persisted backup task settings = daily %#v hourly %#v", daily, hourly)
+	}
+}
+
+func TestBackupSnapshotCanUseOneShotPassword(t *testing.T) {
+	server, dataDir, _ := newAdminBackupAPITestServer(t)
+	if err := os.WriteFile(filepath.Join(dataDir, "one-shot.txt"), []byte("protected"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := server.adminBackupService("manual").CreateSnapshotWithPassword(server.adminBackupSources(), time.Now().UTC(), "one-shot password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(path, ".tar.gz.enc") {
+		t.Fatalf("encrypted backup path = %q", path)
+	}
+	if err := server.adminBackupService().VerifyBackup(path, "wrong password"); err == nil {
+		t.Fatal("backup verified with the wrong password")
+	}
+	if err := server.adminBackupService().VerifyBackup(path, "one-shot password"); err != nil {
+		t.Fatalf("verify one-shot encrypted backup: %v", err)
+	}
+}
+
+func TestAdminBackupAPIUsesOneShotPasswordWithoutPersistingIt(t *testing.T) {
+	server, dataDir, _ := newAdminBackupAPITestServer(t)
+	if err := os.WriteFile(filepath.Join(dataDir, "one-shot-api.txt"), []byte("protected"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created := httptest.NewRecorder()
+	server.handleAdminBackups(created, adminBackupAPIRequest(http.MethodPost, "/backup", `{"password":"one-shot password"}`, ""))
+	if created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `.tar.gz.enc`) {
+		t.Fatalf("one-shot backup create = %d %s", created.Code, created.Body.String())
+	}
+	if server.Config.Server.Backup.Encryption.Password != "" {
+		t.Fatal("one-shot archive password replaced the scheduled backup password")
+	}
+	secretFile, err := os.ReadFile(filepath.Join(filepath.Dir(server.ConfigPath), "secrets.yml"))
+	if err == nil && strings.Contains(string(secretFile), "one-shot password") {
+		t.Fatal("one-shot archive password was persisted")
+	}
+	var envelope struct {
+		Backup adminBackupFile `json:"backup"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	verified := httptest.NewRecorder()
+	server.handleAdminBackupTest(verified, adminBackupAPIRequest(http.MethodPost, "/backup/test", `{"backup_file":"`+envelope.Backup.ID+`","password":"one-shot password"}`, ""))
+	if verified.Code != http.StatusOK || !strings.Contains(verified.Body.String(), `"valid":true`) {
+		t.Fatalf("one-shot encrypted backup verification = %d %s", verified.Code, verified.Body.String())
+	}
+}
+
+func TestAdminBackupPageRendersNoJavaScriptContract(t *testing.T) {
+	server := minimalServer()
+	server.Config = config.Default()
+	server.ConfigPath = filepath.Join(t.TempDir(), "config", "server.yml")
+	server.Config.Runtime.BackupDir = filepath.Join(t.TempDir(), "backups")
+	server.AdminHandler = admin.NewHandler(nil)
+	server.AdminHandler.ConfigureChrome(nil, nil)
+	if err := os.MkdirAll(server.Config.Runtime.BackupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(server.Config.Runtime.BackupDir, "casspeed-test.tar.gz"), []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://example.test/server/administration/backup", nil)
+	response := httptest.NewRecorder()
+	server.renderAdminBackupPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("backup page status = %d, body=%s", response.Code, response.Body.String())
+	}
+	for _, expected := range []string{"backup.enabled", "backup.hourly_enabled", "backup.schedule", "backup.retention.max_backups", `name="password"`, "confirm_password", "/backup/test", "/backup/restore", "/backup/", `class="table-wrapper" role="region" aria-labelledby="backup-inventory-title" tabindex="0"`} {
+		if !strings.Contains(response.Body.String(), expected) {
+			t.Errorf("backup page does not render %q", expected)
+		}
+	}
+	startedRequest := httptest.NewRequest(http.MethodGet, "http://example.test/server/administration/backup?started=1", nil)
+	startedResponse := httptest.NewRecorder()
+	server.renderAdminBackupPage(startedResponse, startedRequest)
+	if !strings.Contains(startedResponse.Body.String(), `data-toast-message="Backup started."`) || !strings.Contains(startedResponse.Body.String(), `data-toast-type="info"`) {
+		t.Fatal("backup start flash did not render the toast-only success payload")
 	}
 }
 

@@ -40,6 +40,35 @@ func TestGetOrCreateAppSecretsAreStableAndRejectCorruption(t *testing.T) {
 	}
 }
 
+func TestInitializeAppSecretsCreatesAllMissingRowsAndPreservesExistingValues(t *testing.T) {
+	database := newTestStore(t)
+	ctx := context.Background()
+	existing := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO app_secrets(name,value,version,updated_at) VALUES(?,?,1,?)`, "installation_secret", existing, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := database.InitializeAppSecrets(ctx)
+	if err != nil {
+		t.Fatalf("InitializeAppSecrets: %v", err)
+	}
+	second, err := database.InitializeAppSecrets(ctx)
+	if err != nil {
+		t.Fatalf("InitializeAppSecrets again: %v", err)
+	}
+	for _, name := range generatedAppSecretNames {
+		if len(first[name]) != 32 || string(first[name]) != string(second[name]) {
+			t.Fatalf("%s was missing or changed across startup initialization", name)
+		}
+	}
+	if encoded := base64.StdEncoding.EncodeToString(first["installation_secret"]); encoded != existing {
+		t.Fatal("startup initialization replaced an existing installation secret")
+	}
+	var count int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN ('installation_secret','cookie_signing_key','csrf_token_secret')`).Scan(&count); err != nil || count != len(generatedAppSecretNames) {
+		t.Fatalf("initialized secret rows = %d, err=%v", count, err)
+	}
+}
+
 func TestImportLegacyAppSecretsOnlyFillsMissingRows(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

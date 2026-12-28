@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS users (
 	password_hash TEXT NOT NULL,
 	password_changed_at TIMESTAMP,
 	must_change_password INTEGER NOT NULL DEFAULT 0,
+	account_status TEXT NOT NULL DEFAULT 'active',
 	role TEXT NOT NULL DEFAULT 'user',
 	role_id INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id),
 	source TEXT NOT NULL DEFAULT 'local',
@@ -780,13 +781,18 @@ CREATE TABLE IF NOT EXISTS email_verifications (
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS user_activation_tokens (
-	user_id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS user_activations (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	token_hash TEXT NOT NULL UNIQUE,
-	expires_at TIMESTAMP NOT NULL,
+	user_id INTEGER NOT NULL,
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	expires_at TIMESTAMP NOT NULL,
+	used_at TIMESTAMP,
 	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_user_activations_user ON user_activations(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_activations_expires ON user_activations(expires_at);
 
 CREATE INDEX IF NOT EXISTS idx_password_reset_expiry ON password_reset_tokens(expires_at);
 
@@ -893,6 +899,9 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 	s.deferSchemaIndexes = true
 	defer func() { s.deferSchemaIndexes = false }()
 	if err := executeSQLiteSchemaTables(s.db, schema, nil); err != nil {
+		return err
+	}
+	if err := s.migrateLegacyUserActivationTokens(); err != nil {
 		return err
 	}
 	if s.ownsServerDatabase {
@@ -1012,7 +1021,7 @@ CREATE TABLE IF NOT EXISTS security_keypair_metadata (
 	if err := ensureSQLiteColumns(s.db, "partial_sessions", []struct{ name, definition string }{{"auth_method", "TEXT NOT NULL DEFAULT 'password'"}}); err != nil {
 		return err
 	}
-	if err := ensureSQLiteColumns(s.db, "users", []struct{ name, definition string }{{"password_changed_at", "TIMESTAMP"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}}); err != nil {
+	if err := ensureSQLiteColumns(s.db, "users", []struct{ name, definition string }{{"password_changed_at", "TIMESTAMP"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"account_status", "TEXT NOT NULL DEFAULT 'active'"}}); err != nil {
 		return err
 	}
 	if err := ensureSQLiteColumns(s.db, "users", []struct{ name, definition string }{
@@ -1245,7 +1254,7 @@ func (s *SQLiteStore) addSQLiteCanonicalColumns() error {
 			{"avatar_type", "TEXT NOT NULL DEFAULT 'gravatar' CHECK (avatar_type IN ('gravatar', 'upload'))"},
 			{"email_verified", "INTEGER NOT NULL DEFAULT 1"}, {"notification_email", "TEXT"}, {"notification_email_verified", "INTEGER NOT NULL DEFAULT 1"},
 			{"timezone", "TEXT"}, {"language", "TEXT NOT NULL DEFAULT 'en'"}, {"visibility", "TEXT NOT NULL DEFAULT 'public'"},
-			{"org_visibility", "INTEGER NOT NULL DEFAULT 1"}, {"password_changed_at", "TIMESTAMP"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"},
+			{"org_visibility", "INTEGER NOT NULL DEFAULT 1"}, {"password_changed_at", "TIMESTAMP"}, {"must_change_password", "INTEGER NOT NULL DEFAULT 0"}, {"account_status", "TEXT NOT NULL DEFAULT 'active'"},
 			{"role", "TEXT NOT NULL DEFAULT 'user'"}, {"role_id", "INTEGER REFERENCES server_roles(id)"}, {"source", "TEXT NOT NULL DEFAULT 'local'"},
 			{"external_id", "TEXT"}, {"saml_name_id", "TEXT"}, {"saml_session_index", "TEXT"}, {"groups", "TEXT NOT NULL DEFAULT '[]'"},
 			{"last_sync", "TIMESTAMP"}, {"approved", "INTEGER NOT NULL DEFAULT 1"}, {"disabled", "INTEGER NOT NULL DEFAULT 0"},
@@ -2820,8 +2829,8 @@ func (s *SQLiteStore) DBStats() sql.DBStats {
 }
 
 func (s *SQLiteStore) CreateUser(ctx context.Context, user *model.User) error {
-	query := `INSERT INTO users (username, email, display_name, bio, location, website, avatar_url, avatar_type, email_verified, notification_email, notification_email_verified, timezone, language, visibility, password_hash, password_changed_at, must_change_password, role, role_id, source, external_id, saml_name_id, saml_session_index, groups, last_sync, approved, disabled, share_show_username, created_at, updated_at, last_login)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO users (username, email, display_name, bio, location, website, avatar_url, avatar_type, email_verified, notification_email, notification_email_verified, timezone, language, visibility, password_hash, password_changed_at, must_change_password, account_status, role, role_id, source, external_id, saml_name_id, saml_session_index, groups, last_sync, approved, disabled, share_show_username, created_at, updated_at, last_login)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	language, visibility := user.Language, user.Visibility
 	if language == "" {
 		language = "en"
@@ -2859,7 +2868,11 @@ func (s *SQLiteStore) CreateUser(ctx context.Context, user *model.User) error {
 	if err != nil {
 		return fmt.Errorf("resolving user role %q: %w", role, err)
 	}
-	result, err := s.db.ExecContext(ctx, query, user.Username, user.Email, user.DisplayName, user.Bio, user.Location, user.Website, user.AvatarURL, user.AvatarType, user.EmailVerified, user.NotificationEmail, user.NotificationEmailVerified, user.Timezone, language, visibility, user.PasswordHash, user.PasswordChangedAt, user.MustChangePassword, role, roleID, source, externalID, nullableUserString(user.SAMLNameID), nullableUserString(user.SAMLSessionIndex), string(groups), user.LastSync, approved, user.Disabled, user.ShareShowUsername, user.CreatedAt, updatedAt, user.LastLogin)
+	accountStatus := user.AccountStatus
+	if accountStatus == "" {
+		accountStatus = "active"
+	}
+	result, err := s.db.ExecContext(ctx, query, user.Username, user.Email, user.DisplayName, user.Bio, user.Location, user.Website, user.AvatarURL, user.AvatarType, user.EmailVerified, user.NotificationEmail, user.NotificationEmailVerified, user.Timezone, language, visibility, user.PasswordHash, user.PasswordChangedAt, user.MustChangePassword, accountStatus, role, roleID, source, externalID, nullableUserString(user.SAMLNameID), nullableUserString(user.SAMLSessionIndex), string(groups), user.LastSync, approved, user.Disabled, user.ShareShowUsername, user.CreatedAt, updatedAt, user.LastLogin)
 	if err != nil {
 		return err
 	}
@@ -2867,13 +2880,14 @@ func (s *SQLiteStore) CreateUser(ctx context.Context, user *model.User) error {
 	if err == nil {
 		user.ID = id
 		user.RoleID = roleID
+		user.AccountStatus = accountStatus
 	}
 	return err
 }
 
 type rowScanner interface{ Scan(...any) error }
 
-const userSelectColumns = `id,username,email,display_name,bio,location,website,avatar_url,avatar_type,email_verified,notification_email,notification_email_verified,timezone,language,visibility,password_hash,password_changed_at,must_change_password,(SELECT name FROM server_roles WHERE id=users.role_id),role_id,source,external_id,saml_name_id,saml_session_index,groups,last_sync,approved,disabled,'' AS totp_secret,EXISTS(SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=users.id AND state='active') AS totp_enabled,share_show_username,created_at,updated_at,last_login`
+const userSelectColumns = `id,username,email,display_name,bio,location,website,avatar_url,avatar_type,email_verified,notification_email,notification_email_verified,timezone,language,visibility,password_hash,password_changed_at,must_change_password,account_status,(SELECT name FROM server_roles WHERE id=users.role_id),role_id,source,external_id,saml_name_id,saml_session_index,groups,last_sync,approved,disabled,'' AS totp_secret,EXISTS(SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=users.id AND state='active') AS totp_enabled,share_show_username,created_at,updated_at,last_login`
 
 func scanUser(row rowScanner) (*model.User, error) {
 	user := &model.User{}
@@ -2883,7 +2897,7 @@ func scanUser(row rowScanner) (*model.User, error) {
 	var lastSync, lastLogin, passwordChangedAt sql.NullTime
 	err := row.Scan(&storedID, &user.Username, &user.Email, &displayName, &bio, &location, &website, &avatarURL, &avatarType,
 		&user.EmailVerified, &notificationEmail, &user.NotificationEmailVerified, &timezone, &user.Language, &user.Visibility,
-		&user.PasswordHash, &passwordChangedAt, &user.MustChangePassword, &user.Role, &user.RoleID, &user.Source, &externalID, &samlNameID, &samlSessionIndex, &groups, &lastSync, &user.Approved, &user.Disabled, &user.TOTPSecret, &user.TOTPEnabled,
+		&user.PasswordHash, &passwordChangedAt, &user.MustChangePassword, &user.AccountStatus, &user.Role, &user.RoleID, &user.Source, &externalID, &samlNameID, &samlSessionIndex, &groups, &lastSync, &user.Approved, &user.Disabled, &user.TOTPSecret, &user.TOTPEnabled,
 		&user.ShareShowUsername, &user.CreatedAt, &user.UpdatedAt, &lastLogin)
 	if err != nil {
 		return nil, err
@@ -3312,8 +3326,8 @@ func (s *SQLiteStore) UpdateUser(ctx context.Context, user *model.User) error {
 	if err != nil {
 		return fmt.Errorf("resolving user role %q: %w", user.Role, err)
 	}
-	query := `UPDATE users SET username=?, email=?, display_name=?, bio=?, location=?, website=?, avatar_url=?, avatar_type=?, email_verified=?, notification_email=?, notification_email_verified=?, timezone=?, language=?, visibility=?, password_hash=?, share_show_username=?, role=?, role_id=?, source=?, external_id=?, saml_name_id=?, saml_session_index=?, groups=?, last_sync=?, approved=?, disabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`
-	_, err = s.db.ExecContext(ctx, query, user.Username, user.Email, user.DisplayName, user.Bio, user.Location, user.Website, user.AvatarURL, user.AvatarType, user.EmailVerified, user.NotificationEmail, user.NotificationEmailVerified, user.Timezone, user.Language, user.Visibility, user.PasswordHash, user.ShareShowUsername, user.Role, roleID, user.Source, nullableUserString(user.ExternalID), nullableUserString(user.SAMLNameID), nullableUserString(user.SAMLSessionIndex), string(groups), user.LastSync, user.Approved, user.Disabled, user.ID)
+	query := `UPDATE users SET username=?, email=?, display_name=?, bio=?, location=?, website=?, avatar_url=?, avatar_type=?, email_verified=?, notification_email=?, notification_email_verified=?, timezone=?, language=?, visibility=?, password_hash=?, password_changed_at=?, must_change_password=?, account_status=?, share_show_username=?, role=?, role_id=?, source=?, external_id=?, saml_name_id=?, saml_session_index=?, groups=?, last_sync=?, approved=?, disabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`
+	_, err = s.db.ExecContext(ctx, query, user.Username, user.Email, user.DisplayName, user.Bio, user.Location, user.Website, user.AvatarURL, user.AvatarType, user.EmailVerified, user.NotificationEmail, user.NotificationEmailVerified, user.Timezone, user.Language, user.Visibility, user.PasswordHash, user.PasswordChangedAt, user.MustChangePassword, user.AccountStatus, user.ShareShowUsername, user.Role, roleID, user.Source, nullableUserString(user.ExternalID), nullableUserString(user.SAMLNameID), nullableUserString(user.SAMLSessionIndex), string(groups), user.LastSync, user.Approved, user.Disabled, user.ID)
 	if err == nil {
 		user.RoleID = roleID
 	}
@@ -3355,22 +3369,35 @@ func (s *SQLiteStore) ListUsers(ctx context.Context, limit, offset int, search s
 	return users, total, rows.Err()
 }
 
+func (s *SQLiteStore) migrateLegacyUserActivationTokens() error {
+	exists, err := s.sqliteTableExists("user_activation_tokens")
+	if err != nil || !exists {
+		return err
+	}
+	return s.WriteUser(context.Background(), func(tx sqlTransaction) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT OR IGNORE INTO user_activations(token_hash,user_id,created_at,expires_at) SELECT token_hash,user_id,created_at,expires_at FROM user_activation_tokens`); err != nil {
+			return fmt.Errorf("copy legacy user activation tokens: %w", err)
+		}
+		return nil
+	})
+}
+
 func (s *SQLiteStore) CreateUserActivationToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
-	if err := deleteSQLiteRowsInBatches(ctx, s.db, "user_activation_tokens", `expires_at<=?`, time.Now().UTC()); err != nil {
+	if err := deleteSQLiteRowsInBatches(ctx, s.db, "user_activations", `expires_at<=? OR used_at IS NOT NULL`, time.Now().UTC()); err != nil {
 		return err
 	}
 	return s.WriteUser(ctx, func(tx sqlTransaction) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_activation_tokens WHERE user_id=?`, userID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_activations WHERE user_id=?`, userID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO user_activation_tokens(user_id,token_hash,expires_at) VALUES(?,?,?)`, userID, tokenHash, expiresAt.UTC())
+		_, err := tx.ExecContext(ctx, `INSERT INTO user_activations(user_id,token_hash,expires_at) VALUES(?,?,?)`, userID, tokenHash, expiresAt.UTC())
 		return err
 	})
 }
 
 func (s *SQLiteStore) ValidateUserActivationToken(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
 	var valid int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM user_activation_tokens WHERE token_hash=? AND expires_at>?`, tokenHash, now.UTC()).Scan(&valid)
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM user_activations WHERE token_hash=? AND expires_at>? AND used_at IS NULL`, tokenHash, now.UTC()).Scan(&valid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -3386,7 +3413,7 @@ func (s *SQLiteStore) CompleteUserActivationToken(ctx context.Context, tokenHash
 	err := s.WriteUser(ctx, func(tx sqlTransaction) error {
 		userID = ""
 		completed = false
-		rows, err := tx.QueryContext(ctx, `SELECT user_id,token_hash FROM user_activation_tokens WHERE expires_at>?`, now.UTC())
+		rows, err := tx.QueryContext(ctx, `SELECT user_id,token_hash FROM user_activations WHERE expires_at>? AND used_at IS NULL`, now.UTC())
 		if err != nil {
 			return err
 		}
@@ -3410,7 +3437,7 @@ func (s *SQLiteStore) CompleteUserActivationToken(ctx context.Context, tokenHash
 		if userID == "" {
 			return nil
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM user_activation_tokens WHERE token_hash=? AND expires_at>?`, tokenHash, now.UTC())
+		result, err := tx.ExecContext(ctx, `UPDATE user_activations SET used_at=? WHERE token_hash=? AND expires_at>? AND used_at IS NULL`, now.UTC(), tokenHash, now.UTC())
 		if err != nil {
 			return err
 		}
@@ -3422,7 +3449,7 @@ func (s *SQLiteStore) CompleteUserActivationToken(ctx context.Context, tokenHash
 			userID = ""
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=?,password_changed_at=?,email_verified=1,approved=1,disabled=0,updated_at=CURRENT_TIMESTAMP WHERE id=?`, passwordHash, now.UTC(), userID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=?,password_changed_at=?,account_status='active',approved=1,disabled=0,updated_at=CURRENT_TIMESTAMP WHERE id=?`, passwordHash, now.UTC(), userID); err != nil {
 			return err
 		}
 		completed = true
@@ -3527,32 +3554,44 @@ func (s *SQLiteStore) ListUserInvites(ctx context.Context) ([]*model.UserInvite,
 func (s *SQLiteStore) ExpireInvites(ctx context.Context, now time.Time) error {
 	cutoff := now.UTC().Unix()
 	for {
-		rows, err := s.db.QueryContext(ctx, `SELECT id FROM invites WHERE kind IN ('user','server_admin') AND status='active' AND expires_at<=? ORDER BY id LIMIT 500`, cutoff)
+		updated := int64(0)
+		err := s.WriteUser(ctx, func(tx sqlTransaction) error {
+			rows, err := tx.QueryContext(ctx, `SELECT id FROM invites WHERE kind IN ('user','server_admin') AND status='active' AND expires_at<=? ORDER BY id LIMIT 500`, cutoff)
+			if err != nil {
+				return err
+			}
+			ids := make([]int64, 0, 500)
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return errors.Join(err, rows.Close())
+				}
+				ids = append(ids, id)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				return nil
+			}
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+			args := make([]any, 0, len(ids)+1)
+			for _, id := range ids {
+				args = append(args, id)
+			}
+			args = append(args, cutoff)
+			result, err := tx.ExecContext(ctx, `UPDATE invites SET status='expired' WHERE id IN (`+placeholders+`) AND status='active' AND expires_at<=?`, args...)
+			if err != nil {
+				return err
+			}
+			updated, err = result.RowsAffected()
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		ids := make([]int64, 0, 500)
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return errors.Join(err, rows.Close())
-			}
-			ids = append(ids, id)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		if len(ids) == 0 {
+		if updated == 0 {
 			return nil
-		}
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		args := make([]any, 0, len(ids)+1)
-		for _, id := range ids {
-			args = append(args, id)
-		}
-		args = append(args, cutoff)
-		if _, err := s.db.ExecContext(ctx, `UPDATE invites SET status='expired' WHERE id IN (`+placeholders+`) AND status='active' AND expires_at<=?`, args...); err != nil {
-			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -3677,7 +3716,7 @@ func (s *SQLiteStore) DeleteUser(ctx context.Context, id string) error {
 			`DELETE FROM user_preferences WHERE user_id = ?`,
 			`DELETE FROM password_reset_tokens WHERE user_id = ?`,
 			`DELETE FROM email_verifications WHERE user_type='user' AND user_id = ?`,
-			`DELETE FROM user_activation_tokens WHERE user_id = ?`,
+			`DELETE FROM user_activations WHERE user_id = ?`,
 			`DELETE FROM passkeys WHERE user_type='user' AND user_id = ?`,
 			`DELETE FROM recovery_keys WHERE user_type='user' AND user_id = ?`,
 			`DELETE FROM recovery_acknowledgements WHERE user_type='user' AND user_id = ?`,
@@ -4399,8 +4438,13 @@ func (s *SQLiteStore) UpdateDevice(ctx context.Context, device *model.Device) er
 }
 
 func (s *SQLiteStore) DeleteDevice(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
-	return err
+	return s.WriteUser(ctx, func(tx sqlTransaction) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE speed_tests SET device_id = NULL WHERE device_id = ?`, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
+		return err
+	})
 }
 
 func (s *SQLiteStore) CreateSpeedTest(ctx context.Context, test *model.SpeedTest) error {
@@ -4591,7 +4635,7 @@ func (s *SQLiteStore) CreateOwnedAPIToken(ctx context.Context, token *model.APIT
 	return err
 }
 
-// CreateLoginAPIToken atomically replaces the one named login token for an owner.
+// CreateLoginAPIToken inserts a separately revocable, expiring login token.
 func (s *SQLiteStore) CreateLoginAPIToken(ctx context.Context, token *model.APIToken) error {
 	if token.OwnerType != "admin" && token.OwnerType != "user" {
 		return errors.New("invalid API login token owner type")
@@ -4602,7 +4646,14 @@ func (s *SQLiteStore) CreateLoginAPIToken(ctx context.Context, token *model.APIT
 	if token.OwnerID == "" || token.ID == "" || token.Token == "" || token.TokenPrefix == "" {
 		return errors.New("incomplete API login token")
 	}
-	token.Name = "login"
+	if len(token.Name) != 14 || !strings.HasPrefix(token.Name, "login-") {
+		return errors.New("invalid API login token name")
+	}
+	for _, character := range token.Name[len("login-"):] {
+		if character < '0' || character > '9' && character < 'a' || character > 'f' {
+			return errors.New("invalid API login token name")
+		}
+	}
 	if token.Scope == "" {
 		token.Scope = "global"
 	}
@@ -4610,17 +4661,27 @@ func (s *SQLiteStore) CreateLoginAPIToken(ctx context.Context, token *model.APIT
 		token.CreatedAt = time.Now().UTC()
 	}
 	token.UserID = token.OwnerID
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens(owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, created_at)
-		VALUES(?, ?, 'login', ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(owner_type, owner_id, name) DO UPDATE SET token_hash=excluded.token_hash, token_prefix=excluded.token_prefix, token_last4=excluded.token_last4, scope=excluded.scope, expires_at=excluded.expires_at, last_used_at=NULL, created_at=excluded.created_at`, token.OwnerType, token.OwnerID, token.Token, token.TokenPrefix, token.TokenLast4, token.Scope, token.ExpiresAt, token.CreatedAt.UTC())
+	result, err := s.db.ExecContext(ctx, `INSERT INTO tokens(owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`, token.OwnerType, token.OwnerID, token.Name, token.Token, token.TokenPrefix, token.TokenLast4, token.Scope, token.ExpiresAt, token.CreatedAt.UTC())
 	if err != nil {
 		return err
 	}
-	return s.db.QueryRowContext(ctx, `SELECT id FROM tokens WHERE owner_type=? AND owner_id=? AND name='login'`, token.OwnerType, token.OwnerID).Scan(&token.ID)
+	id, err := result.LastInsertId()
+	if err == nil {
+		token.ID = strconv.FormatInt(id, 10)
+	}
+	return err
 }
 
 func nullableTime(value time.Time) any {
 	if value.IsZero() {
+		return nil
+	}
+	return value.UTC()
+}
+
+func nullableTimePointer(value *time.Time) any {
+	if value == nil {
 		return nil
 	}
 	return value.UTC()
@@ -4724,8 +4785,8 @@ func (s *SQLiteStore) ListAPITokens(ctx context.Context) ([]*model.APIToken, err
 	return scanOwnedAPITokenRows(rows)
 }
 
-func (s *SQLiteStore) RotateOwnedAPIToken(ctx context.Context, ownerType, ownerID, id, hash, prefix, last4 string, rotatedAt time.Time) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE tokens SET token_hash=?, token_prefix=?, token_last4=?, created_at=?, last_used_at=NULL WHERE id=? AND owner_type=? AND owner_id=?`, hash, prefix, last4, rotatedAt.UTC(), id, ownerType, ownerID)
+func (s *SQLiteStore) RotateOwnedAPIToken(ctx context.Context, ownerType, ownerID, id, hash, prefix, last4 string, expiresAt *time.Time, rotatedAt time.Time) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE tokens SET token_hash=?, token_prefix=?, token_last4=?, expires_at=COALESCE(?, expires_at), created_at=?, last_used_at=NULL WHERE id=? AND owner_type=? AND owner_id=?`, hash, prefix, last4, nullableTimePointer(expiresAt), rotatedAt.UTC(), id, ownerType, ownerID)
 	if err != nil {
 		return false, err
 	}
@@ -4805,7 +4866,7 @@ func (s *SQLiteStore) RotateAPIToken(ctx context.Context, id, hash, prefix, last
 	if err != nil {
 		return false, err
 	}
-	return s.RotateOwnedAPIToken(ctx, "user", ownerID, id, hash, prefix, last4, rotatedAt)
+	return s.RotateOwnedAPIToken(ctx, "user", ownerID, id, hash, prefix, last4, nil, rotatedAt)
 }
 
 func (s *SQLiteStore) UpdateAPIToken(ctx context.Context, token *model.APIToken) error {
@@ -5624,7 +5685,7 @@ func (s *SQLiteStore) RotateAdminAPIToken(ctx context.Context, id, tokenHash, pr
 	if err != nil {
 		return false, err
 	}
-	return s.RotateOwnedAPIToken(ctx, "admin", ownerID, id, tokenHash, prefix, last4, rotatedAt)
+	return s.RotateOwnedAPIToken(ctx, "admin", ownerID, id, tokenHash, prefix, last4, nil, rotatedAt)
 }
 
 func (s *SQLiteStore) GetAdminAPITokenByToken(ctx context.Context, rawToken string) (*model.APIToken, *model.Admin, error) {
@@ -5730,36 +5791,51 @@ func (s *SQLiteStore) GetOrCreateAppSecret(ctx context.Context, name string) ([]
 	if name != "installation_secret" && name != "csrf_token_secret" && name != "cookie_signing_key" {
 		return nil, errors.New("unsupported application secret name")
 	}
-	var encoded string
-	err := s.server().QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded)
-	if err == nil {
-		secret, decodeErr := base64.StdEncoding.DecodeString(encoded)
-		if decodeErr != nil || len(secret) != 32 {
-			return nil, errors.New("stored installation secret is invalid")
+	decode := func(encoded string) ([]byte, error) {
+		secret, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(secret) != 32 {
+			return nil, errors.New("stored application secret is invalid")
 		}
 		return secret, nil
 	}
-	if err != sql.ErrNoRows {
+	var encoded string
+	err := s.ReadServer(ctx, func(reader ReadQuerier) error {
+		err := reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
 		return nil, err
+	}
+	if encoded != "" {
+		return decode(encoded)
 	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	encoded = base64.StdEncoding.EncodeToString(secret)
-	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = s.server().ExecContext(ctx, `INSERT INTO app_secrets(name,value,version,updated_at) VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING`, name, encoded, updatedAt)
+	generated := base64.StdEncoding.EncodeToString(secret)
+	err = s.WriteServer(ctx, func(tx sqlTransaction) error {
+		err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded)
+		if err == nil {
+			return nil
+		}
+		if err != sql.ErrNoRows {
+			return err
+		}
+		updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,version,updated_at) VALUES(?,?,1,?)`, name, generated, updatedAt); err != nil {
+			return err
+		}
+		encoded = generated
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.server().QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded); err != nil {
-		return nil, err
-	}
-	secret, err = base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(secret) != 32 {
-		return nil, errors.New("stored installation secret is invalid")
-	}
-	return secret, nil
+	return decode(encoded)
 }
 
 // ImportLegacyAppSecrets writes legacy rotation rows only when the database has

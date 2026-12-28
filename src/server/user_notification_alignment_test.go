@@ -51,25 +51,46 @@ func TestUserNotificationPreferencesAreEventScoped(t *testing.T) {
 	}
 }
 
-func TestRequiredUserStateNoticeIgnoresOptionalNotificationPreferences(t *testing.T) {
+func TestUserStateNoticeRendersAsServerRenderedBanner(t *testing.T) {
+	catalog, err := i18n.Resolve("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []struct{ title, message string }{
+		{"notifications.account_suspended", "notifications.account_suspended_message"},
+		{"notifications.password_reset_required", "notifications.password_reset_required_message"},
+	} {
+		rendered := string(renderUserStateNotice(catalog, event.title, event.message))
+		if !strings.Contains(rendered, `class="banner banner-warning"`) || !strings.Contains(rendered, `role="status"`) || strings.Contains(rendered, "{{.") {
+			t.Errorf("state notice %q did not render as an accessible banner: %s", event.title, rendered)
+		}
+	}
+}
+
+func TestForcedPasswordChangePageShowsPersistedResetStateBanner(t *testing.T) {
 	database, err := store.NewSQLiteStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	user := &model.User{Username: "reset-notice-user", Email: "reset-notice@example.test", Approved: true, EmailVerified: true}
-	if err := database.CreateUser(context.Background(), user); err != nil {
+	user := &model.User{Username: "reset-banner-owner", Email: "reset-banner-owner@example.test", PasswordHash: "hash", MustChangePassword: true, Approved: true, EmailVerified: true}
+	if err := database.CreateUser(t.Context(), user); err != nil {
 		t.Fatal(err)
 	}
-	userID := model.UserIDString(user.ID)
+	if err := database.CreateSession(t.Context(), &model.Session{ID: "reset-banner-session", UserID: model.UserIDString(user.ID), MustChangePassword: true, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	server := minimalServer()
 	server.Store = database
-	if err := server.createUserStateNotice(context.Background(), userID, "notifications.password_reset_required", "notifications.password_reset_required_message", "/server/auth/password/forgot"); err != nil {
-		t.Fatal(err)
+	request := httptest.NewRequest(http.MethodGet, "https://casspeed.test/server/auth/password/change-required", nil)
+	request.AddCookie(&http.Cookie{Name: "user_session", Value: "reset-banner-session"})
+	response := httptest.NewRecorder()
+	server.handlePasswordChangeRequired(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Password reset required") || !strings.Contains(response.Body.String(), "administrator started a password reset") {
+		t.Fatalf("forced password change page = %d %s", response.Code, response.Body.String())
 	}
-	items, err := database.GetUserNotifications(context.Background(), userID, 10)
-	if err != nil || len(items) != 1 || items[0].Title != "notifications.password_reset_required" {
-		t.Fatalf("required password-reset notice with no preference row = %#v, err=%v", items, err)
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("forced password change cache policy = %q, want no-store", response.Header().Get("Cache-Control"))
 	}
 }
 

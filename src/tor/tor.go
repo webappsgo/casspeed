@@ -427,7 +427,20 @@ func (m *Manager) RegenerateAddress() (string, error) {
 	m.publish(state)
 	go m.monitorBootstrap(svc, cfg)
 	go m.monitorService(svc, cfg)
-	return svc.OnionAddress(), nil
+	address := svc.OnionAddress()
+	if address == "" {
+		hostnamePath := filepath.Join(cfg.DataDir, "tor", "site", "hostname")
+		address, err = waitHostname(svc.ctx, svc.done, hostnamePath, cfg.BootstrapTimeout)
+		if err != nil {
+			return "", fmt.Errorf("wait for regenerated Tor hostname: %w", err)
+		}
+		if err := secureTorFile(hostnamePath); err != nil {
+			return "", fmt.Errorf("secure regenerated Tor hostname: %w", err)
+		}
+		svc.setOnionAddress(address)
+		m.updateServiceState(svc, svc.bootstrapped, address, nil, nil)
+	}
+	return address, nil
 }
 
 func (m *Manager) ApplyVanityCandidate(vanity *VanityManager, address string) error {

@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/casapps/casspeed/src/admin"
 	requestutil "github.com/casapps/casspeed/src/common/httputil"
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/server/store"
 )
 
 type webSessionPolicy struct {
@@ -236,9 +238,20 @@ func (w *sessionCookieWriter) rewriteSessionCookies() {
 
 func (s *Server) sessionActivityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.refreshSetupRecoveryState(r.Context()); err != nil {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
+			} else {
+				http.Error(w, localizedHTTPMessage(r, http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			}
+			return
+		}
 		request := r
 		if r.Header.Get("Authorization") == "" {
 			request = s.mapSessionCookies(r)
+		}
+		if s.rejectPrimaryRecoverySession(w, request) {
+			return
 		}
 		pendingStepUp := s.userStepUpPending(request)
 		if pendingStepUp && !isUserMFAEnrollmentRoute(request) {
@@ -277,6 +290,35 @@ func (s *Server) sessionActivityMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+func (s *Server) rejectPrimaryRecoverySession(w http.ResponseWriter, r *http.Request) bool {
+	if !admin.SetupRecoveryPending() || s.Store == nil {
+		return false
+	}
+	cookie, err := r.Cookie("admin_session")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	session, err := s.Store.GetAdminSession(r.Context(), cookie.Value)
+	if err != nil || session == nil {
+		return false
+	}
+	accounts, ok := s.Store.(store.AdminPasswordLifecycleStore)
+	if !ok {
+		return false
+	}
+	account, err := accounts.GetAdminByID(r.Context(), session.AdminID)
+	if err != nil || account == nil || account.Role != "primary" {
+		return false
+	}
+	http.SetCookie(w, &http.Cookie{Name: "admin_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+	} else {
+		http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/auth/login"), http.StatusSeeOther)
+	}
+	return true
 }
 
 func (s *Server) hasExpiredWebSession(r *http.Request) bool {

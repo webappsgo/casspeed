@@ -124,8 +124,12 @@ The authentication, profile, device, token, and remaining server-administration 
 
 | Path | Method | Description |
 |---|---|---|
+| `/server/healthz` | GET | Show public server health, including current service and cluster status when configured |
 | `/server/contact` | GET | Render the public contact form and issue a form challenge |
 | `/server/contact` | POST | Submit or confirm a public contact report; uses Post/Redirect/Get |
+| `/server/{admin_path}/backup` | GET | List server backups and show backup status and retention settings |
+| `/server/{admin_path}/backup` | POST | Start the selected administrative backup action |
+| `/server/{admin_path}/setup/recovery` | POST | Complete the token-authorized primary-admin recovery flow |
 | `/users/agents` | GET | List the signed-in user's agents, latest measurements, and connection status |
 | `/users/agents` | POST | Create an agent credential and show it once; paired API `POST /api/v1/users/agents` |
 | `/users/agents/{name}` | GET | Show an owned agent's details and measurement history |

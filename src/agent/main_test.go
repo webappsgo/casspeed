@@ -75,7 +75,7 @@ func TestAgentColorOverrideUsesSharedBooleanValues(t *testing.T) {
 		{value: "on", want: boolPointer(true)},
 		{value: "no", want: boolPointer(false)},
 		{value: "off", want: boolPointer(false)},
-		{value: "none", bad: true},
+		{value: "none", want: boolPointer(false)},
 	} {
 		got, err := agentColorOverride(test.value)
 		if (err != nil) != test.bad {

@@ -243,6 +243,14 @@ func (s *Server) renderForcedPasswordChange(w http.ResponseWriter, r *http.Reque
 		CSRFToken: csrf,
 		Sections:  []renderedPageSection{{ID: "password-change-required", Title: catalog.T("auth.change_password", nil), Content: template.HTML(content)}},
 	}
+	if cookie, err := r.Cookie("user_session"); err == nil {
+		if userSession, loadErr := s.Store.GetSession(r.Context(), cookie.Value); loadErr == nil && userSession != nil {
+			if user, userErr := s.Store.GetUser(r.Context(), userSession.UserID); userErr == nil && user != nil && user.MustChangePassword {
+				notice := renderUserStateNotice(catalog, "notifications.password_reset_required", "notifications.password_reset_required_message")
+				page.Sections[0].Content = notice + page.Sections[0].Content
+			}
+		}
+	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
 		writeLocalizedHTTPError(w, r, http.StatusInternalServerError)
 		return

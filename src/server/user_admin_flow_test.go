@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -120,18 +120,18 @@ func TestAdminUserActivationAndValidationHelpers(t *testing.T) {
 	s := &Server{Config: config.Default(), Store: st}
 	s.Config.Server.PublicOrigin = "https://casspeed.test"
 	r := httptest.NewRequest("POST", "https://casspeed.test/server/administration/users", nil)
-	link, err := s.createAdminUser(r, "pending-user", "pending@example.test", false)
+	link, err := s.createAdminUser(r, "pending-user", "pending@example.test")
 	if err != nil || link == "" {
 		t.Fatalf("create activation link: %q, %v", link, err)
 	}
 	user, err := st.GetUserByUsername(t.Context(), "pending-user")
-	if err != nil || user == nil || !user.Approved || !user.Disabled {
+	if err != nil || user == nil || !user.Approved || !user.Disabled || user.EmailVerified || user.PasswordHash != "" || user.AccountStatus != "pending_activation" {
 		t.Fatalf("pending user state = %#v, %v", user, err)
 	}
-	if _, err := s.createAdminUser(r, "pending-user", "another@example.test", false); err == nil {
+	if _, err := s.createAdminUser(r, "pending-user", "another@example.test"); err == nil {
 		t.Fatal("duplicate username was accepted")
 	}
-	if _, err := s.createAdminUser(r, "another-user", "pending@example.test", false); err == nil {
+	if _, err := s.createAdminUser(r, "another-user", "pending@example.test"); err == nil {
 		t.Fatal("duplicate email was accepted")
 	}
 }
@@ -179,22 +179,29 @@ func TestAdminUserAPIListsCreatesDisablesEnablesAndDeletes(t *testing.T) {
 	if response := call(http.MethodGet, "/server/administration/users/1", "", map[string]string{"id": model.UserIDString(user.ID)}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "@e***.test") {
 		t.Fatalf("user detail returned %d: %s", response.Code, response.Body.String())
 	}
-	if response := call(http.MethodPost, "/server/administration/users", `{"username":"created-user","email":"created@example.test","delivery":"copy"}`, nil); response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), "activation_url") {
+	if response := call(http.MethodPost, "/server/administration/users", `{"username":"created-user","email":"created@example.test","role":"moderator"}`, nil); response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"status":"pending_activation"`) || !strings.Contains(response.Body.String(), `"delivery":"unavailable"`) || !strings.Contains(response.Body.String(), "activation_url") || !strings.Contains(response.Body.String(), `"email":"c*****d@e***.test"`) {
 		t.Fatalf("admin user create returned %d: %s", response.Code, response.Body.String())
+	}
+	created, err := st.GetUserByUsername(t.Context(), "created-user")
+	if err != nil || created == nil || created.Role != "moderator" {
+		t.Fatalf("created user role = %#v, %v", created, err)
+	}
+	if response := call(http.MethodPost, "/server/administration/users", `{"username":"invalid-role-user","email":"invalid-role@example.test","role":"owner"}`, nil); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid user role returned %d: %s", response.Code, response.Body.String())
 	}
 	if response := call(http.MethodPost, "/server/administration/users/disable", `{"id":1}`, nil); response.Code != http.StatusOK {
 		t.Fatalf("user disable returned %d: %s", response.Code, response.Body.String())
 	}
 	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
-	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.account_suspended" {
-		t.Fatalf("user suspension state notice = %#v, err=%v", notices, err)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("user suspension state notice leaked into notification center: %#v, err=%v", notices, err)
 	}
 	if response := call(http.MethodPost, "/server/administration/users/disable", `{"id":1}`, nil); response.Code != http.StatusOK {
 		t.Fatalf("repeated user disable returned %d: %s", response.Code, response.Body.String())
 	}
 	notices, err = st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
-	if err != nil || len(notices) != 1 {
-		t.Fatalf("repeated user disable created duplicate notices: %#v, err=%v", notices, err)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("repeated user disable created center notices: %#v, err=%v", notices, err)
 	}
 	if session, err := st.GetSession(t.Context(), "managed-session"); err != nil || session != nil {
 		t.Fatalf("disabled user retained a session: %#v, %v", session, err)
@@ -206,8 +213,8 @@ func TestAdminUserAPIListsCreatesDisablesEnablesAndDeletes(t *testing.T) {
 		t.Fatalf("moderation user disable returned %d: %s", response.Code, response.Body.String())
 	}
 	notices, err = st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
-	if err != nil || len(notices) != 2 || notices[0].Title != "notifications.account_suspended" {
-		t.Fatalf("second suspension transition notices = %#v, err=%v", notices, err)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("second suspension transition created center notices: %#v, err=%v", notices, err)
 	}
 	if response := call(http.MethodPost, "/server/administration/moderation/users/1/enable", "", map[string]string{"id": model.UserIDString(user.ID)}); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"active"`) {
 		t.Fatalf("moderation user enable returned %d: %s", response.Code, response.Body.String())
@@ -374,8 +381,12 @@ func TestAdminPasswordResetDeliveryAuditsAndCreatesSingleUseToken(t *testing.T) 
 		t.Fatalf("audit did not record actor/reason safely: %s", audit.String())
 	}
 	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
-	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.password_reset_required" {
-		t.Fatalf("password reset state notice = %#v, err=%v", notices, err)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("password reset state banner leaked into notification center: %#v, err=%v", notices, err)
+	}
+	user, err = st.GetUserByUsername(t.Context(), user.Username)
+	if err != nil || !user.MustChangePassword {
+		t.Fatalf("admin password reset state = (%v, %v), want (required, nil)", user, err)
 	}
 	changed, err := st.CompletePasswordReset(t.Context(), tokenHash, time.Now().UTC(), "new-hash")
 	if err != nil || !changed {
@@ -553,8 +564,8 @@ func TestAdminUserPageActionsRequireOriginCSRFAndConfirmation(t *testing.T) {
 		t.Fatalf("disable returned %d: %s", response.Code, response.Body.String())
 	}
 	notices, err := st.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
-	if err != nil || len(notices) != 1 || notices[0].Title != "notifications.account_suspended" {
-		t.Fatalf("web suspension state notice = %#v, err=%v", notices, err)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("web suspension state notice leaked into notification center: %#v, err=%v", notices, err)
 	}
 	if current, err := st.GetUser(t.Context(), model.UserIDString(user.ID)); err != nil || current == nil || !current.Disabled {
 		t.Fatalf("disabled user = %#v, %v", current, err)
@@ -710,7 +721,7 @@ func TestAdminActivationFormCompletesOneTimeUserActivation(t *testing.T) {
 	s.Store = st
 	s.Config.Server.PublicOrigin = "https://casspeed.test"
 	creationRequest := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/users", nil)
-	link, err := s.createAdminUser(creationRequest, "activation-user", "activation@example.test", false)
+	link, err := s.createAdminUser(creationRequest, "activation-user", "activation@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +759,7 @@ func TestAdminActivationFormCompletesOneTimeUserActivation(t *testing.T) {
 		t.Fatalf("activation returned %d: %s", response.Code, response.Body.String())
 	}
 	user, err := st.GetUserByUsername(t.Context(), "activation-user")
-	if err != nil || user == nil || user.Disabled || !user.Approved {
+	if err != nil || user == nil || user.Disabled || !user.Approved || user.EmailVerified || user.AccountStatus != "active" {
 		t.Fatalf("activated account = %#v, %v", user, err)
 	}
 	if response := call(http.MethodPost, form); response.Code != http.StatusNotFound {

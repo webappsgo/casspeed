@@ -170,7 +170,9 @@ func (s *Server) mutateAdminSecurityToken(r *http.Request) (string, string, erro
 		return "", "", errAdminSecurityTokenRotate
 	}
 	digest := sha256.Sum256([]byte(secret))
-	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), "admin", loginID, id, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], time.Now().UTC())
+	rotatedAt := time.Now().UTC()
+	expiresAt := s.rotatedTokenExpiry(token.Name, token.ExpiresAt, rotatedAt)
+	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), "admin", loginID, id, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], expiresAt, rotatedAt)
 	if err != nil || !updated {
 		return "", "", errAdminSecurityTokenStore
 	}

@@ -166,6 +166,7 @@ func (s *Server) handleAgentCollectionAPI(w http.ResponseWriter, r *http.Request
 			v := now.Add(window)
 			expires = &v
 		}
+		expires = s.rotatedTokenExpiry("agent-"+agentID, expires, now)
 		token := &model.APIToken{ID: "pending", OwnerType: identity.scope, OwnerID: identity.ownerID, Name: "agent-" + agentID, Token: hex.EncodeToString(hash[:]), TokenPrefix: tokenValue[:8], TokenLast4: tokenValue[len(tokenValue)-4:], Scope: "agent", AgentID: agentID, ExpiresAt: expires, CreatedAt: now}
 		tokens, ok := s.Store.(store.UnifiedAPITokenStore)
 		if !ok {
@@ -306,7 +307,8 @@ func (s *Server) handleAgentTokenAPI(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, r, 503, "SERVICE_UNAVAILABLE")
 		return
 	}
-	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), identity.scope, identity.ownerID, token.ID, hex.EncodeToString(hash[:]), tokenValue[:8], tokenValue[len(tokenValue)-4:], now)
+	expiresAt := s.rotatedTokenExpiry(token.Name, token.ExpiresAt, now)
+	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), identity.scope, identity.ownerID, token.ID, hex.EncodeToString(hash[:]), tokenValue[:8], tokenValue[len(tokenValue)-4:], expiresAt, now)
 	if err != nil || !updated {
 		writeAgentError(w, r, 500, "SERVER_ERROR")
 		return

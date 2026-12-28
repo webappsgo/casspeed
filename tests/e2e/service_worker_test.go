@@ -19,6 +19,7 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -33,7 +34,7 @@ self.addEventListener('fetch', event => {
 
 func TestStaleServiceWorkerUpdatesAndRecovers(t *testing.T) {
 	tab, issues := newBrowser(t, false)
-	proxyURL, setProxyUnavailable, recoveredProbeCount := previousBuildWorkerProxy(t)
+	proxyURL, setProxyUnavailable, recoveredProbeCount, setBuildMismatch := previousBuildWorkerProxy(t)
 	if err := chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
 		_, err := page.AddScriptToEvaluateOnNewDocument(`
 		const nativeMatchMedia = window.matchMedia.bind(window);
@@ -62,6 +63,44 @@ func TestStaleServiceWorkerUpdatesAndRecovers(t *testing.T) {
 	if currentStamp := currentServiceWorkerStamp(t); currentStamp != beforeStamp {
 		t.Fatalf("page app.js stamp %q does not match current worker stamp %q", beforeStamp, currentStamp)
 	}
+	var buildHeader string
+	if err := chromedp.Run(tab, chromedp.Evaluate(`(async () => (await fetch('/api/v1/health')).headers.get('X-Build'))()`, &buildHeader, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	})); err != nil {
+		t.Fatalf("read API build header: %v", err)
+	}
+	if buildHeader != beforeStamp {
+		t.Fatalf("API build header %q does not match rendered build %q", buildHeader, beforeStamp)
+	}
+	setBuildMismatch(true)
+	var mismatchedBuild string
+	if err := chromedp.Run(tab, chromedp.Evaluate(`(async () => {
+		const form = document.createElement('form');
+		form.action = location.origin + '/server/about';
+		const input = document.createElement('input');
+		input.defaultValue = 'saved';
+		input.value = 'edited';
+		form.append(input);
+		document.body.append(form);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const response = await fetch('/api/v1/health');
+		return response.headers.get('X-Build');
+	})()`, &mismatchedBuild, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	})); err != nil {
+		t.Fatalf("request newer API build with a dirty form: %v", err)
+	}
+	if mismatchedBuild == "" || mismatchedBuild == beforeStamp {
+		t.Fatalf("proxy did not return a different build stamp: %q", mismatchedBuild)
+	}
+	var updatePrompt bool
+	if err := chromedp.Run(tab, chromedp.Poll(`(() => {
+		const button = document.querySelector('[role="status"] button');
+		return !!button && !button.hidden && /reload/i.test(button.textContent);
+	})()`, &updatePrompt, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second))); err != nil || !updatePrompt {
+		t.Fatalf("dirty form did not get an update reload button: visible=%t err=%v", updatePrompt, err)
+	}
+	setBuildMismatch(false)
 	if err := chromedp.Run(tab, chromedp.Click("[data-pwa-update] button.btn-primary")); err != nil {
 		t.Fatalf("activate current service worker: %v", err)
 	}
@@ -122,7 +161,7 @@ func TestStaleServiceWorkerUpdatesAndRecovers(t *testing.T) {
 
 func TestOrdinaryTabRemovesExistingServiceWorkerAndCaches(t *testing.T) {
 	tab, _ := newBrowser(t, false)
-	proxyURL, _, _ := previousBuildWorkerProxy(t)
+	proxyURL, _, _, _ := previousBuildWorkerProxy(t)
 	if err := chromedp.Run(tab, chromedp.Navigate(proxyURL+"/"), chromedp.WaitReady("body")); err != nil {
 		t.Fatalf("open ordinary browser tab: %v", err)
 	}
@@ -153,13 +192,20 @@ func TestOrdinaryTabRemovesExistingServiceWorkerAndCaches(t *testing.T) {
 	}
 }
 
-func previousBuildWorkerProxy(t *testing.T) (string, func(bool), func() int32) {
+func previousBuildWorkerProxy(t *testing.T) (string, func(bool), func() int32, func(bool)) {
 	t.Helper()
 	target, err := url.Parse(baseURL)
 	if err != nil {
 		t.Fatalf("parse application URL: %v", err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	var buildMismatch atomic.Bool
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path == "/api/v1/health" && buildMismatch.Load() {
+			response.Header.Set("X-Build", "next-build")
+		}
+		return nil
+	}
 	var servePrevious atomic.Bool
 	servePrevious.Store(true)
 	var unavailable atomic.Bool
@@ -196,7 +242,7 @@ func previousBuildWorkerProxy(t *testing.T) (string, func(bool), func() int32) {
 	if err != nil {
 		t.Fatalf("parse browser URL: %v", err)
 	}
-	return fmt.Sprintf("https://%s:%d", browser.Hostname(), listener.Addr().(*net.TCPAddr).Port), unavailable.Store, recoveredProbes.Load
+	return fmt.Sprintf("https://%s:%d", browser.Hostname(), listener.Addr().(*net.TCPAddr).Port), unavailable.Store, recoveredProbes.Load, buildMismatch.Store
 }
 
 func waitForCurrentBuild(tab context.Context, expectedStamp string) error {
@@ -218,7 +264,7 @@ func currentServiceWorkerStamp(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read current service worker: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
 		t.Fatalf("read current service worker body: %v", err)

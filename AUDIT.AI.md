@@ -55,8 +55,9 @@ state; it is not a substitute for that project backlog.
   `{admin_path}` placeholder.
 - [x] `docs/index.md` lists personalized preferences separately from public
   information pages.
-- [ ] Re-run the complete verification matrix after the current restore-seed
-  changes. The 2026-12-05 test results above are historical until then.
+- [ ] Complete provider CI after the current restore-seed changes. The primary
+  session has since rerun the full E2E suite and local test/lint/build/docs
+  gates successfully; provider CI remains unverified.
 
 ## AI.md Alignment Findings (2026-12-23)
 
@@ -91,6 +92,7 @@ state; it is not a substitute for that project backlog.
   audit work: verify no-TOTP step-up and every detector/action against its AI.md
   trigger, plus the primary gate.
 
-The current full E2E browser suite and final Docker/lint/provider gates are
-still running or pending; the historical verification results above do not
-cover these 2026-12-23 changes.
+The primary session has since passed the full E2E browser suite, Docker
+test/lint gate, cross-platform build, and strict MkDocs build for the current
+alignment work. Provider CI remains pending; the no-TOTP step-up and every
+breach detector/action still require the focused verification listed above.

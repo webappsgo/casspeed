@@ -44,6 +44,7 @@ type User struct {
 	PasswordHash              string     `json:"-"`
 	PasswordChangedAt         *time.Time `json:"-"`
 	MustChangePassword        bool       `json:"-"`
+	AccountStatus             string     `json:"-"`
 	ShareShowUsername         bool       `json:"share_show_username"`
 	Role                      string     `json:"-"`
 	Source                    string     `json:"-"`

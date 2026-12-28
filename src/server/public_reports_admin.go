@@ -29,9 +29,9 @@ var reportLocaleCache sync.Map
 
 var adminRecentReportsTemplate = template.Must(template.New("admin-recent-reports").Funcs(template.FuncMap{
 	"t": func(language, key string) string { return reportCatalog(language).T(key, nil) },
-}).Parse(`<section class="section-card" aria-labelledby="admin-reports-filter-heading"><h2 id="admin-reports-filter-heading">{{t .Lang "admin.legacy.reports.filter"}}</h2><form class="stack" method="get"><label for="type">{{t .Lang "admin.legacy.reports.type"}}</label><select class="input" id="type" name="type"><option value="">{{t .Lang "admin.legacy.reports.all_types"}}</option>{{range .Types}}<option value="{{.}}" {{if eq $.Filter.Type .}}selected{{end}}>{{t $.Lang (printf "admin.legacy.reports.type_%s" .)}}</option>{{end}}</select><label for="from">{{t .Lang "admin.legacy.reports.from"}}</label><input class="input" id="from" name="from" value="{{.Filter.From}}"><label for="to">{{t .Lang "admin.legacy.reports.to"}}</label><input class="input" id="to" name="to" value="{{.Filter.To}}"><label for="source_ip">{{t .Lang "admin.legacy.reports.source_ip"}}</label><input class="input" id="source_ip" name="source_ip" value="{{.Filter.SourceIP}}"><label for="origin">{{t .Lang "admin.legacy.reports.origin"}}</label><input class="input" id="origin" name="origin" value="{{.Filter.Origin}}"><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{t .Lang "admin.legacy.reports.filter"}}</button></form></section>
+}).Parse(`<section class="section-card" aria-labelledby="admin-reports-filter-heading"><h2 id="admin-reports-filter-heading">{{t .Lang "admin.legacy.reports.filter"}}</h2><form class="stack" method="get" action="{{.Action}}"><label for="type">{{t .Lang "admin.legacy.reports.type"}}</label><select class="input" id="type" name="type"><option value="">{{t .Lang "admin.legacy.reports.all_types"}}</option>{{range .Types}}<option value="{{.}}" {{if eq $.Filter.Type .}}selected{{end}}>{{t $.Lang (printf "admin.legacy.reports.type_%s" .)}}</option>{{end}}</select><label for="from">{{t .Lang "admin.legacy.reports.from"}}</label><input class="input" id="from" name="from" value="{{.Filter.From}}"><label for="to">{{t .Lang "admin.legacy.reports.to"}}</label><input class="input" id="to" name="to" value="{{.Filter.To}}"><label for="source_ip">{{t .Lang "admin.legacy.reports.source_ip"}}</label><input class="input" id="source_ip" name="source_ip" value="{{.Filter.SourceIP}}"><label for="origin">{{t .Lang "admin.legacy.reports.origin"}}</label><input class="input" id="origin" name="origin" value="{{.Filter.Origin}}"><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{t .Lang "admin.legacy.reports.filter"}}</button></form></section>
 <section class="section-card" aria-labelledby="admin-reports-results-heading"><h2 id="admin-reports-results-heading">{{.CountLabel}}</h2>
-<div class="table-wrapper" role="region" aria-label="{{.CountLabel}}" tabindex="0"><table class="data-table"><caption>{{.CountLabel}}</caption><thead><tr><th scope="col">{{t .Lang "admin.legacy.reports.time"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.type"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.source_ip"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.origin"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.report"}}</th></tr></thead><tbody>{{range .Entries}}<tr><td>{{.Timestamp}}</td><td>{{t $.Lang (printf "admin.legacy.reports.type_%s" .Type)}}</td><td><code class="long-string">{{.SourceIP}}</code></td><td class="long-string">{{.Origin}}</td><td><pre class="long-string"><code>{{.Report}}</code></pre></td></tr>{{else}}<tr><td colspan="5">{{t $.Lang "admin.legacy.reports.empty"}}</td></tr>{{end}}</tbody></table></div></section>
+<div class="table-wrapper" role="region" aria-label="{{.CountLabel}}" tabindex="0"><table class="data-table"><caption>{{.CountLabel}}</caption><thead><tr><th scope="col">{{t .Lang "admin.legacy.reports.time"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.type"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.source_ip"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.origin"}}</th><th scope="col">{{t .Lang "admin.legacy.reports.report"}}</th></tr></thead><tbody>{{range .Entries}}<tr><td><time datetime="{{.Timestamp.Format "2006-01-02T15:04:05Z07:00"}}">{{.TimestampDisplay}}</time></td><td>{{t $.Lang (printf "admin.legacy.reports.type_%s" .Type)}}</td><td><code class="long-string">{{.SourceIP}}</code></td><td class="long-string">{{.Origin}}</td><td><pre class="long-string"><code>{{.Report}}</code></pre></td></tr>{{else}}<tr><td colspan="5">{{t $.Lang "admin.legacy.reports.empty"}}</td></tr>{{end}}</tbody></table></div></section>
 `))
 
 type adminReportFilter struct {
@@ -43,8 +43,9 @@ type adminReportFilter struct {
 }
 
 type adminReportEntry struct {
-	Timestamp time.Time
-	Type      string
+	Timestamp        time.Time
+	TimestampDisplay string
+	Type             string
 	SourceIP  string
 	Origin    string
 	Report    string
@@ -52,6 +53,7 @@ type adminReportEntry struct {
 
 type adminReportsPage struct {
 	Loading    string
+	Action     string
 	Types      []string
 	Filter     adminReportFilter
 	Count      int
@@ -167,21 +169,23 @@ func (s *Server) handleAdminRecentReports(w http.ResponseWriter, r *http.Request
 		http.Error(w, reportCatalog(reportLanguage(r)).T("errors.report_time_range_invalid", nil), http.StatusBadRequest)
 		return
 	}
+	language := reportLanguage(r)
+	catalog := reportCatalog(language)
 	entries := readAdminPublicReports(s.LogDir)
 	filtered := make([]adminReportEntry, 0, min(len(entries), maxAdminReportEntries))
 	for _, entry := range entries {
 		if entry.Timestamp.Before(from) || entry.Timestamp.After(to) || filter.Type != "" && entry.Type != filter.Type || filter.SourceIP != "" && entry.SourceIP != filter.SourceIP || filter.Origin != "" && !strings.Contains(strings.ToLower(entry.Origin), strings.ToLower(filter.Origin)) {
 			continue
 		}
+		entry.TimestampDisplay = FormatTime(r, entry.Timestamp, catalog.Meta.Language)
 		filtered = append(filtered, entry)
 		if len(filtered) >= maxAdminReportEntries {
 			break
 		}
 	}
-	language := reportLanguage(r)
-	catalog := reportCatalog(language)
 	page := adminReportsPage{
 		Loading: catalog.T("common.loading", nil),
+		Action:  prefixPagePath(requestPathPrefix(r), requestRoutePath(r)),
 		Types:   []string{"csp", "nel", "error", "default", "crash", "intervention", "deprecation"},
 		Filter:  filter, Count: len(filtered), Entries: filtered, Lang: catalog.Meta.Language, Dir: catalog.Meta.Direction,
 		CountLabel: catalog.T("admin.legacy.reports.count", map[string]string{"count": fmt.Sprint(len(filtered))}),

@@ -22,6 +22,7 @@
 - SSL expiry reminders use the fixed 30/14/7/3/1-day ladder; only urgent 7/3/1-day rungs may be emailed, and the configurable threshold accepts only 7, 3, or 1.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Verify schedule, permission, health, retry, freshness, retention, notification, and recovery paths.
 
 ---

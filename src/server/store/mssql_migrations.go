@@ -60,14 +60,23 @@ func (s *SQLiteStore) migrateMSSQL(schema string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.db.ExecContext(context.Background(), `IF NOT EXISTS (SELECT 1 FROM dbo.usr_server_roles WHERE id=@p1) INSERT INTO dbo.usr_server_roles(id,name,permissions_json,builtin) VALUES(@p1,@p2,@p3,1)`, role.ID, role.Name, permissions); err != nil {
+		query := `SET IDENTITY_INSERT dbo.usr_server_roles ON;
+BEGIN TRY
+  IF NOT EXISTS (SELECT 1 FROM dbo.usr_server_roles WHERE id=?) INSERT INTO dbo.usr_server_roles(id,name,permissions_json,builtin) VALUES(?,?,?,1);
+  SET IDENTITY_INSERT dbo.usr_server_roles OFF;
+END TRY
+BEGIN CATCH
+  SET IDENTITY_INSERT dbo.usr_server_roles OFF;
+  THROW;
+END CATCH`
+		if _, err := s.db.ExecContext(context.Background(), query, role.ID, role.ID, role.Name, permissions); err != nil {
 			return fmt.Errorf("seed SQL Server built-in role %q: %w", role.Name, err)
 		}
 	}
 	if _, err := s.db.ExecContext(context.Background(), `UPDATE dbo.usr_users SET role_id=(SELECT id FROM dbo.usr_server_roles WHERE name=usr_users.role) WHERE role_id IS NULL`); err != nil {
 		return fmt.Errorf("backfill SQL Server user role identifiers: %w", err)
 	}
-	if _, err := s.db.ExecContext(context.Background(), `ALTER TABLE dbo.usr_users ALTER COLUMN role_id INT NOT NULL`); err != nil {
+	if _, err := s.db.ExecContext(context.Background(), `ALTER TABLE dbo.usr_users ALTER COLUMN role_id BIGINT NOT NULL`); err != nil {
 		return fmt.Errorf("require SQL Server user role identifiers: %w", err)
 	}
 	if err := migrateRemoteSessionTokenHashesAtomically(s.db); err != nil {
@@ -106,6 +115,8 @@ func (s *SQLiteStore) migrateMSSQL(schema string) error {
 }
 
 func mssqlSchemaTypes(statement string) string {
+	statement = regexp.MustCompile(`(?i)\bINTEGER\b`).ReplaceAllString(statement, "BIGINT")
+	statement = regexp.MustCompile(`(?i)\b(owner_type|user_type|breach_id|preference_key|name|node_id|provider_kind|provider_name|status|set_id|fingerprint|request_id|occurred_at|account_kind|account_id|kind)\s+TEXT\b`).ReplaceAllString(statement, "$1 NVARCHAR(191)")
 	statement = mssqlColumnDefinitionPattern.ReplaceAllString(statement, "NVARCHAR(255) NOT NULL DEFAULT ")
 	statement = regexp.MustCompile(`(?i)\bTEXT\s+DEFAULT\s+`).ReplaceAllString(statement, "NVARCHAR(255) DEFAULT ")
 	return regexp.MustCompile(`(?i)\bTEXT\b`).ReplaceAllString(statement, "NVARCHAR(MAX)")

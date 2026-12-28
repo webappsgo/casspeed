@@ -24,10 +24,12 @@ var (
 	mssqlTextUniquePattern          = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\s+NOT\s+NULL\s+UNIQUE`)
 	mssqlTextUniqueReorderedPattern = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\s+UNIQUE\s+NOT\s+NULL`)
 	mssqlTextNullableUniquePattern  = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\s+UNIQUE\b`)
-	mssqlIndexableTextPattern       = regexp.MustCompile(`(?i)\b(email|username)\s+TEXT\b`)
+	mssqlIndexableTextPattern       = regexp.MustCompile(`(?i)\b(email|username|user_id|device_id|ip_hash|device_hash|activity_date)\s+TEXT\b`)
+	mssqlDeviceIDTextPattern        = regexp.MustCompile(`(?i)\bdevice_id\s+TEXT\b`)
+	mssqlDeviceDeleteSetNullPattern = regexp.MustCompile(`(?i)(FOREIGN\s+KEY\s*\(\s*device_id\s*\)\s+REFERENCES\s+(?:usr_)?devices\s*\(\s*id\s*\))\s+ON\s+DELETE\s+SET\s+NULL`)
 	mssqlIndexableTextTypePattern   = regexp.MustCompile(`(?i)\b(email|username)\s+NVARCHAR\(255\)`)
 	mssqlJSONPattern                = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*_json)\s+TEXT\b`)
-	mssqlTimestampPattern           = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
+	mssqlTimestampPattern           = regexp.MustCompile(`(?i)(\s+)TIMESTAMP(\s+(?:NOT\s+NULL|NULL|DEFAULT)|\s*[,)]|$)`)
 	mssqlNoCasePattern              = regexp.MustCompile(`(?i)\s+COLLATE\s+NOCASE\b`)
 	mssqlDefaultTruePattern         = regexp.MustCompile(`(?i)\bDEFAULT\s+TRUE\b`)
 	mssqlDefaultFalsePattern        = regexp.MustCompile(`(?i)\bDEFAULT\s+FALSE\b`)
@@ -56,10 +58,12 @@ func (mssqlQueryDialect) prepare(query string, args []any) (string, []any, error
 	query = postgresPrefixTableNames(query)
 	query = strings.ReplaceAll(query, "`", "")
 	query = mssqlAutoincrementPattern.ReplaceAllString(query, "BIGINT IDENTITY(1,1) PRIMARY KEY")
+	query = mssqlDeviceDeleteSetNullPattern.ReplaceAllString(query, "$1")
 	query = mssqlTextPrimaryKeyPattern.ReplaceAllString(query, "$1 NVARCHAR(255) PRIMARY KEY")
 	query = mssqlTextUniquePattern.ReplaceAllString(query, "$1 NVARCHAR(255) NOT NULL UNIQUE")
 	query = mssqlTextUniqueReorderedPattern.ReplaceAllString(query, "$1 NVARCHAR(255) NOT NULL UNIQUE")
 	query = mssqlTextNullableUniquePattern.ReplaceAllString(query, "$1 NVARCHAR(255) UNIQUE")
+	query = mssqlDeviceIDTextPattern.ReplaceAllString(query, "device_id NVARCHAR(255)")
 	query = mssqlIndexableTextPattern.ReplaceAllString(query, "$1 NVARCHAR(255) COLLATE Latin1_General_100_CI_AS")
 	query = mssqlAddIndexableTextCollation(query)
 	query = mssqlJSONPattern.ReplaceAllString(query, "$1 NVARCHAR(MAX)")
@@ -67,7 +71,7 @@ func (mssqlQueryDialect) prepare(query string, args []any) (string, []any, error
 	query = regexp.MustCompile(`(?i)\bBOOLEAN\b`).ReplaceAllString(query, "BIT")
 	query = mssqlDefaultTruePattern.ReplaceAllString(query, "DEFAULT 1")
 	query = mssqlDefaultFalsePattern.ReplaceAllString(query, "DEFAULT 0")
-	query = mssqlTimestampPattern.ReplaceAllString(query, "DATETIME2")
+	query = mssqlTimestampPattern.ReplaceAllString(query, "${1}DATETIME2${2}")
 	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "CREATE ") {
 		query = mssqlNoCasePattern.ReplaceAllString(query, "")
 	} else {
@@ -277,7 +281,12 @@ func mssqlQuoteReservedKey(query string) string {
 			}
 			identifier := query[index:end]
 			if strings.EqualFold(identifier, "key") {
-				output.WriteString("[key]")
+				preceding := strings.ToUpper(output.String())
+				if strings.HasSuffix(preceding, "PRIMARY ") || strings.HasSuffix(preceding, "FOREIGN ") {
+					output.WriteString("KEY")
+				} else {
+					output.WriteString("[key]")
+				}
 			} else {
 				output.WriteString(identifier)
 			}

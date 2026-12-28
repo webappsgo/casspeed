@@ -34,6 +34,7 @@ var (
 	operatorToken string
 	adminUser     string
 	adminPassword string
+	setupCompleted bool
 )
 
 func TestMain(m *testing.M) {
@@ -57,6 +58,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		setupCompleted = true
 	}
 	os.Exit(m.Run())
 }
@@ -95,7 +97,7 @@ func completeSetup(origin, token string) error {
 		if err != nil {
 			return nil, err
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 		if readErr != nil {
 			return nil, readErr

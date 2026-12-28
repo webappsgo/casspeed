@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/server/handler"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
@@ -94,8 +95,14 @@ func TestCreateUserTokenPersistsDisplayMetadataWithoutPlaintext(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/users/tokens", strings.NewReader(`{"name":"metadata","scope":"read"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: "user_session", Value: "token-metadata-session"})
+	s := minimalServer()
+	s.Config = config.Default()
+	s.Config.Server.Security.Tokens.DefaultExpiry = "24h"
+	s.Config.Server.Security.Tokens.MaxExpiry = "48h"
+	s.Store = database
+	s.UserHandler = handler.NewUserHandler(database)
 	w := httptest.NewRecorder()
-	handler.NewUserHandler(database).CreateToken(w, r)
+	s.handleCreateUserTokenAPI(w, r)
 	if w.Code != http.StatusCreated || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create token status/cache = %d/%q: %s", w.Code, w.Header().Get("Cache-Control"), w.Body.String())
 	}
@@ -110,6 +117,16 @@ func TestCreateUserTokenPersistsDisplayMetadataWithoutPlaintext(t *testing.T) {
 	if stored.Token == response.Data.Token || stored.TokenLast4 != response.Data.Token[len(response.Data.Token)-4:] || stored.TokenPrefix != response.Data.Token[:8] {
 		t.Fatalf("stored token metadata/hash = prefix %q last4 %q", stored.TokenPrefix, stored.TokenLast4)
 	}
+	if stored.ExpiresAt == nil || absDuration(stored.ExpiresAt.Sub(stored.CreatedAt)-24*time.Hour) > time.Second {
+		t.Fatalf("configured default expiry = %v (created %v), want 24 hours", stored.ExpiresAt, stored.CreatedAt)
+	}
+}
+
+func absDuration(value time.Duration) time.Duration {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func TestHandleUserTokenAPIScopesTokensToAuthenticatedOwner(t *testing.T) {

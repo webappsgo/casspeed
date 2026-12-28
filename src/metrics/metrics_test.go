@@ -387,6 +387,17 @@ func TestPrometheusAdministrativeMetricsAndHandler(t *testing.T) {
 	}
 }
 
+func TestPrometheusErrorResponseDoesNotExposeCollectionDetails(t *testing.T) {
+	response := httptest.NewRecorder()
+	writePrometheusError(response)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("Prometheus error status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	if !strings.Contains(response.Body.String(), "metrics collection failed") {
+		t.Fatalf("Prometheus error response = %q, want a generic collection failure", response.Body.String())
+	}
+}
+
 // ---- Reset test ----------------------------------------------------------
 
 func TestReset_ClearsAllMetrics(t *testing.T) {

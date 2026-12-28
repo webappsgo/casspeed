@@ -22,6 +22,8 @@ const loginCSRFCookie = "casspeed_login_csrf"
 
 var sharedLoginFormTemplate = template.Must(template.New("shared-login-form").Parse(`{{if .Info}}<p class="alert alert-success" role="status">{{.Info}}</p>{{end}}<form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><input type="hidden" name="redirect" value="{{.Redirect}}">{{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}<div class="form-group"><label for="username">{{.Username}}</label><input class="input" id="username" name="username" autocomplete="username"></div><div class="form-group"><label for="password">{{.Password}}</label><input class="input" id="password" name="password" type="password" autocomplete="current-password"></div><div class="form-group"><label class="check"><input type="checkbox" name="remember"> {{.Remember}}</label></div><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.SignIn}}</button></form><p class="separator">{{.Or}}</p><form class="stack" action="/server/auth/login" method="post"><input type="hidden" name="csrf_token" value="{{.LoginCSRFToken}}"><label for="server-token">{{.OperatorToken}}</label><input class="input" id="server-token" name="server_token" type="password" autocomplete="current-password" spellcheck="false"><button class="btn btn-secondary" type="submit" data-loading-text="{{.Loading}}">{{.OperatorLogin}}</button></form><p><a href="/server/auth/passkey">{{.Passkey}}</a></p><p><a href="/server/auth/password/forgot">{{.Forgot}}</a></p><p><a href="/server/auth/username/forgot">{{.ForgotUsername}}</a></p>{{if .LDAPChooser}}<p><a href="/server/auth/ldap">{{.LDAPChooser}}</a></p>{{end}}{{if .SAMLChooser}}<p><a href="/server/auth/saml">{{.SAMLChooser}}</a></p>{{end}}{{if .Register}}<p><a href="/server/auth/register">{{.Register}}</a></p>{{end}}`))
 
+var userStateNoticeTemplate = template.Must(template.New("user-state-notice").Parse(`<aside class="banner banner-warning" role="status"><strong>{{.Title}}</strong><p>{{.Message}}</p></aside>`))
+
 func serverAuthText(r *http.Request, key string) string {
 	language, _ := requestLanguage(r)
 	catalog, err := i18n.Resolve(language)
@@ -97,6 +99,10 @@ func (s *Server) handleSharedLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, status int, message string) {
+	s.renderSharedLoginWithNotice(w, r, status, message, "")
+}
+
+func (s *Server) renderSharedLoginWithNotice(w http.ResponseWriter, r *http.Request, status int, message, notice string) {
 	csrfBytes := make([]byte, 32)
 	if _, err := rand.Read(csrfBytes); err != nil {
 		serverAuthError(w, r, http.StatusInternalServerError, "errors.http_500_message")
@@ -123,7 +129,8 @@ func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, statu
 		}
 	}
 	s.configMu.RUnlock()
-	content := executeTemplate(sharedLoginFormTemplate, map[string]string{
+	content := executeTemplate(sharedLoginFormTemplate, map[string]any{
+		"StateNotice": notice,
 		"Loading":        catalog.T("common.loading", nil),
 		"LoginCSRFToken": csrfToken, "Redirect": redirect, "Error": message,
 		"Info": func() string {
@@ -159,7 +166,7 @@ func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, statu
 		SessionExpired: sessionExpired, SessionExpiryTitle: catalog.T("auth.session_expired_title", nil),
 		SessionExpiryMessage: catalog.T("auth.session_expired_message", nil), SessionExpiryLogin: catalog.T("auth.session_expired_login", nil),
 		SessionExpiryURL: redirect,
-		Sections:         []renderedPageSection{{ID: "sign-in", Title: catalog.T("auth.sign_in", nil), Content: template.HTML(content)}},
+		Sections:         []renderedPageSection{{ID: "sign-in", Title: catalog.T("auth.sign_in", nil), Content: template.HTML(notice + content)}},
 	}
 	if err := s.preparePageChrome(w, r, &page); err != nil {
 		serverAuthError(w, r, http.StatusInternalServerError, "errors.http_500_message")
@@ -171,6 +178,15 @@ func (s *Server) renderSharedLogin(w http.ResponseWriter, r *http.Request, statu
 	if err := renderPublicPage(w, r, page); err != nil {
 		return
 	}
+}
+
+func renderUserStateNotice(catalog *i18n.Catalog, titleKey, messageKey string) template.HTML {
+	if catalog == nil || titleKey == "" || messageKey == "" {
+		return ""
+	}
+	return template.HTML(executeTemplate(userStateNoticeTemplate, map[string]string{
+		"Title": catalog.T(titleKey, nil), "Message": catalog.T(messageKey, nil),
+	}))
 }
 
 func validLoginCSRF(r *http.Request) bool {
@@ -185,6 +201,9 @@ func validLoginCSRF(r *http.Request) bool {
 func (s *Server) loginAdmin(w http.ResponseWriter, r *http.Request, username, password string) bool {
 	account, err := s.Store.GetAdminByUsername(r.Context(), username)
 	if err != nil || account == nil || !account.Enabled {
+		return false
+	}
+	if account.Role == "primary" && admin.SetupRecoveryPending() {
 		return false
 	}
 	if !account.LockedUntil.IsZero() && time.Now().Before(account.LockedUntil) {
@@ -228,6 +247,9 @@ func (s *Server) primaryAdminAccount(r *http.Request) (*model.Admin, bool) {
 }
 
 func (s *Server) loginAdminAccount(w http.ResponseWriter, r *http.Request, account *model.Admin, authMethod string) bool {
+	if account != nil && account.Role == "primary" && admin.SetupRecoveryPending() {
+		return false
+	}
 	if totpStore, ok := s.Store.(store.AdminTOTPStore); ok {
 		totp, loadErr := totpStore.GetAdminTOTP(r.Context(), account.ID)
 		if loadErr != nil {
@@ -302,8 +324,15 @@ func (s *Server) loginUser(w http.ResponseWriter, r *http.Request, identifier, p
 			return false
 		}
 	}
-	if user == nil || user.Disabled || !user.Approved || !user.EmailVerified || !auth.VerifyPassword(password, user.PasswordHash) {
+	if user == nil || !user.Approved || !user.EmailVerified || !auth.VerifyPassword(password, user.PasswordHash) {
 		return false
+	}
+	if user.Disabled {
+		language, _ := requestLanguage(r)
+		catalog, _ := i18n.Resolve(language)
+		notice := renderUserStateNotice(catalog, "notifications.account_suspended", "notifications.account_suspended_message")
+		s.renderSharedLoginWithNotice(w, r, http.StatusForbidden, "", string(notice))
+		return true
 	}
 	if totpStore, ok := s.Store.(store.UserTOTPStore); ok {
 		userID := model.UserIDString(user.ID)

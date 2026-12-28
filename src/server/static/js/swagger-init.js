@@ -8,6 +8,12 @@
   }
 
   function improveAccessibility() {
+    container.querySelectorAll('form:not([action])').forEach(function (form) {
+      if (form.method.toLowerCase() === 'get') {
+        form.setAttribute('action', window.location.pathname);
+      }
+    });
+
     var urlInput = container.querySelector('#download-url-input');
     if (urlInput && !urlInput.hasAttribute('aria-label')) {
       urlInput.setAttribute('aria-label', container.dataset.urlLabel || 'OpenAPI specification URL');

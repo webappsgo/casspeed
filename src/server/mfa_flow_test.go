@@ -274,7 +274,7 @@ func TestAPILoginCompletesUserTOTPChallengeWithoutCookie(t *testing.T) {
 		t.Fatalf("API 2FA token = %q, want usr_ prefix", tokenResponse.Data.Token)
 	}
 	token, identity, valid := s.validateBearerToken(t.Context(), tokenResponse.Data.Token)
-	if !valid || token == nil || token.Name != "login" || token.Scope != "read-write" || identity.Admin || identity.UserID != model.UserIDString(user.ID) {
+	if !valid || token == nil || !strings.HasPrefix(token.Name, "login-") || len(token.Name) != len("login-")+8 || token.Scope != "read-write" || identity.Admin || identity.UserID != model.UserIDString(user.ID) {
 		t.Fatalf("API user token validation = (%#v, %#v, %t)", token, identity, valid)
 	}
 

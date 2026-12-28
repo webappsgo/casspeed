@@ -368,7 +368,7 @@ func (s *Server) adminMFAIdentity(r *http.Request) (*model.Admin, bool) {
 }
 
 func (s *Server) handleAdminTOTP(w http.ResponseWriter, r *http.Request) {
-	if setupKey, ok := setupAPIKey(r); ok {
+	if setupKey, ok := s.setupAPIKey(r); ok {
 		s.handleSetupAdminTOTP(w, r, setupKey)
 		return
 	}
@@ -935,7 +935,12 @@ func (s *Server) issueUserLoginToken(w http.ResponseWriter, r *http.Request, use
 	}
 	expires := time.Now().UTC().Add(24 * time.Hour)
 	tokenID := hex.EncodeToString(idRaw)
-	token := &model.APIToken{ID: tokenID, OwnerType: "user", OwnerID: userID, UserID: userID, Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: "login", Scope: "read-write", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
+	loginName, err := newLoginTokenName()
+	if err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	token := &model.APIToken{ID: tokenID, OwnerType: "user", OwnerID: userID, UserID: userID, Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: loginName, Scope: "read-write", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
 	if err := apiTokenStore.CreateLoginAPIToken(r.Context(), token); err != nil {
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return

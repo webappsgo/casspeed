@@ -13,6 +13,7 @@
 - Apply the canonical reserved-name and username rules consistently at every account/resource entry point.
 - Keep profile visibility and sharing preferences authoritative for public profiles and shared test data.
 - If a future SPEC activates organizations or custom domains, implement every tenancy, role, verification, routing, SSL, security, and deletion requirement in full.
+- Expose organization activity visibility only when PART 35 is active and IDEA.md defines organization activity.
 
 ## KEY RULES
 - PART 34 is active for CasSpeed because IDEA.md defines registered users and SPEC.md enables it. PARTS 35 and 36 are disabled.

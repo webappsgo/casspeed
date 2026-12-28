@@ -262,7 +262,7 @@ func parseGeoIPPresets(value string) (map[string][]string, error) {
 		}
 		name, countries, found := strings.Cut(line, ":")
 		name, countries = strings.TrimSpace(name), strings.TrimSpace(countries)
-		if !found || name == "" || countries == "" {
+		if !found || name == "" {
 			return nil, fmt.Errorf("invalid GeoIP preset on line %d", lineNumber+1)
 		}
 		if _, exists := presets[name]; exists {
@@ -503,7 +503,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			TokenLoki            *string `json:"token_loki"`
 		}
 		if decodeAdminPatch(w, r, &patch) != nil || patch.Enabled == nil && patch.RootEnabled == nil && patch.IncludeSystem == nil && patch.IncludeRuntime == nil && patch.AllowUnauthenticated == nil && patch.TokenPrometheus == nil && patch.TokenGrafana == nil && patch.TokenLoki == nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		s.routeMu.Lock()
@@ -530,7 +530,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			s.Config.Server.Metrics = previous
 			s.configMu.Unlock()
 			s.routeMu.Unlock()
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var updatedRouter chi.Router
@@ -541,7 +541,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 				s.Config.Server.Metrics = previous
 				s.configMu.Unlock()
 				s.routeMu.Unlock()
-				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_UPDATE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_UPDATE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 				return
 			}
 		}
@@ -549,7 +549,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 			s.Config.Server.Metrics = previous
 			s.configMu.Unlock()
 			s.routeMu.Unlock()
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "METRICS_SETTINGS_SAVE_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		replacements := make(map[string]string)
@@ -567,7 +567,7 @@ func (s *Server) handleAdminMetricsAPI(w http.ResponseWriter, r *http.Request) {
 				_ = config.Save(s.Config, s.ConfigPath)
 				s.configMu.Unlock()
 				s.routeMu.Unlock()
-				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "VALIDATION_FAILED", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
 		}

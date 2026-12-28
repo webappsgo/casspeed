@@ -24,6 +24,7 @@
 - A failed optional dataset degrades only its own health check.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Trace untrusted input through validation, authorization, storage/network use, logging, and response encoding.
 
 ---

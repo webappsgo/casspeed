@@ -44,6 +44,41 @@ func TestMSSQLDialectPreparesQueries(t *testing.T) {
 			want:  []string{`dbo.srv_system_settings`, `WHERE [key]=@p1`},
 		},
 		{
+			name:  "primary key constraint and reserved key column",
+			query: "CREATE TABLE sample (id INTEGER PRIMARY KEY, `key` TEXT NOT NULL)",
+			want:  []string{"id INTEGER PRIMARY KEY", `"key" TEXT NOT NULL`},
+		},
+		{
+			name:  "foreign key constraint",
+			query: `CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER, FOREIGN KEY(parent_id) REFERENCES parent(id))`,
+			want:  []string{"id INTEGER PRIMARY KEY", "FOREIGN KEY(parent_id) REFERENCES dbo.parent(id)"},
+		},
+		{
+			name:  "bounded composite key text columns",
+			query: `CREATE TABLE api_login_fingerprints (user_id TEXT NOT NULL, ip_hash TEXT NOT NULL, device_hash TEXT NOT NULL, PRIMARY KEY(user_id,ip_hash,device_hash))`,
+			want:  []string{"user_id NVARCHAR(255) COLLATE Latin1_General_100_CI_AS NOT NULL", "ip_hash NVARCHAR(255) COLLATE Latin1_General_100_CI_AS NOT NULL", "device_hash NVARCHAR(255) COLLATE Latin1_General_100_CI_AS NOT NULL"},
+		},
+		{
+			name:  "bounded daily activity primary key",
+			query: `CREATE TABLE user_api_daily_activity (user_id INTEGER NOT NULL, activity_date TEXT NOT NULL, request_count INTEGER NOT NULL, PRIMARY KEY(user_id,activity_date))`,
+			want:  []string{"activity_date NVARCHAR(255) COLLATE Latin1_General_100_CI_AS NOT NULL"},
+		},
+		{
+			name:  "bounded device foreign key",
+			query: `CREATE TABLE speed_tests (id TEXT PRIMARY KEY, device_id TEXT, FOREIGN KEY (device_id) REFERENCES devices(id))`,
+			want:  []string{"device_id NVARCHAR(255)", "REFERENCES dbo.usr_devices(id)"},
+		},
+		{
+			name:  "device foreign key avoids multiple cascade paths",
+			query: `CREATE TABLE speed_tests (id TEXT PRIMARY KEY, device_id TEXT, FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL)`,
+			want:  []string{"FOREIGN KEY (device_id) REFERENCES dbo.usr_devices(id)"},
+		},
+		{
+			name:  "timestamp index column remains an identifier",
+			query: `CREATE INDEX idx_speed_tests_timestamp ON speed_tests(timestamp)`,
+			want:  []string{"ON usr_speed_tests(timestamp)"},
+		},
+		{
 			name:  "pending join hostname unique filter",
 			query: `CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_join_tokens_hostname_active ON cluster_join_tokens(hostname) WHERE used_at IS NULL`,
 			want:  []string{`sys.indexes`, `CREATE UNIQUE INDEX`, `ON dbo.srv_cluster_join_tokens(hostname)`, `WHERE used_at IS NULL`},

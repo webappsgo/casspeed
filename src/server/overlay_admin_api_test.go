@@ -158,3 +158,17 @@ func TestOverlayAdminCardsHaveAccessibleHeadings(t *testing.T) {
 		})
 	}
 }
+
+func TestTorAddressReadyPageUsesToastWithoutNotificationCenterEvent(t *testing.T) {
+	s := newRouteDriftServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/administration/network/tor?address_ready=1", nil)
+	response := httptest.NewRecorder()
+	s.handleTorAdminPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("Tor page GET returned %d: %s", response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	if !strings.Contains(body, `data-toast-message="The new onion address is ready."`) || !strings.Contains(body, `data-toast-type="success"`) {
+		t.Fatal("Tor address-ready page did not render the localized success toast payload")
+	}
+}

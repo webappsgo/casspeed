@@ -208,26 +208,43 @@ func TestValidateCertPathsAcceptsValidCertificateAndRejectsInvalidFiles(t *testi
 	if cert := manager.validateCertPaths(certPath, keyPath, "app-managed"); cert != nil {
 		t.Fatal("validateCertPaths() accepted malformed PEM")
 	}
-	writeTestCertificate(t, certPath, keyPath, time.Now().Add(48*time.Hour))
+	writeTestCertificate(t, certPath, keyPath, time.Now().Add(48*time.Hour), "example.com")
 	cert := manager.validateCertPaths(certPath, keyPath, "app-managed")
 	if cert == nil || cert.Source != "app-managed" || cert.IsExpired || cert.DaysLeft < 1 || cert.ExpiresAt.IsZero() {
 		t.Fatalf("validated certificate = %#v", cert)
 	}
 	if !cert.NeedsRenewal() {
-		t.Fatal("app-managed certificate within seven days did not need renewal")
+		t.Fatal("app-managed certificate within 30 days did not need renewal")
 	}
 }
 
-func writeTestCertificate(t *testing.T, certPath, keyPath string, expires time.Time) {
+func TestValidateCertPathsRejectsMismatchedAndExpiredCertificates(t *testing.T) {
+	directory := t.TempDir()
+	certPath := filepath.Join(directory, "cert.pem")
+	keyPath := filepath.Join(directory, "key.pem")
+	manager := NewManager(directory, "example.com")
+
+	writeTestCertificate(t, certPath, keyPath, time.Now().Add(48*time.Hour), "other.example.com")
+	if cert := manager.validateCertPaths(certPath, keyPath, "user-provided"); cert != nil {
+		t.Fatal("validateCertPaths() accepted a certificate for another hostname")
+	}
+
+	writeTestCertificate(t, certPath, keyPath, time.Now().Add(-time.Hour), "example.com")
+	if cert := manager.validateCertPaths(certPath, keyPath, "user-provided"); cert != nil {
+		t.Fatal("validateCertPaths() accepted an expired certificate")
+	}
+}
+
+func writeTestCertificate(t *testing.T, certPath, keyPath string, expires time.Time, hostname string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "example.com"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: hostname},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: expires,
-		KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: []string{"example.com"},
+		KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: []string{hostname},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -255,16 +272,16 @@ func TestNeedsRenewal_Expired(t *testing.T) {
 }
 
 func TestNeedsRenewal_AppManagedExpiring(t *testing.T) {
-	c := &CertInfo{Source: "app-managed", DaysLeft: 5}
+	c := &CertInfo{Source: "app-managed", DaysLeft: 30}
 	if !c.NeedsRenewal() {
-		t.Error("app-managed cert with 5 days left should need renewal")
+		t.Error("app-managed cert with 30 days left should need renewal")
 	}
 }
 
 func TestNeedsRenewal_AppManagedOK(t *testing.T) {
-	c := &CertInfo{Source: "app-managed", DaysLeft: 30}
+	c := &CertInfo{Source: "app-managed", DaysLeft: 31}
 	if c.NeedsRenewal() {
-		t.Error("app-managed cert with 30 days left should not need renewal")
+		t.Error("app-managed cert with 31 days left should not need renewal")
 	}
 }
 

@@ -20,6 +20,7 @@
 - Token revocation/expiry errors must clear cached credentials and prompt for fresh authentication.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Use the toolchain container, validate the exact CLI contract, and keep credentials private.
 
 ---

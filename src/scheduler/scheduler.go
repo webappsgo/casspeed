@@ -905,6 +905,12 @@ type cronField struct {
 	wildcard bool
 }
 
+// ValidateSchedule reports whether a cron expression can be scheduled.
+func ValidateSchedule(expression string) error {
+	_, err := nextScheduledTime(expression, time.Now(), time.UTC)
+	return err
+}
+
 func nextScheduledTime(expression string, after time.Time, location *time.Location) (time.Time, error) {
 	if location == nil {
 		location = time.UTC

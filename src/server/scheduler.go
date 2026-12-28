@@ -98,6 +98,10 @@ func (s *Server) initializeScheduler(timezone string) error {
 		}
 	}
 	s.Scheduler = instance
+	if err := s.recoverCookieSigningKeyRotationAudit(context.Background()); err != nil {
+		instance.Stop()
+		return fmt.Errorf("recovering cookie signing-key rotation audit: %w", err)
+	}
 	instance.SetRunObserver(func(record scheduler.RunRecord) {
 		if record.Status != "failed" || record.TaskID == "webhook_delivery_worker" {
 			return
@@ -106,6 +110,7 @@ func (s *Server) initializeScheduler(timezone string) error {
 		_ = s.NotifyAdminEvent(context.Background(), "scheduler_error", "error", "Scheduled task failed", "The scheduled task "+record.TaskID+" failed. Review its run history for details.", adminURL)
 	})
 	tasks := []*scheduler.Task{
+		s.configuredSchedulerTask("cookie_key_rotation", "Rotate the cookie signing key", "20 3 * * *", s.runScheduledCookieSigningKeyRotation),
 		s.configuredSchedulerTask("session_cleanup", "Session and anonymous result cleanup", "*/15 * * * *", s.cleanupSessions),
 		s.configuredSchedulerTask("token_cleanup", "Token and CAPTCHA cleanup", "*/15 * * * *", s.cleanupTokens),
 		s.configuredSchedulerTask("privacy_request_worker", "Process privacy export and deletion requests", "*/1 * * * *", s.processPrivacyRequests),
@@ -168,6 +173,100 @@ func (s *Server) initializeScheduler(timezone string) error {
 			taskIDs = append(taskIDs, task.ID)
 		}
 		s.Logger.Scheduler.Printf("INFO: scheduler registered tasks: %s", strings.Join(taskIDs, ", "))
+	}
+	return nil
+}
+
+func (s *Server) runScheduledCookieSigningKeyRotation(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.Store == nil {
+		return s.warnCookieSigningKeyRotation("application secret store is unavailable")
+	}
+	if s.Config != nil && s.Config.Runtime.ConfigDegraded || s.clusterSecretsDegraded.Load() {
+		return nil
+	}
+	if shared, ok := s.Store.(store.SharedClusterNodeStore); ok && shared.IsSharedClusterStore() {
+		nodes, err := shared.ListClusterNodes(ctx, time.Now().UTC())
+		if err != nil {
+			return s.warnCookieSigningKeyRotation("cluster health is unavailable")
+		}
+		for _, node := range nodes {
+			if node.Status == "degraded" {
+				return nil
+			}
+		}
+	}
+	secretStore, ok := s.Store.(interface {
+		GetOrCreateAppSecret(context.Context, string) ([]byte, error)
+	})
+	if !ok {
+		return s.warnCookieSigningKeyRotation("application secret storage is unavailable")
+	}
+	if _, err := secretStore.GetOrCreateAppSecret(ctx, "cookie_signing_key"); err != nil {
+		return s.warnCookieSigningKeyRotation("read cookie signing key")
+	}
+	rotationStore, ok := s.Store.(store.CookieSigningKeyRotationStore)
+	if !ok {
+		return s.warnCookieSigningKeyRotation("cookie signing-key rotation storage is unavailable")
+	}
+	result, err := rotationStore.RotateCookieSigningKeyIfDue(ctx, time.Now().UTC())
+	if err != nil {
+		return s.warnCookieSigningKeyRotation("rotate cookie signing key: " + err.Error())
+	}
+	if result.InvalidUpdatedAt {
+		if s.Logger != nil && s.Logger.Server != nil {
+			s.Logger.Server.Printf("WARN: cookie signing-key row has unparseable updated_at value %q; rotating it", result.UpdatedAtValue)
+		}
+	}
+	if result.Rotated {
+		if err := s.finishCookieSigningKeyRotationAudit(ctx, rotationStore, false); err != nil {
+			return s.warnCookieSigningKeyRotation("write cookie signing-key rotation audit event: " + err.Error())
+		}
+	}
+	return nil
+}
+
+func (s *Server) recoverCookieSigningKeyRotationAudit(ctx context.Context) error {
+	rotationStore, ok := s.Store.(store.CookieSigningKeyRotationStore)
+	if !ok {
+		return nil
+	}
+	_, found, err := rotationStore.GetCookieSigningKeyRotationAuditIntent(ctx)
+	if err != nil || !found {
+		return err
+	}
+	return s.finishCookieSigningKeyRotationAudit(ctx, rotationStore, true)
+}
+
+func (s *Server) finishCookieSigningKeyRotationAudit(ctx context.Context, rotationStore store.CookieSigningKeyRotationStore, recovered bool) error {
+	intent, found, err := rotationStore.GetCookieSigningKeyRotationAuditIntent(ctx)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("cookie signing-key rotation audit intent is missing")
+	}
+	if s.Logger == nil {
+		return errors.New("cookie signing-key rotation audit logger is unavailable")
+	}
+	fields := map[string]interface{}{
+		"actor": intent.Actor, "ip": intent.SourceIP, "reason": intent.Reason,
+		"started_at": intent.StartedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if recovered {
+		fields["recovered"] = true
+	}
+	if err := s.Logger.AuditLogError("security.cookie_signing_key_rotated", fields); err != nil {
+		return err
+	}
+	return rotationStore.ClearCookieSigningKeyRotationAuditIntent(ctx)
+}
+
+func (s *Server) warnCookieSigningKeyRotation(cause string) error {
+	if s.Logger != nil && s.Logger.Server != nil {
+		s.Logger.Server.Printf("WARN: cookie signing-key rotation failed: %s", cause)
 	}
 	return nil
 }

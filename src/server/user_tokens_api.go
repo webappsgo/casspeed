@@ -16,6 +16,7 @@ import (
 )
 
 func (s *Server) handleUserTokenAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.UserHandler == nil || s.Store == nil {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
@@ -38,10 +39,12 @@ func (s *Server) handleUserTokenAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateUserTokenAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.UserHandler == nil {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
 	}
+	s.configureUserTokenExpiryPolicy()
 	userID := s.UserHandler.CurrentUserID(r)
 	if userID == "" {
 		s.UserHandler.CreateToken(w, r)
@@ -64,7 +67,16 @@ func (s *Server) handleCreateUserTokenAPI(w http.ResponseWriter, r *http.Request
 	copyUserAPIResponse(w, response)
 }
 
+func (s *Server) configureUserTokenExpiryPolicy() {
+	if s.UserHandler == nil || s.Config == nil {
+		return
+	}
+	defaultExpiry, maxExpiry := s.tokenExpiryDurations()
+	s.UserHandler.SetTokenExpiryPolicy(defaultExpiry, maxExpiry)
+}
+
 func (s *Server) handleRevokeUserTokenAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.UserHandler == nil {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return
@@ -94,6 +106,7 @@ func copyUserAPIResponse(w http.ResponseWriter, response *httptest.ResponseRecor
 }
 
 func (s *Server) rotateUserToken(w http.ResponseWriter, r *http.Request, userID, tokenID string) (string, int) {
+	w.Header().Set("Cache-Control", "no-store")
 	if userID == "" || s.Store == nil {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
 		return "", http.StatusUnauthorized
@@ -120,7 +133,8 @@ func (s *Server) rotateUserToken(w http.ResponseWriter, r *http.Request, userID,
 	secret := "usr_" + suffix
 	digest := sha256.Sum256([]byte(secret))
 	rotatedAt := time.Now().UTC()
-	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), "user", userID, token.ID, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], rotatedAt)
+	expiresAt := s.rotatedTokenExpiry(token.Name, token.ExpiresAt, rotatedAt)
+	updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), "user", userID, token.ID, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], expiresAt, rotatedAt)
 	if err != nil {
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return "", http.StatusInternalServerError

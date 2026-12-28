@@ -136,10 +136,11 @@ func resolveClientOutputEmoji(configured *bool, environment string, exists bool)
 	if !exists || strings.TrimSpace(environment) == "" {
 		return configured, nil
 	}
-	value, err := projectconfig.ParseBool(environment, false)
-	if err != nil {
-		return configured, err
+	lowerPriority := false
+	if configured != nil {
+		lowerPriority = *configured
 	}
+	value := projectconfig.ParseBoolOrDefault("CASSPEED_OUTPUT_EMOJI", environment, lowerPriority)
 	return &value, nil
 }
 
@@ -553,7 +554,7 @@ func loadCLIConfig(path string) (cliConfig, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("read CLI config: %w", err)
 	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := projectconfig.UnmarshalYAMLWithBooleanWords(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse CLI config: %w", err)
 	}
 	return cfg, nil

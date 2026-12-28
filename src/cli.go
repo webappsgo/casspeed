@@ -55,7 +55,6 @@ func runCLIContext(ctx context.Context, args []string) int {
 		showStatus     bool
 		daemonFlag     bool
 		debugFlag      bool
-		i2pFlag        bool
 		modeFlag       string
 		colorFlag      string
 		langFlag       string
@@ -83,7 +82,6 @@ func runCLIContext(ctx context.Context, args []string) int {
 	flags.BoolVar(&showStatus, "status", false, "Show status and health (exit 0=healthy, 1=unhealthy)")
 	flags.BoolVar(&daemonFlag, "daemon", false, "Run as daemon (detach from terminal)")
 	flags.BoolVar(&debugFlag, "debug", false, "Enable debug mode (verbose logging, debug endpoints)")
-	flags.BoolVar(&i2pFlag, "i2p", config.DefaultI2PEnabled(), "Enable the I2P eepsite (default on in containers)")
 	flags.StringVar(&modeFlag, "mode", "", "Application mode (production|development|debug)")
 	flags.StringVar(&colorFlag, "color", "auto", "Color output (auto|on|off)")
 	flags.StringVar(&langFlag, "lang", "", "Language for output (default: auto from LANG env)")
@@ -114,13 +112,10 @@ func runCLIContext(ctx context.Context, args []string) int {
 			return 2
 		}
 	}
-	i2pFlagSet, baseURLFlagSet, debugFlagSet := false, false, false
+	baseURLFlagSet, debugFlagSet := false, false
 	flags.Visit(func(parsed *flag.Flag) {
 		if parsed.Name == "debug" {
 			debugFlagSet = true
-		}
-		if parsed.Name == "i2p" {
-			i2pFlagSet = true
 		}
 		if parsed.Name == "baseurl" {
 			baseURLFlagSet = true
@@ -253,9 +248,6 @@ func runCLIContext(ctx context.Context, args []string) int {
 			return nil, fmt.Errorf("validate configuration: %w", err)
 		}
 		outputprefs.SetSettings(outputprefs.Settings{Color: cfg.Output.Color, Emoji: cfg.Output.Emoji})
-		if i2pFlagSet {
-			cfg.Server.I2P.Enabled = i2pFlag
-		}
 		selectedLang := langFlag
 		if selectedLang == "" {
 			selectedLang = os.Getenv("LC_ALL")
@@ -350,7 +342,6 @@ Server Configuration:
   --baseurl PATH                         URL path prefix (default: /)
   --daemon                               Run as daemon (detach from terminal)
   --debug                                Enable debug mode
-  --i2p                                  Enable the I2P eepsite (default on in a container, off elsewhere; supports --i2p=false)
   --color {auto|on|off}                  Color output (default: auto)
   --lang CODE                            Language for output (default: auto)
 
@@ -446,7 +437,7 @@ func handleShellCompletions(binaryName, shell string) {
 		fmt.Printf(`_%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local opts="--help --version --status --mode --config --data --cache --log --backup --pid --address --port --baseurl --daemon --debug --i2p --color --lang --service --maintenance --update --shell"
+    local opts="--help --version --status --mode --config --data --cache --log --backup --pid --address --port --baseurl --daemon --debug --color --lang --service --maintenance --update --shell"
     case "${prev}" in
         --mode) COMPREPLY=( $(compgen -W 'production development debug' -- "${cur}") ); return ;;
         --color) COMPREPLY=( $(compgen -W 'auto on off' -- "${cur}") ); return ;;
@@ -488,7 +479,6 @@ _%s() {
         '--baseurl=[URL path prefix]:path:' \
         '--daemon[Run as a background daemon]' \
         '--debug[Enable debug mode]' \
-        '--i2p[Enable the I2P eepsite]' \
         '--color=[Color output]:color:(auto on off)' \
         '--lang=[Output language]:language:' \
         '--service=[Service management]:operation:(start restart stop reload --install --uninstall --disable --help)' \
@@ -539,7 +529,7 @@ complete -c %s -l shell -d 'Shell integration' -r -a 'completions init --help'
         '--update' { 'check','yes','branch','--help' }
         '--shell' { 'completions','init','--help' }
         'branch' { 'stable','beta','devel' }
-        default { '--help','--version','--status','--mode','--config','--data','--cache','--log','--backup','--pid','--address','--port','--baseurl','--daemon','--debug','--i2p','--color','--lang','--service','--maintenance','--update','--shell' }
+        default { '--help','--version','--status','--mode','--config','--data','--cache','--log','--backup','--pid','--address','--port','--baseurl','--daemon','--debug','--color','--lang','--service','--maintenance','--update','--shell' }
     }
     $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
 }
@@ -1226,7 +1216,7 @@ func handleMaintenance(binaryName string, cmd string, args []string, configDir s
 		fmt.Println("  secret rotate encryption_key   Rotate the at-rest encryption key")
 		fmt.Println("  update                  Show update guidance")
 		fmt.Println("  mode <production|development|debug>")
-		fmt.Println("  setup                   Show setup guidance")
+		fmt.Println("  setup <credentials|mfa> --confirm \"typed confirmation\"   Recover primary admin credentials or MFA")
 	case "backup":
 		if len(args) > 0 && args[0] == "test" {
 			if len(args) > 2 {
@@ -1461,8 +1451,23 @@ func handleMaintenance(binaryName string, cmd string, args []string, configDir s
 				os.Exit(1)
 			}
 		}
+		restoredConfig, err := config.Load(filepath.Join(appPaths.Config, "server.yml"))
+		if err != nil {
+			fmt.Printf("Restore completed but restored configuration could not be loaded: %v\n", err)
+			os.Exit(1)
+		}
+		recoveryToken, err := createMaintenanceSetupRecoveryToken(context.Background(), restoredConfig, nil, dbDir, filepath.Join(appPaths.Config, "setup_token.txt"), "restore")
+		if err != nil {
+			fmt.Printf("Restore completed but primary-admin verification could not be marked: %v\n", err)
+			os.Exit(1)
+		}
 
 		fmt.Printf("%s Restore completed successfully\n", cliEmoji("✅", "[OK]"))
+		if term.IsTerminal(int(os.Stdout.Fd())) {
+			fmt.Printf("Restore verification token (shown once): %s\n", recoveryToken)
+		} else {
+			fmt.Println("Primary-admin restore verification is pending. Run --maintenance setup-token from an interactive root terminal to disclose a token.")
+		}
 
 	case "update":
 		fmt.Println("Server update:")
@@ -1498,11 +1503,10 @@ func handleMaintenance(binaryName string, cmd string, args []string, configDir s
 			os.Exit(2)
 		}
 	case "setup":
-		fmt.Println("Setup guide:")
-		fmt.Println("1. First run creates default config in /etc/casapps/casspeed/")
-		fmt.Println("2. Edit server.yml for custom configuration")
-		fmt.Println("3. Database auto-created on first run")
-		fmt.Println("4. No additional setup required")
+		if err := handleMaintenanceSetup(appPaths, args); err != nil {
+			fmt.Fprintf(os.Stderr, "Setup recovery failed: %v\n", err)
+			os.Exit(1)
+		}
 	case "setup-token":
 		if !paths.IsRunningAsRoot() {
 			fmt.Println("Error: --maintenance setup-token requires root privileges")
@@ -1512,8 +1516,18 @@ func handleMaintenance(binaryName string, cmd string, args []string, configDir s
 			fmt.Println("Error: --maintenance setup-token requires an interactive TTY")
 			os.Exit(1)
 		}
-		token, err := admin.RotatePendingSetupToken(filepath.Join(appPaths.Config, "setup_token.txt"))
+		complete, statusErr := maintenanceSetupComplete(appPaths)
+		if statusErr != nil {
+			fmt.Fprintf(os.Stderr, "Error reading setup status: %v\n", statusErr)
+			os.Exit(1)
+		}
+		admin.SetSetupComplete(complete)
+		token, err := rotateMaintenanceSetupToken(appPaths)
 		if err != nil {
+			if err.Error() == "setup is already complete" {
+				fmt.Fprintln(os.Stderr, "setup is already complete")
+				os.Exit(2)
+			}
 			fmt.Printf("Error rotating setup token: %v\n", err)
 			os.Exit(1)
 		}

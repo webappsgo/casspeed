@@ -150,7 +150,7 @@ var userProfilePageTemplate = template.Must(template.New("user-profile").Parse(`
 var publicProfileTemplate = template.Must(template.New("public-profile").Parse(`<div class="profile-card">{{if .Avatar}}<img class="profile-avatar" src="{{.Avatar}}" alt="">{{end}}<h2>{{.DisplayName}}</h2><p class="profile-username">@{{.Username}}</p>{{if .Verified}}<p>{{.VerifiedLabel}}</p>{{end}}{{if .Bio}}<p>{{.Bio}}</p>{{end}}{{if .Location}}<p>{{.Location}}</p>{{end}}{{if .Website}}<p><a href="{{.Website}}" rel="nofollow noopener">{{.Website}}</a></p>{{end}}{{if .Email}}<p><a href="mailto:{{.Email}}">{{.Email}}</a></p>{{end}}<p>{{.JoinedLabel}} {{.CreatedAt}}</p></div>`))
 var emailVerificationFormTemplate = template.Must(template.New("email-verification").Parse(`<p>{{.Message}}</p><form class="stack" method="post" action="/server/auth/verify"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="token" value="{{.Token}}"><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.Confirm}}</button></form>`))
 var userEmailSettingsTemplate = template.Must(template.New("user-email-settings").Parse(`{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<section class="settings-section"><h2>{{.AccountTitle}}</h2><p>{{.AccountValue}} — {{.AccountVerified}}</p><form class="stack" method="post" action="/users/settings/email/account"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="account_email">{{.NewEmail}}</label><input class="input" id="account_email" type="email" name="email" autocomplete="email" required></div><div class="form-group"><label for="account_current_password">{{.CurrentPassword}}</label><input class="input" id="account_current_password" type="password" name="current_password" autocomplete="current-password" required></div><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.ChangeAccount}}</button></form></section><section class="settings-section"><h2>{{.NotificationTitle}}</h2><p>{{.NotificationValue}} — {{.NotificationStatus}}</p><form class="stack" method="post" action="/users/settings/email/notification"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="notification_email">{{.NotificationEmail}}</label><input class="input" id="notification_email" type="email" name="email" value="{{.NotificationAddress}}" autocomplete="email"></div><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.SaveNotification}}</button></form><form class="stack" method="post" action="/users/settings/email/use-account"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="use_account_email" value="on"><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.UseAccount}}</button></form><form class="stack" method="post" action="/users/settings/email/notification/remove"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn" type="submit" data-loading-text="{{$.Loading}}">{{.RemoveNotification}}</button></form></section>`))
-var userTokensPageTemplate = template.Must(template.New("user-tokens").Parse(`<p>{{.Description}}</p>{{if .OneTimeToken}}<section class="section-card" aria-labelledby="user-token-once-title"><h2 id="user-token-once-title">{{.YourToken}}</h2><p role="status">{{.OneTimeLabel}}</p><div class="copy-block"><code id="user-one-time-token" class="copy-value">{{.OneTimeToken}}</code><button class="btn btn-secondary copy-btn" type="button" data-copy="user-one-time-token" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.CopyButton}}</button><span class="copy-feedback" aria-live="polite"></span></div></section>{{end}}<form class="stack" method="post" action="/users/tokens"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-token-name">{{.NameLabel}}</label><input class="input" id="new-token-name" name="name" maxlength="64" required></div><div class="form-group"><label for="new-token-scope">{{.ScopeLabel}}</label><select class="input" id="new-token-scope" name="scope"><option value="read">{{.ReadScope}}</option><option value="read-write">{{.WriteScope}}</option></select></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.CreateToken}}</button></form>{{if .Tokens}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.NameLabel}}</th><th scope="col">{{.TokenLabel}}</th><th scope="col">{{.ScopeLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.LastUsedLabel}}</th><th scope="col">{{.ExpiresLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Tokens}}<tr><td>{{.Name}}</td><td><code class="copy-value">{{.Masked}}</code></td><td>{{.Scope}}</td><td>{{.CreatedAt}}</td><td>{{.LastUsed}}</td><td>{{.ExpiresAt}}</td><td><form class="stack" method="post" action="/users/tokens/{{.ID}}/rotate"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}">{{$.Rotate}}</button><div id="rotate-token-{{.ID}}" popover aria-labelledby="rotate-token-title-{{.ID}}"><h3 id="rotate-token-title-{{.ID}}">{{$.Rotate}}</h3><p>{{$.Rotate}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form><form class="stack" method="post" action="/users/tokens/{{.ID}}/delete"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-token-{{.ID}}">{{$.Revoke}}</button><div id="revoke-token-{{.ID}}" popover aria-labelledby="revoke-token-title-{{.ID}}"><h3 id="revoke-token-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form></td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
+var userTokensPageTemplate = template.Must(template.New("user-tokens").Parse(`<p>{{.Description}}</p>{{if .OneTimeToken}}<section class="section-card" aria-labelledby="user-token-once-title"><h2 id="user-token-once-title">{{.YourToken}}</h2><p role="status">{{.OneTimeLabel}}</p><div class="copy-block"><code id="user-one-time-token" class="copy-value">{{.OneTimeToken}}</code><button class="btn btn-secondary copy-btn" type="button" data-copy="user-one-time-token" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.CopyButton}}</button><span class="copy-feedback" aria-live="polite"></span></div></section>{{end}}<form class="stack" method="post" action="/users/tokens"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="new-token-name">{{.NameLabel}}</label><input class="input" id="new-token-name" name="name" maxlength="64" required></div><div class="form-group"><label for="new-token-scope">{{.ScopeLabel}}</label><select class="input" id="new-token-scope" name="scope"><option value="global" selected>global</option><option value="read">{{.ReadScope}}</option><option value="read-write">{{.WriteScope}}</option></select></div><div class="form-group"><label for="new-token-expiration">{{.ExpiresLabel}}</label><select class="input" id="new-token-expiration" name="expires_in"><option value="">{{.ConfiguredDefault}}</option><option value="never">{{.NeverExpires}}</option><option value="7d">7 days</option><option value="1m">1 month</option><option value="6m">6 months</option><option value="1y">1 year</option><option value="custom">{{.CustomExpiry}}</option></select></div><div class="form-group"><label for="new-token-expiry-date">{{.ExpiryDateLabel}}</label><input class="input" id="new-token-expiry-date" name="expires_at" type="date"></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.CreateToken}}</button></form>{{if .Tokens}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.NameLabel}}</th><th scope="col">{{.TokenLabel}}</th><th scope="col">{{.ScopeLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.LastUsedLabel}}</th><th scope="col">{{.ExpiresLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Tokens}}<tr><td>{{.Name}}</td><td><code class="copy-value">{{.Masked}}</code></td><td>{{.Scope}}</td><td>{{.CreatedAt}}</td><td>{{.LastUsed}}</td><td>{{.ExpiresAt}}</td><td><form class="stack" method="post" action="/users/tokens/{{.ID}}/rotate"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}">{{$.Rotate}}</button><div id="rotate-token-{{.ID}}" popover aria-labelledby="rotate-token-title-{{.ID}}"><h3 id="rotate-token-title-{{.ID}}">{{$.Rotate}}</h3><p>{{$.Rotate}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form><form class="stack" method="post" action="/users/tokens/{{.ID}}/delete"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-token-{{.ID}}">{{$.Revoke}}</button><div id="revoke-token-{{.ID}}" popover aria-labelledby="revoke-token-title-{{.ID}}"><h3 id="revoke-token-title-{{.ID}}">{{$.Revoke}}</h3><p>{{$.Revoke}}: {{.Name}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form></td></tr>{{end}}</tbody></table></div>{{else}}<p class="empty-state">{{.Empty}}</p>{{end}}`))
 var userSettingsPageTemplate = template.Must(template.New("user-settings-page").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .Status}}<p role="status">{{.Status}}</p>{{end}}{{if .Notifications}}<p role="status">{{if .SMTPReady}}{{.SMTPAvailable}}{{else}}{{.SMTPUnavailable}}{{end}}</p><form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.EventLabel}}</th><th scope="col">{{.WebUILabel}}</th><th scope="col">{{.EmailLabel}}</th></tr></thead><tbody>{{range .Fields}}{{if .CategoryStart}}<tr class="notification-category"><th scope="rowgroup" colspan="3">{{.Category}}</th></tr>{{end}}<tr><th scope="row">{{.Label}}</th><td><input id="webui-{{.Name}}" aria-label="{{.Label}} — {{$.WebUILabel}}" name="webui.{{.Name}}" type="checkbox" value="true" {{if .Checked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="webui.{{.Name}}" value="false">{{end}}</td><td>{{if .HasEmail}}<input id="email-{{.Name}}" aria-label="{{.Label}} — {{$.EmailLabel}}" name="email.{{.Name}}" type="checkbox" value="true" {{if .EmailChecked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="email.{{.Name}}" value="false">{{end}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Save}}</button></form>{{else}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{range .Fields}}<div class="form-group"><label for="{{.Name}}">{{.Label}}</label>{{if eq .Type "select"}}<select class="input" id="{{.Name}}" name="{{.Name}}">{{range .Options}}<option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}</select>{{else if eq .Type "textarea"}}<textarea class="input" id="{{.Name}}" name="{{.Name}}" maxlength="{{.MaxLength}}">{{.Value}}</textarea>{{else if eq .Type "checkbox"}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="checkbox" value="true" {{if .Checked}}checked{{end}} {{if .Disabled}}disabled{{end}}>{{if not .Disabled}}<input type="hidden" name="{{.Name}}" value="false">{{end}}{{else}}<input class="input" id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" maxlength="{{.MaxLength}}">{{end}}</div>{{end}}<button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Save}}</button></form>{{end}}{{if .Avatar}}<section class="settings-section" aria-labelledby="avatar-settings-title"><h2 id="avatar-settings-title">{{.AvatarTitle}}</h2><img class="avatar" src="{{.AvatarPreview}}" alt="{{.AvatarCurrent}}"><form class="stack" method="post" action="{{.Action}}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="form_type" value="avatar"><div class="form-group"><label for="avatar_type">{{.AvatarTypeLabel}}</label><select class="input" id="avatar_type" name="type"><option value="gravatar" {{if eq .AvatarType "gravatar"}}selected{{end}}>{{.AvatarGravatar}}</option><option value="upload" {{if eq .AvatarType "upload"}}selected{{end}}>{{.AvatarUpload}}</option></select></div><div class="form-group"><label for="avatar_file">{{.AvatarUpload}}</label><input class="input" id="avatar_file" type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon,image/vnd.microsoft.icon"></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.AvatarSave}}</button></form><form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="form_type" value="avatar"><input type="hidden" name="type" value="gravatar"><button class="btn btn-secondary" type="submit" data-loading-text="{{$.Loading}}">{{.AvatarReset}}</button></form></section>{{end}}`))
 var userSecurityHomeTemplate = template.Must(template.New("user-security-home").Parse(`<ul><li><a href="/users/security/password">{{.Password}}</a></li><li><a href="/users/security/2fa">{{.TwoFactor}}</a></li><li><a href="/users/security/passkeys">{{.Passkeys}}</a></li><li><a href="/users/security/sessions">{{.Sessions}}</a></li></ul>`))
 var userPasswordFormTemplate = template.Must(template.New("user-password-form").Parse(`{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="/users/security/password"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label for="current_password">{{.Current}}</label><input class="input" type="password" id="current_password" name="current_password" autocomplete="current-password" required></div><div class="form-group"><label for="new_password">{{.New}}</label><input class="input" type="password" id="new_password" name="new_password" autocomplete="new-password" required></div><div class="form-group"><label for="confirm_password">{{.Confirm}}</label><input class="input" type="password" id="confirm_password" name="confirm_password" autocomplete="new-password" required></div><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.Save}}</button></form>`))
@@ -1266,7 +1266,19 @@ func (s *Server) handleUserTokensPage(w http.ResponseWriter, r *http.Request) {
 			writeLocalizedPageHTTPError(w, r, http.StatusForbidden)
 			return
 		}
-		payload, err := json.Marshal(map[string]string{"name": strings.TrimSpace(r.FormValue("name")), "scope": r.FormValue("scope")})
+		expiresIn := strings.TrimSpace(r.FormValue("expires_in"))
+		expiresAt := strings.TrimSpace(r.FormValue("expires_at"))
+		if expiresIn == "custom" && expiresAt != "" {
+			date, parseErr := time.Parse("2006-01-02", expiresAt)
+			if parseErr != nil {
+				writeLocalizedPageHTTPError(w, r, http.StatusUnprocessableEntity)
+				return
+			}
+			expiresAt = date.Add(24*time.Hour - time.Second).Format(time.RFC3339)
+		} else if expiresIn != "custom" {
+			expiresAt = ""
+		}
+		payload, err := json.Marshal(map[string]string{"name": strings.TrimSpace(r.FormValue("name")), "scope": r.FormValue("scope"), "expires_in": expiresIn, "expires_at": expiresAt})
 		if err != nil {
 			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 			return
@@ -1316,8 +1328,9 @@ func (s *Server) renderUserTokensPage(w http.ResponseWriter, r *http.Request, id
 		"CreatedLabel": catalog.T("auth.token_created", nil), "LastUsedLabel": catalog.T("admin.security_tokens.last_used", nil), "ExpiresLabel": catalog.T("admin.security_tokens.expiry", nil), "ActionsLabel": catalog.T("auth.actions", nil),
 		"Revoke": catalog.T("auth.revoke_token", nil), "Rotate": catalog.T("admin.security_tokens.rotate", nil), "Empty": catalog.T("auth.no_tokens", nil), "CreateToken": catalog.T("auth.create_token", nil),
 		"Cancel": catalog.T("common.cancel", nil), "Confirm": catalog.T("common.confirm", nil),
-		"Loading": catalog.T("common.loading", nil),
+		"Loading":   catalog.T("common.loading", nil),
 		"ReadScope": catalog.T("auth.scope_read", nil), "WriteScope": catalog.T("auth.scope_read_write", nil),
+		"ConfiguredDefault": "Configured default", "NeverExpires": catalog.T("admin.security_tokens.never", nil), "CustomExpiry": "Custom date", "ExpiryDateLabel": catalog.T("admin.security_tokens.expiry", nil),
 	})
 	page := publicPageTemplateData{Title: catalog.T("auth.token_management", nil), Lead: catalog.T("auth.tokens_description", nil), NoIndex: true, ContainerClass: "container-lg", CSRFToken: csrf, Sections: []renderedPageSection{{ID: "api-tokens", Title: catalog.T("pages.tokens", nil), Content: template.HTML(content)}}}
 	if strings.TrimSuffix(r.URL.Path, "/") == "/server/preferences/tokens" {
@@ -1419,8 +1432,18 @@ func (s *Server) handleRevokeUserTokenPage(w http.ResponseWriter, r *http.Reques
 		s.renderPrivatePageError(w, r, http.StatusNotFound)
 		return
 	}
-	if err := s.Store.DeleteAPIToken(r.Context(), token.ID); err != nil {
+	tokenStore, ok := s.Store.(store.UnifiedAPITokenStore)
+	if !ok {
+		writeLocalizedPageHTTPError(w, r, http.StatusServiceUnavailable)
+		return
+	}
+	deleted, err := tokenStore.DeleteOwnedAPIToken(r.Context(), "user", userIDString(identity.User.ID), token.ID)
+	if err != nil {
 		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.NotFound(w, r)
 		return
 	}
 	s.auditNetworkSecurity(r, "security.token_revoked", map[string]any{"token_id": maskedAPITokenID(token.ID), "owner_type": "user", "owner_id": token.UserID, "revoked_by": "user:" + token.UserID})
@@ -3170,20 +3193,28 @@ func writeHealthPage(s *Server, w http.ResponseWriter, r *http.Request, response
 		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
-	health := map[string]string{
-		"Status": response.Status, "Version": response.Version, "GoVersion": response.GoVersion,
-		"Mode": response.Mode, "Uptime": response.Uptime, "Database": response.Checks.Database,
-		"StatusLabel": catalog.T("health_page.status", nil), "VersionLabel": catalog.T("health_page.version", nil),
-		"GoVersionLabel": catalog.T("health_page.go_version", nil), "ModeLabel": catalog.T("health_page.mode", nil),
-		"UptimeLabel": catalog.T("health_page.uptime", nil), "DatabaseLabel": catalog.T("health_page.database", nil),
+	sections := []healthPageSection{
+		{ID: "health-version", Title: catalog.T("health.section.version", nil), Content: healthVersionTemplate(response, catalog, r)},
+		{ID: "health-runtime", Title: catalog.T("health.section.runtime", nil), Content: healthRuntimeTemplate(response, catalog, r)},
+		{ID: "health-cluster", Title: catalog.T("health.section.cluster", nil), Content: healthClusterTemplate(response, catalog)},
+		{ID: "health-features", Title: catalog.T("health.section.features", nil), Content: healthFeaturesTemplate(response, catalog)},
+		{ID: "health-checks", Title: catalog.T("health.section.checks", nil), Content: healthChecksTemplate(response, catalog)},
+		{ID: "health-stats", Title: catalog.T("health.section.stats", nil), Content: healthStatsTemplate(response, catalog)},
 	}
-	labels := make([]string, 0, len(response.DegradedReasons))
+	statusClass, statusIcon, statusLabel := healthStatusPresentation(response.Status, catalog)
+	lastChecked := formatRequestTime(r, response.Timestamp)
+	degradedReasons := make([]string, 0, len(response.DegradedReasons))
 	for _, reason := range response.DegradedReasons {
-		labels = append(labels, catalog.T("health_page."+reason, nil))
+		degradedReasons = append(degradedReasons, catalog.T("health.degraded_reasons."+reason, nil))
 	}
-	healthDetails := map[string]any{"Values": health, "ReasonsTitle": catalog.T("health_page.degraded_reasons", nil), "DegradedReasons": labels}
-	section := executeTemplate(healthDetailsTemplate, healthDetails)
-	data := publicPageTemplateData{Title: catalog.T("health_page.title", nil), Lead: catalog.T("health_page.lead", nil), Sections: []renderedPageSection{{ID: "health-details", Title: catalog.T("health_page.service", nil), Content: template.HTML(section)}}}
+	content := executeTemplate(healthPageTemplate, map[string]any{
+		"Project": response.Project, "StatusClass": statusClass, "StatusIcon": statusIcon,
+		"StatusLabel": statusLabel, "HealthLabel": catalog.T("health_page.title", nil), "DegradedReasons": degradedReasons,
+		"DegradedReasonsTitle": catalog.T("health.degraded_reasons_title", nil), "LastCheckedLabel": catalog.T("health.page.last_checked", nil),
+		"LastChecked": lastChecked, "Timestamp": response.Timestamp.UTC().Format(time.RFC3339), "RefreshLabel": catalog.T("health.page.refresh", nil),
+		"Sections": sections,
+	})
+	data := publicPageTemplateData{Title: response.Project.Name, Lead: response.Project.Tagline, MainContent: template.HTML(content), SEODescription: response.Project.Description}
 	if err := s.preparePageChrome(w, r, &data); err != nil {
 		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
@@ -3193,4 +3224,240 @@ func writeHealthPage(s *Server, w http.ResponseWriter, r *http.Request, response
 	}
 }
 
-var healthDetailsTemplate = template.Must(template.New("health-details").Parse(`<p class="health-status">{{.Values.Status}}</p>{{if .DegradedReasons}}<section aria-labelledby="health-degraded-reasons"><h2 id="health-degraded-reasons">{{.ReasonsTitle}}</h2><ul>{{range .DegradedReasons}}<li>{{.}}</li>{{end}}</ul></section>{{end}}<dl class="health-details"><dt>{{.Values.StatusLabel}}</dt><dd>{{.Values.Status}}</dd><dt>{{.Values.VersionLabel}}</dt><dd>{{.Values.Version}}</dd><dt>{{.Values.GoVersionLabel}}</dt><dd>{{.Values.GoVersion}}</dd><dt>{{.Values.ModeLabel}}</dt><dd>{{.Values.Mode}}</dd><dt>{{.Values.UptimeLabel}}</dt><dd>{{.Values.Uptime}}</dd><dt>{{.Values.DatabaseLabel}}</dt><dd>{{.Values.Database}}</dd></dl>`))
+type healthPageSection struct {
+	ID      string
+	Title   string
+	Content template.HTML
+}
+
+type healthCheckRow struct {
+	Label  string
+	Status string
+	Class  string
+	Icon   string
+}
+
+func healthVersionTemplate(response healthResponse, catalog *i18n.Catalog, r *http.Request) template.HTML {
+	buildDate := healthLocalizedTimestamp(response.Build.Date, catalog, r)
+	return template.HTML(executeTemplate(healthInfoTemplate, []healthInfoRow{
+		{Label: catalog.T("health.field.version", nil), Value: template.HTML(`<code>` + template.HTMLEscapeString(response.Version) + `</code>`)},
+		{Label: catalog.T("health.field.go_version", nil), Value: template.HTML(`<code>` + template.HTMLEscapeString(response.GoVersion) + `</code>`)},
+		{Label: catalog.T("health.field.commit", nil), Value: template.HTML(`<code class="long-string">` + template.HTMLEscapeString(response.Build.Commit) + `</code>`)},
+		{Label: catalog.T("health.field.build_date", nil), Value: template.HTML(`<time datetime="` + template.HTMLEscapeString(response.Build.Date) + `">` + template.HTMLEscapeString(buildDate) + `</time>`)},
+	}))
+}
+
+func healthRuntimeTemplate(response healthResponse, catalog *i18n.Catalog, r *http.Request) template.HTML {
+	return template.HTML(executeTemplate(healthInfoTemplate, []healthInfoRow{
+		{Label: catalog.T("health.field.uptime", nil), Value: template.HTML(template.HTMLEscapeString(healthHumanDuration(response.Uptime, catalog)))},
+		{Label: catalog.T("health.field.mode", nil), Value: template.HTML(`<span class="badge badge-` + template.HTMLEscapeString(response.Mode) + `">` + template.HTMLEscapeString(catalog.T("health.mode."+response.Mode, nil)) + `</span>`)},
+		{Label: catalog.T("health.field.checked", nil), Value: template.HTML(`<time datetime="` + template.HTMLEscapeString(response.Timestamp.UTC().Format(time.RFC3339)) + `">` + template.HTMLEscapeString(formatRequestTime(r, response.Timestamp)) + `</time>`)},
+	}))
+}
+
+func healthClusterTemplate(response healthResponse, catalog *i18n.Catalog) template.HTML {
+	cluster := response.Cluster
+	state := "disabled"
+	if cluster.Enabled {
+		state = cluster.Status
+	}
+	rows := []healthInfoRow{
+		{Label: catalog.T("health.field.cluster_status", nil), Value: template.HTML(`<span class="badge badge-neutral">` + template.HTMLEscapeString(catalog.T("health.cluster."+state, nil)) + `</span>`)},
+		{Label: catalog.T("health.field.node_count", nil), Value: template.HTML(template.HTMLEscapeString(strconv.Itoa(cluster.NodeCount) + " " + catalog.Plural("health.page.nodes", cluster.NodeCount, map[string]string{"count": strconv.Itoa(cluster.NodeCount)})))},
+	}
+	if cluster.Role != "" {
+		rows = append(rows, healthInfoRow{Label: catalog.T("health.field.cluster_role", nil), Value: template.HTML(template.HTMLEscapeString(catalog.T("health.cluster."+cluster.Role, nil)))})
+	}
+	content := executeTemplate(healthInfoTemplate, rows)
+	if cluster.Primary != "" {
+		content += executeTemplate(healthAddressTemplate, map[string]string{"ID": "health-primary", "Label": catalog.T("health.field.primary", nil), "Value": cluster.Primary, "Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil)})
+	}
+	if len(cluster.Nodes) > 0 {
+		content += executeTemplate(healthNodeListTemplate, map[string]any{"Label": catalog.T("health.field.nodes", nil), "Nodes": cluster.Nodes, "Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil)})
+	}
+	return template.HTML(content)
+}
+
+func healthFeaturesTemplate(response healthResponse, catalog *i18n.Catalog) template.HTML {
+	features := []healthFeatureRow{
+		{Label: catalog.T("health.feature.geoip", nil), Value: catalog.T("health.geoip."+response.Features.GeoIP, nil), Enabled: true},
+		{Label: catalog.T("health.feature.cache", nil), Value: catalog.T("health.cache.fallback", nil), Enabled: response.Features.Cache.Fallback},
+		{Label: catalog.T("health.feature.tor", nil), Value: healthOverlayValue(response.Features.Tor.Status, response.Features.Tor.Hostname, catalog), Enabled: response.Features.Tor.Enabled, Address: response.Features.Tor.Hostname},
+		{Label: catalog.T("health.feature.i2p", nil), Value: healthOverlayValue(response.Features.I2P.Status, response.Features.I2P.Hostname, catalog), Enabled: response.Features.I2P.Enabled, Address: response.Features.I2P.Hostname},
+	}
+	return template.HTML(executeTemplate(healthFeatureListTemplate, map[string]any{"Features": features, "Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil)}))
+}
+
+func healthChecksTemplate(response healthResponse, catalog *i18n.Catalog) template.HTML {
+	rows := []healthCheckRow{
+		healthCheckPresentation("database", response.Checks.Database, catalog),
+		healthCheckPresentation("cache", response.Checks.Cache, catalog),
+		healthCheckPresentation("disk", response.Checks.Disk, catalog),
+		healthCheckPresentation("scheduler", response.Checks.Scheduler, catalog),
+	}
+	if response.Checks.Cluster != "" {
+		rows = append(rows, healthCheckPresentation("cluster", response.Checks.Cluster, catalog))
+	}
+	if response.Checks.Tor != "" {
+		rows = append(rows, healthCheckPresentation("tor", response.Checks.Tor, catalog))
+	}
+	if response.Checks.I2P != "" {
+		rows = append(rows, healthCheckPresentation("i2p", response.Checks.I2P, catalog))
+	}
+	for _, key := range response.Checks.DynamicOrder {
+		if status, ok := response.Checks.Dynamic[key]; ok {
+			rows = append(rows, healthCheckPresentation(key, status, catalog))
+		}
+	}
+	return template.HTML(executeTemplate(healthChecksTableTemplate, map[string]any{"Rows": rows, "CheckLabel": catalog.T("health.field.check", nil), "StatusLabel": catalog.T("health.field.status", nil)}))
+}
+
+func healthStatsTemplate(response healthResponse, catalog *i18n.Catalog) template.HTML {
+	return template.HTML(executeTemplate(healthStatsListTemplate, []healthStatRow{
+		{Label: catalog.T("health.stat.requests_total", nil), Value: healthCount(response.Stats.RequestsTotal)},
+		{Label: catalog.T("health.stat.requests_24h", nil), Value: healthCount(response.Stats.Requests24h)},
+		{Label: catalog.T("health.stat.active_connections", nil), Value: healthCount(int64(response.Stats.ActiveConns))},
+	}))
+}
+
+type healthInfoRow struct {
+	Label string
+	Value template.HTML
+}
+
+type healthFeatureRow struct {
+	Label   string
+	Value   string
+	Enabled bool
+	Address string
+}
+
+type healthStatRow struct {
+	Label string
+	Value string
+}
+
+func healthStatusPresentation(status string, catalog *i18n.Catalog) (string, string, string) {
+	class, icon := "status-warning", "⚠️"
+	switch status {
+	case "healthy":
+		class, icon = "status-ok", "✅"
+	case "unhealthy", "shutting_down":
+		class, icon = "status-error", "❌"
+	}
+	return class, icon, catalog.T("health.status."+status, nil)
+}
+
+func healthCheckPresentation(key, status string, catalog *i18n.Catalog) healthCheckRow {
+	label, ok := healthCheckLabel(key, catalog)
+	if !ok {
+		kind, id, hasKind := strings.Cut(key, "_")
+		if hasKind {
+			label = catalog.T("health.check_kind."+kind, map[string]string{"id": id})
+		} else {
+			label = catalog.T("health.check.unknown", map[string]string{"key": key})
+		}
+	}
+	class, icon, word := "status-error", "❌", "error"
+	switch status {
+	case "ok":
+		class, icon, word = "status-ok", "✅", "ok"
+	case "degraded":
+		class, icon, word = "status-warning", "⚠️", "degraded"
+	}
+	return healthCheckRow{Label: label, Status: catalog.T("health.check_status."+word, nil), Class: class, Icon: icon}
+}
+
+func healthCheckLabel(key string, catalog *i18n.Catalog) (string, bool) {
+	known := map[string]bool{"database": true, "cache": true, "disk": true, "scheduler": true, "cluster": true, "tor": true, "i2p": true, "geoip_country": true, "cve_nvd": true}
+	if !known[key] {
+		return "", false
+	}
+	return catalog.T("health.check."+key, nil), true
+}
+
+func healthOverlayValue(status, hostname string, catalog *i18n.Catalog) string {
+	value := catalog.T("health.overlay."+status, nil)
+	if hostname != "" {
+		return value + " · " + hostname
+	}
+	return value
+}
+
+func healthLocalizedTimestamp(raw string, catalog *i18n.Catalog, r *http.Request) string {
+	if raw == "" {
+		return catalog.T("health.page.unknown", nil)
+	}
+	value, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return catalog.T("health.page.unknown", nil)
+	}
+	return formatRequestTime(r, value)
+}
+
+func healthHumanDuration(raw string, catalog *i18n.Catalog) string {
+	seconds, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		matches := regexp.MustCompile(`(\d+)([dhms])`).FindAllStringSubmatch(raw, -1)
+		if len(matches) == 0 {
+			return raw
+		}
+		for _, match := range matches {
+			count, parseErr := strconv.ParseInt(match[1], 10, 64)
+			if parseErr != nil {
+				return raw
+			}
+			switch match[2] {
+			case "d":
+				seconds += count * 86400
+			case "h":
+				seconds += count * 3600
+			case "m":
+				seconds += count * 60
+			case "s":
+				seconds += count
+			}
+		}
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	units := []struct {
+		seconds int64
+		key     string
+	}{{86400, "days"}, {3600, "hours"}, {60, "minutes"}, {1, "seconds"}}
+	parts := make([]string, 0, 2)
+	for _, unit := range units {
+		count := seconds / unit.seconds
+		if count == 0 && len(parts) == 0 && unit.key != "seconds" {
+			continue
+		}
+		if count > 0 || len(parts) == 0 {
+			parts = append(parts, catalog.Plural("health.duration."+unit.key, int(count), map[string]string{"count": strconv.FormatInt(count, 10)}))
+		}
+		seconds %= unit.seconds
+		if len(parts) == 2 {
+			break
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func healthCount(value int64) string {
+	text := strconv.FormatInt(value, 10)
+	if value < 0 {
+		return text
+	}
+	for index := len(text) - 3; index > 0; index -= 3 {
+		text = text[:index] + "," + text[index:]
+	}
+	return text
+}
+
+var healthPageTemplate = template.Must(template.New("health-page").Parse(`<div class="health-page"><header class="health-project-header"><h1 class="page-title">{{.Project.Name}}</h1>{{if .Project.Tagline}}<p class="page-lead">{{.Project.Tagline}}</p>{{end}}{{if .Project.Description}}<p>{{.Project.Description}}</p>{{end}}</header><div class="status health-status-banner {{.StatusClass}}" role="status" aria-label="{{.HealthLabel}}"><span aria-hidden="true">{{.StatusIcon}}</span><strong>{{.StatusLabel}}</strong></div>{{if .DegradedReasons}}<section class="health-degraded-reasons" aria-labelledby="health-degraded-reasons-title"><h2 id="health-degraded-reasons-title">{{.DegradedReasonsTitle}}</h2><ul>{{range .DegradedReasons}}<li>{{.}}</li>{{end}}</ul></section>{{end}}{{range .Sections}}<section class="section-card" aria-labelledby="{{.ID}}"><h2 class="section-card-heading" id="{{.ID}}">{{.Title}}</h2><div class="page-content">{{.Content}}</div></section>{{end}}<p class="health-refresh"><span>{{.LastCheckedLabel}} <time datetime="{{.Timestamp}}">{{.LastChecked}}</time></span><a class="health-refresh-link" href="/server/healthz">{{.RefreshLabel}}</a></p></div>`))
+var healthInfoTemplate = template.Must(template.New("health-info").Parse(`<dl class="info-list health-info">{{range .}}<dt class="info-label">{{.Label}}</dt><dd class="info-value">{{.Value}}</dd>{{end}}</dl>`))
+var healthAddressTemplate = template.Must(template.New("health-address").Parse(`<div class="code-block health-address"><strong>{{.Label}}</strong><code class="copy-value long-string" id="{{.ID}}">{{.Value}}</code><button class="copy-btn" type="button" data-copy="{{.ID}}" data-copy-success="{{.Copied}}" data-copy-failure="{{.Failed}}">{{.Copy}}</button><span aria-live="polite"></span></div>`))
+var healthNodeListTemplate = template.Must(template.New("health-node-list").Parse(`<h3>{{.Label}}</h3><ul class="node-list">{{range $index, $node := .Nodes}}<li class="node-item"><code class="copy-value long-string" id="health-node-{{$index}}">{{$node}}</code><button class="copy-btn" type="button" data-copy="health-node-{{$index}}" data-copy-success="{{$.Copied}}" data-copy-failure="{{$.Failed}}">{{$.Copy}}</button><span aria-live="polite"></span></li>{{end}}</ul>`))
+var healthFeatureListTemplate = template.Must(template.New("health-features").Parse(`<ul class="feature-list health-feature-list">{{range $index, $feature := .Features}}<li class="{{if $feature.Enabled}}feature-enabled{{else}}feature-disabled{{end}}"><span aria-hidden="true">{{if $feature.Enabled}}✓{{else}}–{{end}}</span><strong>{{$feature.Label}}</strong><span>{{$feature.Value}}</span>{{if $feature.Address}}<span class="code-block health-feature-address"><code class="copy-value long-string" id="health-feature-{{$index}}">{{$feature.Address}}</code><button class="copy-btn" type="button" data-copy="health-feature-{{$index}}" data-copy-success="{{$.Copied}}" data-copy-failure="{{$.Failed}}">{{$.Copy}}</button><span aria-live="polite"></span></span>{{end}}</li>{{end}}</ul>`))
+var healthChecksTableTemplate = template.Must(template.New("health-checks").Parse(`<div class="table-wrapper"><table class="data-table health-check-table"><thead><tr><th scope="col">{{.CheckLabel}}</th><th scope="col">{{.StatusLabel}}</th></tr></thead><tbody>{{range .Rows}}<tr><th scope="row">{{.Label}}</th><td><span class="status {{.Class}}"><span aria-hidden="true">{{.Icon}}</span> {{.Status}}</span></td></tr>{{end}}</tbody></table></div>`))
+var healthStatsListTemplate = template.Must(template.New("health-stats").Parse(`<dl class="info-list stats-grid health-stats">{{range .}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>`))

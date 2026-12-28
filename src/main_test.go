@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -538,7 +539,7 @@ func TestHandleMaintenanceGuidanceCommands(t *testing.T) {
 	}{
 		{name: "help", cmd: "help", want: []string{"backup test", "setup-token", "mode <production|development|debug>"}},
 		{name: "update", cmd: "update", want: []string{"Server update:", "Download latest binary"}},
-		{name: "setup", cmd: "setup", want: []string{"Setup guide:", "Database auto-created"}},
+		{name: "setup", cmd: "setup", want: []string{"First-run setup state initialized"}},
 		{name: "production mode", cmd: "mode", args: []string{"production"}, want: []string{"Configured application mode as production", "Restart the server"}},
 		{name: "debug mode", cmd: "mode", args: []string{"debug"}, want: []string{"Configured application mode as debug", "Restart the server"}},
 	}
@@ -561,6 +562,130 @@ func TestHandleMaintenance_Setup(t *testing.T) {
 	if out == "" {
 		t.Error("maintenance setup output should not be empty")
 	}
+}
+
+func TestMaintenanceSetupCredentialsWritesOnlyRecoveryMarker(t *testing.T) {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DATABASE_DRIVER", "CACHE_URL", "CACHE_TYPE", "CACHE_HOST", "CACHE_PORT", "CACHE_DB", "CACHE_USER", "CACHE_PASSWORD"} {
+		t.Setenv(name, "")
+	}
+	if !runningAsRoot() {
+		t.Skip("root-only recovery CLI")
+	}
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dbDir := filepath.Join(root, "db")
+	logDir := filepath.Join(root, "log")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dbDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	database, err := store.NewSQLiteStore(filepath.Join(dbDir, "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateAdmin(t.Context(), &model.Admin{Username: "cli-recovery-primary", Password: admin.HashPassword("Current-Primary-Password-2026!"), Role: "primary", Enabled: true}); err != nil {
+		_ = database.Close()
+		t.Fatal(err)
+	}
+	if err := database.SetSetupComplete(t.Context(), true); err != nil {
+		_ = database.Close()
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	appPaths := &paths.Paths{Config: configDir, DB: dbDir, Log: logDir}
+	args := []string{"credentials", "--confirm", maintenanceSetupConfirmation("credentials")}
+	if err := handleMaintenanceSetup(appPaths, args); err != nil {
+		t.Fatal(err)
+	}
+	state, err := admin.ReadSetupRecoveryState(filepath.Join(configDir, "setup_token.txt"))
+	if err != nil || state.Scope != "credentials" || state.ReplacesRestore {
+		t.Fatalf("CLI recovery marker = %#v, err=%v", state, err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
+		t.Fatalf("setup recovery unexpectedly wrote server.yml: %v", err)
+	}
+}
+
+func TestMaintenanceRestoreRecoveryTokenWritesRestoreMarker(t *testing.T) {
+	admin.SetSetupComplete(false)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	configDir := t.TempDir()
+	tokenPath := filepath.Join(configDir, "setup_token.txt")
+	token, err := createMaintenanceSetupRecoveryToken(t.Context(), config.Default(), nil, configDir, tokenPath, "restore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := admin.ReadSetupRecoveryState(tokenPath)
+	if err != nil || state.Scope != "restore" || !admin.ValidateSetupToken(token) {
+		t.Fatalf("CLI restore recovery marker = %#v, token_valid=%t, err=%v", state, admin.ValidateSetupToken(token), err)
+	}
+}
+
+func TestClusterSetupRecoveryTokenRotationPreservesScopeAndRestoreLink(t *testing.T) {
+	admin.SetSetupComplete(false)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	database := &clusterSetupRecoveryTestStore{values: make(map[string]string)}
+	restoreToken, err := createClusterSetupRecoveryToken(t.Context(), database, "restore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentialsToken, err := createClusterSetupRecoveryToken(t.Context(), database, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateStore := store.ClusterStateStore(database)
+	encoded, err := stateStore.GetClusterState(t.Context(), "recovery.marker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker struct {
+		Scope           string `json:"scope"`
+		ReplacesRestore bool   `json:"replaces_restore"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &marker); err != nil || marker.Scope != "credentials" || !marker.ReplacesRestore {
+		t.Fatalf("cluster recovery marker = %#v, err=%v", marker, err)
+	}
+	rotatedToken, err := rotateClusterSetupToken(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admin.ValidateSetupToken(restoreToken) || admin.ValidateSetupToken(credentialsToken) || !admin.ValidateSetupToken(rotatedToken) {
+		t.Fatal("cluster recovery token rotation did not invalidate prior tokens")
+	}
+	encoded, err = stateStore.GetClusterState(t.Context(), "recovery.marker")
+	if err != nil || json.Unmarshal([]byte(encoded), &marker) != nil || marker.Scope != "credentials" || !marker.ReplacesRestore {
+		t.Fatalf("rotated cluster recovery marker = %#v, err=%v", marker, err)
+	}
+}
+
+type clusterSetupRecoveryTestStore struct {
+	store.Store
+	values map[string]string
+}
+
+func (s *clusterSetupRecoveryTestStore) GetClusterState(_ context.Context, key string) (string, error) {
+	return s.values[key], nil
+}
+
+func (s *clusterSetupRecoveryTestStore) SetClusterState(_ context.Context, key, value string, _ *string) error {
+	s.values[key] = value
+	return nil
+}
+
+func (s *clusterSetupRecoveryTestStore) CompareAndSwapClusterState(_ context.Context, key, expected, value string, _ *string) (bool, error) {
+	if s.values[key] != expected {
+		return false, nil
+	}
+	s.values[key] = value
+	return true, nil
+}
+
+func (*clusterSetupRecoveryTestStore) EnsureClusterID(context.Context) (string, error) {
+	return "cluster_recovery_test", nil
 }
 
 func TestVerifyMaintenanceRestoreAdmin(t *testing.T) {

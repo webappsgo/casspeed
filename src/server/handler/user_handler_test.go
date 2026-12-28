@@ -29,6 +29,50 @@ func authenticatedUserRequest(store *mockStore, method, path, body string) *http
 	return req
 }
 
+func TestUserTokenExpiryUsesConfiguredDefaultAndMaximum(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	custom := "2026-01-11T00:00:00Z"
+	tooLong := "2026-01-12T00:00:00Z"
+	sevenDays := "7d"
+	tests := []struct {
+		name          string
+		request       model.CreateUserTokenRequest
+		defaultExpiry time.Duration
+		maxExpiry     time.Duration
+		wantExpiry    *time.Time
+		wantValid     bool
+	}{
+		{name: "default never", maxExpiry: 365 * 24 * time.Hour, wantValid: true},
+		{name: "configured default", defaultExpiry: 24 * time.Hour, maxExpiry: 365 * 24 * time.Hour, wantExpiry: timePointer(now.Add(24 * time.Hour)), wantValid: true},
+		{name: "explicit never", request: model.CreateUserTokenRequest{ExpiresIn: stringPointer("never")}, defaultExpiry: 24 * time.Hour, maxExpiry: 365 * 24 * time.Hour, wantValid: true},
+		{name: "preset within cap", request: model.CreateUserTokenRequest{ExpiresIn: &sevenDays}, maxExpiry: 7 * 24 * time.Hour, wantExpiry: timePointer(now.Add(7 * 24 * time.Hour)), wantValid: true},
+		{name: "preset above cap", request: model.CreateUserTokenRequest{ExpiresIn: stringPointer("1y")}, maxExpiry: 180 * 24 * time.Hour, wantExpiry: timePointer(now.Add(180 * 24 * time.Hour)), wantValid: true},
+		{name: "custom within cap", request: model.CreateUserTokenRequest{ExpiresIn: stringPointer("custom"), ExpiresAt: &custom}, maxExpiry: 10 * 24 * time.Hour, wantExpiry: timePointer(now.Add(10 * 24 * time.Hour)), wantValid: true},
+		{name: "custom above cap", request: model.CreateUserTokenRequest{ExpiresIn: stringPointer("custom"), ExpiresAt: &tooLong}, maxExpiry: 10 * 24 * time.Hour},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, valid := userTokenExpiry(test.request, now, test.defaultExpiry, test.maxExpiry)
+			if valid != test.wantValid {
+				t.Fatalf("expiry validity = %t, want %t", valid, test.wantValid)
+			}
+			if test.wantExpiry == nil {
+				if got != nil {
+					t.Fatalf("expiry = %v, want no expiry", got)
+				}
+				return
+			}
+			if got == nil || !got.Equal(*test.wantExpiry) {
+				t.Fatalf("expiry = %v, want %v", got, test.wantExpiry)
+			}
+		})
+	}
+}
+
+func stringPointer(value string) *string { return &value }
+
+func timePointer(value time.Time) *time.Time { return &value }
+
 func TestRegistrationEmailDomainPolicy(t *testing.T) {
 	h := NewUserHandler(nil)
 	h.SetRegistrationEmailDomains([]string{"example.com"}, []string{"blocked.example.com"})

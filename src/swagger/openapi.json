@@ -389,6 +389,10 @@
                         "enabled": {
                           "type": "boolean"
                         },
+                        "node_count": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
                         "nodes": {
                           "items": {
                             "type": "string"
@@ -410,10 +414,6 @@
                       ],
                       "type": "object"
                     },
-                    "cluster_size": {
-                      "format": "int64",
-                      "type": "integer"
-                    },
                     "degraded_reasons": {
                       "items": {
                         "type": "string"
@@ -423,8 +423,20 @@
                     "features": {
                       "additionalProperties": false,
                       "properties": {
+                        "cache": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ],
+                          "type": "object"
+                        },
                         "geoip": {
-                          "type": "boolean"
+                          "type": "string"
                         },
                         "i2p": {
                           "additionalProperties": false,
@@ -485,6 +497,7 @@
                       },
                       "required": [
                         "geoip",
+                        "cache",
                         "tor",
                         "i2p"
                       ],
@@ -492,12 +505,6 @@
                     },
                     "go_version": {
                       "type": "string"
-                    },
-                    "is_primary": {
-                      "type": "boolean"
-                    },
-                    "is_secondary": {
-                      "type": "boolean"
                     },
                     "maintenance": {
                       "additionalProperties": false,
@@ -553,6 +560,9 @@
                     "mode": {
                       "type": "string"
                     },
+                    "pending_restart": {
+                      "type": "boolean"
+                    },
                     "project": {
                       "additionalProperties": false,
                       "properties": {
@@ -572,6 +582,12 @@
                         "description"
                       ],
                       "type": "object"
+                    },
+                    "restart_reason": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "stats": {
                       "additionalProperties": {
@@ -604,9 +620,6 @@
                     "mode",
                     "timestamp",
                     "cluster",
-                    "cluster_size",
-                    "is_primary",
-                    "is_secondary",
                     "features",
                     "checks",
                     "stats"
@@ -3083,6 +3096,10 @@
                         "enabled": {
                           "type": "boolean"
                         },
+                        "node_count": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
                         "nodes": {
                           "items": {
                             "type": "string"
@@ -3104,10 +3121,6 @@
                       ],
                       "type": "object"
                     },
-                    "cluster_size": {
-                      "format": "int64",
-                      "type": "integer"
-                    },
                     "degraded_reasons": {
                       "items": {
                         "type": "string"
@@ -3117,8 +3130,20 @@
                     "features": {
                       "additionalProperties": false,
                       "properties": {
+                        "cache": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ],
+                          "type": "object"
+                        },
                         "geoip": {
-                          "type": "boolean"
+                          "type": "string"
                         },
                         "i2p": {
                           "additionalProperties": false,
@@ -3179,6 +3204,7 @@
                       },
                       "required": [
                         "geoip",
+                        "cache",
                         "tor",
                         "i2p"
                       ],
@@ -3186,12 +3212,6 @@
                     },
                     "go_version": {
                       "type": "string"
-                    },
-                    "is_primary": {
-                      "type": "boolean"
-                    },
-                    "is_secondary": {
-                      "type": "boolean"
                     },
                     "maintenance": {
                       "additionalProperties": false,
@@ -3247,6 +3267,9 @@
                     "mode": {
                       "type": "string"
                     },
+                    "pending_restart": {
+                      "type": "boolean"
+                    },
                     "project": {
                       "additionalProperties": false,
                       "properties": {
@@ -3266,6 +3289,12 @@
                         "description"
                       ],
                       "type": "object"
+                    },
+                    "restart_reason": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "stats": {
                       "additionalProperties": {
@@ -3298,9 +3327,6 @@
                     "mode",
                     "timestamp",
                     "cluster",
-                    "cluster_size",
-                    "is_primary",
-                    "is_secondary",
                     "features",
                     "checks",
                     "stats"
@@ -5317,7 +5343,7 @@
         "x-text-message": "Retrieved successfully"
       },
       "post": {
-        "description": "Create a server backup.",
+        "description": "Create a verified server backup. An optional password encrypts this archive.",
         "operationId": "createAdminBackup",
         "parameters": [
           {
@@ -5407,7 +5433,7 @@
     },
     "/server/{adminPath}/backup/settings": {
       "get": {
-        "description": "Return backup scheduling and retention settings.",
+        "description": "Return backup scheduling, retention, and derived encryption state without returning the password.",
         "operationId": "getAdminBackupSettings",
         "parameters": [
           {
@@ -5439,7 +5465,7 @@
         "x-text-message": "Retrieved successfully"
       },
       "patch": {
-        "description": "Validate and save backup scheduling and retention settings.",
+        "description": "Validate and save partial nested backup settings. Unknown keys return 400 and invalid values return 422.",
         "operationId": "updateAdminBackupSettings",
         "parameters": [
           {
@@ -5484,7 +5510,7 @@
     },
     "/server/{adminPath}/backup/test": {
       "post": {
-        "description": "Check configured backup storage availability.",
+        "description": "Verify one named archive or the default restore set. Encrypted archives require their password.",
         "operationId": "testAdminBackup",
         "parameters": [
           {
@@ -5520,7 +5546,7 @@
             "description": "Operation result"
           }
         },
-        "summary": "Test backup storage",
+        "summary": "Verify backup",
         "x-authentication": "operator",
         "x-mcp-excluded": true,
         "x-operator-only": true,
@@ -14847,6 +14873,51 @@
         "x-text-message": "OK"
       }
     },
+    "/server/{adminPath}/setup/recovery": {
+      "post": {
+        "description": "Replace the primary administrator password and profile token using a recovery-scoped setup credential.",
+        "operationId": "recoverAdminCredentials",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "adminPath",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Operation result"
+          }
+        },
+        "summary": "Recover administrator credentials",
+        "x-authentication": "operator",
+        "x-mcp-excluded": true,
+        "x-operator-only": true,
+        "x-text-message": "OK"
+      }
+    },
     "/server/{adminPath}/setup/security": {
       "post": {
         "description": "Configure administrator security during first-run setup.",
@@ -16204,7 +16275,7 @@
         "x-text-message": "Retrieved successfully"
       },
       "post": {
-        "description": "Create a regular user account from the administrator interface.",
+        "description": "Create a pending-activation account with no password hash and a one-use activation link that expires after 24 hours. The link is emailed when SMTP is available; otherwise it is returned once. The response includes a masked email, pending_activation status, the nullable activation URL, and delivery state.",
         "operationId": "createModeratedUser",
         "parameters": [
           {
@@ -16228,7 +16299,29 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "format": "email",
+                    "type": "string"
+                  },
+                  "role": {
+                    "default": "user",
+                    "enum": [
+                      "admin",
+                      "moderator",
+                      "user"
+                    ],
+                    "type": "string"
+                  },
+                  "username": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username",
+                  "email"
+                ],
                 "type": "object"
               }
             }
@@ -24619,7 +24712,7 @@
         "x-text-message": "Tokens retrieved"
       },
       "post": {
-        "description": "Create a token and return its secret once with 201. Name is required; scope defaults to read; expiry is an optional RFC3339 timestamp. Responses are not stored.",
+        "description": "Create a named token and return its secret once with 201. Name is required; scope defaults to global. expires_in accepts never, 7d, 1m, 6m, 1y, or custom; omitted or empty uses security.tokens.default_expiry (default 0, never), and expiring tokens cannot exceed security.tokens.max_expiry (default 365d). For custom expiry, set expires_in to custom and provide expires_at as a future RFC3339 UTC timestamp. Invalid name or scope returns 400; invalid expiry or expiry beyond max_expiry returns 422. All token responses set Cache-Control: no-store.",
         "operationId": "createUserToken",
         "requestBody": {
           "content": {
@@ -24629,6 +24722,17 @@
                 "properties": {
                   "expires_at": {
                     "format": "date-time",
+                    "type": "string"
+                  },
+                  "expires_in": {
+                    "enum": [
+                      "never",
+                      "7d",
+                      "1m",
+                      "6m",
+                      "1y",
+                      "custom"
+                    ],
                     "type": "string"
                   },
                   "name": {
@@ -24722,7 +24826,7 @@
                 }
               }
             },
-            "description": "Invalid token name, scope, or expiry"
+            "description": "Invalid token name or scope"
           },
           "401": {
             "content": {
@@ -24734,6 +24838,17 @@
               }
             },
             "description": "Authentication required"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid expiry or expiry exceeds configured maximum"
           },
           "500": {
             "content": {
@@ -24957,7 +25072,7 @@
     },
     "/users/tokens/{token_id}/rotate": {
       "post": {
-        "description": "Replace one of the authenticated user's API tokens in place, preserve its name, scope, and expiry, immediately invalidate the old secret, and return exactly its id and the new secret once with 200. Responses are not stored.",
+        "description": "Replace one of the authenticated user's API tokens in place, preserve its name and scope, and keep its expiry bounded by the current security.tokens.max_expiry (default 365d). A non-expiring token remains non-expiring. The old secret is invalidated immediately; the new id and secret are returned once with 200. All token responses set Cache-Control: no-store.",
         "operationId": "rotateUserToken",
         "parameters": [
           {

@@ -1,4 +1,4 @@
-# AI Rules (PART 0, 1)
+# AI Rules (PART 0, 1, 37)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
@@ -9,6 +9,7 @@
 - Never weaken authentication, validation, rate limits, privacy, or another security control for convenience.
 
 ## CRITICAL - ALWAYS DO
+- Before every change, search and read the current spec, implementation, tests, and every project location that states the same topic; inventory the topic, update all applicable sources, then search again.
 - Walk every current AI.md PART line by line when auditing; record checked requirements and follow cross-references without skipping ahead.
 - Read the complete relevant PART and its cross-references before implementing; return to the original requirement after each cross-reference.
 - Treat IDEA.md as product scope and SPEC.md as explicit project overrides; implement every mandatory and activated optional requirement.
@@ -25,4 +26,4 @@
 Follow the current AI.md PART, then its dependencies, tests, docs, and completion checklist.
 
 ---
-For complete details, see AI.md PART 0, 1.
+For complete details, see AI.md PART 0, 1, 37.

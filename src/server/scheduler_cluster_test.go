@@ -12,6 +12,7 @@ import (
 func TestSchedulerBuiltinTaskTypesMatchClusterScope(t *testing.T) {
 	for taskID, want := range map[string]string{
 		"ssl_renewal":                "global",
+		"cookie_key_rotation":        "global",
 		"geoip_update":               "global",
 		"blocklist_update":           "global",
 		"ip_block_cleanup":           "global",
@@ -53,7 +54,7 @@ func TestSchedulerRegistersEveryAlwaysOnBuiltinTaskWithHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Scheduler.Stop)
-	want := strings.Fields(`ssl_renewal geoip_update blocklist_update security_cleanup keyserver_retry cve_update update_check session_cleanup privacy_request_worker privacy_request_cleanup public_ip_refresh ip_block_cleanup token_cleanup log_rotation backup_daily backup_hourly healthcheck_self health_probe`)
+	want := strings.Fields(`ssl_renewal cookie_key_rotation geoip_update blocklist_update security_cleanup keyserver_retry cve_update update_check session_cleanup privacy_request_worker privacy_request_cleanup public_ip_refresh ip_block_cleanup token_cleanup log_rotation backup_daily backup_hourly healthcheck_self health_probe`)
 	for _, id := range want {
 		task, err := server.Scheduler.GetTask(id)
 		if err != nil {
@@ -66,6 +67,7 @@ func TestSchedulerRegistersEveryAlwaysOnBuiltinTaskWithHandler(t *testing.T) {
 	}
 	wantSchedules := map[string]string{
 		"ssl_renewal": "0 3 * * *", "geoip_update": "0 3 * * 0", "blocklist_update": "0 4 * * *",
+		"cookie_key_rotation": "20 3 * * *",
 		"security_cleanup": "30 3 * * *", "keyserver_retry": "@every 15m", "cve_update": "0 5 * * *",
 		"update_check": "0 6 * * *", "session_cleanup": "*/15 * * * *", "privacy_request_worker": "*/1 * * * *",
 		"privacy_request_cleanup": "45 3 * * *", "public_ip_refresh": "@every 12h", "ip_block_cleanup": "@every 1m",
@@ -167,7 +169,7 @@ func TestSchedulerSkippableFlagsMatchBuiltInContract(t *testing.T) {
 		"keyserver_retry": {Enabled: false}, "ip_block_cleanup": {Enabled: false},
 		"privacy_request_cleanup": {Enabled: false},
 	}
-	for _, taskID := range []string{"ssl_renewal", "security_cleanup", "keyserver_retry", "ip_block_cleanup", "privacy_request_cleanup", "session_cleanup", "privacy_request_worker", "token_cleanup", "healthcheck_self"} {
+	for _, taskID := range []string{"ssl_renewal", "cookie_key_rotation", "security_cleanup", "keyserver_retry", "ip_block_cleanup", "privacy_request_cleanup", "session_cleanup", "privacy_request_worker", "token_cleanup", "healthcheck_self"} {
 		task := server.configuredSchedulerTask(taskID, taskID, "@hourly", func(context.Context) error { return nil })
 		if !task.Enabled {
 			t.Errorf("non-skippable task %q was disabled by configuration", taskID)

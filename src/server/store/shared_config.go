@@ -33,6 +33,10 @@ type ClusterStateStore interface {
 	EnsureClusterID(context.Context) (string, error)
 }
 
+type ClusterStateDeleter interface {
+	DeleteClusterState(context.Context, string, string, *string) (bool, error)
+}
+
 type ClusterInitializerStore interface {
 	InitializeCluster(context.Context, string, string) (string, bool, error)
 }
@@ -154,11 +158,11 @@ func (s *SQLiteStore) migrateRemoteConfigSchema(driver string) error {
 		statements = []string{
 			"CREATE TABLE IF NOT EXISTS srv_cluster_nodes (id VARCHAR(255) NOT NULL PRIMARY KEY, hostname VARCHAR(255) NOT NULL UNIQUE, ip_address VARCHAR(255) NOT NULL DEFAULT '', public_url TEXT NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', version VARCHAR(255) NOT NULL DEFAULT '', commit_hash VARCHAR(255) NOT NULL DEFAULT '', status VARCHAR(32) NOT NULL DEFAULT 'healthy', last_heartbeat TIMESTAMP NOT NULL, joined_at TIMESTAMP NOT NULL, system_info LONGTEXT NOT NULL, installation_secret_version BIGINT NOT NULL DEFAULT 0, server_security_encryption_key_version BIGINT NOT NULL DEFAULT 0, cookie_signing_key_version BIGINT NOT NULL DEFAULT 0, csrf_token_secret_version BIGINT NOT NULL DEFAULT 0, learned_origins_version TIMESTAMP NULL)",
 			"CREATE TABLE IF NOT EXISTS srv_cluster_join_tokens (id VARCHAR(255) NOT NULL PRIMARY KEY, token_hash VARCHAR(255) NOT NULL UNIQUE, created_by VARCHAR(255) NOT NULL, hostname VARCHAR(255) NOT NULL DEFAULT '', label VARCHAR(255) NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP NULL, used_by VARCHAR(255) NULL, lockout_until TIMESTAMP NULL)",
-			"CREATE TABLE IF NOT EXISTS srv_secrets (`key` VARCHAR(255) NOT NULL PRIMARY KEY, value_enc LONGTEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)",
-			`CREATE TABLE IF NOT EXISTS srv_secrets_meta (id INTEGER NOT NULL PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, CHECK (id = 1))`,
-			"CREATE TABLE IF NOT EXISTS srv_config (`key` VARCHAR(255) NOT NULL PRIMARY KEY, value LONGTEXT NOT NULL, updated_by VARCHAR(255) NOT NULL DEFAULT 'admin', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, revision BIGINT NOT NULL DEFAULT 1)",
-			`CREATE TABLE IF NOT EXISTS srv_config_meta (id INTEGER NOT NULL PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, CHECK (id = 1))`,
-			"CREATE TABLE IF NOT EXISTS srv_cluster_state (`key` VARCHAR(255) NOT NULL, value LONGTEXT NOT NULL, node_id VARCHAR(255) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (`key`,node_id))",
+			"CREATE TABLE IF NOT EXISTS srv_secrets (`key` VARCHAR(255) NOT NULL PRIMARY KEY, value_enc LONGTEXT NOT NULL, version BIGINT NOT NULL, updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), updated_by VARCHAR(255) NOT NULL)",
+			`CREATE TABLE IF NOT EXISTS srv_secrets_meta (id INTEGER NOT NULL PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0, updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), CHECK (id = 1))`,
+			"CREATE TABLE IF NOT EXISTS srv_config (`key` VARCHAR(255) NOT NULL PRIMARY KEY, value LONGTEXT NOT NULL, updated_by VARCHAR(255) NOT NULL DEFAULT 'admin', updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), revision BIGINT NOT NULL DEFAULT 1)",
+			`CREATE TABLE IF NOT EXISTS srv_config_meta (id INTEGER NOT NULL PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0, updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), CHECK (id = 1))`,
+			"CREATE TABLE IF NOT EXISTS srv_cluster_state (`key` VARCHAR(255) NOT NULL, value LONGTEXT NOT NULL, node_id VARCHAR(255) NOT NULL DEFAULT '', updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), PRIMARY KEY (`key`,node_id))",
 		}
 	case "mssql":
 		statements = []string{
@@ -180,11 +184,15 @@ func (s *SQLiteStore) migrateRemoteConfigSchema(driver string) error {
 			database = s.server()
 		}
 		if _, err := database.Exec(statement); err != nil {
-			return fmt.Errorf("migrate shared configuration schema: %w", err)
+			prepared, _, prepareErr := database.prepare(statement, nil)
+			if prepareErr != nil {
+				return fmt.Errorf("prepare shared configuration schema statement %q: %w", statement, prepareErr)
+			}
+			return fmt.Errorf("migrate shared configuration schema statement %q (prepared %q): %w", statement, prepared, err)
 		}
 	}
 	if driver == "mysql" {
-		if _, err := s.db.Exec(`INSERT INTO srv_secrets_meta(id,version) VALUES(1,0) ON DUPLICATE KEY UPDATE id=VALUES(id)`); err != nil {
+		if _, err := s.db.Exec(`INSERT IGNORE INTO srv_secrets_meta(id,version) VALUES(1,0)`); err != nil {
 			return fmt.Errorf("initialize cluster secrets metadata: %w", err)
 		}
 	}
@@ -203,7 +211,7 @@ func (s *SQLiteStore) migrateRemoteConfigSchema(driver string) error {
 				return fmt.Errorf("add shared config revision column: %w", err)
 			}
 		}
-		if _, err := s.db.Exec(`INSERT INTO srv_config_meta(id,version) VALUES(1,0) ON DUPLICATE KEY UPDATE id=VALUES(id)`); err != nil {
+		if _, err := s.db.Exec(`INSERT IGNORE INTO srv_config_meta(id,version) VALUES(1,0)`); err != nil {
 			return fmt.Errorf("initialize shared config metadata: %w", err)
 		}
 	}
@@ -597,6 +605,29 @@ func (s *SQLiteStore) CompareAndSwapClusterState(ctx context.Context, key, expec
 		return false, err
 	}
 	return updatedState, nil
+}
+
+// DeleteClusterState removes one global or node-scoped state value conditionally.
+func (s *SQLiteStore) DeleteClusterState(ctx context.Context, key, expected string, nodeID *string) (bool, error) {
+	if strings.TrimSpace(key) == "" {
+		return false, errors.New("cluster state key is required")
+	}
+	existingNode := ""
+	if nodeID != nil {
+		existingNode = *nodeID
+	}
+	deleted := false
+	keyColumn := sharedConfigKeyColumn(s.dialect)
+	err := writeStoreTransaction(ctx, s.server(), func(tx sqlTransaction) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM cluster_state WHERE `+keyColumn+`=? AND node_id=? AND value=?`, key, existingNode, expected)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		deleted = count == 1
+		return err
+	})
+	return deleted, err
 }
 
 func (s *SQLiteStore) EnsureClusterID(ctx context.Context) (string, error) {

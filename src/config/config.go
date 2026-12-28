@@ -1171,11 +1171,19 @@ type LLMSCustomSection struct {
 type ServerSecurityConfig struct {
 	Reports        SecurityReportsConfig    `yaml:"reports" json:"reports"`
 	Password       PasswordPolicyConfig     `yaml:"password" json:"password"`
+	Tokens         SecurityTokensConfig     `yaml:"tokens" json:"tokens"`
 	AccountLockout AccountLockoutConfig     `yaml:"account_lockout" json:"account_lockout"`
 	IPBlock        IPBlockConfig            `yaml:"ip_blocks" json:"ip_blocks"`
 	Allowlist      []SecurityAllowlistEntry `yaml:"allowlist" json:"allowlist"`
 	Blocklist      []string                 `yaml:"blocklist" json:"blocklist"`
 	Blocklists     BlocklistsConfig         `yaml:"blocklists" json:"blocklists"`
+}
+
+// SecurityTokensConfig controls expiry defaults and limits for API tokens.
+type SecurityTokensConfig struct {
+	DefaultExpiry    string `yaml:"default_expiry" json:"default_expiry"`
+	MaxExpiry        string `yaml:"max_expiry" json:"max_expiry"`
+	RotationReminder string `yaml:"rotation_reminder" json:"rotation_reminder"`
 }
 
 // PasswordPolicyConfig defines password validation and rotation behavior.
@@ -1444,6 +1452,9 @@ func Default() *Config {
 					"ssl_renewal": {
 						Enabled: true, Schedule: "0 3 * * *",
 					},
+					"cookie_key_rotation": {
+						Enabled: true, Schedule: "20 3 * * *",
+					},
 					"update_check": {
 						Enabled: true, Schedule: "0 6 * * *",
 					},
@@ -1508,6 +1519,7 @@ func Default() *Config {
 			Security: ServerSecurityConfig{
 				Reports:        SecurityReportsConfig{RetentionDays: 365},
 				Password:       PasswordPolicyConfig{MinLength: 8},
+				Tokens:         SecurityTokensConfig{DefaultExpiry: "0", MaxExpiry: "365d", RotationReminder: "90d"},
 				AccountLockout: AccountLockoutConfig{SoftLockAttempts: 5, SoftLockWindow: "15m", SoftLockDuration: "15m", HardLockAttempts: 10, HardLockWindow: "1h", HardLockDuration: "1h", PermanentLockAttempts: 15, PermanentLockWindow: "24h"},
 				IPBlock:        IPBlockConfig{Enabled: true, Escalation: true, FirstDuration: "1h", MaxDuration: "168h", HistoryRetentionDays: 90},
 				Allowlist:      []SecurityAllowlistEntry{}, Blocklist: []string{},
@@ -1576,11 +1588,7 @@ func applyI2PEnvironment(cfg *Config) error {
 	if !exists {
 		return nil
 	}
-	enabled, err := ParseBool(value, cfg.Server.I2P.Enabled)
-	if err != nil {
-		return fmt.Errorf("I2P_ENABLED must be a boolean")
-	}
-	cfg.Server.I2P.Enabled = enabled
+	cfg.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, cfg.Server.I2P.Enabled)
 	return nil
 }
 
@@ -3252,12 +3260,12 @@ func Load(path string) (*Config, error) {
 		cfg.Output.Color = color
 	}
 	if emoji, exists := os.LookupEnv("CASSPEED_OUTPUT_EMOJI"); exists && strings.TrimSpace(emoji) != "" {
-		parsed, parseErr := ParseBool(emoji, false)
-		if parseErr != nil {
-			fmt.Fprintln(os.Stderr, "warning: invalid CASSPEED_OUTPUT_EMOJI; using configured default")
-		} else {
-			cfg.Output.Emoji = &parsed
+		lowerPriority := false
+		if cfg.Output.Emoji != nil {
+			lowerPriority = *cfg.Output.Emoji
 		}
+		parsed := ParseBoolOrDefault("CASSPEED_OUTPUT_EMOJI", emoji, lowerPriority)
+		cfg.Output.Emoji = &parsed
 	}
 	if legacy.Server.Branding.Title != "" || legacy.Server.Branding.Tagline != "" || legacy.Server.Branding.Description != "" || legacy.Server.Branding.Logo != "" || legacy.Server.Branding.Favicon != "" || legacy.Server.Branding.Theme != "" || legacy.Server.Branding.AccentColor != "" {
 		cfg.Server.Branding = legacy.Server.Branding
@@ -3442,6 +3450,27 @@ func normalizeSchedulerConfigOverlay(configuration map[string]any, warning ...fu
 	}
 	tasks, ok := scheduler["tasks"].(map[string]any)
 	if !ok {
+		tasks = map[string]any{}
+	}
+	taskNames := []string{
+		"cookie_key_rotation", "session_cleanup", "token_cleanup", "privacy_request_worker", "breach_notification_worker",
+		"webhook_delivery_worker", "learned_origins_cleanup", "privacy_request_cleanup", "public_ip_refresh", "log_rotation",
+		"ip_block_cleanup", "security_cleanup", "database_integrity_check", "keyserver_retry", "update_check", "backup_daily",
+		"backup_hourly", "blocklist_update", "geoip_update", "cve_update", "ssl_renewal", "health_probe", "healthcheck_self",
+		"saml_cert_rotation", "agent_cleanup", "agent_status", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_secret_sync",
+		"cluster_prune", "cluster_update_rollout",
+	}
+	for _, name := range taskNames {
+		if direct, exists := scheduler[name]; exists {
+			if _, nestedExists := tasks[name]; !nestedExists {
+				tasks[name] = direct
+			}
+			delete(scheduler, name)
+		}
+	}
+	if len(tasks) > 0 {
+		scheduler["tasks"] = tasks
+	} else {
 		return
 	}
 	for oldName, currentName := range map[string]string{
@@ -5719,6 +5748,7 @@ func normalizeLoadedConfigValues(cfg *Config, warn func(string)) {
 			*setting.value = setting.def
 		}
 	}
+	normalizeLoadedGeoIPConfig(&cfg.Server.GeoIP, &defaults.Server.GeoIP, warn)
 	for _, role := range []struct {
 		name  string
 		value *SessionRoleConfig
@@ -5792,31 +5822,75 @@ func normalizeLoadedConfigValues(cfg *Config, warn func(string)) {
 		cfg.Server.Notifications.Email.SMTP.Port = defaults.Server.Notifications.Email.SMTP.Port
 	}
 	database := &cfg.Server.Database
-	if strings.TrimSpace(database.URL) == "" {
-		if database.Port < 0 || database.Port > 65535 {
-			warn("server.database.port")
-			database.Port = defaults.Server.Database.Port
+	database.Driver = strings.ToLower(strings.TrimSpace(database.Driver))
+	switch database.Driver {
+	case "", "file", "sqlite", "sqlite2", "sqlite3", "postgres", "pgsql", "postgresql", "mysql", "mariadb", "mssql", "sqlserver", "libsql", "turso":
+	default:
+		warn("server.database.driver")
+		database.Driver = defaults.Server.Database.Driver
+	}
+	if database.Port < 0 || database.Port > 65535 {
+		warn("server.database.port")
+		database.Port = defaults.Server.Database.Port
+	}
+	if database.MaxOpen < 0 {
+		warn("server.database.max_open")
+		database.MaxOpen = defaults.Server.Database.MaxOpen
+	}
+	if database.MaxIdle < 0 {
+		warn("server.database.max_idle")
+		database.MaxIdle = defaults.Server.Database.MaxIdle
+	}
+	if database.MaxOpen > 0 && database.MaxIdle > database.MaxOpen {
+		warn("server.database.max_open")
+		warn("server.database.max_idle")
+		database.MaxOpen = defaults.Server.Database.MaxOpen
+		database.MaxIdle = defaults.Server.Database.MaxIdle
+	}
+	if database.MaxLife != "" {
+		if lifetime, err := time.ParseDuration(database.MaxLife); err != nil || lifetime <= 0 {
+			warn("server.database.max_lifetime")
+			database.MaxLife = defaults.Server.Database.MaxLife
 		}
-		if database.MaxOpen < 0 {
-			warn("server.database.max_open")
-			database.MaxOpen = defaults.Server.Database.MaxOpen
+	}
+	tokens := &cfg.Server.Security.Tokens
+	tokenDefaults := defaults.Server.Security.Tokens
+	tokens.DefaultExpiry = strings.TrimSpace(tokens.DefaultExpiry)
+	if tokens.DefaultExpiry == "" {
+		tokens.DefaultExpiry = "0"
+	}
+	defaultExpiry := time.Duration(0)
+	if tokens.DefaultExpiry != "0" {
+		parsed, err := ParseDuration(tokens.DefaultExpiry)
+		if err != nil || parsed <= 0 {
+			warn("server.security.tokens.default_expiry")
+			tokens.DefaultExpiry = tokenDefaults.DefaultExpiry
+		} else {
+			defaultExpiry = parsed
 		}
-		if database.MaxIdle < 0 {
-			warn("server.database.max_idle")
-			database.MaxIdle = defaults.Server.Database.MaxIdle
-		}
-		if database.MaxOpen > 0 && database.MaxIdle > database.MaxOpen {
-			warn("server.database.max_open")
-			warn("server.database.max_idle")
-			database.MaxOpen = defaults.Server.Database.MaxOpen
-			database.MaxIdle = defaults.Server.Database.MaxIdle
-		}
-		if database.MaxLife != "" {
-			if lifetime, err := time.ParseDuration(database.MaxLife); err != nil || lifetime <= 0 {
-				warn("server.database.max_lifetime")
-				database.MaxLife = defaults.Server.Database.MaxLife
-			}
-		}
+	}
+	tokens.MaxExpiry = strings.TrimSpace(tokens.MaxExpiry)
+	maxExpiry, maxExpiryErr := ParseDuration(tokens.MaxExpiry)
+	if tokens.MaxExpiry == "" || maxExpiryErr != nil || maxExpiry <= 0 {
+		warn("server.security.tokens.max_expiry")
+		tokens.MaxExpiry = tokenDefaults.MaxExpiry
+		maxExpiry, _ = ParseDuration(tokens.MaxExpiry)
+	}
+	tokens.RotationReminder = strings.TrimSpace(tokens.RotationReminder)
+	rotationReminder, rotationReminderErr := ParseDuration(tokens.RotationReminder)
+	if tokens.RotationReminder == "" || rotationReminderErr != nil || rotationReminder <= 0 {
+		warn("server.security.tokens.rotation_reminder")
+		tokens.RotationReminder = tokenDefaults.RotationReminder
+	}
+	if defaultExpiry > maxExpiry {
+		warn("server.security.tokens.default_expiry")
+		tokens.DefaultExpiry = tokenDefaults.DefaultExpiry
+	}
+	cfg.Data.CVE.Source = strings.TrimSpace(cfg.Data.CVE.Source)
+	cveURL, cveURLErr := url.Parse(cfg.Data.CVE.Source)
+	if cveURLErr != nil || cveURL == nil || !strings.EqualFold(cveURL.Scheme, "https") || strings.TrimSpace(cveURL.Host) == "" {
+		warn("data.cve.source")
+		cfg.Data.CVE.Source = defaults.Data.CVE.Source
 	}
 	smtpTLS := strings.ToLower(strings.TrimSpace(cfg.Server.Notifications.Email.SMTP.TLS))
 	switch smtpTLS {
@@ -5833,6 +5907,90 @@ func normalizeLoadedConfigValues(cfg *Config, warn func(string)) {
 				warn("server.notifications.email.events." + event)
 				delete(cfg.Server.Notifications.Email.Events, event)
 			}
+		}
+	}
+}
+
+func normalizeLoadedGeoIPConfig(configuration, defaults *GeoIPConfig, warn func(string)) {
+	if configuration == nil || defaults == nil || warn == nil {
+		return
+	}
+	normalizeCountries := func(key string, values *[]string, fallback []string) {
+		seen := make(map[string]struct{}, len(*values))
+		normalized := make([]string, 0, len(*values))
+		for _, value := range *values {
+			country := strings.ToUpper(strings.TrimSpace(value))
+			if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
+				warn(key)
+				*values = append([]string(nil), fallback...)
+				return
+			}
+			if _, exists := seen[country]; !exists {
+				normalized = append(normalized, country)
+				seen[country] = struct{}{}
+			}
+		}
+		*values = normalized
+	}
+	normalizeCountries("server.geoip.deny_countries", &configuration.DenyCountries, defaults.DenyCountries)
+	normalizeCountries("server.geoip.allow_countries", &configuration.AllowCountries, defaults.AllowCountries)
+
+	presetNames := make([]string, 0, len(configuration.Presets))
+	for name := range configuration.Presets {
+		presetNames = append(presetNames, name)
+	}
+	sort.Strings(presetNames)
+	for _, name := range presetNames {
+		values := configuration.Presets[name]
+		key := "server.geoip.presets." + name
+		if !validGeoIPPresetNamePattern.MatchString(name) || values == nil || len(values) > 250 {
+			warn(key)
+			if fallback, exists := defaults.Presets[name]; exists {
+				configuration.Presets[name] = append([]string(nil), fallback...)
+			} else {
+				delete(configuration.Presets, name)
+			}
+			continue
+		}
+		presetCountries := configuration.Presets[name]
+		normalizeCountries(key, &presetCountries, defaults.Presets[name])
+		if presetCountries == nil && defaults.Presets[name] == nil {
+			delete(configuration.Presets, name)
+		} else {
+			configuration.Presets[name] = presetCountries
+		}
+	}
+
+	restrictionCountries := make([]string, 0, len(configuration.ContentRestrictions))
+	for country := range configuration.ContentRestrictions {
+		restrictionCountries = append(restrictionCountries, country)
+	}
+	sort.Strings(restrictionCountries)
+	for _, originalCountry := range restrictionCountries {
+		country := strings.ToUpper(strings.TrimSpace(originalCountry))
+		key := "server.geoip.content_restrictions." + originalCountry
+		if country != "UNKNOWN" && country != "TOR" && (len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z') {
+			warn(key)
+			delete(configuration.ContentRestrictions, originalCountry)
+			continue
+		}
+		resources := configuration.ContentRestrictions[originalCountry]
+		valid := true
+		for _, resource := range resources {
+			resourceType, resourceID, found := strings.Cut(strings.TrimSpace(resource), ":")
+			if !found || resourceType != "speedtest" || resourceID == "" || strings.ContainsAny(resourceType+resourceID, " /\\\x00") {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			warn(key)
+			delete(configuration.ContentRestrictions, originalCountry)
+			continue
+		}
+		if country != originalCountry {
+			delete(configuration.ContentRestrictions, originalCountry)
+			configuration.ContentRestrictions[country] = resources
 		}
 	}
 }
@@ -6239,6 +6397,9 @@ func (c *Config) validate(validateDatabase bool) error {
 		return fmt.Errorf("web.csp.reports_sample_rate must be between 0 and 100")
 	}
 	security := &c.Server.Security
+	if err := validateSecurityTokensConfig(&security.Tokens); err != nil {
+		return err
+	}
 	lockout := security.AccountLockout
 	if lockout.SoftLockAttempts < 1 || lockout.HardLockAttempts <= lockout.SoftLockAttempts || lockout.PermanentLockAttempts <= lockout.HardLockAttempts {
 		return fmt.Errorf("server.security.account_lockout attempt thresholds must be positive and strictly increasing")
@@ -6513,6 +6674,41 @@ func (c *Config) validate(validateDatabase bool) error {
 		return fmt.Errorf("test.timeout must be >= 10 seconds")
 	}
 
+	return nil
+}
+
+func validateSecurityTokensConfig(tokens *SecurityTokensConfig) error {
+	if strings.TrimSpace(tokens.DefaultExpiry) == "" {
+		tokens.DefaultExpiry = "0"
+	}
+	if strings.TrimSpace(tokens.MaxExpiry) == "" {
+		tokens.MaxExpiry = "365d"
+	}
+	if strings.TrimSpace(tokens.RotationReminder) == "" {
+		tokens.RotationReminder = "90d"
+	}
+	tokens.DefaultExpiry = strings.TrimSpace(tokens.DefaultExpiry)
+	tokens.MaxExpiry = strings.TrimSpace(tokens.MaxExpiry)
+	tokens.RotationReminder = strings.TrimSpace(tokens.RotationReminder)
+	defaultExpiry := time.Duration(0)
+	if tokens.DefaultExpiry != "0" {
+		var err error
+		defaultExpiry, err = ParseDuration(tokens.DefaultExpiry)
+		if err != nil || defaultExpiry <= 0 {
+			return fmt.Errorf("server.security.tokens.default_expiry must be 0 or a positive duration")
+		}
+	}
+	maxExpiry, err := ParseDuration(tokens.MaxExpiry)
+	if err != nil || maxExpiry <= 0 {
+		return fmt.Errorf("server.security.tokens.max_expiry must be a positive duration")
+	}
+	if defaultExpiry > maxExpiry {
+		return fmt.Errorf("server.security.tokens.default_expiry cannot exceed max_expiry")
+	}
+	rotationReminder, err := ParseDuration(tokens.RotationReminder)
+	if err != nil || rotationReminder <= 0 {
+		return fmt.Errorf("server.security.tokens.rotation_reminder must be a positive duration")
+	}
 	return nil
 }
 

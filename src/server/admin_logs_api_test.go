@@ -208,6 +208,22 @@ func TestAdminLogsPageClearRequiresTypedConfirmationAndRefusesAudit(t *testing.T
 	}
 }
 
+func TestAdminLogsPageFilterFormHasExplicitAction(t *testing.T) {
+	var body strings.Builder
+	data := map[string]any{
+		"Action": "/server/administration/logs", "Type": "access", "Types": []string{"access"},
+		"LogType": "Log type", "Search": "Search", "Filter": "Filter", "Loading": "Loading",
+		"ClearPath": "/server/administration/logs/access/clear", "CSRF": "csrf", "Clear": "Clear",
+		"Download": "Download", "Entries": "Entries", "NoLogs": "No logs",
+	}
+	if err := adminLogsPageTemplate.Execute(&body, data); err != nil {
+		t.Fatalf("render admin logs page: %v", err)
+	}
+	if !strings.Contains(body.String(), `method="get" action="/server/administration/logs"`) {
+		t.Fatalf("admin logs filter form has no explicit action: %s", body.String())
+	}
+}
+
 func withAdminLogRouteParam(request *http.Request, route *chi.Context) context.Context {
 	ctx := chi.NewRouteContext()
 	ctx.URLParams = route.URLParams

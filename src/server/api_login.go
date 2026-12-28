@@ -18,6 +18,14 @@ import (
 	"github.com/casapps/casspeed/src/server/store"
 )
 
+func newLoginTokenName() (string, error) {
+	value := make([]byte, 4)
+	if _, err := rand.Read(value); err != nil {
+		return "", err
+	}
+	return "login-" + hex.EncodeToString(value), nil
+}
+
 func (s *Server) handleAPILogin(authHandler *handler.AuthHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
@@ -65,6 +73,11 @@ func allASCIIDigits(value string) bool {
 
 func (s *Server) loginAdminAPI(w http.ResponseWriter, r *http.Request, account *model.Admin, password string) {
 	now := time.Now().UTC()
+	if account.Role == "primary" && admin.SetupRecoveryPending() {
+		s.recordFailedAuthentication(r)
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+		return
+	}
 	if !account.Enabled || !account.LockedUntil.IsZero() && now.Before(account.LockedUntil) || !admin.VerifyPassword(password, account.Password) {
 		if account.Enabled && (account.LockedUntil.IsZero() || !now.Before(account.LockedUntil)) {
 			attempts := account.FailedAttempts + 1
@@ -118,7 +131,12 @@ func (s *Server) issueAdminAPIToken(w http.ResponseWriter, r *http.Request, admi
 	}
 	expires := time.Now().UTC().Add(24 * time.Hour)
 	tokenID := hex.EncodeToString(id)
-	token := &model.APIToken{ID: tokenID, OwnerType: "admin", OwnerID: strconv.Itoa(adminID), UserID: strconv.Itoa(adminID), Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: "login", Scope: "global", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
+	loginName, err := newLoginTokenName()
+	if err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	token := &model.APIToken{ID: tokenID, OwnerType: "admin", OwnerID: strconv.Itoa(adminID), UserID: strconv.Itoa(adminID), Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Name: loginName, Scope: "global", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
 	if err := tokenStore.CreateLoginAPIToken(r.Context(), token); err != nil {
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 		return

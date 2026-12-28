@@ -333,7 +333,8 @@
             "username_reminder_message": "Si un compte existe avec cette adresse et que l’envoi est configuré, un rappel du nom d’utilisateur sera envoyé.",
             "send_username_reminder": "Envoyer le rappel du nom d’utilisateur",
             "keypair_rotate_warning": "La rotation remplace la paire active et son empreinte publique. Republiez la nouvelle clé ensuite.",
-            "keypair_delete_warning": "La suppression de cette paire est définitive et retire la clé publique publiée. Cette action est irréversible."
+            "keypair_delete_warning": "La suppression de cette paire est définitive et retire la clé publique publiée. Cette action est irréversible.",
+            "keypair_description": "Gérez la clé du serveur utilisée pour chiffrer les rapports des chercheurs."
         },
         "external_username": {
             "title": "Choisissez votre nom d’utilisateur",
@@ -422,6 +423,135 @@
         "degraded_reasons": "Motifs de l’état dégradé",
         "server_token_invalid": "Le jeton opérateur est invalide",
         "secrets_unreadable": "Le fichier de secrets est illisible"
+    },
+    "health": {
+        "section": {
+            "version": "Version",
+            "runtime": "Exécution",
+            "cluster": "Cluster",
+            "features": "Fonctionnalités",
+            "checks": "État des composants",
+            "stats": "Statistiques du serveur"
+        },
+        "page": {
+            "last_checked": "Dernière vérification",
+            "refresh": "Actualiser",
+            "unknown": "Inconnu",
+            "nodes": {
+                "one": "nœud",
+                "other": "nœuds"
+            }
+        },
+        "field": {
+            "version": "Version",
+            "go_version": "Version de Go",
+            "commit": "Commit de build",
+            "build_date": "Date du build",
+            "uptime": "Durée de fonctionnement",
+            "mode": "Mode",
+            "checked": "Vérifié",
+            "cluster_status": "État du cluster",
+            "node_count": "Nombre de nœuds",
+            "cluster_role": "Rôle du nœud",
+            "primary": "URL principale",
+            "nodes": "URLs des nœuds",
+            "check": "Composant",
+            "status": "État"
+        },
+        "status": {
+            "healthy": "Tous les systèmes fonctionnent",
+            "degraded": "Performances dégradées",
+            "restart_required": "Redémarrage requis",
+            "unhealthy": "Systèmes défaillants",
+            "maintenance": "Maintenance en cours",
+            "shutting_down": "Arrêt en cours"
+        },
+        "mode": {
+            "production": "Production",
+            "development": "Développement",
+            "debug": "Débogage"
+        },
+        "cluster": {
+            "disabled": "Autonome",
+            "connected": "Connecté",
+            "degraded": "Dégradé",
+            "primary": "Principal",
+            "member": "Membre"
+        },
+        "feature": {
+            "geoip": "🌍 GeoIP",
+            "cache": "⚡ Relais du cache",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P"
+        },
+        "geoip": {
+            "active": "Actif",
+            "degraded": "Dégradé",
+            "error": "Indisponible"
+        },
+        "cache": {
+            "fallback": "Relais local actif",
+            "normal": "Cache externe actif"
+        },
+        "overlay": {
+            "healthy": "Opérationnel",
+            "starting": "Démarrage",
+            "disabled": "Désactivé",
+            "unavailable": "Indisponible"
+        },
+        "check": {
+            "database": "🗄️ Base de données",
+            "cache": "⚡ Cache",
+            "disk": "💾 Disque",
+            "scheduler": "⏱️ Planificateur",
+            "cluster": "🌐 Cluster",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P",
+            "geoip_country": "🌍 Pays GeoIP",
+            "cve_nvd": "🛡️ Données CVE",
+            "unknown": "Vérification : {key}"
+        },
+        "check_kind": {
+            "blocklist": "🛡️ Liste de blocage : {id}",
+            "data": "📄 Données : {id}",
+            "geoip": "🌍 GeoIP : {id}",
+            "cve": "🛡️ CVE : {id}"
+        },
+        "check_status": {
+            "ok": "OK",
+            "degraded": "Dégradé",
+            "error": "Erreur"
+        },
+        "stat": {
+            "requests_total": "📥 Requêtes totales",
+            "requests_24h": "📅 Requêtes (24 heures)",
+            "active_connections": "🔌 Connexions actives"
+        },
+        "duration": {
+            "days": {
+                "one": "{count} jour",
+                "other": "{count} jours"
+            },
+            "hours": {
+                "one": "{count} heure",
+                "other": "{count} heures"
+            },
+            "minutes": {
+                "one": "{count} minute",
+                "other": "{count} minutes"
+            },
+            "seconds": {
+                "one": "{count} seconde",
+                "other": "{count} secondes"
+            }
+        },
+        "degraded_reasons_title": "Motifs de l’état dégradé",
+        "degraded_reasons": {
+            "server_token_invalid": "Le jeton opérateur est invalide",
+            "secrets_unreadable": "Le fichier de secrets est illisible",
+            "config_conflict": "Conflit de configuration",
+            "config_migration_failed": "Échec de la migration de configuration"
+        }
     },
     "errors": {
         "http_400_title": "Requête invalide",
@@ -718,6 +848,7 @@
         "active": "Actif",
         "disabled": "Désactivé",
         "pending_approval": "En attente d’approbation",
+        "pending_verification": "Activation en attente",
         "suspend": "Suspendre",
         "unsuspend": "Réactiver",
         "revoke_sessions": "Révoquer les sessions",
@@ -993,6 +1124,7 @@
             "error_no_search": "Aucune recherche d’adresse n’est en cours.",
             "error_action": "Action d’adresse personnalisée Tor inconnue.",
             "error_restart": "Impossible de redémarrer Tor.",
+            "address_ready": "La nouvelle adresse onion est prête.",
             "error_number": "Saisissez des paramètres Tor numériques valides.",
             "error_config": "La configuration Tor est invalide.",
             "error_apply": "Impossible d’appliquer la configuration Tor."
@@ -1069,6 +1201,54 @@
         "share_copied": "Lien de partage copié dans le presse-papiers."
     },
     "admin": {
+        "backup_page": {
+            "title": "Sauvegardes",
+            "description": "Créer, vérifier, restaurer et gérer les sauvegardes du serveur.",
+            "saved": "Paramètres de sauvegarde enregistrés.",
+            "created": "Sauvegarde créée.",
+            "backup_started": "La sauvegarde a commencé.",
+            "restoring": "La restauration a commencé. Le serveur redémarre.",
+            "action_failed": "L’action a échoué. Vérifiez les valeurs et les journaux du serveur.",
+            "settings": "Planification et rétention",
+            "daily_enabled": "Activer les sauvegardes quotidiennes planifiées",
+            "hourly_enabled": "Activer les sauvegardes incrémentielles horaires",
+            "daily_schedule": "Planification quotidienne (cron à cinq champs)",
+            "max_backups": "Sauvegardes complètes quotidiennes à conserver",
+            "keep_weekly": "Sauvegardes hebdomadaires à conserver",
+            "keep_monthly": "Sauvegardes mensuelles à conserver",
+            "keep_yearly": "Sauvegardes annuelles à conserver",
+            "max_total_size": "Taille totale maximale",
+            "save_settings": "Enregistrer les paramètres",
+            "encryption": "Chiffrement des sauvegardes",
+            "encryption_enabled": "Le chiffrement des sauvegardes est activé.",
+            "encryption_disabled": "Les sauvegardes ne sont pas chiffrées.",
+            "password_unreadable": "Le mot de passe enregistré est illisible. Définissez-en un nouveau avant de créer des sauvegardes chiffrées.",
+            "current_password": "Mot de passe administrateur actuel",
+            "new_password": "Nouveau mot de passe de chiffrement",
+            "confirm_password": "Confirmer le mot de passe de chiffrement",
+            "set_password": "Définir ou modifier le mot de passe",
+            "remove_password": "Supprimer le mot de passe de chiffrement",
+            "remove_password_confirm": "Confirmez avec votre mot de passe administrateur actuel",
+            "manual_backup": "Créer une sauvegarde maintenant",
+            "optional_password": "Mot de passe d’archive facultatif (vide : mot de passe planifié)",
+            "create_backup": "Créer la sauvegarde",
+            "inventory": "Sauvegardes disponibles",
+            "empty": "Aucune sauvegarde disponible.",
+            "name": "Fichier",
+            "created_at": "Créée",
+            "size": "Taille",
+            "actions": "Actions",
+            "download": "Télécharger",
+            "test": "Vérifier la sauvegarde",
+            "archive_password": "Mot de passe de l’archive si elle est chiffrée",
+            "restore": "Restaurer la sauvegarde",
+            "scheduled_password": "Nouveau mot de passe planifié après restauration chiffrée",
+            "restore_confirmation": "Saisissez RESTORE pour remplacer les données actives",
+            "delete_confirmation": "Saisissez le nom du fichier pour supprimer cette sauvegarde",
+            "delete": "Supprimer la sauvegarde",
+            "loading": "Traitement…",
+            "backup_list_unavailable": "Impossible de charger la liste des sauvegardes."
+        },
         "ssl_expiring_banner": "Le certificat TLS de {domain} expire dans {count} jours.",
         "ssl": {
             "manage_certificate": "Gérer le certificat"
@@ -1312,7 +1492,8 @@
             "rotate": "Régénérer le jeton opérateur",
             "one_time_notice": "Copiez ce jeton maintenant. Il ne sera plus affiché.",
             "invalid": "La requête n’a pas pu être authentifiée.",
-            "rotation_failed": "Impossible de régénérer le jeton opérateur."
+            "rotation_failed": "Impossible de régénérer le jeton opérateur.",
+            "rotate_encryption_key": "Faire pivoter la clé de chiffrement"
         },
         "restart": {
             "title": "Redémarrer le serveur",
@@ -1645,7 +1826,15 @@
                 "error_fathom_id": "Fathom exige un identifiant de site.",
                 "error_plausible_id": "Plausible exige un identifiant de site.",
                 "error_invalid": "Les paramètres de suivi sont invalides."
-            }
+            },
+            "logs_access_format": "Format du journal d’accès",
+            "logs_custom_access_format": "Format personnalisé du journal d’accès",
+            "logs_kind": "Catégorie de journal",
+            "logs_format": "Format du journal",
+            "logs_custom_format": "Format personnalisé du journal",
+            "logs_save_settings": "Enregistrer les paramètres des journaux",
+            "logs_test_format": "Tester le format",
+            "logs_clear_prompt": "Saisissez CLEAR pour confirmer l’effacement de ce journal."
         },
         "blocklists_page": {
             "title": "Listes de blocage",
@@ -2396,6 +2585,50 @@
             "invalid_origin": "Valeur server.public_origin invalide. Utilisez une origine absolue sans chemin, requête, fragment ni information utilisateur ; les hôtes Internet publics exigent HTTPS.",
             "save_failed": "Impossible d’enregistrer les paramètres URL. Vérifiez l’état du serveur et réessayez.",
             "csrf_error": "Cette requête n’a pas pu être vérifiée. Rechargez la page et renvoyez le formulaire."
+        },
+        "cluster": {
+            "title": "Ajouter un nœud",
+            "actions_heading": "Actions du cluster",
+            "lead": "Générez un jeton de jonction à usage unique ou joignez ce nœud à un cluster existant.",
+            "global_key_warning_before": "CLUSTER_API_KEY est activée :",
+            "global_key_warning_after": "une clé d’administration globale sans expiration ni limite d’utilisation. Déconseillée ; supprimez-la lorsque l’automatisation n’en a plus besoin.",
+            "token_once": "Ce jeton de jonction ne s’affiche qu’une fois. Copiez-le maintenant sur le nœud qui rejoint le cluster.",
+            "generate_heading": "Générer un jeton de jonction",
+            "hostname": "Nom d’hôte du nœud à joindre",
+            "label_optional": "Libellé (facultatif)",
+            "generate_token": "Générer le jeton",
+            "api_key_heading": "Clé globale d’automatisation",
+            "api_key_set_label": "Définir ou remplacer la clé",
+            "api_key_set": "Définir la clé",
+            "api_key_remove_heading": "Supprimer la clé globale",
+            "api_key_remove_warning": "La suppression de cette clé n’affecte pas les nœuds déjà joints. L’automatisation qui l’utilise cessera de fonctionner.",
+            "api_key_remove": "Supprimer la clé",
+            "join_heading": "Rejoindre un cluster existant",
+            "primary_url": "URL HTTPS du nœud existant",
+            "join_token": "Jeton de jonction à usage unique",
+            "join": "Rejoindre le cluster",
+            "request_invalid": "La demande n’a pas pu être validée. Vérifiez le formulaire et réessayez.",
+            "cluster_unavailable": "Les services du cluster sont indisponibles ou ne sont pas prêts.",
+            "token_failed": "Le jeton de jonction n’a pas pu être créé. Réessayez.",
+            "join_complete": "Ce nœud a rejoint le cluster. Le serveur va redémarrer pour appliquer la configuration du cluster.",
+            "join_failed": "Ce nœud n’a pas pu rejoindre le cluster. Vérifiez l’URL du nœud principal et le jeton, puis réessayez.",
+            "api_key_invalid": "La clé doit contenir de 64 à 512 caractères ASCII imprimables, sans espace.",
+            "api_key_failed": "La clé API du cluster n’a pas pu être mise à jour. Réessayez."
+        },
+        "encryption_key": {
+            "title": "Faire pivoter la clé de chiffrement",
+            "lead": "Faites pivoter la clé de chiffrement principale qui protège les secrets stockés.",
+            "description": "Cette opération rechiffre les secrets stockés et invalide l’ancienne clé.",
+            "current_password": "Mot de passe actuel de l’administrateur principal",
+            "confirm_prompt": "Saisissez ROTATE pour confirmer",
+            "reason": "Motif de la rotation",
+            "rotate": "Faire pivoter la clé de chiffrement",
+            "request_invalid": "La demande n’a pas pu être validée.",
+            "password_invalid": "Le mot de passe actuel est incorrect.",
+            "confirm_invalid": "Saisissez exactement ROTATE pour confirmer cette opération.",
+            "reason_invalid": "Saisissez un motif de 10 à 500 caractères.",
+            "rotation_failed": "La clé de chiffrement n’a pas pu être renouvelée.",
+            "rotation_success": "La clé de chiffrement a été renouvelée."
         }
     },
     "contact": {

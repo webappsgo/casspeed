@@ -209,7 +209,7 @@ func TestRegisteredPublicPagesConformToSharedShell(t *testing.T) {
 	if err := s.Store.CreateSpeedTest(t.Context(), speedTest); err != nil {
 		t.Fatalf("create speed test page fixture: %v", err)
 	}
-	activationLink, err := s.createAdminUser(httptest.NewRequest(http.MethodPost, "http://casspeed.test/server/administration/users", nil), "shell-activation", "shell-activation@example.test", false)
+	activationLink, err := s.createAdminUser(httptest.NewRequest(http.MethodPost, "http://casspeed.test/server/administration/users", nil), "shell-activation", "shell-activation@example.test")
 	if err != nil {
 		t.Fatalf("create activation page fixture: %v", err)
 	}

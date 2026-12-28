@@ -29,6 +29,25 @@ func TestDefault_NotNil(t *testing.T) {
 	if cfg.Server.Notifications.RetentionDays != 30 {
 		t.Fatalf("default notification retention = %d, want 30", cfg.Server.Notifications.RetentionDays)
 	}
+	if cfg.Server.Security.Tokens.DefaultExpiry != "0" || cfg.Server.Security.Tokens.MaxExpiry != "365d" || cfg.Server.Security.Tokens.RotationReminder != "90d" {
+		t.Fatalf("default token expiry policy = %+v", cfg.Server.Security.Tokens)
+	}
+}
+
+func TestLoadSecurityTokenExpiryPolicy(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	contents := "server:\n  security:\n    tokens:\n      default_expiry: 30d\n      max_expiry: 60d\n      rotation_reminder: 15d\n"
+	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SecurityTokensConfig{DefaultExpiry: "30d", MaxExpiry: "60d", RotationReminder: "15d"}
+	if cfg.Server.Security.Tokens != want {
+		t.Fatalf("loaded token expiry policy = %+v, want %+v", cfg.Server.Security.Tokens, want)
+	}
 }
 
 func TestConfigSourceMapTracksEffectiveFileAndLine(t *testing.T) {
@@ -526,7 +545,7 @@ func TestApplyI2PEnvironmentUsesSharedBooleanParser(t *testing.T) {
 	}{
 		{name: "extended true value", value: "enabled", want: true},
 		{name: "extended false value", value: "no", initial: true, want: false},
-		{name: "invalid value", value: "sometimes", initial: true, want: true, wantError: true},
+		{name: "invalid value preserves lower precedence", value: "sometimes", initial: true, want: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -549,10 +568,15 @@ func TestDefaultGeoIPAndSecurityDatabaseSchedules(t *testing.T) {
 	if cfg.Server.GeoIP.UnknownBehavior != "allow" || cfg.Server.GeoIP.TorBehavior != "allow" || len(cfg.Server.GeoIP.AllowCountries) != 0 || len(cfg.Server.GeoIP.DenyCountries) != 0 {
 		t.Fatalf("GeoIP defaults = %#v", cfg.Server.GeoIP)
 	}
-	for id, want := range map[string]string{"geoip_update": "0 3 * * 0", "cve_update": "0 5 * * *"} {
+	for id, want := range map[string]string{"geoip_update": "0 3 * * 0", "cve_update": "0 5 * * *", "cookie_key_rotation": "20 3 * * *"} {
 		task, ok := cfg.Server.Scheduler.Tasks[id]
-		if !ok || !task.Enabled || task.Schedule != want || task.Timeout != "1h" {
-			t.Errorf("scheduler task %q = %#v, want enabled schedule %q and 1h timeout", id, task, want)
+		if !ok || !task.Enabled || task.Schedule != want {
+			t.Errorf("scheduler task %q = %#v, want enabled schedule %q", id, task, want)
+		}
+	}
+	for _, id := range []string{"geoip_update", "cve_update"} {
+		if cfg.Server.Scheduler.Tasks[id].Timeout != "1h" {
+			t.Errorf("scheduler task %q timeout = %q, want 1h", id, cfg.Server.Scheduler.Tasks[id].Timeout)
 		}
 	}
 }
@@ -597,6 +621,115 @@ func TestValidateGeoIPCountryListsAndBehavior(t *testing.T) {
 	cfg.Server.GeoIP.UnknownBehavior = "sometimes"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("invalid unknown_behavior unexpectedly passed validation")
+	}
+}
+
+func TestLoadInvalidGeoIPCollectionsFallsBackWithSourceWarnings(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	contents := "server:\n  geoip:\n    deny_countries: [US, USA]\n    allow_countries: [DE]\n    presets:\n      test: [FR, XYZ]\n    content_restrictions:\n      invalid: [speedtest:home]\n"
+	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	previousOutput := log.Writer()
+	previousFlags := log.Flags()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(previousOutput)
+		log.SetFlags(previousFlags)
+	})
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("loaded invalid GeoIP collections did not fall back: %v", err)
+	}
+	if len(cfg.Server.GeoIP.DenyCountries) != 0 || len(cfg.Server.GeoIP.AllowCountries) != 1 || cfg.Server.GeoIP.AllowCountries[0] != "DE" {
+		t.Fatalf("country-list fallback = deny:%v allow:%v", cfg.Server.GeoIP.DenyCountries, cfg.Server.GeoIP.AllowCountries)
+	}
+	if _, exists := cfg.Server.GeoIP.Presets["test"]; exists {
+		t.Fatalf("invalid preset was not removed: %#v", cfg.Server.GeoIP.Presets)
+	}
+	if len(cfg.Server.GeoIP.ContentRestrictions) != 0 {
+		t.Fatalf("invalid content restriction was not removed: %#v", cfg.Server.GeoIP.ContentRestrictions)
+	}
+	for _, expected := range []string{
+		configPath + ":3 server.geoip.deny_countries",
+		configPath + ":6 server.geoip.presets.test",
+		configPath + ":8 server.geoip.content_restrictions.invalid",
+	} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("GeoIP fallback warning %q does not include %q", output.String(), expected)
+		}
+	}
+}
+
+func TestLoadInvalidTokenAndDatabaseSettingsFallBackWithSourceWarnings(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	contents := "data:\n  cve:\n    source: file:///invalid\nserver:\n  security:\n    tokens:\n      default_expiry: forever\n      max_expiry: -1d\n      rotation_reminder: invalid\n  database:\n    driver: unknown\n    port: 70000\n    max_open: 2\n    max_idle: 4\n    max_lifetime: -1s\n"
+	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	previousOutput := log.Writer()
+	previousFlags := log.Flags()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(previousOutput)
+		log.SetFlags(previousFlags)
+	})
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("loaded invalid token and database settings did not fall back: %v", err)
+	}
+	defaults := Default()
+	if cfg.Server.Security.Tokens != defaults.Server.Security.Tokens {
+		t.Fatalf("token settings = %#v, want defaults %#v", cfg.Server.Security.Tokens, defaults.Server.Security.Tokens)
+	}
+	if cfg.Server.Database.Driver != defaults.Server.Database.Driver || cfg.Server.Database.Port != defaults.Server.Database.Port || cfg.Server.Database.MaxOpen != defaults.Server.Database.MaxOpen || cfg.Server.Database.MaxIdle != defaults.Server.Database.MaxIdle || cfg.Server.Database.MaxLife != defaults.Server.Database.MaxLife {
+		t.Fatalf("database settings did not fall back: got %#v, defaults %#v", cfg.Server.Database, defaults.Server.Database)
+	}
+	if cfg.Data.CVE.Source != defaults.Data.CVE.Source {
+		t.Fatalf("CVE source = %q, want default %q", cfg.Data.CVE.Source, defaults.Data.CVE.Source)
+	}
+	for _, expected := range []string{
+		configPath + ":3 data.cve.source",
+		configPath + ":7 server.security.tokens.default_expiry",
+		configPath + ":8 server.security.tokens.max_expiry",
+		configPath + ":9 server.security.tokens.rotation_reminder",
+		configPath + ":11 server.database.driver",
+		configPath + ":12 server.database.port",
+		configPath + ":13 server.database.max_open",
+		configPath + ":14 server.database.max_idle",
+		configPath + ":15 server.database.max_lifetime",
+	} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("warnings %q do not include %q", output.String(), expected)
+		}
+	}
+}
+
+func TestDirectConfigValidationStillRejectsInvalidTokenAndDatabaseSettings(t *testing.T) {
+	config := Default()
+	config.Server.Security.Tokens.MaxExpiry = "invalid"
+	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "server.security.tokens.max_expiry") {
+		t.Fatalf("direct token validation error = %v, want max_expiry validation error", err)
+	}
+	config = Default()
+	config.Server.Database.Port = 70000
+	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "server.database.port") {
+		t.Fatalf("direct database validation error = %v, want port validation error", err)
+	}
+	config = Default()
+	config.Data.CVE.Source = "file:///invalid"
+	if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "data.cve.source") {
+		t.Fatalf("direct CVE source validation error = %v, want source validation error", err)
 	}
 }
 
@@ -1868,6 +2001,13 @@ func TestValidateRejectsInvalidSecurityConfiguration(t *testing.T) {
 	}{
 		{name: "non-increasing lockout thresholds", update: func(cfg *Config) { cfg.Server.Security.AccountLockout.HardLockAttempts = 5 }},
 		{name: "invalid lockout duration", update: func(cfg *Config) { cfg.Server.Security.AccountLockout.SoftLockWindow = "later" }},
+		{name: "invalid token default expiry", update: func(cfg *Config) { cfg.Server.Security.Tokens.DefaultExpiry = "later" }},
+		{name: "invalid token maximum expiry", update: func(cfg *Config) { cfg.Server.Security.Tokens.MaxExpiry = "0" }},
+		{name: "token default exceeds maximum", update: func(cfg *Config) {
+			cfg.Server.Security.Tokens.DefaultExpiry = "366d"
+			cfg.Server.Security.Tokens.MaxExpiry = "365d"
+		}},
+		{name: "invalid token rotation reminder", update: func(cfg *Config) { cfg.Server.Security.Tokens.RotationReminder = "later" }},
 		{name: "invalid allowlist CIDR", update: func(cfg *Config) { cfg.Server.Security.Allowlist = []SecurityAllowlistEntry{{CIDR: "not-an-ip"}} }},
 		{name: "IP block retention below range", update: func(cfg *Config) { cfg.Server.Security.IPBlock.HistoryRetentionDays = 0 }},
 		{name: "IP block retention above range", update: func(cfg *Config) { cfg.Server.Security.IPBlock.HistoryRetentionDays = 3651 }},
@@ -2564,6 +2704,24 @@ func TestLoad_ValidYAML(t *testing.T) {
 	}
 }
 
+func TestLoadParsesBooleanVocabularyFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  i2p:\n    enabled: always\n  scheduler:\n    cookie_key_rotation:\n      schedule: '@every 6h'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Server.I2P.Enabled {
+		t.Fatal("YAML boolean vocabulary was not parsed as true")
+	}
+	if schedule := cfg.Server.Scheduler.Tasks["cookie_key_rotation"].Schedule; schedule != "@every 6h" {
+		t.Fatalf("cookie key rotation schedule = %q, want @every 6h", schedule)
+	}
+}
+
 func TestLoad_InvalidYAMLFallsBackToDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "bad.yaml")
@@ -2712,9 +2870,9 @@ func TestLoadSecuresExistingConfigPermissions(t *testing.T) {
 // ---- ParseBool tests -----------------------------------------------------
 
 func TestParseBool_TruthyValues(t *testing.T) {
-	truthy := []string{"1", "y", "t", "yes", "true", "on", "ok", "enable", "enabled",
+	truthy := []string{"1", "y", "t", "yes", "true", "on", "ok", "okay", "ja", "agree", "approve", "permit", "include", "active", "confirm", "enable", "enabled",
 		"yep", "yup", "yeah", "aye", "si", "oui", "da", "hai",
-		"affirmative", "accept", "allow", "grant", "sure", "totally",
+		"affirmative", "accept", "allow", "grant", "sure", "totally", "always",
 		"YES", "TRUE", "On", " true "}
 	for _, s := range truthy {
 		got, err := ParseBool(s, false)
@@ -2731,7 +2889,7 @@ func TestParseBool_FalsyValues(t *testing.T) {
 	falsy := []string{"0", "n", "f", "no", "false", "off", "disable", "disabled",
 		"nope", "nah", "nay", "nein", "non", "niet", "iie", "lie",
 		"negative", "reject", "block", "revoke", "deny", "never", "noway",
-		"FALSE", "NO", "Off", " false "}
+		"nee", "nix", "disagree", "decline", "forbid", "exclude", "inactive", "cancel", "none", "FALSE", "NO", "Off", " false "}
 	for _, s := range falsy {
 		got, err := ParseBool(s, true)
 		if err != nil {
@@ -2762,7 +2920,7 @@ func TestParseBool_EmptyUsesDefault(t *testing.T) {
 }
 
 func TestParseBool_InvalidReturnsError(t *testing.T) {
-	invalids := []string{"maybe", "2", "yesno", "tru", "fals", "random", "none"}
+	invalids := []string{"maybe", "2", "yesno", "tru", "fals", "random"}
 	for _, s := range invalids {
 		_, err := ParseBool(s, false)
 		if err == nil {
@@ -2771,25 +2929,13 @@ func TestParseBool_InvalidReturnsError(t *testing.T) {
 	}
 }
 
-func TestMustParseBool_ValidDoesNotPanic(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("MustParseBool panicked unexpectedly: %v", r)
-		}
-	}()
-	v := MustParseBool("true", false)
-	if !v {
-		t.Error("expected true")
+func TestParseBoolOrDefaultUsesLowerPrecedenceValueOnInvalidInput(t *testing.T) {
+	if got := ParseBoolOrDefault("test.boolean.setting", "maybe", true); !got {
+		t.Fatal("invalid config value should preserve the lower-precedence true value")
 	}
-}
-
-func TestMustParseBool_InvalidPanics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("MustParseBool should panic on invalid input")
-		}
-	}()
-	MustParseBool("maybe", false)
+	if got := ParseBoolOrDefault("test.boolean.setting", "no", true); got {
+		t.Fatal("valid false config value should override the lower-precedence true value")
+	}
 }
 
 func TestIsTruthy(t *testing.T) {

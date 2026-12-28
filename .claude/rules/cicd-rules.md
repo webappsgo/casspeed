@@ -21,6 +21,7 @@
 - Build/test output stays under the canonical project temp root; only final upload artifacts may be staged in an ephemeral job workspace when that provider's uploader requires workspace-relative paths.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PART before making a change.
 Compare all five providers, inspect workflow security and commands, then verify the actual pushed run.
 
 ---

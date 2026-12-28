@@ -40,6 +40,7 @@ type securityBreachDetector struct {
 	throttle      map[string]time.Time
 	apiEvents     map[string][]time.Time
 	apiTriggered  map[string]time.Time
+	apiThrottle   map[string]time.Time
 	sessions      map[string]sessionSecurityObservation
 	stepUpPending map[string]time.Time
 }
@@ -248,8 +249,15 @@ func (s *Server) loginThreatThrottleRetry(ip string, now time.Time) int {
 	return max(1, int(until.Sub(now).Seconds()))
 }
 
-func (s *Server) apiThreatThrottleRetry(ip string, now time.Time) int {
-	return s.loginThreatThrottleRetry(ip, now)
+func (s *Server) apiThreatThrottleRetry(tokenHash string, now time.Time) int {
+	s.securityBreaches.mu.Lock()
+	defer s.securityBreaches.mu.Unlock()
+	until := s.securityBreaches.apiThrottle[tokenHash]
+	if !until.After(now) {
+		delete(s.securityBreaches.apiThrottle, tokenHash)
+		return 0
+	}
+	return max(1, int(until.Sub(now).Seconds()))
 }
 
 func (s *Server) observeUserSession(r *http.Request) bool {
@@ -862,24 +870,45 @@ func (s *Server) recordUnusualAccessStepUp(r *http.Request, userID, action strin
 	}
 }
 
-func (s *Server) recordAPIRateAbuse(r *http.Request) {
+func (s *Server) recordAPIRateAbuse(r *http.Request) string {
 	if s == nil || s.Config == nil || r == nil || !strings.HasPrefix(r.URL.Path, "/api/") {
-		return
+		return ""
+	}
+	authorization := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authorization, "Bearer ") {
+		return ""
+	}
+	token := strings.TrimPrefix(authorization, "Bearer ")
+	if s.Store == nil && !s.validOperatorToken(token) {
+		return ""
+	}
+	storedToken, identity, valid := s.validateBearerToken(r.Context(), token)
+	if !valid || storedToken == nil {
+		return ""
+	}
+	tokenHash := strings.ToLower(strings.TrimSpace(storedToken.Token))
+	if tokenHash == "" {
+		tokenID := identity.TokenID
+		if tokenID == "" {
+			tokenID = identity.ID
+		}
+		if tokenID == "" {
+			return ""
+		}
+		tokenHash = hashSecurityIdentifier(tokenID)
 	}
 	limit := s.Config.Server.RateLimit.Write
+	class := "write"
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		limit = s.Config.Server.RateLimit.Read
+		class = "read"
 	}
 	if limit.Requests <= 0 || limit.Window <= 0 {
-		return
+		return ""
 	}
 	ip := peerIP(r.RemoteAddr)
-	if ip == "" || isOverlayRequest(r) {
-		return
-	}
 	now := time.Now().UTC()
-	window := time.Duration(limit.Window) * time.Second
-	key := "api_abuse:" + ip
+	eventKey := tokenHash + ":" + class
 	s.securityBreaches.mu.Lock()
 	if s.securityBreaches.apiEvents == nil {
 		s.securityBreaches.apiEvents = make(map[string][]time.Time)
@@ -887,22 +916,44 @@ func (s *Server) recordAPIRateAbuse(r *http.Request) {
 	if s.securityBreaches.apiTriggered == nil {
 		s.securityBreaches.apiTriggered = make(map[string]time.Time)
 	}
+	if s.securityBreaches.apiThrottle == nil {
+		s.securityBreaches.apiThrottle = make(map[string]time.Time)
+	}
 	if len(s.securityBreaches.apiEvents) > securityDetectorMaxKeys {
-		for storedIP, storedEvents := range s.securityBreaches.apiEvents {
-			if len(storedEvents) == 0 || storedEvents[len(storedEvents)-1].Before(now.Add(-window)) {
-				delete(s.securityBreaches.apiEvents, storedIP)
+		for storedKey, storedEvents := range s.securityBreaches.apiEvents {
+			if len(storedEvents) == 0 || storedEvents[len(storedEvents)-1].Before(now.Add(-time.Minute)) {
+				delete(s.securityBreaches.apiEvents, storedKey)
 			}
+		}
+		for storedKey := range s.securityBreaches.apiEvents {
+			if len(s.securityBreaches.apiEvents) <= securityDetectorMaxKeys {
+				break
+			}
+			delete(s.securityBreaches.apiEvents, storedKey)
 		}
 	}
 	if len(s.securityBreaches.apiTriggered) > securityDetectorMaxKeys {
 		for storedKey, triggeredAt := range s.securityBreaches.apiTriggered {
-			if now.Sub(triggeredAt) > window {
+			if now.Sub(triggeredAt) > time.Hour {
 				delete(s.securityBreaches.apiTriggered, storedKey)
 			}
 		}
 	}
-	events := s.securityBreaches.apiEvents[ip]
-	cutoff := now.Add(-window)
+	if len(s.securityBreaches.apiThrottle) > securityDetectorMaxKeys {
+		for storedKey, until := range s.securityBreaches.apiThrottle {
+			if !until.After(now) {
+				delete(s.securityBreaches.apiThrottle, storedKey)
+			}
+		}
+		for storedKey := range s.securityBreaches.apiThrottle {
+			if len(s.securityBreaches.apiThrottle) <= securityDetectorMaxKeys {
+				break
+			}
+			delete(s.securityBreaches.apiThrottle, storedKey)
+		}
+	}
+	events := s.securityBreaches.apiEvents[eventKey]
+	cutoff := now.Add(-time.Minute)
 	kept := events[:0]
 	for _, event := range events {
 		if !event.Before(cutoff) {
@@ -910,32 +961,34 @@ func (s *Server) recordAPIRateAbuse(r *http.Request) {
 		}
 	}
 	kept = append(kept, now)
-	s.securityBreaches.apiEvents[ip] = kept
+	s.securityBreaches.apiEvents[eventKey] = kept
 	threshold := limit.Requests * 10
-	trigger := len(kept) >= threshold && now.Sub(s.securityBreaches.apiTriggered[key]) >= window
+	trigger := len(kept) >= threshold
+	shouldAlert := trigger && now.Sub(s.securityBreaches.apiTriggered[tokenHash]) >= time.Hour
 	if trigger {
-		s.securityBreaches.apiTriggered[key] = now
+		s.securityBreaches.apiThrottle[tokenHash] = now.Add(15 * time.Minute)
+	}
+	if shouldAlert {
+		s.securityBreaches.apiTriggered[tokenHash] = now
 	}
 	count := len(kept)
 	s.securityBreaches.mu.Unlock()
 	if !trigger {
-		return
+		return tokenHash
 	}
-	s.securityBreaches.mu.Lock()
-	if s.securityBreaches.throttle == nil {
-		s.securityBreaches.throttle = make(map[string]time.Time)
+	if !shouldAlert {
+		return tokenHash
 	}
-	s.securityBreaches.throttle[ip] = now.Add(time.Hour)
-	s.securityBreaches.mu.Unlock()
-	details := map[string]any{"detection_type": "api_abuse", "severity": "medium", "source_ip": ip, "rate_limited_requests": count, "normal_limit": limit.Requests, "window": window.String()}
+	details := map[string]any{"detection_type": "api_abuse", "severity": "medium", "source_ip": ip, "token_hash": tokenHash, "endpoint_class": class, "rate_limited_requests": count, "normal_limit": limit.Requests, "window": time.Minute.String()}
 	if s.Logger != nil {
 		s.Logger.AuditLog("security.breach_detected", details)
-		s.Logger.AuditLog("security.anomaly_detected", map[string]any{"anomaly_type": "api_abuse", "score": count, "source_ip": ip, "window": window.String()})
-		s.Logger.AuditLog("security.breach_auto_action", map[string]any{"action": "throttle_ip", "target": ip, "reason": "api_abuse", "duration": time.Hour.String()})
-		s.Logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "api_abuse", "source_ip": ip, "target": ip})
+		s.Logger.AuditLog("security.anomaly_detected", map[string]any{"anomaly_type": "api_abuse", "score": count, "token_hash": tokenHash, "endpoint_class": class, "window": time.Minute.String()})
+		s.Logger.AuditLog("security.breach_auto_action", map[string]any{"action": "throttle_token", "target_hash": tokenHash, "reason": "api_abuse", "duration": (15 * time.Minute).String()})
+		s.Logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "api_abuse", "source_ip": ip, "target_hash": tokenHash})
 	}
-	s.recordAutomatedDetection(r.Context(), "api_abuse", "medium", "policy_violation", "API abuse detected", "A source exceeded ten times the configured API request rate and was throttled.", ip, "source_ip:"+ip, "throttle_ip", 0)
-	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "API abuse detected", "An API source exceeded ten times the configured request rate and was throttled for one hour.", "/server/"+configuredAdminPath(s.Config)+"/security")
+	s.recordAutomatedDetection(r.Context(), "api_abuse", "medium", "policy_violation", "API abuse detected", "A token exceeded ten times the configured "+class+" request rate and was throttled for 15 minutes.", ip, "token:"+tokenHash, "throttle_token", 0)
+	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "API abuse detected", "A token exceeded ten times the configured request rate and was throttled for 15 minutes.", "/server/"+configuredAdminPath(s.Config)+"/security")
+	return tokenHash
 }
 
 func (s *Server) recordMassExportBreach(r *http.Request, userID string) {

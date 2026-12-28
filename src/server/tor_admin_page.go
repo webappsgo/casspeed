@@ -38,6 +38,9 @@ func (s *Server) handleTorAdminPage(w http.ResponseWriter, r *http.Request) {
 		adminPath = "administration"
 	}
 	var content strings.Builder
+	if r.URL.Query().Get("address_ready") == "1" {
+		content.WriteString(`<p class="visually-hidden" role="status" data-toast-message="` + html.EscapeString(overlayAdminText(r, "tor.address_ready", nil)) + `" data-toast-type="success">` + html.EscapeString(overlayAdminText(r, "tor.address_ready", nil)) + `</p>`)
+	}
 	content.WriteString(`<section class="section-card" aria-labelledby="tor-runtime-title"><h2 id="tor-runtime-title">` + overlayAdminText(r, "common.runtime_status", nil) + `</h2><dl class="health-details"><dt>` + overlayAdminText(r, "common.status", nil) + `</dt><dd>` + html.EscapeString(overlayAdminValue(r, state.Status)) + `</dd><dt>` + overlayAdminText(r, "tor.binary", nil) + `</dt><dd>`)
 	if state.Binary != "" {
 		content.WriteString(html.EscapeString(state.Binary))
@@ -78,13 +81,14 @@ func (s *Server) handleTorAdminPage(w http.ResponseWriter, r *http.Request) {
 	if vanityStatus.Prefix != "" {
 		content.WriteString(` — ` + t("prefix") + ` <code>` + html.EscapeString(vanityStatus.Prefix) + `</code>, ` + strconv.FormatUint(vanityStatus.Attempts, 10) + ` ` + t("attempts") + `, ` + strconv.FormatUint(vanityStatus.Rate, 10) + ` ` + t("attempts_per_second"))
 	}
-	content.WriteString(`</p><form class="stack" method="post" action="/server/` + html.EscapeString(adminPath) + `/network/tor/vanity"><input type="hidden" name="csrf_token" value="` + html.EscapeString(csrf) + `"><label>` + t("prefix") + ` <input class="input" name="prefix" minlength="1" maxlength="6" pattern="[a-z2-7]+" required></label><label>` + t("workers") + ` <input class="input" type="number" name="workers" min="1" value="` + strconv.Itoa(tor.DefaultVanityWorkers()) + `"></label><button class="btn" name="action" value="start">` + t("start_search") + `</button> <button class="btn" name="action" value="cancel">` + t("cancel_search") + `</button></form>`)
+	loading := html.EscapeString(overlayAdminText(r, "common.loading", nil))
+	content.WriteString(`</p><form class="stack" method="post" action="/server/` + html.EscapeString(adminPath) + `/network/tor/vanity"><input type="hidden" name="csrf_token" value="` + html.EscapeString(csrf) + `"><label>` + t("prefix") + ` <input class="input" name="prefix" minlength="1" maxlength="6" pattern="[a-z2-7]+" required></label><label>` + t("workers") + ` <input class="input" type="number" name="workers" min="1" value="` + strconv.Itoa(tor.DefaultVanityWorkers()) + `"></label><button class="btn" type="submit" name="action" value="start" data-loading-text="` + loading + `">` + t("start_search") + `</button> <button class="btn" type="submit" name="action" value="cancel" data-loading-text="` + loading + `">` + t("cancel_search") + `</button></form>`)
 	for _, address := range vanityStatus.Candidates {
 		popoverID := "apply-vanity-" + address
 		content.WriteString(`<div class="vanity-candidate"><code>` + html.EscapeString(address) + `</code> <form class="stack" method="post" action="/server/` + html.EscapeString(adminPath) + `/network/tor/vanity"><input type="hidden" name="csrf_token" value="` + html.EscapeString(csrf) + `"><input type="hidden" name="address" value="` + html.EscapeString(address) + `"><button class="btn btn-danger" type="button" popovertarget="` + html.EscapeString(popoverID) + `">` + t("apply_address") + `</button><div id="` + html.EscapeString(popoverID) + `" popover aria-labelledby="` + html.EscapeString(popoverID) + `-title"><h3 id="` + html.EscapeString(popoverID) + `-title">` + t("apply_vanity_title") + `</h3><p>` + t("apply_vanity_warning") + `</p><button class="btn btn-secondary" type="button" popovertarget="` + html.EscapeString(popoverID) + `" popovertargetaction="hide">` + overlayAdminText(r, "common.cancel", nil) + `</button><button class="btn btn-danger" type="submit" name="action" value="apply" data-loading-text="{{$.Loading}}">` + t("confirm_apply") + `</button></div></form></div>`)
 	}
 	content.WriteString(`<h3>` + t("import_title") + `</h3><p>` + t("import_explanation") + `</p><form class="stack" method="post" enctype="multipart/form-data" action="/server/` + html.EscapeString(adminPath) + `/network/tor/import"><input type="hidden" name="csrf_token" value="` + html.EscapeString(csrf) + `"><label>` + t("zip_archive") + ` <input class="input" type="file" name="archive" accept=".zip,application/zip"></label><label>` + t("hostname_optional") + ` <input class="input" type="file" name="hostname"></label><label>` + t("secret_key") + ` <input class="input" type="file" name="hs_ed25519_secret_key"></label><label>` + t("public_key_optional") + ` <input class="input" type="file" name="hs_ed25519_public_key"></label><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">` + t("import_candidate") + `</button></form></section>`)
-	contentHTML := strings.ReplaceAll(content.String(), "{{$.Loading}}", html.EscapeString(overlayAdminText(r, "loading", nil)))
+	contentHTML := strings.ReplaceAll(content.String(), "{{$.Loading}}", loading)
 	s.AdminHandler.RenderContentPage(w, r, t("page_title"), t("page_lead"), contentHTML)
 }
 
@@ -174,11 +178,12 @@ func (s *Server) saveTorAdminPage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			go func() {
-				if _, err := manager.RegenerateAddress(); err != nil && s.Logger != nil && s.Logger.Error != nil {
-					s.Logger.Error.Printf("Tor address regeneration failed: %v", err)
-				}
-			}()
+			if _, err := manager.RegenerateAddress(); err != nil {
+				http.Error(w, overlayAdminText(r, "tor.error_restart", nil), http.StatusBadGateway)
+				return
+			}
+			http.Redirect(w, r, "/server/"+adminPath+"/network/tor?address_ready=1", http.StatusSeeOther)
+			return
 		}
 		http.Redirect(w, r, "/server/"+adminPath+"/network/tor", http.StatusSeeOther)
 		return

@@ -126,10 +126,7 @@ func MySQLDSNFromConfig(database config.Database) (string, error) {
 			return "", err
 		}
 		if parseTime := query.Get("parseTime"); parseTime != "" {
-			connection.ParseTime, err = config.ParseBool(parseTime, false)
-			if err != nil {
-				return "", errors.New("MySQL URL parseTime must be true or false")
-			}
+			connection.ParseTime = config.ParseBoolOrDefault("db.url.parseTime", parseTime, false)
 		}
 		for key, values := range query {
 			if key == "tls" || key == "sslmode" || key == "ssl" || key == "parseTime" {

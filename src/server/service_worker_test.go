@@ -205,6 +205,9 @@ func TestPageAssetMiddlewareStampsStaticAssets(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `/static/js/app.js?v=1.2.3-abcdef0`) {
 		t.Fatalf("static asset URL did not use the build stamp: %s", response.Body.String())
 	}
+	if !strings.Contains(response.Body.String(), `<meta name="build-stamp" content="1.2.3-abcdef0">`) {
+		t.Fatalf("rendered HTML omitted its build stamp: %s", response.Body.String())
+	}
 	if !strings.Contains(response.Body.String(), `/static/css/old.css?v=1.2.3-abcdef0`) || strings.Contains(response.Body.String(), `old.css?v=old-stamp?v=`) {
 		t.Fatalf("existing static asset query was not replaced: %s", response.Body.String())
 	}

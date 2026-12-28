@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612251652-git
+##@Version           :  202612260329-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, December 23, 2026 03:52 EST
 # @@File             :  docker-aio-contract.sh
 # @@Description      :  Verify the all-in-one Docker image contract
-# @@Changelog        :  Report Tor bootstrap, hostname, and app state on readiness failures
+# @@Changelog        :  Match the app executable without matching the process scanner itself
 # @@TODO             :  None
 # @@Other            :  REQUIRE_OVERLAY=1 requires Tor bootstrap to become healthy
 # @@Resource         :  Docker, curl, jq
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612251652-git"
+VERSION="202612260329-git"
 RUN_USER="${USER:-$(id -un)}"
 SET_UID="${UID}"
 SCRIPT_SRC_DIR="${BASH_SOURCE%/*}"
@@ -157,10 +157,11 @@ test "$(stat -c %a /data/db/postgres/app-password)" = 600
 test "$(/usr/bin/valkey-cli -s /run/valkey/valkey.sock ping)" = PONG
 test "$(supervisorctl -c /etc/supervisor/supervisord.conf status | grep -c -- RUNNING)" = 3
 app_pid=""
-for status in /proc/[0-9]*/status; do
-  pid="${status#/proc/}"
-  pid="${pid%/status}"
-  if tr "\\000" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "/usr/local/bin/casspeed"; then app_pid="$pid"; break; fi
+for executable in /proc/[0-9]*/exe; do
+  pid="${executable#/proc/}"
+  pid="${pid%/exe}"
+  target="$(readlink "$executable" 2>/dev/null || true)"
+  if [ "$target" = /usr/local/bin/casspeed ]; then app_pid="$pid"; break; fi
 done
 test -n "$app_pid"
 uid_line=$(grep ^Uid: /proc/$app_pid/status)

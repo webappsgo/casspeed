@@ -26,7 +26,37 @@ func migrateRemoteHistoricalCredentials(database *instrumentedDB, dialect queryD
 			return fmt.Errorf("copy legacy reauthentication proofs: %w", err)
 		}
 	}
-	return migrateRemoteHistoricalDataContracts(database, dialect)
+	if err := migrateRemoteHistoricalDataContracts(database, dialect); err != nil {
+		return err
+	}
+	return migrateRemoteUserActivations(database, dialect)
+}
+
+func migrateRemoteUserActivations(database *instrumentedDB, dialect queryDialect) error {
+	legacyExists, err := remoteTableExists(database, dialect, "usr_user_activation_tokens")
+	if err != nil || !legacyExists {
+		return err
+	}
+	canonicalExists, err := remoteTableExists(database, dialect, "usr_user_activations")
+	if err != nil {
+		return err
+	}
+	if !canonicalExists {
+		return fmt.Errorf("canonical user_activations table is missing")
+	}
+	var query string
+	switch dialectName(dialect) {
+	case "mssql":
+		query = `INSERT INTO usr_user_activations(token_hash,user_id,created_at,expires_at) SELECT old.token_hash,old.user_id,old.created_at,old.expires_at FROM usr_user_activation_tokens old WHERE NOT EXISTS (SELECT 1 FROM usr_user_activations current WHERE current.token_hash=old.token_hash)`
+	case "postgres":
+		query = `INSERT INTO usr_user_activations(token_hash,user_id,created_at,expires_at) SELECT token_hash,user_id,created_at,expires_at FROM usr_user_activation_tokens ON CONFLICT (token_hash) DO NOTHING`
+	default:
+		query = `INSERT IGNORE INTO usr_user_activations(token_hash,user_id,created_at,expires_at) SELECT token_hash,user_id,created_at,expires_at FROM usr_user_activation_tokens`
+	}
+	if _, err := database.Exec(query); err != nil {
+		return fmt.Errorf("copy legacy user activation tokens: %w", err)
+	}
+	return nil
 }
 
 func migrateRemoteHistoricalDataContracts(database *instrumentedDB, dialect queryDialect) error {
@@ -63,7 +93,7 @@ var remoteUserReferences = []remoteUserReference{
 	{"usr_user_consents", "user_id", "", false}, {"usr_user_notifications", "user_id", "", false},
 	{"usr_user_data_requests", "user_id", "", false}, {"srv_breach_notifications", "user_id", "", false},
 	{"usr_user_reauthentication_proofs", "user_id", "", false}, {"usr_reauth_proofs", "user_id", "", false},
-	{"usr_email_verifications", "user_id", "user_type", false}, {"usr_user_activation_tokens", "user_id", "", false},
+	{"usr_email_verifications", "user_id", "user_type", false}, {"usr_user_activation_tokens", "user_id", "", false}, {"usr_user_activations", "user_id", "", false},
 	{"usr_passkeys", "user_id", "user_type", false}, {"usr_webauthn_challenges", "user_id", "user_type", false},
 	{"usr_partial_sessions", "user_id", "user_type", true}, {"usr_passkey_recovery_codes", "owner_id", "owner_type", false},
 	{"usr_recovery_keys", "user_id", "user_type", false}, {"usr_recovery_acknowledgements", "user_id", "user_type", false},

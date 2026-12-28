@@ -32,6 +32,18 @@ func TestValidCORSOriginRejectsNonOrigins(t *testing.T) {
 	}
 }
 
+func TestBuildStampMiddlewareAddsPublicBuildHeader(t *testing.T) {
+	server := &Server{version: "1.2.3", commitID: "abcdef0123456789"}
+	handler := server.buildStampMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/health", nil))
+	if response.Code != http.StatusNoContent || response.Header().Get("X-Build") != "1.2.3-abcdef0" {
+		t.Fatalf("build stamp response = %d %q", response.Code, response.Header().Get("X-Build"))
+	}
+}
+
 func TestCORSPreflightUsesConfiguredOriginPolicy(t *testing.T) {
 	cfg := config.Default()
 	cfg.Web.CORS = "https://allowed.example.test"

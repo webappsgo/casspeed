@@ -267,6 +267,97 @@ body {
   .section-card { padding: var(--space-6); }
 }
 
+.health-page {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.health-project-header,
+.health-project-header > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.health-status-banner {
+  min-height: var(--size-lg);
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+}
+
+.health-degraded-reasons {
+  min-width: 0;
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.health-degraded-reasons h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-base);
+}
+
+.health-degraded-reasons ul {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.health-info dd,
+.health-stats dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.health-address,
+.health-feature-address {
+  min-width: 0;
+  align-items: center;
+}
+
+.health-feature-address {
+  flex-wrap: wrap;
+}
+
+.health-page .long-string,
+.health-page .copy-value {
+  min-width: 0;
+  word-break: break-all;
+  overflow-wrap: break-word;
+  font-family: var(--font-mono);
+}
+
+.health-refresh {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.health-refresh-link {
+  min-width: var(--size-md);
+  min-height: var(--size-md);
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-primary);
+}
+
+.health-check-table .status {
+  width: fit-content;
+  min-width: var(--size-md);
+  min-height: var(--size-md);
+}
+
+@media (min-width: 768px) {
+  .health-page {
+    gap: var(--space-5);
+  }
+}
+
 /* ── Accessibility — skip link ──────────────────────────────────── */
 .skip-link {
   position: absolute;

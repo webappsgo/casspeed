@@ -27,3 +27,19 @@ func diskUsagePercent(path string) (int, error) {
 	}
 	return int((total - free) * 100 / total), nil
 }
+
+func diskFreeBytes(path string) (uint64, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return 0, fmt.Errorf("resolve free disk space path: %w", err)
+	}
+	directory, err := windows.UTF16PtrFromString(absPath)
+	if err != nil {
+		return 0, fmt.Errorf("encode free disk space path: %w", err)
+	}
+	var free, total, available uint64
+	if err := windows.GetDiskFreeSpaceEx(directory, &available, &total, &free); err != nil {
+		return 0, fmt.Errorf("inspect free disk space: %w", err)
+	}
+	return available, nil
+}

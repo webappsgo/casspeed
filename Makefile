@@ -31,7 +31,7 @@ STATICCHECK_CACHE ?= $(PROJECT_TMP_DIR)/staticcheck
 BIN_DIR ?= $(PROJECT_TMP_DIR)/go/bin
 RELEASE_DIR ?= $(PROJECT_TMP_DIR)/go/release
 RUN_DIR_ROOT := $(PROJECT_TMP_DIR)/runs
-TEST_NETWORK := $(PROJECT_NAME)-$(shell openssl rand -hex 4)
+TEST_RUN_NAME := $(PROJECT_NAME)-$(shell openssl rand -hex 4)
 
 # VERSION is a user override, then release.txt, then the devel commit id.
 VERSION ?= $(shell version=; [ -r release.txt ] && version=$$(tr -d '[:space:]' < release.txt); if [ -n "$$version" ]; then echo "$$version"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
@@ -110,8 +110,13 @@ docker:
 
 test:
 	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(GO_TMP)" "$(STATICCHECK_CACHE)" "$(RUN_DIR_ROOT)"
-	@docker network create --driver bridge "$(TEST_NETWORK)" >/dev/null
-	@trap 'docker network rm "$(TEST_NETWORK)" >/dev/null' EXIT; $(GO_DOCKER_RUN) --network "$(TEST_NETWORK)" -e GOMEMLIMIT=4GiB -e CASSPEED_TEST_GEOIP_UPSTREAM=$(CASSPEED_TEST_GEOIP_UPSTREAM) casjaysdev/go:latest sh -ec '\
+	@trap 'TEST_RUN_NAME="$(TEST_RUN_NAME)" docker compose -f "$(PWD)/docker/docker-compose.remote-test.yml" down --remove-orphans >/dev/null' EXIT; \
+		TEST_RUN_NAME="$(TEST_RUN_NAME)" docker compose -f "$(PWD)/docker/docker-compose.remote-test.yml" up -d --wait --wait-timeout 240 && \
+		test_postgres_ip=$$(docker inspect --format '{{with index .NetworkSettings.Networks "$(TEST_RUN_NAME)"}}{{.IPAddress}}{{end}}' "$(TEST_RUN_NAME)-postgres") && \
+		test_mysql_ip=$$(docker inspect --format '{{with index .NetworkSettings.Networks "$(TEST_RUN_NAME)"}}{{.IPAddress}}{{end}}' "$(TEST_RUN_NAME)-mysql") && \
+		test_mssql_ip=$$(docker inspect --format '{{with index .NetworkSettings.Networks "$(TEST_RUN_NAME)"}}{{.IPAddress}}{{end}}' "$(TEST_RUN_NAME)-mssql") && \
+		test -n "$$test_postgres_ip" && test -n "$$test_mysql_ip" && test -n "$$test_mssql_ip" && \
+		$(GO_DOCKER_RUN) --network "$(TEST_RUN_NAME)" -e GOMEMLIMIT=4GiB -e CASSPEED_REMOTE_DB_INTEGRATION=1 -e "CASSPEED_TEST_POSTGRES_HOST=$$test_postgres_ip" -e "CASSPEED_TEST_MYSQL_HOST=$$test_mysql_ip" -e "CASSPEED_TEST_MSSQL_HOST=$$test_mssql_ip" -e CASSPEED_TEST_GEOIP_UPSTREAM=$(CASSPEED_TEST_GEOIP_UPSTREAM) casjaysdev/go:latest sh -ec '\
 		echo "Checking generated API snapshots"; go run ./src/apigen -check; \
 		echo "Downloading Go modules"; go mod download; \
 		echo "Running go vet"; go vet ./...; \

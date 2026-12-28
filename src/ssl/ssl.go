@@ -2,6 +2,7 @@ package ssl
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"os"
@@ -108,27 +109,20 @@ func (m *Manager) validateCertPaths(certPath, keyPath, source string) *CertInfo 
 		return nil
 	}
 
-	// Parse certificate to check expiration
+	// Parse the leaf certificate and verify that it is current and matches the requested host.
 	if len(cert.Certificate) == 0 {
 		return nil
 	}
 
-	// Get expiration from first certificate in chain
-	leaf := cert.Leaf
-	if leaf == nil {
-		// Parse if not already done
-		parsed, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil || len(parsed.Certificate) == 0 {
-			return nil
-		}
-		leaf = parsed.Leaf
-	}
-
-	if leaf == nil {
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil || leaf.VerifyHostname(m.FQDN) != nil {
 		return nil
 	}
 
 	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return nil
+	}
 	daysLeft := int(time.Until(leaf.NotAfter).Hours() / 24)
 
 	return &CertInfo{
@@ -143,8 +137,8 @@ func (m *Manager) validateCertPaths(certPath, keyPath, source string) *CertInfo 
 
 // NeedsRenewal checks if certificate should be renewed
 func (c *CertInfo) NeedsRenewal() bool {
-	// Renew 7 days before expiry for app-managed certs
-	if c.Source == "app-managed" && c.DaysLeft < 7 {
+	// Renew app-managed certificates when 30 days or fewer remain.
+	if c.Source == "app-managed" && c.DaysLeft <= 30 {
 		return true
 	}
 	return c.IsExpired

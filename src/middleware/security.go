@@ -60,7 +60,7 @@ func SecurityHeaders(sslEnabled bool) func(http.Handler) http.Handler {
 }
 
 // PathSecurityMiddleware normalizes paths and blocks traversal attempts (PART 5)
-// This middleware MUST be first in the chain - before auth, before routing
+// It runs after request ID attachment, request logging and URL normalization, before auth or routing.
 func PathSecurityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		original := r.URL.Path

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,14 +38,74 @@ func TestSetupRoutesUseBearerTokenInSameURLFlow(t *testing.T) {
 	if exchanged.Code != http.StatusOK || exchanged.Header().Get("Location") != "" || !strings.Contains(exchanged.Body.String(), "wizard-container") || !strings.Contains(exchanged.Body.String(), `name="setup_token" value="`+token+`"`) {
 		t.Fatalf("setup token submission = %d location=%q body=%s", exchanged.Code, exchanged.Header().Get("Location"), exchanged.Body.String())
 	}
-	if len(exchanged.Result().Cookies()) != 0 || !ValidateSetupToken(token) {
-		t.Fatal("setup token flow issued a cookie or consumed the reusable setup credential")
+	cookies := exchanged.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "csrf_token" || cookies[0].Value != SetupCSRFToken(token) || cookies[0].HttpOnly || !ValidateSetupToken(token) {
+		t.Fatal("setup token flow did not issue only the bound frontend CSRF cookie")
 	}
 	if !strings.Contains(exchanged.Body.String(), `name="csrf_token" value="`+SetupCSRFToken(token)+`"`) {
 		t.Fatal("wizard form omitted its setup CSRF value")
 	}
-	if !strings.Contains(exchanged.Body.String(), `name="admin_email" autocomplete="email"`) || !strings.Contains(exchanged.Body.String(), `name="admin_email" autocomplete="email" value="" required`) {
+	if !strings.Contains(exchanged.Body.String(), `name="email" autocomplete="email"`) || !strings.Contains(exchanged.Body.String(), `name="email" autocomplete="email" value="" required`) {
 		t.Fatal("wizard account step omitted the required administrator email field")
+	}
+	if !strings.Contains(exchanged.Body.String(), `id="timezone"`) || !strings.Contains(exchanged.Body.String(), `id="timezone" value="America/New_York" readonly`) {
+		t.Fatal("wizard timezone is not displayed as a read-only process setting")
+	}
+}
+
+func TestCredentialsRecoveryTokenOpensRecoveryFormAfterSetupCompletion(t *testing.T) {
+	markerPath := filepath.Join(t.TempDir(), "setup_token.txt")
+	SetSetupComplete(false)
+	t.Cleanup(func() { SetSetupComplete(false); _ = os.Remove(markerPath) })
+	token, err := CreateSetupRecoveryToken(markerPath, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetSetupComplete(true)
+	handler := NewHandler(nil)
+	handler.ConfigureSetupStep(func(w http.ResponseWriter, _ *http.Request, action string, _ []byte) {
+		if action != "verify" {
+			t.Errorf("setup callback action = %q, want verify", action)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"scope":"credentials"}`))
+	})
+	form := url.Values{"setup_token": {token}}
+	request := httptest.NewRequest(http.MethodPost, "http://casspeed.test/server/administration/setup", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.SetupTokenHandler(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Recover primary administrator credentials") || !strings.Contains(response.Body.String(), `name="csrf_token"`) {
+		t.Fatalf("credentials recovery entry = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestCredentialsRecoveryFormUsesCSRFAndShowsReplacementTokenOnce(t *testing.T) {
+	markerPath := filepath.Join(t.TempDir(), "setup_token.txt")
+	SetSetupComplete(false)
+	t.Cleanup(func() { SetSetupComplete(false); _ = os.Remove(markerPath) })
+	token, err := CreateSetupRecoveryToken(markerPath, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetSetupComplete(true)
+	handler := NewHandler(nil)
+	handler.ConfigureSetupStep(func(w http.ResponseWriter, _ *http.Request, action string, body []byte) {
+		if action != "recovery" || !strings.Contains(string(body), `"password":"Replacement-Password-2026!"`) {
+			t.Errorf("recovery callback action/body = %q %s", action, body)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"token":"adm_once-only-token"}}`))
+	})
+	form := url.Values{"setup_token": {token}, "csrf_token": {SetupCSRFToken(token)}, "password": {"Replacement-Password-2026!"}, "confirm_password": {"Replacement-Password-2026!"}}
+	request := httptest.NewRequest(http.MethodPost, "http://casspeed.test/server/administration/setup/recovery", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Origin", "http://casspeed.test")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: SetupCSRFToken(token)})
+	response := httptest.NewRecorder()
+	handler.SetupRecoveryHandler(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "adm_once-only-token") || !strings.Contains(response.Body.String(), "/server/auth/login") || !strings.Contains(response.Body.String(), `data-copy="profile-token"`) {
+		t.Fatalf("recovery completion = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -86,13 +148,14 @@ func TestSetupWizardPreservesTokenAcknowledgementWithoutJavaScript(t *testing.T)
 		}
 		_, _ = fmt.Fprint(w, `{"ok":true,"current_step":2,"api_token":"generated-api-token"}`)
 	})
-	form := url.Values{"setup_token": {token}, "csrf_token": {SetupCSRFToken(token)}, "setup_action": {"token"}, "token_ack": {"1"}, "admin_username": {"steward"}}
+	form := url.Values{"setup_token": {token}, "csrf_token": {SetupCSRFToken(token)}, "setup_action": {"token"}, "username": {"steward"}}
 	request := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/setup/token", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "https://casspeed.test")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: SetupCSRFToken(token)})
 	response := httptest.NewRecorder()
 	handler.SetupStepHandler(response, request)
-	for _, expected := range []string{`id="step-3"`, `name="token_ack" value="1"`, `name="api_token" value="generated-api-token"`} {
+	for _, expected := range []string{`id="step-2"`, `name="api_token" value="generated-api-token"`, `name="setup_action" value="token_ack"`} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("setup response did not preserve no-JavaScript state %q", expected)
 		}
@@ -117,6 +180,7 @@ func TestSetupWizardReplacesUnacknowledgedTokenWithoutJavaScript(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/setup/config", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "https://casspeed.test")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: SetupCSRFToken(token)})
 	response := httptest.NewRecorder()
 	handler.SetupStepHandler(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="api_token" value="replacement-api-token"`) || strings.Contains(response.Body.String(), "lost-api-token") {
@@ -133,10 +197,11 @@ func TestSetupStepHandlerValidatesBearerOriginAndCSRF(t *testing.T) {
 	}
 	handler := NewHandler(nil)
 	request := func(origin, csrf string) *httptest.ResponseRecorder {
-		form := url.Values{"setup_action": {"security"}, "setup_token": {token}, "csrf_token": {csrf}, "enable_2fa": {"false"}}.Encode()
+		form := url.Values{"setup_action": {"security"}, "setup_token": {token}, "csrf_token": {csrf}, "two_factor": {"false"}}.Encode()
 		req := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/setup/security", strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Host = "casspeed.test"
+		req.AddCookie(&http.Cookie{Name: "csrf_token", Value: SetupCSRFToken(token)})
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
@@ -168,7 +233,7 @@ func TestSetupStepHandlerValidatesBearerOriginAndCSRF(t *testing.T) {
 	if response := request("https://casspeed.test", SetupCSRFToken(token)); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "wizard-container") {
 		t.Fatalf("valid setup step = %d %s", response.Code, response.Body.String())
 	}
-	if receivedAction != "security" || receivedBody["enable_2fa"] != false || receivedAuthorization != "Bearer "+token {
+	if receivedAction != "security" || receivedBody["two_factor"] != false || receivedAuthorization != "Bearer "+token {
 		t.Fatalf("setup callback = action:%q body:%#v authorization:%q", receivedAction, receivedBody, receivedAuthorization)
 	}
 }
@@ -190,6 +255,7 @@ func TestSetupTOTPWebRouteSelectsScopedAction(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "https://casspeed.test/server/administration/setup/totp/setup", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "https://casspeed.test")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: SetupCSRFToken(token)})
 	request.Host = "casspeed.test"
 	response := httptest.NewRecorder()
 	handler.SetupStepHandler(response, request)

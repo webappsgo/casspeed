@@ -658,6 +658,15 @@ func TestTorPortHostnameAndBootstrapWaiters(t *testing.T) {
 	if got, err := waitHostname(context.Background(), make(chan struct{}), hostnamePath, time.Second); err != nil || got != strings.TrimSpace(hostname) {
 		t.Fatalf("waitHostname() = %q, %v", got, err)
 	}
+	delayedHostnamePath := filepath.Join(dir, "delayed-hostname")
+	delayedHostname := strings.Repeat("b", 56) + ".onion\n"
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_ = os.WriteFile(delayedHostnamePath, []byte(delayedHostname), 0600)
+	}()
+	if got, err := waitHostname(context.Background(), make(chan struct{}), delayedHostnamePath, time.Second); err != nil || got != strings.TrimSpace(delayedHostname) {
+		t.Fatalf("waitHostname() delayed = %q, %v", got, err)
+	}
 	if _, err := waitHostname(context.Background(), closed, filepath.Join(dir, "missing"), time.Second); err == nil {
 		t.Fatal("waitHostname should report an exited Tor process")
 	}

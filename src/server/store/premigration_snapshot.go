@@ -33,7 +33,7 @@ func (s *SQLiteStore) createSchemaIndex(database *instrumentedDB, statement stri
 		s.queueSchemaIndex(database, statement)
 		return nil
 	}
-	if _, err := writeStoreExecWithTimeout(context.Background(), database, 5*time.Minute, statement); err != nil {
+	if _, err := writeStoreExecWithTimeout(context.Background(), database, 5*time.Minute, statement); err != nil && !isMySQLIndexExistsError(err) {
 		return err
 	}
 	return nil
@@ -137,7 +137,15 @@ func (s *SQLiteStore) snapshotLibSQLTable(table string) error {
 	if snapshot == "" {
 		return errors.New("could not allocate a unique snapshot table name")
 	}
-	if _, err := s.db.ExecContext(context.Background(), `CREATE TABLE "`+snapshot+`" AS SELECT * FROM "`+table+`"`); err != nil {
+	columns, err := premigrationSQLiteTableColumns(s.db, table)
+	if err != nil {
+		return fmt.Errorf("read source table columns: %w", err)
+	}
+	quotedColumns := make([]string, len(columns))
+	for index, column := range columns {
+		quotedColumns[index] = `"` + strings.ReplaceAll(column, `"`, `""`) + `"`
+	}
+	if _, err := s.db.ExecContext(context.Background(), `CREATE TABLE "`+snapshot+`" AS SELECT `+strings.Join(quotedColumns, ", ")+` FROM "`+table+`"`); err != nil {
 		return fmt.Errorf("copy table: %w", err)
 	}
 	count, err := tableRowCount(s.db, snapshot)
@@ -149,6 +157,34 @@ func (s *SQLiteStore) snapshotLibSQLTable(table string) error {
 		return fmt.Errorf("verify snapshot row count: copied %d rows, source has %d", count, rowCount)
 	}
 	return nil
+}
+
+func premigrationSQLiteTableColumns(database *instrumentedDB, table string) ([]string, error) {
+	if database == nil || !premigrationTableName.MatchString(table) {
+		return nil, errors.New("invalid database table")
+	}
+	rows, err := database.QueryContext(context.Background(), `PRAGMA table_info("`+table+`")`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	columns := make([]string, 0)
+	for rows.Next() {
+		var sequence, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue any
+		if err := rows.Scan(&sequence, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, err
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(columns) == 0 {
+		return nil, fmt.Errorf("table %s has no columns", table)
+	}
+	return columns, nil
 }
 
 func tableRowCount(database *instrumentedDB, table string) (int64, error) {

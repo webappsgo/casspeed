@@ -161,6 +161,9 @@ func TestDebugComponentGalleryUsesRequestLanguageAndThemeMetadata(t *testing.T) 
 	if !strings.Contains(body, `class="speed-test"`) || !strings.Contains(body, catalog.T("home.title", nil)) || strings.Contains(body, "Test Your Speed") {
 		t.Error("component gallery must include the localized speed-test component sample")
 	}
+	if strings.Contains(body, `<form class="theme-toggle-form">`) {
+		t.Fatal("debug theme-toggle sample must not render a form without an action")
+	}
 
 	autoRequest := httptest.NewRequest(http.MethodGet, "/debug/components", nil)
 	autoRequest.AddCookie(&http.Cookie{Name: "theme", Value: "auto"})

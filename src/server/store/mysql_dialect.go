@@ -15,7 +15,9 @@ var (
 	mysqlIndexableTextPattern    = regexp.MustCompile(`(?i)\b(email|username)\s+TEXT\b`)
 	mysqlJSONColumnPattern       = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*_json)\s+TEXT\b`)
 	mysqlJSONDefaultPattern      = regexp.MustCompile(`(?i)\bJSON\s+NOT\s+NULL\s+DEFAULT\s+('(?:''|[^'])*')`)
-	mysqlTimestampPattern        = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
+	mysqlTimestampPattern        = regexp.MustCompile(`(?i)(\s+)(TIMESTAMP)(\s+(?:NOT\s+NULL|NULL|DEFAULT)|\s*[,)]|$)`)
+	mysqlBlobPattern             = regexp.MustCompile(`(?i)\bBLOB\b`)
+	mysqlCurrentTimestampPattern = regexp.MustCompile(`(?i)\bCURRENT_TIMESTAMP\b(?:\s*\(\s*\d*\s*\))?`)
 	mysqlNoCasePattern           = regexp.MustCompile(`(?i)\s+COLLATE\s+NOCASE\b`)
 	mysqlStrftimePattern         = regexp.MustCompile(`(?i)strftime\s*\(\s*'%s'\s*,\s*'now'\s*\)`)
 	mysqlEpochColumnPattern      = regexp.MustCompile(`(?i)strftime\s*\(\s*'%Y-%m-%dT%H:%M:%fZ'\s*,\s*([a-z_][a-z0-9_.]*)\s*,\s*'unixepoch'\s*\)`)
@@ -31,13 +33,20 @@ var (
 
 func (mysqlQueryDialect) prepare(query string, args []any) (string, []any, error) {
 	query = postgresPrefixTableNames(query)
-	query = strings.ReplaceAll(query, "BLOB", "LONGBLOB")
+	query = mysqlQuoteReservedGroups(query)
+	query = mysqlBlobPattern.ReplaceAllString(query, "LONGBLOB")
 	query = mysqlAutoincrementPattern.ReplaceAllString(query, "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY")
 	query = mysqlTextPrimaryKeyPattern.ReplaceAllString(query, "$1 VARCHAR(191) PRIMARY KEY")
 	query = mysqlIndexableTextPattern.ReplaceAllString(query, "$1 VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
 	query = mysqlJSONColumnPattern.ReplaceAllString(query, "$1 JSON")
 	query = mysqlJSONDefaultPattern.ReplaceAllString(query, "JSON NOT NULL DEFAULT ($1)")
-	query = mysqlTimestampPattern.ReplaceAllString(query, "DATETIME(6)")
+	query = mysqlTimestampPattern.ReplaceAllString(query, "${1}DATETIME(6)${3}")
+	query = mysqlCurrentTimestampPattern.ReplaceAllStringFunc(query, func(match string) string {
+		if strings.Contains(match, "(") {
+			return match
+		}
+		return match + "(6)"
+	})
 	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "CREATE ") {
 		query = mysqlNoCasePattern.ReplaceAllString(query, "")
 	} else {
@@ -74,6 +83,50 @@ func (mysqlQueryDialect) prepare(query string, args []any) (string, []any, error
 		return "", nil, fmt.Errorf("MySQL query contains an unsupported conflict clause")
 	}
 	return query, args, nil
+}
+
+func mysqlQuoteReservedGroups(query string) string {
+	var output strings.Builder
+	output.Grow(len(query) + 8)
+	state := byte(0)
+	for index := 0; index < len(query); {
+		character := query[index]
+		if state != 0 {
+			output.WriteByte(character)
+			index++
+			if character == state {
+				if index < len(query) && query[index] == state {
+					output.WriteByte(query[index])
+					index++
+				} else {
+					state = 0
+				}
+			}
+			continue
+		}
+		if character == '\'' || character == '"' || character == '`' {
+			state = character
+			output.WriteByte(character)
+			index++
+			continue
+		}
+		if isSQLIdentifierStart(character) {
+			end := index + 1
+			for end < len(query) && isSQLIdentifierPart(query[end]) {
+				end++
+			}
+			if strings.EqualFold(query[index:end], "groups") {
+				output.WriteString("`groups`")
+			} else {
+				output.WriteString(query[index:end])
+			}
+			index = end
+			continue
+		}
+		output.WriteByte(character)
+		index++
+	}
+	return output.String()
 }
 
 func mysqlConditionalUpsert(assignments, condition string) string {

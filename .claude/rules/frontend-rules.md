@@ -12,12 +12,13 @@
 - Use Go templates, shared page shells, semantic HTML, mobile-first CSS, project theme tokens, and WCAG 2.1 AA behavior.
 - Keep every public /server/* page uniform; use the page registry for preferences/help hubs and page metadata.
 - Provide no-JavaScript forms, localized labels/errors/status, visible focus, accessible names, and touch-sized controls.
+- Render refused page actions directly with the paired API status; keep success actions on the specified redirect flow. The setup-token-only form is exempt from CSRF when no cookie session is involved.
 - Implement toast, notification, PWA, theme, navigation, admin, and user experiences to their exact documented behavior.
 - Run page conformance across registered pages and error pages, including forms, links, headings, tables, and accessibility.
 
 ## KEY RULES
 - The admin tree has separate chrome but retains shell landmarks, accessibility, theme, and no-JS requirements.
-- Keep the exhaustive HTML page registry separate from the explicit-method HTML action registry; every mutating form is a CSRF-protected POST and each page/action must appear in its owning route contract.
+- Keep the exhaustive HTML page registry separate from the explicit-method HTML action registry; every mutating form is a CSRF-protected POST, except the documented setup-token-only form, and each page/action must appear in its owning route contract.
 - Interactive API docs use first-party vendored assets and static startup scripts; do not load tool assets from a CDN.
 
 ## QUICK REFERENCE

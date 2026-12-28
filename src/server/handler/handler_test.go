@@ -620,7 +620,7 @@ func TestAPILoginIssuesOneDayBearerTokenWithoutCookie(t *testing.T) {
 	for _, stored = range st.tokens {
 	}
 	digest := sha256.Sum256([]byte(response.Data.Token))
-	if stored.Token != hex.EncodeToString(digest[:]) || stored.Name != "login" || stored.UserID != "1" || stored.Scope != "read-write" {
+	if stored.Token != hex.EncodeToString(digest[:]) || !strings.HasPrefix(stored.Name, "login-") || len(stored.Name) != len("login-")+8 || stored.UserID != "1" || stored.Scope != "read-write" {
 		t.Fatalf("unexpected stored token: %#v", stored)
 	}
 	if stored.ExpiresAt == nil || time.Until(*stored.ExpiresAt) < 23*time.Hour || time.Until(*stored.ExpiresAt) > 24*time.Hour {

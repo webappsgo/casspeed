@@ -99,7 +99,7 @@ func TestAPILoginIssuesRevocableAdminToken(t *testing.T) {
 		t.Fatalf("token = %q, want adm_ prefix", body.Data.Token)
 	}
 	token, identity, valid := s.validateBearerToken(t.Context(), body.Data.Token)
-	if !valid || token.Name != "login" || token.Scope != "global" || !identity.Admin || token.ExpiresAt == nil {
+	if !valid || !strings.HasPrefix(token.Name, "login-") || len(token.Name) != len("login-")+8 || token.Scope != "global" || !identity.Admin || token.ExpiresAt == nil {
 		t.Fatalf("admin token validation = (%#v, %#v, %t)", token, identity, valid)
 	}
 	logoutRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/logout", nil)
@@ -809,6 +809,10 @@ func TestHandleHealthNegotiatesRepresentation(t *testing.T) {
 		{name: "JSON path suffix", path: "/healthz.json", contentType: "application/json", contains: `"status": "maintenance"`},
 		{name: "text path suffix", path: "/healthz.txt", contentType: "text/plain; charset=utf-8", contains: "status: maintenance"},
 		{name: "JSON API default", path: "/api/v1/server/healthz", contentType: "application/json", contains: `"status": "maintenance"`},
+		{name: "JSON media parameters and case", path: "/server/healthz", accept: "Application/JSON; charset=utf-8", contentType: "application/json", contains: `"status": "maintenance"`},
+		{name: "JSON quality zero is absent", path: "/api/v1/server/healthz", accept: "application/json;q=0", contentType: "application/json", contains: `"status": "maintenance"`},
+		{name: "plain media parameters in list", path: "/server/healthz", accept: "text/html, TEXT/PLAIN; charset=utf-8", contentType: "text/plain; charset=utf-8", contains: "status: maintenance"},
+		{name: "JSONP does not match JSON", path: "/api/v1/server/healthz", accept: "application/jsonp", contentType: "application/json", contains: `"status": "maintenance"`},
 		{name: "text accept", path: "/server/healthz", accept: "text/plain", contentType: "text/plain; charset=utf-8", contains: "database: error"},
 		{name: "browser default", path: "/server/healthz", accept: "text/html", contentType: "text/html; charset=utf-8", contains: "Health status"},
 	}
@@ -1049,7 +1053,7 @@ func TestFormatUptime(t *testing.T) {
 		{90 * time.Minute, "1h 30m"},
 		{25 * time.Hour, "1d 1h 0m"},
 		{48*time.Hour + 30*time.Minute, "2d 0h 30m"},
-		{0, "0m"},
+		{0, "0s"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.want, func(t *testing.T) {

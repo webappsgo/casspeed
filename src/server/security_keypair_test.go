@@ -70,6 +70,24 @@ func TestSecurityKeypairEncryptDecryptAndRotateReports(t *testing.T) {
 	}
 }
 
+func TestSecurityKeypairFormsHaveExplicitActions(t *testing.T) {
+	labels := map[string]string{
+		"fingerprint": "Fingerprint", "missing": "No key", "generate": "Generate",
+		"loading": "Loading", "created": "Created", "expires": "Expires",
+		"download": "Download", "rotate": "Rotate", "delete_prompt": "Confirm delete",
+		"delete": "Delete", "republish": "Republish", "rotate_warning": "Rotate warning",
+		"delete_warning": "Delete warning", "confirm": "Confirm", "cancel": "Cancel",
+	}
+	var body strings.Builder
+	data := map[string]any{"Metadata": nil, "CSRF": "csrf", "BasePath": "", "FormPath": "/server/administration/security/keypair", "Labels": labels}
+	if err := securityKeypairAdminTemplate.Execute(&body, data); err != nil {
+		t.Fatalf("render keypair page: %v", err)
+	}
+	if !strings.Contains(body.String(), `method="post" action="/server/administration/security/keypair"`) {
+		t.Fatalf("keypair form has no explicit action: %s", body.String())
+	}
+}
+
 func TestSecurityKeypairPublicValidationLifecycleAndDeletion(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.NewSQLiteStore(":memory:")

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,6 +123,76 @@ func TestBruteForceAndCredentialStuffingThresholdsStayFixed(t *testing.T) {
 	}
 	if credentialStuffCount != 50 || credentialStuffWindow != 10*time.Minute {
 		t.Fatalf("credential-stuffing threshold/window = %d/%s", credentialStuffCount, credentialStuffWindow)
+	}
+}
+
+func TestAPIAbuseThrottleIsPerTokenAndEndpointClass(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	user := &model.User{Username: "api-abuse-user", Email: "api-abuse@example.test", PasswordHash: "test-hash", Approved: true, EmailVerified: true}
+	if err := database.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	createToken := func(id, secret string) {
+		digest := sha256.Sum256([]byte(secret))
+		if err := database.CreateAPIToken(t.Context(), &model.APIToken{
+			ID: id, UserID: model.UserIDString(user.ID), Token: hex.EncodeToString(digest[:]),
+			TokenPrefix: secret[:8], Name: id, Scope: "global", CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("create API token %s: %v", id, err)
+		}
+	}
+	firstSecret := "usr_" + strings.Repeat("a", 32)
+	secondSecret := "usr_" + strings.Repeat("b", 32)
+	createToken("api-abuse-first", firstSecret)
+	createToken("api-abuse-second", secondSecret)
+	configuration := config.Default()
+	configuration.Server.RateLimit.Read = config.RateWindowLimit{Requests: 1, Window: 60}
+	configuration.Server.RateLimit.Write = config.RateWindowLimit{Requests: 1, Window: 60}
+	server := &Server{
+		Config: configuration, Store: database, ConfigPath: filepath.Join(t.TempDir(), "server.yml"),
+		encryptionKey: []byte(strings.Repeat("k", 32)),
+	}
+	makeRequest := func(method, secret string) *http.Request {
+		request := httptest.NewRequest(method, "/api/v1/users/settings", nil)
+		request.RemoteAddr = "192.0.2.90:54321"
+		request.Header.Set("Authorization", "Bearer "+secret)
+		return request
+	}
+	for index := 0; index < 5; index++ {
+		server.recordAPIRateAbuse(makeRequest(http.MethodGet, firstSecret))
+		server.recordAPIRateAbuse(makeRequest(http.MethodPost, firstSecret))
+	}
+	firstTokenDigest := sha256.Sum256([]byte(firstSecret))
+	firstTokenHash := hex.EncodeToString(firstTokenDigest[:])
+	if retry := server.apiThreatThrottleRetry(firstTokenHash, time.Now().UTC()); retry != 0 {
+		t.Fatalf("combined read/write requests triggered token throttle: %d seconds", retry)
+	}
+	for index := 0; index < 5; index++ {
+		server.recordAPIRateAbuse(makeRequest(http.MethodGet, firstSecret))
+	}
+	if retry := server.apiThreatThrottleRetry(firstTokenHash, time.Now().UTC()); retry < 1 || retry > 15*60 {
+		t.Fatalf("first token throttle duration = %d seconds, want 1..900", retry)
+	}
+	secondTokenDigest := sha256.Sum256([]byte(secondSecret))
+	if retry := server.apiThreatThrottleRetry(hex.EncodeToString(secondTokenDigest[:]), time.Now().UTC()); retry != 0 {
+		t.Fatalf("second token sharing the IP was throttled for %d seconds", retry)
+	}
+	if retry := server.apiThreatThrottleRetry("192.0.2.90", time.Now().UTC()); retry != 0 {
+		t.Fatalf("shared source IP was throttled for %d seconds", retry)
+	}
+	for index := 0; index < 10; index++ {
+		server.recordAPIRateAbuse(makeRequest(http.MethodGet, firstSecret))
+	}
+	breaches, err := server.loadAdminBreaches()
+	if err != nil {
+		t.Fatalf("load API-abuse breach: %v", err)
+	}
+	if len(breaches.Breaches) != 1 || breaches.Breaches[0].DetectionMethod != "automated" {
+		t.Fatalf("API-abuse events were not deduplicated for the token: %#v", breaches.Breaches)
 	}
 }
 

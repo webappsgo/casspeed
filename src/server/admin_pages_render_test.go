@@ -129,6 +129,19 @@ func TestAdminLogsPageUsesLabelledEntriesCard(t *testing.T) {
 	}
 }
 
+func TestAdminLogsSettingsPageRendersOnGet(t *testing.T) {
+	server := newRouteDriftServer(t)
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/administration/logs/settings", nil)
+	response := httptest.NewRecorder()
+	server.handleAdminLogsPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET returned %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `action="/server/administration/logs/settings"`) {
+		t.Fatal("log settings page did not render its POST form")
+	}
+}
+
 func TestAdminLogsPageErrorsUseSharedLocalizedShell(t *testing.T) {
 	server := newRouteDriftServer(t)
 	request := httptest.NewRequest(http.MethodPut, "http://casspeed.test/server/administration/logs", nil)

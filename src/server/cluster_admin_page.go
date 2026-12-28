@@ -16,7 +16,7 @@ import (
 const clusterJoinDeliveryCookie = "casspeed_cluster_join_delivery"
 const clusterJoinStatusCookie = "casspeed_cluster_join_status"
 
-var clusterNodeAddTemplate = template.Must(template.New("cluster-node-add").Parse(`<section class="section-card"><h2>Add a node</h2><p>Generate a single-use token for a node with the same hostname, or join this node to an existing cluster.</p>{{if .KeyEnabled}}<p role="alert">CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it.</p>{{end}}{{if .Token}}<p role="status">This join token is shown once. Copy it to the joining node now.</p><div class="api-token-scrollbox" tabindex="0"><code>{{.Token}}</code></div>{{end}}{{if .Message}}<p role="status">{{.Message}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>Generate a join token</h3><label for="cluster-hostname">Joining node hostname</label><input class="input" id="cluster-hostname" name="hostname" maxlength="253" required><label for="cluster-label">Label (optional)</label><input class="input" id="cluster-label" name="label" maxlength="80"><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">Generate token</button></form><form class="stack" method="post" action="{{.Path}}/api-key"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>Global automation key</h3><label for="cluster-api-key">Set or replace key</label><input class="input" id="cluster-api-key" name="key" type="password" autocomplete="new-password" minlength="64" maxlength="512"><button class="btn btn-primary" name="action" value="set" type="submit" data-loading-text="{{.Loading}}">Set key</button>{{if .KeyEnabled}}<button class="btn" name="action" value="remove" type="submit" data-loading-text="{{.Loading}}">Remove key</button>{{end}}</form><form class="stack" method="post" action="{{.Path}}/join"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>Join an existing cluster</h3><label for="cluster-primary-url">Existing node HTTPS URL</label><input class="input" id="cluster-primary-url" name="primary_url" type="url" autocomplete="url" required><label for="cluster-join-token">One-use join token</label><input class="input" id="cluster-join-token" name="join_token" type="password" autocomplete="off" required><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">Join cluster</button></form></section>`))
+var clusterNodeAddTemplate = template.Must(template.New("cluster-node-add").Parse(`<section class="section-card" aria-labelledby="cluster-add-title"><h2 id="cluster-add-title">{{index .Labels "actions_heading"}}</h2><p>{{index .Labels "lead"}}</p>{{if .KeyEnabled}}<p class="alert alert-warning" role="alert">{{index .Labels "global_key_warning_before"}} <code translate="no">CLUSTER_API_KEY</code> {{index .Labels "global_key_warning_after"}}</p>{{end}}{{if .Token}}<p role="status">{{index .Labels "token_once"}}</p><div class="api-token-scrollbox" tabindex="0"><code class="long-string">{{.Token}}</code></div>{{end}}{{if .Message}}<p role="{{if .Error}}alert{{else}}status{{end}}">{{.Message}}</p>{{end}}<form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>{{index .Labels "generate_heading"}}</h3><label for="cluster-hostname">{{index .Labels "hostname"}}</label><input class="input" id="cluster-hostname" name="hostname" maxlength="253" required><label for="cluster-label">{{index .Labels "label_optional"}}</label><input class="input" id="cluster-label" name="label" maxlength="80"><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{index .Labels "generate_token"}}</button></form><form class="stack" method="post" action="{{.Path}}/api-key"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="set"><h3>{{index .Labels "api_key_heading"}}</h3><label for="cluster-api-key">{{index .Labels "api_key_set_label"}}</label><input class="input" id="cluster-api-key" name="key" type="password" autocomplete="new-password" minlength="64" maxlength="512" required><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{index .Labels "api_key_set"}}</button></form>{{if .KeyEnabled}}<form class="stack" method="post" action="{{.Path}}/api-key"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="remove"><h3>{{index .Labels "api_key_remove_heading"}}</h3><p>{{index .Labels "api_key_remove_warning"}}</p><button class="btn btn-danger" type="submit" data-loading-text="{{.Loading}}">{{index .Labels "api_key_remove"}}</button></form>{{end}}<form class="stack" method="post" action="{{.Path}}/join"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>{{index .Labels "join_heading"}}</h3><label for="cluster-primary-url">{{index .Labels "primary_url"}}</label><input class="input" id="cluster-primary-url" name="primary_url" type="url" autocomplete="url" required><label for="cluster-join-token">{{index .Labels "join_token"}}</label><input class="input" id="cluster-join-token" name="join_token" type="password" autocomplete="off" required><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{index .Labels "join"}}</button></form></section>`))
 
 func (s *Server) handleAdminClusterNodeAddPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -25,23 +25,48 @@ func (s *Server) handleAdminClusterNodeAddPage(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	pagePath := prefixPagePath(requestPathPrefix(r), requestRoutePath(r))
 	token := ""
 	if cookie, err := r.Cookie(clusterJoinDeliveryCookie); err == nil {
 		token = cookie.Value
-		http.SetCookie(w, &http.Cookie{Name: clusterJoinDeliveryCookie, Value: "", Path: r.URL.Path, MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: clusterJoinDeliveryCookie, Value: "", Path: pagePath, MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
 	}
 	message := ""
+	catalog := serverAdminCatalog(r)
 	if cookie, err := r.Cookie(clusterJoinStatusCookie); err == nil {
-		message = clusterJoinMessage(cookie.Value)
-		http.SetCookie(w, &http.Cookie{Name: clusterJoinStatusCookie, Value: "", Path: r.URL.Path, MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+		if key := clusterJoinMessageKey(cookie.Value); key != "" {
+			message = catalog.T(key, nil)
+		}
+		http.SetCookie(w, &http.Cookie{Name: clusterJoinStatusCookie, Value: "", Path: pagePath, MaxAge: -1, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
 	}
+	s.renderAdminClusterNodeAddPage(w, r, strings.TrimSuffix(pagePath, "/"), http.StatusOK, token, message, false)
+}
+
+func (s *Server) renderAdminClusterNodeAddPage(w http.ResponseWriter, r *http.Request, path string, status int, token, message string, isError bool) {
+	catalog := serverAdminCatalog(r)
 	csrf := ""
 	if session, err := r.Cookie("admin_session"); err == nil {
 		csrf = session.Value
 	}
-	path := strings.TrimSuffix(r.URL.Path, "/")
-	content := executeTemplate(clusterNodeAddTemplate, map[string]any{"Path": path, "CSRF": csrf, "Token": token, "Message": message, "KeyEnabled": s.clusterAPIKeyConfigured(r.Context()), "Loading": serverAdminCatalog(r).T("common.loading", nil)})
-	s.AdminHandler.RenderContentPage(w, r, "Add Node", "Generate a join token or join an existing cluster", content)
+	labels := map[string]string{
+		"title": catalog.T("admin.cluster.title", nil), "actions_heading": catalog.T("admin.cluster.actions_heading", nil), "lead": catalog.T("admin.cluster.lead", nil),
+		"global_key_warning_before": catalog.T("admin.cluster.global_key_warning_before", nil),
+		"global_key_warning_after": catalog.T("admin.cluster.global_key_warning_after", nil),
+		"token_once": catalog.T("admin.cluster.token_once", nil), "generate_heading": catalog.T("admin.cluster.generate_heading", nil),
+		"hostname": catalog.T("admin.cluster.hostname", nil), "label_optional": catalog.T("admin.cluster.label_optional", nil),
+		"generate_token": catalog.T("admin.cluster.generate_token", nil), "api_key_heading": catalog.T("admin.cluster.api_key_heading", nil),
+		"api_key_set_label": catalog.T("admin.cluster.api_key_set_label", nil), "api_key_set": catalog.T("admin.cluster.api_key_set", nil),
+		"api_key_remove_heading": catalog.T("admin.cluster.api_key_remove_heading", nil), "api_key_remove_warning": catalog.T("admin.cluster.api_key_remove_warning", nil),
+		"api_key_remove": catalog.T("admin.cluster.api_key_remove", nil), "join_heading": catalog.T("admin.cluster.join_heading", nil),
+		"primary_url": catalog.T("admin.cluster.primary_url", nil), "join_token": catalog.T("admin.cluster.join_token", nil),
+		"join": catalog.T("admin.cluster.join", nil),
+	}
+	content := executeTemplate(clusterNodeAddTemplate, map[string]any{"Path": path, "CSRF": csrf, "Token": token, "Message": message, "Error": isError, "KeyEnabled": s.clusterAPIKeyConfigured(r.Context()), "Loading": catalog.T("common.loading", nil), "Labels": labels})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.WriteHeader(status)
+	s.AdminHandler.RenderContentPage(w, r, labels["title"], labels["lead"], content)
 }
 
 func (s *Server) clusterAPIKeyConfigured(ctx context.Context) bool {
@@ -54,16 +79,18 @@ func (s *Server) clusterAPIKeyConfigured(ctx context.Context) bool {
 }
 
 func (s *Server) handleAdminClusterAPIKeyPage(w http.ResponseWriter, r *http.Request) {
-	pagePath := strings.TrimSuffix(r.URL.Path, "/api-key")
-	if r.ParseForm() != nil || !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
-		s.setClusterJoinStatusAt(w, r, "request_invalid", pagePath)
-		http.Redirect(w, r, pagePath, http.StatusSeeOther)
+	pagePath := prefixPagePath(requestPathPrefix(r), strings.TrimSuffix(requestRoutePath(r), "/api-key"))
+	if err := r.ParseForm(); err != nil {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusBadRequest, "admin.cluster.request_invalid")
+		return
+	}
+	if !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusForbidden, "admin.cluster.request_invalid")
 		return
 	}
 	state, ok := s.Store.(store.ClusterStateStore)
 	if !ok {
-		s.setClusterJoinStatusAt(w, r, "cluster_unavailable", pagePath)
-		http.Redirect(w, r, pagePath, http.StatusSeeOther)
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusServiceUnavailable, "admin.cluster.cluster_unavailable")
 		return
 	}
 	var err error
@@ -78,8 +105,7 @@ func (s *Server) handleAdminClusterAPIKeyPage(w http.ResponseWriter, r *http.Req
 	} else {
 		key := r.FormValue("key")
 		if !validClusterAPIKeyFormat(key) {
-			s.setClusterJoinStatusAt(w, r, "api_key_invalid", pagePath)
-			http.Redirect(w, r, pagePath, http.StatusSeeOther)
+			s.renderClusterNodeAddError(w, r, pagePath, http.StatusUnprocessableEntity, "admin.cluster.api_key_invalid")
 			return
 		}
 		err = state.SetClusterState(r.Context(), "cluster.api_key_hash", clusterAPIKeyHash(key), nil)
@@ -91,27 +117,31 @@ func (s *Server) handleAdminClusterAPIKeyPage(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if err != nil {
-		s.setClusterJoinStatusAt(w, r, "cluster_unavailable", pagePath)
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusInternalServerError, "admin.cluster.api_key_failed")
+		return
 	}
+	s.setClusterJoinStatusAt(w, r, "updated", pagePath)
 	http.Redirect(w, r, pagePath, http.StatusSeeOther)
 }
 
 func (s *Server) handleAdminClusterNodeAddCreate(w http.ResponseWriter, r *http.Request) {
-	if r.ParseForm() != nil || !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
-		s.setClusterJoinStatus(w, r, "request_invalid")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+	pagePath := prefixPagePath(requestPathPrefix(r), strings.TrimSuffix(requestRoutePath(r), "/"))
+	if err := r.ParseForm(); err != nil {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusBadRequest, "admin.cluster.request_invalid")
+		return
+	}
+	if !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusForbidden, "admin.cluster.request_invalid")
 		return
 	}
 	nodes, ok := s.Store.(store.ClusterNodeStore)
 	if !ok {
-		s.setClusterJoinStatus(w, r, "cluster_unavailable")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusServiceUnavailable, "admin.cluster.cluster_unavailable")
 		return
 	}
 	input, err := json.Marshal(map[string]string{"hostname": r.FormValue("hostname"), "label": r.FormValue("label")})
 	if err != nil {
-		s.setClusterJoinStatus(w, r, "token_failed")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusInternalServerError, "admin.cluster.token_failed")
 		return
 	}
 	request := r.Clone(r.Context())
@@ -121,26 +151,45 @@ func (s *Server) handleAdminClusterNodeAddCreate(w http.ResponseWriter, r *http.
 	recorder := httptest.NewRecorder()
 	s.handleClusterNodeToken(recorder, request, nodes)
 	if recorder.Code != http.StatusCreated {
-		s.setClusterJoinStatus(w, r, "token_failed")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+		messageKey := clusterNodeTokenErrorKey(recorder.Code)
+		s.renderClusterNodeAddError(w, r, pagePath, recorder.Code, messageKey)
 		return
 	}
 	var result struct {
 		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || result.Token == "" {
-		s.setClusterJoinStatus(w, r, "token_failed")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusInternalServerError, "admin.cluster.token_failed")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: clusterJoinDeliveryCookie, Value: result.Token, Path: strings.TrimSuffix(r.URL.Path, "/"), MaxAge: 120, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/"), http.StatusSeeOther)
+	http.SetCookie(w, &http.Cookie{Name: clusterJoinDeliveryCookie, Value: result.Token, Path: pagePath, MaxAge: 120, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, pagePath, http.StatusSeeOther)
+}
+
+func clusterNodeTokenErrorKey(status int) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "admin.cluster.request_invalid"
+	case http.StatusConflict, http.StatusServiceUnavailable:
+		return "admin.cluster.cluster_unavailable"
+	default:
+		return "admin.cluster.token_failed"
+	}
+}
+
+func (s *Server) renderClusterNodeAddError(w http.ResponseWriter, r *http.Request, pagePath string, status int, messageKey string) {
+	catalog := serverAdminCatalog(r)
+	s.renderAdminClusterNodeAddPage(w, r, pagePath, status, "", catalog.T(messageKey, nil), true)
 }
 
 func (s *Server) handleAdminClusterNodeAddJoin(w http.ResponseWriter, r *http.Request) {
-	if r.ParseForm() != nil || !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
-		s.setClusterJoinStatus(w, r, "request_invalid")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/join"), http.StatusSeeOther)
+	pagePath := prefixPagePath(requestPathPrefix(r), strings.TrimSuffix(requestRoutePath(r), "/join"))
+	if err := r.ParseForm(); err != nil {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusBadRequest, "admin.cluster.request_invalid")
+		return
+	}
+	if !sameOriginPageRequest(r) || !validAdminFormCSRF(r) {
+		s.renderClusterNodeAddError(w, r, pagePath, http.StatusForbidden, "admin.cluster.request_invalid")
 		return
 	}
 	primaryURL := strings.TrimSpace(r.FormValue("primary_url"))
@@ -150,12 +199,12 @@ func (s *Server) handleAdminClusterNodeAddJoin(w http.ResponseWriter, r *http.Re
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("cluster join failed")
 		}
-		s.setClusterJoinStatus(w, r, "join_failed")
-		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/join"), http.StatusSeeOther)
+		status, messageKey := clusterJoinPageFailureDetails(err)
+		s.renderClusterNodeAddError(w, r, pagePath, status, messageKey)
 		return
 	}
 	s.setClusterJoinStatus(w, r, "join_complete")
-	http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/join"), http.StatusSeeOther)
+	http.Redirect(w, r, pagePath, http.StatusSeeOther)
 	s.RequestUpdateRestart()
 }
 
@@ -165,7 +214,7 @@ func validAdminFormCSRF(r *http.Request) bool {
 }
 
 func (s *Server) setClusterJoinStatus(w http.ResponseWriter, r *http.Request, status string) {
-	path := strings.TrimSuffix(strings.TrimSuffix(r.URL.Path, "/join"), "/")
+	path := prefixPagePath(requestPathPrefix(r), strings.TrimSuffix(strings.TrimSuffix(requestRoutePath(r), "/join"), "/"))
 	s.setClusterJoinStatusAt(w, r, status, path)
 }
 
@@ -173,18 +222,20 @@ func (s *Server) setClusterJoinStatusAt(w http.ResponseWriter, r *http.Request, 
 	http.SetCookie(w, &http.Cookie{Name: clusterJoinStatusCookie, Value: status, Path: path, MaxAge: 60, HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteStrictMode})
 }
 
-func clusterJoinMessage(status string) string {
+func clusterJoinMessageKey(status string) string {
 	switch status {
 	case "request_invalid":
-		return "The request failed origin or CSRF validation. Reload this page and try again."
+		return "admin.cluster.request_invalid"
 	case "cluster_unavailable", "token_failed":
-		return "The join token could not be generated. Verify cluster readiness and try again."
+		return "admin.cluster.token_failed"
 	case "join_complete":
-		return "Cluster configuration was installed. The server is restarting."
+		return "admin.cluster.join_complete"
 	case "join_failed":
-		return "The cluster join could not be completed. Verify the source URL, token, hostname, and Public URL, then create a new token before retrying."
+		return "admin.cluster.join_failed"
 	case "api_key_invalid":
-		return "The key must contain 64 to 512 printable ASCII characters."
+		return "admin.cluster.api_key_invalid"
+	case "updated":
+		return "common.updated"
 	default:
 		return ""
 	}

@@ -2,8 +2,8 @@ package metrics
 
 import (
 	"bytes"
-	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -343,10 +343,15 @@ func PrometheusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := ExportPrometheus()
 		if err != nil {
-			http.Error(w, fmt.Sprintf("metrics collection failed: %v", err), http.StatusInternalServerError)
+			writePrometheusError(w)
 			return
 		}
 		w.Header().Set("Content-Type", string(expfmt.NewFormat(expfmt.TypeTextPlain)))
 		_, _ = io.WriteString(w, body)
 	})
+}
+
+func writePrometheusError(w http.ResponseWriter) {
+	slog.Error("Prometheus metrics collection failed")
+	http.Error(w, "metrics collection failed", http.StatusInternalServerError)
 }

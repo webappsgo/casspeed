@@ -36,6 +36,13 @@ func (s *Server) assetStamp() string {
 	return version + "-" + commit
 }
 
+func (s *Server) buildStampMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Build", s.assetStamp())
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) pageAssetMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiBasePath := "/api/v1"
@@ -56,6 +63,10 @@ func (s *Server) pageAssetMiddleware(next http.Handler) http.Handler {
 		body := recorder.body.Bytes()
 		if strings.HasPrefix(strings.ToLower(w.Header().Get("Content-Type")), "text/html") {
 			stamp := s.assetStamp()
+			if !bytes.Contains(body, []byte(`name="build-stamp"`)) {
+				meta := `<meta name="build-stamp" content="` + template.HTMLEscapeString(stamp) + `">`
+				body = bytes.Replace(body, []byte("</head>"), []byte(meta+"</head>"), 1)
+			}
 			body = staticAssetPathPattern.ReplaceAllFunc(body, func(asset []byte) []byte {
 				path := strings.SplitN(string(asset), "?", 2)[0]
 				if strings.HasSuffix(path, "/static/css/runtime.css") {

@@ -92,8 +92,8 @@ func TestMaintenanceSelfHealingAttemptLimitStopsImmediately(t *testing.T) {
 		exhausted := server.maintenanceExhausted
 		nextTry := server.maintenanceNextTry
 		server.maintenanceMu.Unlock()
-		if attempts > 0 {
-			if !exhausted || !nextTry.IsZero() {
+		if exhausted {
+			if attempts != 1 || !nextTry.IsZero() {
 				t.Fatalf("one failed attempt left healing active: attempts=%d exhausted=%t next=%s", attempts, exhausted, nextTry)
 			}
 			return

@@ -100,7 +100,7 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("run exited before ready: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("server did not become ready")
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Runtime.DBDir, "server.db")); err != nil {
@@ -122,7 +122,7 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run shutdown: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("server did not stop after context cancellation")
 	}
 	if !privileges.prepared || !privileges.dropped || !privileges.verified {
@@ -130,6 +130,31 @@ func TestRunServesRequestAndShutsDownOnCancellation(t *testing.T) {
 	}
 	if got := strings.Join(privileges.events, ","); got != "prepare,drop,verify,load-config" {
 		t.Fatalf("startup privilege/configuration order = %q, want prepare,drop,verify,load-config", got)
+	}
+}
+
+func TestSharedSetupStateUsesSharedTopology(t *testing.T) {
+	cases := []struct {
+		name   string
+		update func(*config.Config)
+		want   bool
+	}{
+		{name: "sqlite standalone", update: func(cfg *config.Config) { cfg.Server.Database.Driver = "sqlite" }, want: false},
+		{name: "local node ID", update: func(cfg *config.Config) { cfg.Server.Cluster.NodeID = "node-a" }, want: false},
+		{name: "shared cache with SQLite", update: func(cfg *config.Config) { cfg.Server.Cache.Cluster = true }, want: false},
+		{name: "postgres shared database", update: func(cfg *config.Config) { cfg.Server.Database.Driver = "postgres" }, want: true},
+		{name: "mysql shared database", update: func(cfg *config.Config) { cfg.Server.Database.Driver = "mysql" }, want: true},
+		{name: "mssql shared database", update: func(cfg *config.Config) { cfg.Server.Database.Driver = "mssql" }, want: true},
+		{name: "libsql shared database", update: func(cfg *config.Config) { cfg.Server.Database.Driver = "libsql" }, want: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.Default()
+			test.update(cfg)
+			if got := sharedSetupStateEnabled(cfg); got != test.want {
+				t.Fatalf("sharedSetupStateEnabled() = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 

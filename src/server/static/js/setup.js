@@ -111,8 +111,7 @@
         await post(api + '/config', {
           app_name: document.getElementById('app_name').value,
           domain: document.getElementById('domain').value,
-          mode: document.getElementById('mode').value,
-          timezone: document.getElementById('timezone').value
+          mode: document.getElementById('mode').value
         });
       }
       if (step === 4 && document.getElementById('enable_2fa').checked) {
@@ -150,8 +149,9 @@
       }
       if (step === 4) {
         await post(api + '/security', {
-          backup_encryption_password: document.getElementById('backup_password').value,
-          enable_2fa: document.getElementById('enable_2fa').checked
+          backup_password: document.getElementById('backup_password').value,
+          confirm_password: document.getElementById('backup_password_confirm').value,
+          two_factor: document.getElementById('enable_2fa').checked
         });
       }
       if (step === 5) {

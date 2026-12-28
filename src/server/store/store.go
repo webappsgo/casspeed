@@ -392,7 +392,7 @@ type UnifiedAPITokenStore interface {
 	GetOwnedAPITokens(context.Context, string, string) ([]*model.APIToken, error)
 	ListOwnedAPITokens(context.Context) ([]*model.APIToken, error)
 	DeleteOwnedAPIToken(context.Context, string, string, string) (bool, error)
-	RotateOwnedAPIToken(context.Context, string, string, string, string, string, string, time.Time) (bool, error)
+	RotateOwnedAPIToken(context.Context, string, string, string, string, string, string, *time.Time, time.Time) (bool, error)
 }
 
 // AdminProfileTokenStore adopts an existing owned administrator token atomically.
@@ -510,6 +510,13 @@ type AdminSessionRotator interface {
 type AdminPasswordLifecycleStore interface {
 	GetAdminByID(context.Context, int) (*model.Admin, error)
 	ChangeAdminPassword(context.Context, int, string, time.Time, int) error
+}
+
+// PrimaryAdminRecoveryStore applies root-authorized recovery mutations to users.db.
+type PrimaryAdminRecoveryStore interface {
+	GetPrimaryAdmin(context.Context) (*model.Admin, error)
+	RecoverPrimaryAdminCredentials(context.Context, int, string, time.Time, int, *model.APIToken) error
+	RecoverPrimaryAdminMFA(context.Context, int) error
 }
 
 type PasswordResetLifecycleStore interface {

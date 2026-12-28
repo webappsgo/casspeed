@@ -12,6 +12,9 @@ func (checks HealthChecks) MarshalJSON() ([]byte, error) {
 		{"database", checks.Database}, {"cache", checks.Cache},
 		{"disk", checks.Disk}, {"scheduler", checks.Scheduler},
 	}
+	if checks.Cluster != "" {
+		fields = append(fields, struct{ name, status string }{"cluster", checks.Cluster})
+	}
 	if checks.Tor != "" {
 		fields = append(fields, struct{ name, status string }{"tor", checks.Tor})
 	}

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -29,11 +30,347 @@ func ValidateSetupCSRF(token, csrf string) bool {
 }
 
 var (
-	setupTokenHash []byte
-	setupTokenPath string
-	setupCompleted bool
-	setupMutex     sync.RWMutex
+	setupTokenHash        []byte
+	setupTokenPath        string
+	setupTokenExternal    bool
+	setupCompleted        bool
+	setupRecoveryState    SetupRecoveryState
+	setupRecoveryExternal bool
+	setupMutex            sync.RWMutex
 )
+
+const SharedSetupTokenKey = "setup.token"
+
+type SharedSetupTokenStore interface {
+	GetClusterState(context.Context, string) (string, error)
+	CompareAndSwapClusterState(context.Context, string, string, string, *string) (bool, error)
+}
+
+type SharedSetupTokenDeleteStore interface {
+	SharedSetupTokenStore
+	DeleteClusterState(context.Context, string, string, *string) (bool, error)
+}
+
+// InitializeSharedSetupToken reconciles first-run setup state in shared storage.
+func InitializeSharedSetupToken(ctx context.Context, stateStore SharedSetupTokenStore, complete bool) (string, bool, error) {
+	if stateStore == nil {
+		return "", false, fmt.Errorf("shared setup token state is unavailable")
+	}
+	if complete {
+		deleter, ok := stateStore.(interface {
+			DeleteClusterState(context.Context, string, string, *string) (bool, error)
+		})
+		if !ok {
+			return "", false, fmt.Errorf("shared setup token deletion is unavailable")
+		}
+		for attempt := 0; attempt < 4; attempt++ {
+			current, err := stateStore.GetClusterState(ctx, SharedSetupTokenKey)
+			if err != nil {
+				return "", false, err
+			}
+			if current == "" {
+				SetExternalSetupTokenHash(nil, false)
+				return "", false, nil
+			}
+			deleted, err := deleter.DeleteClusterState(ctx, SharedSetupTokenKey, current, nil)
+			if err != nil {
+				return "", false, err
+			}
+			if deleted {
+				SetExternalSetupTokenHash(nil, false)
+				return "", false, nil
+			}
+		}
+		return "", false, fmt.Errorf("shared setup token changed during completion reconciliation")
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		current, err := stateStore.GetClusterState(ctx, SharedSetupTokenKey)
+		if err != nil {
+			return "", false, err
+		}
+		if current != "" {
+			hash, err := decodeSharedSetupTokenHash(current)
+			if err != nil {
+				return "", false, err
+			}
+			SetExternalSetupTokenHash(hash, true)
+			return "", false, nil
+		}
+		token, err := GenerateSetupToken()
+		if err != nil {
+			return "", false, err
+		}
+		hash := sha256.Sum256([]byte(token))
+		replaced, err := stateStore.CompareAndSwapClusterState(ctx, SharedSetupTokenKey, "", hex.EncodeToString(hash[:]), nil)
+		if err != nil {
+			return "", false, err
+		}
+		if replaced {
+			SetExternalSetupTokenHash(hash[:], true)
+			return token, true, nil
+		}
+	}
+	return "", false, fmt.Errorf("shared setup token changed during initialization")
+}
+
+// RotateSharedSetupToken atomically replaces a pending shared first-run token.
+func RotateSharedSetupToken(ctx context.Context, stateStore SharedSetupTokenStore) (string, error) {
+	if stateStore == nil {
+		return "", fmt.Errorf("shared setup token state is unavailable")
+	}
+	current, err := stateStore.GetClusterState(ctx, SharedSetupTokenKey)
+	if err != nil {
+		return "", err
+	}
+	if current == "" {
+		return "", fmt.Errorf("setup is already complete")
+	}
+	if _, err := decodeSharedSetupTokenHash(current); err != nil {
+		return "", err
+	}
+	token, err := GenerateSetupToken()
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(token))
+	replaced, err := stateStore.CompareAndSwapClusterState(ctx, SharedSetupTokenKey, current, hex.EncodeToString(hash[:]), nil)
+	if err != nil {
+		previousHash, decodeErr := decodeSharedSetupTokenHash(current)
+		if decodeErr == nil {
+			SetExternalSetupTokenHash(previousHash, true)
+		}
+		return "", err
+	}
+	if !replaced {
+		previousHash, decodeErr := decodeSharedSetupTokenHash(current)
+		if decodeErr == nil {
+			SetExternalSetupTokenHash(previousHash, true)
+		}
+		return "", fmt.Errorf("shared setup token changed; retry token rotation")
+	}
+	SetExternalSetupTokenHash(hash[:], true)
+	return token, nil
+}
+
+func decodeSharedSetupTokenHash(value string) ([]byte, error) {
+	hash, err := hex.DecodeString(value)
+	if err != nil || len(hash) != sha256.Size || strings.ToLower(value) != value {
+		return nil, fmt.Errorf("shared setup token hash is invalid")
+	}
+	return hash, nil
+}
+
+// SetExternalSetupTokenHash loads the pending setup hash from shared storage.
+func SetExternalSetupTokenHash(hash []byte, pending bool) {
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+	setupTokenPath = ""
+	setupRecoveryExternal = false
+	setupRecoveryState = SetupRecoveryState{}
+	setupTokenExternal = pending && len(hash) == sha256.Size
+	if setupTokenExternal {
+		setupTokenHash = append(setupTokenHash[:0], hash...)
+		return
+	}
+	setupTokenHash = nil
+}
+
+// SetupRecoveryState describes a root-authorized primary-admin recovery marker.
+type SetupRecoveryState struct {
+	Scope           string
+	Hash            []byte
+	ReplacesRestore bool
+}
+
+// ReadSetupRecoveryState reads a persisted recovery marker without exposing the token.
+func ReadSetupRecoveryState(path string) (SetupRecoveryState, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SetupRecoveryState{}, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 1 || len(lines) > 2 {
+		return SetupRecoveryState{}, fmt.Errorf("setup token file has invalid lines")
+	}
+	parts := strings.SplitN(lines[0], ":", 3)
+	if len(parts) == 2 && parts[0] == "recovery" {
+		hash, err := hex.DecodeString(parts[1])
+		if err == nil && len(hash) == sha256.Size && len(lines) == 1 {
+			return SetupRecoveryState{Scope: "restore", Hash: hash}, nil
+		}
+	}
+	if len(parts) != 3 || parts[0] != "recovery" || (parts[1] != "restore" && parts[1] != "credentials") {
+		return SetupRecoveryState{}, fmt.Errorf("setup token file has no valid recovery marker")
+	}
+	hash, err := hex.DecodeString(parts[2])
+	if err != nil || len(hash) != sha256.Size {
+		return SetupRecoveryState{}, fmt.Errorf("setup token hash file is invalid")
+	}
+	state := SetupRecoveryState{Scope: parts[1], Hash: hash}
+	if len(lines) == 2 {
+		if lines[1] != "replaces:restore" || state.Scope != "credentials" {
+			return SetupRecoveryState{}, fmt.Errorf("setup token recovery marker is invalid")
+		}
+		state.ReplacesRestore = true
+	}
+	return state, nil
+}
+
+// CreateSetupRecoveryToken atomically stores a new root-issued recovery token hash.
+func CreateSetupRecoveryToken(path, scope string) (string, error) {
+	if scope != "credentials" && scope != "restore" {
+		return "", fmt.Errorf("unsupported setup recovery scope")
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("setup token path is required")
+	}
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+
+	replacesRestore := false
+	if old, err := ReadSetupRecoveryState(path); err == nil && scope == "credentials" && (old.Scope == "restore" || old.ReplacesRestore) {
+		replacesRestore = true
+	}
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		return "", fmt.Errorf("generate setup recovery token: %w", err)
+	}
+	token := hex.EncodeToString(secret)
+	hash := sha256.Sum256([]byte(token))
+	contents := fmt.Sprintf("recovery:%s:%s\n", scope, hex.EncodeToString(hash[:]))
+	if replacesRestore {
+		contents += "replaces:restore\n"
+	}
+	if err := writeSetupTokenFile(path, contents, true); err != nil {
+		return "", err
+	}
+	setupTokenPath = path
+	setupTokenHash = append(setupTokenHash[:0], hash[:]...)
+	return token, nil
+}
+
+func writeSetupTokenFile(path, contents string, replace bool) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create setup token directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return fmt.Errorf("secure setup token directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".setup-token-*")
+	if err != nil {
+		return fmt.Errorf("stage setup token: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if replace {
+		if _, err := os.Stat(path); err == nil {
+			if err := preserveSetupTokenOwner(tmpPath, path); err != nil {
+				_ = tmp.Close()
+				return fmt.Errorf("preserve setup token owner: %w", err)
+			}
+		}
+	}
+	if _, err := tmp.WriteString(contents); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write setup token: %w", err)
+	}
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+		return fmt.Errorf("sync setup token: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace setup token: %w", err)
+	}
+	if directory, err := os.Open(dir); err == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
+	return nil
+}
+
+// ClearSetupRecoveryMarker removes the recovery marker after its audit record is durable.
+func ClearSetupRecoveryMarker(expected SetupRecoveryState) error {
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+	if setupTokenPath == "" {
+		return fmt.Errorf("setup recovery marker is unavailable")
+	}
+	current, err := ReadSetupRecoveryState(setupTokenPath)
+	if err != nil {
+		return err
+	}
+	if current.Scope != expected.Scope || current.ReplacesRestore != expected.ReplacesRestore || !hmac.Equal(current.Hash, expected.Hash) {
+		return fmt.Errorf("setup recovery marker changed during recovery")
+	}
+	if err := os.Remove(setupTokenPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	setupTokenHash = nil
+	return nil
+}
+
+// SetupRecoveryPending reports whether the persisted setup token is a recovery marker.
+func SetupRecoveryPending() bool {
+	setupMutex.RLock()
+	path := setupTokenPath
+	if setupRecoveryExternal && setupRecoveryState.Scope != "" {
+		setupMutex.RUnlock()
+		return true
+	}
+	setupMutex.RUnlock()
+	if path == "" {
+		return false
+	}
+	_, err := ReadSetupRecoveryState(path)
+	return err == nil
+}
+
+// CurrentSetupRecoveryState returns the active recovery marker, if present.
+func CurrentSetupRecoveryState() (SetupRecoveryState, bool) {
+	setupMutex.RLock()
+	path := setupTokenPath
+	if setupRecoveryExternal && setupRecoveryState.Scope != "" {
+		state := SetupRecoveryState{Scope: setupRecoveryState.Scope, Hash: append([]byte(nil), setupRecoveryState.Hash...), ReplacesRestore: setupRecoveryState.ReplacesRestore}
+		setupMutex.RUnlock()
+		return state, true
+	}
+	setupMutex.RUnlock()
+	if path == "" {
+		return SetupRecoveryState{}, false
+	}
+	state, err := ReadSetupRecoveryState(path)
+	return state, err == nil
+}
+
+// SetExternalSetupRecoveryState loads a shared-database recovery marker into process memory.
+func SetExternalSetupRecoveryState(state SetupRecoveryState, pending bool) {
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+	setupTokenPath = ""
+	setupTokenExternal = false
+	setupRecoveryExternal = pending && len(state.Hash) == sha256.Size && (state.Scope == "restore" || state.Scope == "credentials")
+	if setupRecoveryExternal {
+		setupRecoveryState = SetupRecoveryState{Scope: state.Scope, Hash: append([]byte(nil), state.Hash...), ReplacesRestore: state.ReplacesRestore}
+		setupTokenHash = append(setupTokenHash[:0], state.Hash...)
+		return
+	}
+	setupRecoveryState = SetupRecoveryState{}
+	setupTokenHash = nil
+}
+
+// ClearExternalSetupRecoveryState clears the process copy after shared state deletion.
+func ClearExternalSetupRecoveryState() {
+	setupMutex.Lock()
+	defer setupMutex.Unlock()
+	setupRecoveryExternal = false
+	setupTokenExternal = false
+	setupRecoveryState = SetupRecoveryState{}
+	setupTokenHash = nil
+}
 
 // GenerateSetupToken generates a one-time setup token
 // Format: 32 hexadecimal characters (128-bit random), no dashes
@@ -53,6 +390,7 @@ func GenerateSetupToken() (string, error) {
 	hash := sha256.Sum256([]byte(token))
 	setupTokenHash = append(setupTokenHash[:0], hash[:]...)
 	setupTokenPath = ""
+	setupTokenExternal = false
 
 	return token, nil
 }
@@ -65,7 +403,17 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 	setupMutex.Lock()
 	defer setupMutex.Unlock()
 	setupTokenPath = path
+	setupTokenExternal = false
+	setupRecoveryExternal = false
+	setupRecoveryState = SetupRecoveryState{}
 	if setupCompleted {
+		if recovery, recoveryErr := ReadSetupRecoveryState(path); recoveryErr == nil {
+			if err := os.Chmod(path, 0600); err != nil {
+				return "", false, fmt.Errorf("secure setup token file: %w", err)
+			}
+			setupTokenHash = append(setupTokenHash[:0], recovery.Hash...)
+			return "", false, nil
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return "", false, fmt.Errorf("remove completed setup token: %w", err)
 		}
@@ -81,7 +429,9 @@ func LoadOrCreateSetupToken(path string) (string, bool, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		hash, decodeErr := hex.DecodeString(strings.TrimSpace(string(data)))
-		if decodeErr != nil || len(hash) != sha256.Size {
+		if recovery, recoveryErr := ReadSetupRecoveryState(path); recoveryErr == nil {
+			hash = recovery.Hash
+		} else if decodeErr != nil || len(hash) != sha256.Size {
 			return "", false, fmt.Errorf("setup token hash file is invalid")
 		}
 		if err := os.Chmod(path, 0600); err != nil {
@@ -145,7 +495,11 @@ func RotatePendingSetupToken(path string) (string, error) {
 	setupMutex.Lock()
 	defer setupMutex.Unlock()
 	if setupCompleted {
-		return "", fmt.Errorf("setup is already complete")
+		if recovery, recoveryErr := ReadSetupRecoveryState(path); recoveryErr == nil {
+			_ = recovery
+		} else {
+			return "", fmt.Errorf("setup is already complete")
+		}
 	}
 	if _, err := os.Stat(path); err != nil {
 		return "", fmt.Errorf("no pending setup token: %w", err)
@@ -171,7 +525,14 @@ func RotatePendingSetupToken(path string) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("preserve setup token owner: %w", err)
 	}
-	_, writeErr := tmp.WriteString(hex.EncodeToString(hash[:]) + "\n")
+	contents := hex.EncodeToString(hash[:]) + "\n"
+	if recovery, recoveryErr := ReadSetupRecoveryState(path); recoveryErr == nil {
+		contents = fmt.Sprintf("recovery:%s:%s\n", recovery.Scope, hex.EncodeToString(hash[:]))
+		if recovery.ReplacesRestore {
+			contents += "replaces:restore\n"
+		}
+	}
+	_, writeErr := tmp.WriteString(contents)
 	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
 		return "", fmt.Errorf("write setup token hash: %w", err)
 	}
@@ -192,8 +553,10 @@ func ValidateSetupToken(token string) bool {
 	setupMutex.Lock()
 	defer setupMutex.Unlock()
 
-	if setupCompleted {
-		return false
+	recoveryState, recoveryErr := SetupRecoveryState{}, os.ErrNotExist
+	if setupRecoveryExternal && setupRecoveryState.Scope != "" {
+		recoveryState = SetupRecoveryState{Scope: setupRecoveryState.Scope, Hash: append([]byte(nil), setupRecoveryState.Hash...), ReplacesRestore: setupRecoveryState.ReplacesRestore}
+		recoveryErr = nil
 	}
 
 	if setupTokenPath != "" {
@@ -202,10 +565,15 @@ func ValidateSetupToken(token string) bool {
 			return false
 		}
 		storedHash, err := hex.DecodeString(strings.TrimSpace(string(stored)))
-		if err != nil || len(storedHash) != sha256.Size {
+		if recovery, markerErr := ReadSetupRecoveryState(setupTokenPath); markerErr == nil && !setupRecoveryExternal {
+			recoveryState, recoveryErr, storedHash = recovery, nil, recovery.Hash
+		} else if err != nil || len(storedHash) != sha256.Size {
 			return false
 		}
 		setupTokenHash = storedHash
+	}
+	if setupCompleted && recoveryErr != nil {
+		return false
 	}
 	if len(token) != 32 || len(setupTokenHash) != sha256.Size {
 		return false
@@ -215,7 +583,7 @@ func ValidateSetupToken(token string) bool {
 		return false
 	}
 	hash := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare(hash[:], setupTokenHash) == 1
+	return subtle.ConstantTimeCompare(hash[:], setupTokenHash) == 1 && (!setupCompleted || recoveryState.Scope != "")
 }
 
 // MarkSetupComplete marks setup as completed and invalidates the token
@@ -225,6 +593,7 @@ func MarkSetupComplete() {
 
 	setupCompleted = true
 	setupTokenHash = nil
+	setupTokenExternal = false
 	if setupTokenPath != "" {
 		_ = os.Remove(setupTokenPath)
 	}
@@ -245,6 +614,9 @@ func SetSetupComplete(completed bool) {
 
 	setupCompleted = completed
 	setupTokenHash = nil
+	setupTokenExternal = false
+	setupRecoveryExternal = false
+	setupRecoveryState = SetupRecoveryState{}
 }
 
 // SetupWizardData holds the data collected during setup

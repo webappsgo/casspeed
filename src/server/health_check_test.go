@@ -72,14 +72,14 @@ func TestAccessLogFormatsApacheNginxJSONAndCustom(t *testing.T) {
 		check  func(string) bool
 	}{
 		{"apache", "", func(line string) bool {
-			return strings.Contains(line, `"GET /speed?token=xxxxx&page=2 HTTP/1.1" 200 17`) && strings.Contains(line, `"test-agent"`)
+			return strings.Contains(line, `"GET /speed?token=xxxxx&page=2 HTTP/1.1" 200 17`) && strings.Contains(line, `"test-agent"`) && strings.Contains(line, `request_id="request-1"`)
 		}},
 		{"nginx", "", func(line string) bool {
-			return strings.Contains(line, `"GET /speed?token=xxxxx&page=2 HTTP/1.1" 200 17`) && !strings.Contains(line, "test-agent")
+			return strings.Contains(line, `"GET /speed?token=xxxxx&page=2 HTTP/1.1" 200 17`) && !strings.Contains(line, "test-agent") && strings.Contains(line, "request_id=request-1")
 		}},
 		{"json", "", func(line string) bool {
 			var entry map[string]any
-			return json.Unmarshal([]byte(line), &entry) == nil && entry["ip"] == "192.0.2.8" && entry["method"] == "GET" && entry["path"] == "/speed" && entry["status"] == float64(200) && entry["size"] == float64(17) && entry["ua"] == "test-agent"
+			return json.Unmarshal([]byte(line), &entry) == nil && entry["ip"] == "192.0.2.8" && entry["method"] == "GET" && entry["path"] == "/speed" && entry["status"] == float64(200) && entry["size"] == float64(17) && entry["ua"] == "test-agent" && entry["request_id"] == "request-1"
 		}},
 		{"custom", "{remote_ip} {method} {path} {query} {request_id} {tls_version}", func(line string) bool { return line == "192.0.2.8 GET /speed token=xxxxx&page=2 request-1 " }},
 	} {
@@ -96,11 +96,11 @@ func TestHealthReportsDatabaseDiskAndSchedulerState(t *testing.T) {
 	if health.Checks.Database != "ok" {
 		t.Fatalf("database health = %q, want ok", health.Checks.Database)
 	}
-	if health.Checks.Disk != "ok" && health.Checks.Disk != "degraded" {
-		t.Fatalf("disk health = %q, want ok or degraded for the available filesystem", health.Checks.Disk)
+	if health.Checks.Disk != "ok" && health.Checks.Disk != "error" {
+		t.Fatalf("disk health = %q, want ok or error", health.Checks.Disk)
 	}
-	if health.Checks.Scheduler != "starting" {
-		t.Fatalf("scheduler health = %q, want starting before scheduler start", health.Checks.Scheduler)
+	if health.Checks.Scheduler != "error" {
+		t.Fatalf("scheduler health = %q, want error before scheduler start", health.Checks.Scheduler)
 	}
 
 	dataDir := server.DataDir

@@ -115,7 +115,8 @@ func (s *Server) createOrRotateAdminProfileToken(ctx context.Context, adminID in
 	digest := sha256.Sum256([]byte(secret))
 	now := time.Now().UTC()
 	if profile != nil {
-		updated, err := tokenStore.RotateOwnedAPIToken(ctx, "admin", strconv.Itoa(adminID), profile.ID, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], now)
+		expiresAt := s.rotatedTokenExpiry(profile.Name, profile.ExpiresAt, now)
+		updated, err := tokenStore.RotateOwnedAPIToken(ctx, "admin", strconv.Itoa(adminID), profile.ID, hex.EncodeToString(digest[:]), secret[:8], secret[len(secret)-4:], expiresAt, now)
 		if err != nil {
 			return "", nil, false, err
 		}
@@ -132,7 +133,7 @@ func (s *Server) createOrRotateAdminProfileToken(ctx context.Context, adminID in
 	token := &model.APIToken{
 		ID: uuid.NewString(), OwnerType: "admin", OwnerID: strconv.Itoa(adminID),
 		Name: "profile", Token: hex.EncodeToString(digest[:]), TokenPrefix: secret[:8],
-		TokenLast4: secret[len(secret)-4:], Scope: "global", CreatedAt: now,
+		TokenLast4: secret[len(secret)-4:], Scope: "global", ExpiresAt: s.defaultTokenExpiry(now), CreatedAt: now,
 	}
 	if err := tokenStore.CreateOwnedAPIToken(ctx, token); err != nil {
 		return "", nil, false, err

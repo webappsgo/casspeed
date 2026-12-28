@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -33,6 +34,46 @@ func TestClusterBootstrapSourceAcceptsTrailingSlash(t *testing.T) {
 	})}
 	if _, err := requestClusterBootstrapWithClient(context.Background(), "https://source.example.com/", "/api/nodes/join", "node_0123456789abcdefghijklmnopqrstuv", "1.2.3", "node.example.com", client); err != nil {
 		t.Fatalf("request with trailing-slash source origin: %v", err)
+	}
+}
+
+func TestClusterBootstrapSourcePreservesUpstreamRefusalStatus(t *testing.T) {
+	client := &http.Client{Transport: clusterBootstrapRoundTripper(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusConflict, Status: "409 Conflict", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":false}`))}, nil
+	})}
+	_, err := requestClusterBootstrapWithClient(context.Background(), "https://source.example.com", "/api/nodes/join", "node_0123456789abcdefghijklmnopqrstuv", "1.2.3", "node.example.com", client)
+	status, messageKey := clusterJoinPageFailureDetails(err)
+	if status != http.StatusConflict || messageKey != "admin.cluster.join_failed" {
+		t.Fatalf("join refusal maps to status=%d message=%q, want %d and translated join failure", status, messageKey, http.StatusConflict)
+	}
+}
+
+func TestClusterBootstrapTransportAndProtocolFailuresUseBadGateway(t *testing.T) {
+	cases := []struct {
+		name  string
+		client *http.Client
+	}{
+		{
+			name: "transport",
+			client: &http.Client{Transport: clusterBootstrapRoundTripper(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection failed")
+			})},
+		},
+		{
+			name: "invalid response JSON",
+			client: &http.Client{Transport: clusterBootstrapRoundTripper(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader("not-json"))}, nil
+			})},
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := requestClusterBootstrapWithClient(context.Background(), "https://source.example.com", "/api/nodes/join", "node_0123456789abcdefghijklmnopqrstuv", "1.2.3", "node.example.com", test.client)
+			status, messageKey := clusterJoinPageFailureDetails(err)
+			if status != http.StatusBadGateway || messageKey != "admin.cluster.join_failed" {
+				t.Fatalf("join failure maps to status=%d message=%q, want %d and translated join failure", status, messageKey, http.StatusBadGateway)
+			}
+		})
 	}
 }
 

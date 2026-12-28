@@ -47,6 +47,38 @@ type clusterBootstrapData struct {
 	} `json:"tls_files"`
 }
 
+type clusterJoinPageFailure struct {
+	status     int
+	messageKey string
+	err        error
+}
+
+func (failure *clusterJoinPageFailure) Error() string {
+	if failure == nil || failure.err == nil {
+		return "cluster join failed"
+	}
+	return failure.err.Error()
+}
+
+func (failure *clusterJoinPageFailure) Unwrap() error {
+	if failure == nil {
+		return nil
+	}
+	return failure.err
+}
+
+func newClusterJoinPageFailure(status int, messageKey string, err error) error {
+	return &clusterJoinPageFailure{status: status, messageKey: messageKey, err: err}
+}
+
+func clusterJoinPageFailureDetails(err error) (int, string) {
+	var failure *clusterJoinPageFailure
+	if errors.As(err, &failure) && failure != nil && failure.status > 0 && failure.messageKey != "" {
+		return failure.status, failure.messageKey
+	}
+	return http.StatusInternalServerError, "admin.cluster.join_failed"
+}
+
 type clusterBootstrapConnection struct {
 	Driver            string `json:"driver"`
 	Host              string `json:"host"`
@@ -170,31 +202,34 @@ func (s *Server) joinClusterFromSource(ctx context.Context, sourceURL, token str
 
 func (s *Server) joinClusterFromSourceAt(ctx context.Context, sourceURL, joinPath, token string) error {
 	apiKey := validClusterAPIKeyFormat(token)
-	if s == nil || s.Config == nil || (!apiKey && (len(token) != 37 || !strings.HasPrefix(token, "node_"))) {
-		return errors.New("join URL and token are required")
+	if s == nil || s.Config == nil {
+		return newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", errors.New("cluster configuration is unavailable"))
+	}
+	if !apiKey && (len(token) != 37 || !strings.HasPrefix(token, "node_")) {
+		return newClusterJoinPageFailure(http.StatusUnprocessableEntity, "admin.cluster.request_invalid", errors.New("join token is invalid"))
 	}
 	if apiKey {
 		var err error
 		sourceURL, err = clusterAPIURLAllowed(sourceURL)
 		if err != nil {
-			return err
+			return newClusterJoinPageFailure(http.StatusUnprocessableEntity, "admin.cluster.request_invalid", err)
 		}
 	} else if !validClusterPublicURL(sourceURL) {
-		return errors.New("join source URL must be an HTTPS origin")
+		return newClusterJoinPageFailure(http.StatusUnprocessableEntity, "admin.cluster.request_invalid", errors.New("join source URL must be an HTTPS origin"))
 	}
 	hostname, err := os.Hostname()
 	if err != nil {
-		return errors.New("unable to determine this node's hostname")
+		return newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", err)
 	}
 	hostname, valid := normalizeClusterJoinHostname(hostname)
 	if !valid {
-		return errors.New("set a valid hostname before joining the cluster")
+		return newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", errors.New("set a valid hostname before joining the cluster"))
 	}
 	identity := s.Config.Server.Cluster
 	if !validClusterNodeID(identity.NodeID) {
 		identity.NodeID, err = defaultClusterNodeID(hostname)
 		if err != nil {
-			return errors.New("unable to initialize this node's identity")
+			return newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", err)
 		}
 	}
 	if strings.TrimSpace(identity.DisplayName) == "" {
@@ -205,25 +240,29 @@ func (s *Server) joinClusterFromSourceAt(ctx context.Context, sourceURL, joinPat
 		identity.PublicURL = "https://" + strings.TrimSpace(s.Config.Server.FQDN)
 	}
 	if !validClusterPublicURL(identity.PublicURL) {
-		return errors.New("save a valid Public URL in Node Identity settings before joining")
+		return newClusterJoinPageFailure(http.StatusUnprocessableEntity, "admin.cluster.request_invalid", errors.New("save a valid Public URL in Node Identity settings before joining"))
 	}
 	verifyURL := verifyClusterPublicURL
 	if s.clusterBootstrapURLVerifier != nil {
 		verifyURL = s.clusterBootstrapURLVerifier
 	}
 	if err := verifyURL(ctx, identity.PublicURL); err != nil {
-		return errors.New("the configured Public URL is not healthy; verify DNS, TLS, and health")
+		return newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 	}
 	response, err := s.requestClusterBootstrap(ctx, sourceURL, joinPath, token, s.version, hostname)
 	if err != nil {
-		return fmt.Errorf("unable to receive cluster bootstrap data: %w", err)
+		var failure *clusterJoinPageFailure
+		if errors.As(err, &failure) {
+			return err
+		}
+		return newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", fmt.Errorf("unable to receive cluster bootstrap data: %w", err))
 	}
 	bootstrap, err := decryptClusterBootstrap(response, token, hostname)
 	if err != nil {
-		return fmt.Errorf("cluster bootstrap data failed authentication or validation: %w", err)
+		return newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", fmt.Errorf("cluster bootstrap data failed authentication or validation: %w", err))
 	}
 	if err := s.installClusterBootstrap(ctx, bootstrap, identity, hostname); err != nil {
-		return fmt.Errorf("cluster bootstrap could not be installed: %w", err)
+		return newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", fmt.Errorf("cluster bootstrap could not be installed: %w", err))
 	}
 	if s.Logger != nil {
 		s.Logger.AuditLog("config.secret_replaced", map[string]interface{}{"keys": bootstrapSecretNames(bootstrap.Secrets)})
@@ -234,7 +273,7 @@ func (s *Server) joinClusterFromSourceAt(ctx context.Context, sourceURL, joinPat
 func (s *Server) requestClusterBootstrap(ctx context.Context, sourceURL, path, token, version, hostname string) (clusterBootstrapResponse, error) {
 	parsed, err := url.Parse(sourceURL)
 	if err != nil {
-		return clusterBootstrapResponse{}, err
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 	}
 	client := &http.Client{Timeout: 15 * time.Second, Transport: clusterAPITransport(parsed.Scheme == "http"), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if s != nil && s.clusterBootstrapHTTPClient != nil {
@@ -248,11 +287,11 @@ func requestClusterBootstrapWithClient(ctx context.Context, sourceURL, path, tok
 	parsed, err := url.Parse(sourceURL)
 	apiKey := validClusterAPIKeyFormat(token)
 	if err != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || (!apiKey && !validClusterPublicURL(sourceURL)) {
-		return clusterBootstrapResponse{}, errors.New("join source URL must be an HTTPS origin")
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", errors.New("join source URL must be an HTTPS origin"))
 	}
 	if apiKey {
 		if _, err := clusterAPIURLAllowed(sourceURL); err != nil {
-			return clusterBootstrapResponse{}, err
+			return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 		}
 	}
 	requestBody := map[string]string{"version": version, "hostname": hostname}
@@ -261,11 +300,11 @@ func requestClusterBootstrapWithClient(ctx context.Context, sourceURL, path, tok
 	}
 	body, err := json.Marshal(requestBody)
 	if err != nil {
-		return clusterBootstrapResponse{}, err
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusInternalServerError, "admin.cluster.join_failed", err)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(sourceURL, "/")+path, strings.NewReader(string(body)))
 	if err != nil {
-		return clusterBootstrapResponse{}, err
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -273,20 +312,20 @@ func requestClusterBootstrapWithClient(ctx context.Context, sourceURL, path, tok
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	if client == nil {
-		return clusterBootstrapResponse{}, errors.New("cluster bootstrap HTTP client is unavailable")
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", errors.New("cluster bootstrap HTTP client is unavailable"))
 	}
 	defer client.CloseIdleConnections()
 	response, err := client.Do(request)
 	if err != nil {
-		return clusterBootstrapResponse{}, err
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return clusterBootstrapResponse{}, fmt.Errorf("join source returned %s", response.Status)
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(response.StatusCode, "admin.cluster.join_failed", fmt.Errorf("join source returned %s", response.Status))
 	}
 	var result clusterBootstrapResponse
 	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&result); err != nil {
-		return clusterBootstrapResponse{}, err
+		return clusterBootstrapResponse{}, newClusterJoinPageFailure(http.StatusBadGateway, "admin.cluster.join_failed", err)
 	}
 	return result, nil
 }

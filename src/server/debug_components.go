@@ -494,7 +494,7 @@ func componentGalleryMarkup(component, state, size, variant, idPrefix string) st
 	case "admin-shell":
 		return `<div class="topbar"><span>Server administration</span><button class="notification-bell" type="button" aria-label="Notifications">Notifications</button></div><div class="sidebar"><nav aria-label="Admin sections"><a href="/server/administration">Dashboard</a><a href="/server/administration/settings">Settings</a></nav></div><footer class="admin-footer">Administrator console</footer>`
 	case "theme-toggle":
-		return `<form class="theme-toggle-form"><button class="theme-button" type="button" aria-label="` + strings.ToUpper(state[:1]) + state[1:] + ` theme">` + strings.ToUpper(state[:1]) + state[1:] + ` theme</button></form>`
+		return `<button class="theme-button" type="button" aria-label="` + strings.ToUpper(state[:1]) + state[1:] + ` theme">` + strings.ToUpper(state[:1]) + state[1:] + ` theme</button>`
 	case "skip-link":
 		return `<a class="skip-link" href="#main-content">Skip to main content</a>`
 	}

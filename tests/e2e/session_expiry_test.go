@@ -88,7 +88,7 @@ return {bodyHasSessionData: Array.from(document.body.attributes).some((attribute
 		OK   bool `json:"ok"`
 		Data struct {
 			Users []struct {
-				ID       int64  `json:"id"`
+				ID       string `json:"id"`
 				Username string `json:"username"`
 			} `json:"users"`
 		} `json:"data"`
@@ -98,17 +98,17 @@ return {bodyHasSessionData: Array.from(document.body.attributes).some((attribute
 	if usersResponse.StatusCode != http.StatusOK || decodeErr != nil || !usersResult.OK {
 		t.Fatalf("administrator user lookup failed: status=%d err=%v", usersResponse.StatusCode, decodeErr)
 	}
-	var userID int64
+	var userID string
 	for _, user := range usersResult.Data.Users {
 		if user.Username == username {
 			userID = user.ID
 			break
 		}
 	}
-	if userID == 0 {
+	if userID == "" {
 		t.Fatalf("administrator user lookup did not return %q", username)
 	}
-	revokeURL := baseURL + "/api/v1/server/administration/moderation/users/" + strconv.FormatInt(userID, 10) + "/sessions/revoke"
+	revokeURL := baseURL + "/api/v1/server/administration/moderation/users/" + url.PathEscape(userID) + "/sessions/revoke"
 	revokeRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, revokeURL, nil)
 	if err != nil {
 		t.Fatal(err)

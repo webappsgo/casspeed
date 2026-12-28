@@ -147,6 +147,18 @@ func TestAdminGeoIPPresetSaveAndLoadPrefillsWithoutApplying(t *testing.T) {
 	}
 }
 
+func TestGeoIPPresetsRoundTripEmptyCountryList(t *testing.T) {
+	presets := map[string][]string{"allow-all": {}}
+	encoded := formatGeoIPPresets(presets)
+	decoded, err := parseGeoIPPresets(encoded)
+	if err != nil {
+		t.Fatalf("parse empty GeoIP preset: %v", err)
+	}
+	if values, exists := decoded["allow-all"]; !exists || len(values) != 0 {
+		t.Fatalf("empty GeoIP preset round trip = %#v, want named empty list", decoded)
+	}
+}
+
 func TestGeoIPContentRestrictionMatchesOnlyExactStableResourceID(t *testing.T) {
 	restrictions := map[string][]string{"US": {"speedtest:result-1"}, "UNKNOWN": {"speedtest:result-2"}}
 	if !geoIPContentIsRestricted(restrictions, "us", "speedtest:result-1") {

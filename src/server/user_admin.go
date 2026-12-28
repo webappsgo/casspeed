@@ -25,7 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-var userAdminTemplate = template.Must(template.New("user-admin").Parse(`<p>{{.Message}}</p><p><a href="{{.InvitesURL}}">{{.InviteCodes}}</a></p><form class="stack" method="get" action="{{.Path}}"><label for="user-search">{{.SearchLabel}}</label><input class="input" id="user-search" name="q" value="{{.Search}}"><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.SearchButton}}</button></form><h2>{{.CreateTitle}}</h2><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="new-username">{{.UsernameLabel}}</label><input class="input" id="new-username" name="username" minlength="2" maxlength="39" required><label for="new-email">{{.EmailLabel}}</label><input class="input" id="new-email" name="email" type="email" required><button class="btn" type="submit" name="delivery" value="invite" data-loading-text="{{$.Loading}}">{{.CreateInvite}}</button><button class="btn" type="submit" name="delivery" value="direct" data-loading-text="{{$.Loading}}">{{.CreateDirect}}</button></form>{{if .Link}}<p role="status">{{.LinkLabel}}: <a href="{{.Link}}">{{.Link}}</a></p>{{end}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.IDLabel}}</th><th scope="col">{{.UsernameLabel}}</th><th scope="col">{{.EmailLabel}}</th><th scope="col">{{.StatusLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Users}}<tr><td>{{.ID}}</td><td><a class="table-action-link" href="{{$.Path}}/{{.ID}}">{{.Username}}</a></td><td>{{.Email}}</td><td>{{.Status}}</td><td>{{.CreatedAt}}</td><td><form class="stack" method="post" action="{{$.Path}}/{{.ID}}/{{.Action}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">{{if .ConfirmAction}}<button class="btn btn-danger" type="button" popovertarget="suspend-user-{{.ID}}">{{.ActionLabel}}</button><div id="suspend-user-{{.ID}}" popover aria-labelledby="suspend-user-title-{{.ID}}"><h3 id="suspend-user-title-{{.ID}}">{{.ActionLabel}}</h3><p>{{$.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="suspend-user-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div>{{else}}<button class="btn btn-secondary" type="submit" data-loading-text="{{$.Loading}}">{{.ActionLabel}}</button>{{end}}</form><form class="stack" method="post" action="{{$.Path}}/{{.ID}}/sessions/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-user-sessions-{{.ID}}">{{$.RevokeSessions}}</button><div id="revoke-user-sessions-{{.ID}}" popover aria-labelledby="revoke-user-sessions-title-{{.ID}}"><h3 id="revoke-user-sessions-title-{{.ID}}">{{$.RevokeSessions}}</h3><p>{{$.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-user-sessions-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form><a class="table-action-link" href="{{$.Path}}/{{.ID}}">{{$.Details}}</a></td></tr>{{else}}<tr><td colspan="6">{{$.NoUsers}}</td></tr>{{end}}</tbody></table></div><nav aria-label="{{.PageNav}}">{{if .Previous}}<a href="{{.Previous}}">{{$.PreviousLabel}}</a>{{end}} {{if .Next}}<a href="{{.Next}}">{{$.NextLabel}}</a>{{end}}</nav>`))
+var userAdminTemplate = template.Must(template.New("user-admin").Parse(`<p>{{.Message}}</p><p><a href="{{.InvitesURL}}">{{.InviteCodes}}</a></p><form class="stack" method="get" action="{{.Path}}"><label for="user-search">{{.SearchLabel}}</label><input class="input" id="user-search" name="q" value="{{.Search}}"><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{.SearchButton}}</button></form><h2>{{.CreateTitle}}</h2><form class="stack" method="post" action="{{.Path}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="new-username">{{.UsernameLabel}}</label><input class="input" id="new-username" name="username" minlength="2" maxlength="39" required><label for="new-email">{{.EmailLabel}}</label><input class="input" id="new-email" name="email" type="email" required><button class="btn" type="submit" name="action" value="create-account" data-loading-text="{{$.Loading}}">{{.CreateDirect}}</button></form>{{if .Link}}<p role="status">{{.LinkLabel}}: <a href="{{.Link}}">{{.Link}}</a></p>{{end}}<div class="table-wrapper" tabindex="0"><table class="data-table"><thead><tr><th scope="col">{{.IDLabel}}</th><th scope="col">{{.UsernameLabel}}</th><th scope="col">{{.EmailLabel}}</th><th scope="col">{{.StatusLabel}}</th><th scope="col">{{.CreatedLabel}}</th><th scope="col">{{.ActionsLabel}}</th></tr></thead><tbody>{{range .Users}}<tr><td>{{.ID}}</td><td><a class="table-action-link" href="{{$.Path}}/{{.ID}}">{{.Username}}</a></td><td>{{.Email}}</td><td>{{.Status}}</td><td>{{.CreatedAt}}</td><td><form class="stack" method="post" action="{{$.Path}}/{{.ID}}/{{.Action}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">{{if .ConfirmAction}}<button class="btn btn-danger" type="button" popovertarget="suspend-user-{{.ID}}">{{.ActionLabel}}</button><div id="suspend-user-{{.ID}}" popover aria-labelledby="suspend-user-title-{{.ID}}"><h3 id="suspend-user-title-{{.ID}}">{{.ActionLabel}}</h3><p>{{$.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="suspend-user-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div>{{else}}<button class="btn btn-secondary" type="submit" data-loading-text="{{$.Loading}}">{{.ActionLabel}}</button>{{end}}</form><form class="stack" method="post" action="{{$.Path}}/{{.ID}}/sessions/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-user-sessions-{{.ID}}">{{$.RevokeSessions}}</button><div id="revoke-user-sessions-{{.ID}}" popover aria-labelledby="revoke-user-sessions-title-{{.ID}}"><h3 id="revoke-user-sessions-title-{{.ID}}">{{$.RevokeSessions}}</h3><p>{{$.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-user-sessions-{{.ID}}" popovertargetaction="hide">{{$.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{$.Confirm}}</button></div></form><a class="table-action-link" href="{{$.Path}}/{{.ID}}">{{$.Details}}</a></td></tr>{{else}}<tr><td colspan="6">{{$.NoUsers}}</td></tr>{{end}}</tbody></table></div><nav aria-label="{{.PageNav}}">{{if .Previous}}<a href="{{.Previous}}">{{$.PreviousLabel}}</a>{{end}} {{if .Next}}<a href="{{.Next}}">{{$.NextLabel}}</a>{{end}}</nav>`))
 
 var userAdminDetailTemplate = template.Must(template.New("user-admin-detail").Parse(`<dl><dt>{{.UsernameLabel}}</dt><dd>{{.Username}}</dd><dt>{{.EmailLabel}}</dt><dd>{{.Email}}</dd><dt>{{.StatusLabel}}</dt><dd>{{.Status}}</dd><dt>{{.RoleLabel}}</dt><dd>{{.Role}}</dd><dt>{{.TwoFactorLabel}}</dt><dd>{{.TOTP}}</dd><dt>{{.LastLoginLabel}}</dt><dd>{{.LastLogin}}</dd></dl><form class="stack" method="post" action="{{.Path}}/{{.ID}}/{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{if .ConfirmAction}}<button class="btn btn-danger" type="button" popovertarget="suspend-user-detail">{{.ActionLabel}}</button><div id="suspend-user-detail" popover aria-labelledby="suspend-user-detail-title"><h3 id="suspend-user-detail-title">{{.ActionLabel}}</h3><p>{{.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="suspend-user-detail" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{.Confirm}}</button></div>{{else}}<button class="btn btn-secondary" type="submit" data-loading-text="{{$.Loading}}">{{.ActionLabel}}</button>{{end}}</form><form class="stack" method="post" action="{{.Path}}/{{.ID}}/role"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="user-role">{{.RoleLabel}}</label><select id="user-role" name="role" required>{{range .Roles}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select><button class="btn btn-secondary" type="submit" data-loading-text="{{$.Loading}}">{{.RoleSave}}</button></form><form class="stack" method="post" action="{{.Path}}/{{.ID}}/sessions/revoke"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-danger" type="button" popovertarget="revoke-user-sessions-detail">{{.RevokeSessions}}</button><div id="revoke-user-sessions-detail" popover aria-labelledby="revoke-user-sessions-detail-title"><h3 id="revoke-user-sessions-detail-title">{{.RevokeSessions}}</h3><p>{{.UsernameLabel}}: {{.Username}}</p><button class="btn btn-secondary" type="button" popovertarget="revoke-user-sessions-detail" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{.Confirm}}</button></div></form><h2>{{.PasswordReset}}</h2><p>{{.PasswordResetInfo}} {{.Email}}</p><form class="stack" method="post" action="{{.Path}}/{{.ID}}/password-reset"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="password-reset-reason">{{.PasswordResetReason}}</label><textarea class="input" id="password-reset-reason" name="reason" minlength="10" maxlength="500" required></textarea><button class="btn btn-danger" type="button" popovertarget="password-reset-detail">{{.PasswordReset}}</button><div id="password-reset-detail" popover aria-labelledby="password-reset-detail-title"><h3 id="password-reset-detail-title">{{.PasswordReset}}</h3><p>{{.PasswordResetInfo}} {{.Email}} {{.PasswordResetPrivacy}}</p><button class="btn btn-secondary" type="button" popovertarget="password-reset-detail" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{.Confirm}}</button></div></form><h2>{{.DeleteUser}}</h2><p>{{.DeleteWarning}}</p><form class="stack" method="post" action="{{.Path}}/{{.ID}}/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="delete-confirm">{{.UsernameConfirmation}}</label><input class="input" id="delete-confirm" name="confirm" autocomplete="off" required><button class="btn btn-danger" type="button" popovertarget="delete-user-detail">{{.DeleteUser}}</button><div id="delete-user-detail" popover aria-labelledby="delete-user-detail-title"><h3 id="delete-user-detail-title">{{.DeleteUser}}</h3><p>{{.DeleteWarning}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-user-detail" popovertargetaction="hide">{{.Cancel}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{$.Loading}}">{{.Confirm}}</button></div></form><p><a href="{{.Path}}">{{.Back}}</a></p>`))
 
@@ -95,11 +95,11 @@ func (s *Server) handleAdminUsersPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status := labels["Active"]
-		if user.Disabled {
+		switch s.userModerationStatus(user) {
+		case "disabled":
 			status = labels["Disabled"]
-		}
-		if !user.Approved {
-			status = labels["PendingApproval"]
+		case "pending_verification":
+			status = labels["PendingVerification"]
 		}
 		action, actionLabel := "disable", labels["Suspend"]
 		if user.Disabled {
@@ -188,7 +188,7 @@ func (s *Server) handleAdminUsersPage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, userAdminMessage(r, "operation_failed"), http.StatusBadRequest)
 			return
 		}
-		link, err := s.createAdminUser(r, username, emailAddress, r.FormValue("delivery") == "direct")
+		link, err := s.createAdminUser(r, username, emailAddress)
 		if err != nil {
 			if errors.Is(err, errPublicOriginRequired) {
 				writeLocalizedHTTPError(w, r, http.StatusServiceUnavailable)
@@ -230,8 +230,8 @@ func (s *Server) handleAdminUsersPage(w http.ResponseWriter, r *http.Request) {
 		if user.Disabled {
 			status, action, label = labels["Disabled"], "enable", labels["Unsuspend"]
 		}
-		if !user.Approved {
-			status = labels["PendingApproval"]
+		if s.userModerationStatus(user) == "pending_verification" {
+			status = labels["PendingVerification"]
 		}
 		rows = append(rows, userAdminRow{ID: user.ID, Username: user.Username, Email: maskUserEmail(user.Email), Status: status, CreatedAt: formatRequestTime(r, user.CreatedAt), Action: action, ActionLabel: label, ConfirmAction: action == "disable"})
 	}
@@ -252,7 +252,7 @@ func (s *Server) handleAdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	s.AdminHandler.RenderContentPage(w, r, title, catalog.T("user_admin.count", map[string]string{"count": strconv.Itoa(total)}), content)
 }
 
-func (s *Server) createAdminUser(r *http.Request, username, emailAddress string, emailLink bool) (string, error) {
+func (s *Server) createAdminUser(r *http.Request, username, emailAddress string, requestedRole ...string) (string, error) {
 	if s.BuildPublicURL("/") == "" {
 		return "", errPublicOriginRequired
 	}
@@ -270,15 +270,15 @@ func (s *Server) createAdminUser(r *http.Request, username, emailAddress string,
 	} else if user != nil {
 		return "", fmt.Errorf("email already exists")
 	}
-	placeholderPassword, err := randomOpaqueValue()
-	if err != nil {
-		return "", err
+	role := s.defaultUserRole()
+	if len(requestedRole) > 0 && strings.TrimSpace(requestedRole[0]) != "" {
+		role = strings.TrimSpace(requestedRole[0])
 	}
-	placeholder, err := auth.HashPassword(placeholderPassword)
-	if err != nil {
-		return "", err
+	if !s.validUserRole(role) {
+		return "", fmt.Errorf("invalid user role")
 	}
-	user := &model.User{Username: username, Email: emailAddress, PasswordHash: placeholder, Role: s.defaultUserRole(), Source: "local", Approved: false, Disabled: true, EmailVerified: true, Visibility: "public", Language: "en", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	createdAt := time.Now().UTC()
+	user := &model.User{Username: username, Email: emailAddress, Role: role, Source: "local", Approved: false, Disabled: true, EmailVerified: false, AccountStatus: "pending_activation", Visibility: "public", Language: "en", CreatedAt: createdAt, UpdatedAt: createdAt}
 	if err := s.Store.CreateUser(r.Context(), user); err != nil {
 		return "", err
 	}
@@ -288,8 +288,7 @@ func (s *Server) createAdminUser(r *http.Request, username, emailAddress string,
 		return "", err
 	}
 	digest := sha256.Sum256([]byte(secret))
-	expiresIn := s.userInviteExpiration()
-	if err := lifecycle.CreateUserActivationToken(r.Context(), model.UserIDString(user.ID), hex.EncodeToString(digest[:]), time.Now().Add(expiresIn)); err != nil {
+	if err := lifecycle.CreateUserActivationToken(r.Context(), model.UserIDString(user.ID), hex.EncodeToString(digest[:]), createdAt.Add(24*time.Hour)); err != nil {
 		_ = s.Store.DeleteUser(r.Context(), model.UserIDString(user.ID))
 		return "", err
 	}
@@ -299,7 +298,7 @@ func (s *Server) createAdminUser(r *http.Request, username, emailAddress string,
 		_ = s.Store.DeleteUser(r.Context(), model.UserIDString(user.ID))
 		return "", errPublicOriginRequired
 	}
-	if !emailLink || s.EmailService == nil || !s.EmailService.Available() {
+	if s.EmailService == nil || !s.EmailService.Available() {
 		return activationLink, nil
 	}
 	labels, catalog := userAdminLabels(r)
@@ -309,6 +308,32 @@ func (s *Server) createAdminUser(r *http.Request, username, emailAddress string,
 		return activationLink, nil
 	}
 	return "", nil
+}
+
+func isBuiltInRegularUserRole(role string) bool {
+	switch role {
+	case "admin", "moderator", "user":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) userModerationStatus(user *model.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.AccountStatus == "deleted" {
+		return "deleted"
+	}
+	if user.Disabled {
+		return "disabled"
+	}
+	requireVerification := s.Config != nil && s.Config.Server.Users.Registration.RequireEmailVerification
+	if user.AccountStatus == "pending_activation" || requireVerification && !user.EmailVerified {
+		return "pending_verification"
+	}
+	return "active"
 }
 
 func (s *Server) renderActivation(w http.ResponseWriter, r *http.Request, token, message string, status int) {
@@ -407,40 +432,37 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if userID == "" || decoder.Decode(&request) != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		var trailing any
 		if decoder.Decode(&trailing) != io.EOF {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		request.Reason = strings.TrimSpace(request.Reason)
 		if len([]rune(request.Reason)) < 10 || len([]rune(request.Reason)) > 500 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REASON", "message": localizedHTTPMessage(r, http.StatusBadRequest),})
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REASON", "message": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
 		user, err := s.Store.GetUser(r.Context(), userID)
 		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "LOAD_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError),})
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "LOAD_FAILED", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
 		}
 		if user == nil {
-			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "NOT_FOUND", "message": localizedHTTPMessage(r, http.StatusNotFound),})
+			writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "NOT_FOUND", "message": localizedHTTPMessage(r, http.StatusNotFound)})
 			return
 		}
 		if !user.EmailVerified {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "EMAIL_NOT_VERIFIED", "message": localizedHTTPMessage(r, http.StatusConflict),})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "EMAIL_NOT_VERIFIED", "message": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		if err := s.sendAdminPasswordReset(r, user); err != nil {
-			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DELIVERY_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
+			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "DELIVERY_UNAVAILABLE", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
 		s.auditUserAdminActionDetails("user.password_reset_sent", userID, map[string]any{"actor": adminActor(r), "reason": request.Reason})
-		if err := s.createUserStateNotice(r.Context(), userID, "notifications.password_reset_required", "notifications.password_reset_required_message", "/server/auth/password/forgot"); err != nil && s.Logger != nil && s.Logger.Error != nil {
-			s.Logger.Error.Println("user password reset notice failed")
-		}
 		writeUserJSON(w, http.StatusAccepted, map[string]any{"sent": true})
 		return
 	}
@@ -453,7 +475,7 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Username string `json:"username"`
 			Email    string `json:"email"`
-			Delivery string `json:"delivery"`
+			Role     string `json:"role"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request); err != nil {
 			writeUserJSON(w, 400, map[string]any{"ok": false, "error": userAdminMessage(r, "invalid_request")})
@@ -461,20 +483,41 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Username = strings.TrimSpace(request.Username)
 		request.Email = strings.TrimSpace(request.Email)
+		request.Role = strings.TrimSpace(request.Role)
+		if request.Role == "" {
+			request.Role = "user"
+		}
 		if err := validateAdminUserInput(request.Username, request.Email); err != nil {
 			writeUserJSON(w, 400, map[string]any{"ok": false, "error": userAdminMessage(r, "invalid_request")})
 			return
 		}
-		link, err := s.createAdminUser(r, request.Username, request.Email, request.Delivery == "direct")
+		if !isBuiltInRegularUserRole(request.Role) {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": userAdminMessage(r, "invalid_request")})
+			return
+		}
+		link, err := s.createAdminUser(r, request.Username, request.Email, request.Role)
 		if err != nil {
 			if errors.Is(err, errPublicOriginRequired) {
-				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "PUBLIC_ORIGIN_REQUIRED", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable),})
+				writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "PUBLIC_ORIGIN_REQUIRED", "message": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 				return
 			}
 			writeUserJSON(w, 409, map[string]any{"ok": false, "error": userAdminMessage(r, "create_failed")})
 			return
 		}
-		writeUserJSON(w, 201, map[string]any{"ok": true, "data": map[string]any{"username": request.Username, "activation_url": link, "sent_by_email": link == ""}})
+		created, err := s.Store.GetUserByUsername(r.Context(), request.Username)
+		if err != nil || created == nil {
+			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": userAdminMessage(r, "load_failed")})
+			return
+		}
+		var activationURL any
+		if link != "" {
+			activationURL = link
+		}
+		delivery := "sent"
+		if link != "" {
+			delivery = "unavailable"
+		}
+		writeUserJSON(w, http.StatusCreated, map[string]any{"ok": true, "data": map[string]any{"id": model.UserIDString(created.ID), "username": created.Username, "email": maskUserEmail(created.Email), "status": "pending_activation", "activation_url": activationURL, "delivery": delivery}})
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -488,14 +531,7 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 				writeUserJSON(w, 404, map[string]any{"ok": false, "error": userAdminMessage(r, "not_found")})
 				return
 			}
-			status := "active"
-			if user.Disabled {
-				status = "disabled"
-			}
-			if !user.Approved {
-				status = "pending approval"
-			}
-			writeUserJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"id": user.ID, "username": user.Username, "email": maskUserEmail(user.Email), "status": status, "two_factor_enabled": user.TOTPEnabled, "last_login": user.LastLogin}})
+			writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"id": model.UserIDString(user.ID), "username": user.Username, "email": maskUserEmail(user.Email), "status": s.userModerationStatus(user), "role": user.Role, "two_factor_enabled": user.TOTPEnabled, "created_at": user.CreatedAt, "last_login_at": user.LastLogin}})
 			return
 		}
 		page, err := parsePage(r.URL.Query().Get("page"))
@@ -511,7 +547,7 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		rows := make([]map[string]any, 0, len(users))
 		for _, u := range users {
-			rows = append(rows, map[string]any{"id": u.ID, "username": u.Username, "display_name": u.DisplayName, "disabled": u.Disabled, "approved": u.Approved, "created_at": u.CreatedAt})
+			rows = append(rows, map[string]any{"id": model.UserIDString(u.ID), "username": u.Username, "email": maskUserEmail(u.Email), "status": s.userModerationStatus(u), "role": u.Role, "two_factor_enabled": u.TOTPEnabled, "created_at": u.CreatedAt, "last_login_at": u.LastLogin})
 		}
 		writeUserJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"users": rows, "total": total, "page": page, "per_page": 25}})
 		return
@@ -586,17 +622,11 @@ func (s *Server) handleAdminUsersAPI(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, 404, map[string]any{"ok": false, "error": userAdminMessage(r, "not_found")})
 			return
 		}
-		wasDisabled := user.Disabled
 		user.Disabled = strings.HasSuffix(r.URL.Path, "/disable")
 		user.UpdatedAt = time.Now().UTC()
 		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
 			writeUserJSON(w, 500, map[string]any{"ok": false, "error": userAdminMessage(r, "update_failed")})
 			return
-		}
-		if user.Disabled && !wasDisabled {
-			if err := s.createUserStateNotice(r.Context(), model.UserIDString(user.ID), "notifications.account_suspended", "notifications.account_suspended_message", "/server/contact"); err != nil && s.Logger != nil && s.Logger.Error != nil {
-				s.Logger.Error.Println("user suspension notice failed")
-			}
 		}
 		if user.Disabled {
 			if err := s.revokeUserCredentials(r.Context(), user.ID); err != nil {
@@ -669,17 +699,11 @@ func (s *Server) handleAdminUserAction(w http.ResponseWriter, r *http.Request) {
 			s.renderPrivatePageError(w, r, http.StatusNotFound)
 			return
 		}
-		wasDisabled := user.Disabled
 		user.Disabled = action == "disable"
 		user.UpdatedAt = time.Now().UTC()
 		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
 			http.Error(w, userAdminMessage(r, "update_failed"), http.StatusInternalServerError)
 			return
-		}
-		if user.Disabled && !wasDisabled {
-			if err := s.createUserStateNotice(r.Context(), model.UserIDString(user.ID), "notifications.account_suspended", "notifications.account_suspended_message", "/server/contact"); err != nil && s.Logger != nil && s.Logger.Error != nil {
-				s.Logger.Error.Println("user suspension notice failed")
-			}
 		}
 		if user.Disabled {
 			if err := s.revokeUserCredentials(r.Context(), user.ID); err != nil {
@@ -752,9 +776,6 @@ func (s *Server) handleAdminUserAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.auditUserAdminActionDetails("user.password_reset_sent", userID, map[string]any{"actor": adminActor(r), "reason": reason})
-		if err := s.createUserStateNotice(r.Context(), userID, "notifications.password_reset_required", "notifications.password_reset_required_message", "/server/auth/password/forgot"); err != nil && s.Logger != nil && s.Logger.Error != nil {
-			s.Logger.Error.Println("user password reset notice failed")
-		}
 	case "role":
 		if len(r.Form) != 2 || len(r.Form["csrf_token"]) != 1 || len(r.Form["role"]) != 1 {
 			http.Error(w, userAdminMessage(r, "invalid_request"), http.StatusBadRequest)
@@ -818,7 +839,17 @@ func (s *Server) sendAdminPasswordReset(r *http.Request, user *model.User) error
 	values["recipient_username"] = user.Username
 	values["reset_link"] = resetURL
 	values["expires"] = passwordResetExpiryLabel(ttl)
-	return s.EmailService.SendMessage(user.Email, "", renderAdminEmailText(templateValue.Subject, values), renderAdminEmailText(templateValue.Body, values))
+	if err := s.EmailService.SendMessage(user.Email, "", renderAdminEmailText(templateValue.Subject, values), renderAdminEmailText(templateValue.Body, values)); err != nil {
+		return err
+	}
+	if !user.MustChangePassword {
+		user.MustChangePassword = true
+		user.UpdatedAt = time.Now().UTC()
+		if err := s.Store.UpdateUser(r.Context(), user); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) userPasswordResetTTL() time.Duration {
@@ -861,23 +892,6 @@ func passwordResetExpiryLabel(ttl time.Duration) string {
 		return fmt.Sprintf("%d minutes", minutes)
 	}
 	return ttl.String()
-}
-
-func (s *Server) createUserStateNotice(ctx context.Context, userID, title, message, link string) error {
-	notifications, ok := s.Store.(store.UserNotificationStore)
-	if !ok {
-		return fmt.Errorf("notification storage is unavailable")
-	}
-	identifier, err := randomOpaqueValue()
-	if err != nil {
-		return err
-	}
-	notification := &model.Notification{ID: identifier, UserID: userID, Type: "security", Title: title, Message: message, Link: link, CreatedAt: time.Now().UTC()}
-	if err := notifications.CreateUserNotification(ctx, notification); err != nil {
-		return err
-	}
-	s.publishUserNotification(notification)
-	return nil
 }
 
 func adminActor(r *http.Request) string {
@@ -985,7 +999,7 @@ func userAdminLabels(r *http.Request) (map[string]string, *i18n.Catalog) {
 		"DeleteWarning": "delete_warning", "UsernameConfirmation": "username_confirmation", "Back": "back", "ActivateTitle": "activate_title",
 		"ActivateLead": "activate_lead", "ChoosePassword": "choose_password", "ConfirmPassword": "confirm_password", "Activate": "activate",
 		"PasswordMismatch": "password_mismatch", "ActivationPrompt": "activation_prompt", "SentEmail": "sent_email", "Active": "active",
-		"Disabled": "disabled", "PendingApproval": "pending_approval", "Suspend": "suspend", "Unsuspend": "unsuspend", "Yes": "yes", "No": "no",
+		"Disabled": "disabled", "PendingApproval": "pending_approval", "PendingVerification": "pending_verification", "Suspend": "suspend", "Unsuspend": "unsuspend", "Yes": "yes", "No": "no",
 		"InviteCodes": "invite_codes", "GenerateTitle": "generate_title", "RoleLabel": "role_label", "RoleUser": "role_user", "RoleAdmin": "role_admin",
 		"ExpiryLabel": "expiry_label", "ExpiryUTC": "expiry_utc", "MaxUsesLabel": "max_uses_label", "UnlimitedHint": "unlimited_hint",
 		"GenerateInvite": "generate_invite", "InviteListTitle": "invite_list_title", "UsesLabel": "uses_label", "RevokeLabel": "revoke_label",
@@ -1128,7 +1142,7 @@ func (s *Server) createUserInvite(r *http.Request, username, role string, expire
 	if err := auth.ValidateUsername(username); err != nil {
 		return "", 0, fmt.Errorf("invalid username")
 	}
-	if !s.validUserRole(role) {
+	if !isBuiltInRegularUserRole(role) {
 		return "", 0, fmt.Errorf("invalid role")
 	}
 	now := time.Now().UTC()
@@ -1433,7 +1447,7 @@ func (s *Server) handleUserInviteAcceptance(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleUserActivationAPI(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "token")
 	invalid := func() {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_ACTIVATION", "message": localizedHTTPMessage(r, http.StatusNotFound),})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_ACTIVATION", "message": localizedHTTPMessage(r, http.StatusNotFound)})
 	}
 	if len(code) != 64 {
 		invalid()
@@ -1681,7 +1695,7 @@ func (s *Server) handleUserInviteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if invite == nil {
-		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound),})
+		writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "INVALID_INVITE", "message": localizedHTTPMessage(r, http.StatusNotFound)})
 		return
 	}
 	request.Email = strings.ToLower(strings.TrimSpace(request.Email))

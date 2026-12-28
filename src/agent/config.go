@@ -135,7 +135,7 @@ func loadConfig(configDir, dataDir, serverOverride string, env func(string) stri
 	path := filepath.Join(configDir, "agent.yml")
 	c := defaultConfig()
 	if b, err := os.ReadFile(path); err == nil {
-		if err = yaml.Unmarshal(b, &c); err != nil {
+		if err = projectconfig.UnmarshalYAMLWithBooleanWords(b, &c); err != nil {
 			return out, fmt.Errorf("parse agent config: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -280,18 +280,15 @@ func applyAgentEnv(c *config, env func(string) string) error {
 		c.Output.Color = v
 	}
 	if v := env("CASSPEED_OUTPUT_EMOJI"); v != "" {
-		parsed, e := projectconfig.ParseBool(v, false)
-		if e != nil {
-			return fmt.Errorf("CASSPEED_OUTPUT_EMOJI must use a supported truthy or falsey value")
+		lowerPriority := false
+		if c.Output.Emoji != nil {
+			lowerPriority = *c.Output.Emoji
 		}
+		parsed := projectconfig.ParseBoolOrDefault("CASSPEED_OUTPUT_EMOJI", v, lowerPriority)
 		c.Output.Emoji = &parsed
 	}
 	if v := env("CASSPEED_DEBUG"); v != "" {
-		parsed, e := projectconfig.ParseBool(v, false)
-		if e != nil {
-			return fmt.Errorf("CASSPEED_DEBUG must use a supported truthy or falsey value")
-		}
-		c.Debug = parsed
+		c.Debug = projectconfig.ParseBoolOrDefault("CASSPEED_DEBUG", v, c.Debug)
 	}
 	return nil
 }

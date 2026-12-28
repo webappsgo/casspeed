@@ -165,6 +165,14 @@ func normalizeConfigScalarTypes(values, schema map[string]any, path []string, no
 		childPath := append(append([]string(nil), path...), key)
 		keyPath := sourcePathString(childPath)
 		fieldType := configYAMLChildType(nodeType, key)
+		if fieldType != nil && indirectConfigType(fieldType).Kind() == reflect.Bool {
+			if raw, ok := value.(string); ok {
+				if parsed, err := ParseBool(raw, false); err == nil {
+					values[key] = parsed
+					value = parsed
+				}
+			}
+		}
 		switch typed := value.(type) {
 		case map[string]any:
 			defaultMap, _ := defaultValue.(map[string]any)
@@ -175,6 +183,18 @@ func normalizeConfigScalarTypes(values, schema map[string]any, path []string, no
 				for dynamicKey, dynamicValue := range typed {
 					dynamicPath := append(append([]string(nil), childPath...), dynamicKey)
 					dynamicType := indirectConfigType(fieldType).Elem()
+					if dynamicType != nil && dynamicType.Kind() == reflect.Bool {
+						if raw, ok := dynamicValue.(string); ok {
+							parsed, err := ParseBool(raw, false)
+							if err != nil {
+								warn(sourcePathString(dynamicPath))
+								delete(typed, dynamicKey)
+							} else {
+								typed[dynamicKey] = parsed
+							}
+							continue
+						}
+					}
 					if dynamicDefault, known := defaultMap[dynamicKey]; known {
 						switch dynamicTyped := dynamicValue.(type) {
 						case map[string]any:
@@ -311,6 +331,16 @@ func normalizeConfigListItem(value, defaultValue any, itemType reflect.Type, pat
 		return nil, false
 	}
 	itemType = indirectConfigType(itemType)
+	if itemType != nil && itemType.Kind() == reflect.Bool {
+		if raw, ok := value.(string); ok {
+			parsed, err := ParseBool(raw, false)
+			if err != nil {
+				warn(sourcePathString(path))
+				return nil, false
+			}
+			return parsed, true
+		}
+	}
 	switch typed := value.(type) {
 	case map[string]any:
 		defaultMap, _ := defaultValue.(map[string]any)

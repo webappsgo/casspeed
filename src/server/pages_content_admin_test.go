@@ -75,3 +75,17 @@ func TestResetAdminPageContentPersistsKnownSections(t *testing.T) {
 		t.Fatalf("unknown content reset returned %d", missing.Code)
 	}
 }
+
+func TestHelpAdminFormHasExplicitAction(t *testing.T) {
+	var body strings.Builder
+	err := helpAdminPageTemplate.Execute(&body, map[string]any{
+		"Action": "/server/administration/pages/help", "CSRF": "csrf", "Loading": "Saving...",
+		"Labels": map[string]string{"help_markdown": "Help", "preview_public_page": "Preview", "save_page_settings": "Save"},
+	})
+	if err != nil {
+		t.Fatalf("render help admin form: %v", err)
+	}
+	if !strings.Contains(body.String(), `method="post" action="/server/administration/pages/help"`) {
+		t.Fatalf("help admin form has no explicit action: %s", body.String())
+	}
+}

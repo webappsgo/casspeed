@@ -99,7 +99,8 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		secret := prefix + suffix
 		hash := sha256.Sum256([]byte(secret))
 		rotatedAt := time.Now().UTC()
-		updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), token.OwnerType, token.OwnerID, id, hex.EncodeToString(hash[:]), secret[:8], secret[len(secret)-4:], rotatedAt)
+		expiresAt := s.rotatedTokenExpiry(token.Name, token.ExpiresAt, rotatedAt)
+		updated, err := tokenStore.RotateOwnedAPIToken(r.Context(), token.OwnerType, token.OwnerID, id, hex.EncodeToString(hash[:]), secret[:8], secret[len(secret)-4:], expiresAt, rotatedAt)
 		if err != nil {
 			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "SERVER_ERROR", "message": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
@@ -112,7 +113,7 @@ func (s *Server) handleAdminAPITokensAPI(w http.ResponseWriter, r *http.Request)
 		s.notifyAdminTokenRotation(r, token.OwnerType)
 		writeUserJSON(w, http.StatusOK, model.AdminTokenRotationEnvelope{OK: true, Data: model.AdminTokenRotationData{
 			ID: id, Name: token.Name, TokenPrefix: secret[:8], TokenLast4: secret[len(secret)-4:], Scope: token.Scope,
-			ExpiresAt: token.ExpiresAt, Token: secret, CreatedAt: rotatedAt,
+			ExpiresAt: expiresAt, Token: secret, CreatedAt: rotatedAt,
 		}})
 	default:
 		writeUserJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "METHOD_NOT_ALLOWED", "message": localizedHTTPMessage(r, http.StatusMethodNotAllowed)})

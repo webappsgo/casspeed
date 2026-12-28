@@ -328,6 +328,7 @@ func UserTokenInfoFromToken(token *APIToken) UserTokenInfo {
 type CreateUserTokenRequest struct {
 	Name      string  `json:"name"`
 	Scope     *string `json:"scope,omitempty"`
+	ExpiresIn *string `json:"expires_in,omitempty"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
 }
 
@@ -605,7 +606,10 @@ type RevokeUserSessionData struct {
 type HealthResponse struct {
 	Project         HealthProject      `json:"project"`
 	Status          string             `json:"status"`
+	PendingRestart  bool               `json:"pending_restart,omitempty"`
+	RestartReason   []string           `json:"restart_reason,omitempty"`
 	DegradedReasons []string           `json:"degraded_reasons,omitempty"`
+	Maintenance     *HealthMaintenance `json:"maintenance,omitempty"`
 	Version         string             `json:"version"`
 	GoVersion       string             `json:"go_version"`
 	Build           HealthBuild        `json:"build"`
@@ -613,13 +617,9 @@ type HealthResponse struct {
 	Mode            string             `json:"mode"`
 	Timestamp       time.Time          `json:"timestamp"`
 	Cluster         HealthCluster      `json:"cluster"`
-	ClusterSize     int                `json:"cluster_size"`
-	IsPrimary       bool               `json:"is_primary"`
-	IsSecondary     bool               `json:"is_secondary"`
 	Features        HealthFeatures     `json:"features"`
 	Checks          HealthChecks       `json:"checks"`
 	Stats           HealthStats        `json:"stats"`
-	Maintenance     *HealthMaintenance `json:"maintenance,omitempty"`
 }
 
 type HealthMaintenance struct {
@@ -653,13 +653,19 @@ type HealthCluster struct {
 	Status  string   `json:"status,omitempty"`
 	Primary string   `json:"primary,omitempty"`
 	Nodes   []string `json:"nodes,omitempty"`
+	NodeCount int    `json:"node_count,omitempty"`
 	Role    string   `json:"role,omitempty"`
 }
 
 type HealthFeatures struct {
-	GeoIP bool      `json:"geoip"`
-	Tor   HealthTor `json:"tor"`
-	I2P   HealthI2P `json:"i2p"`
+	GeoIP string     `json:"geoip"`
+	Cache HealthCache `json:"cache"`
+	Tor   HealthTor  `json:"tor"`
+	I2P   HealthI2P  `json:"i2p"`
+}
+
+type HealthCache struct {
+	Fallback bool `json:"fallback"`
 }
 
 type HealthTor struct {
@@ -683,6 +689,7 @@ type HealthChecks struct {
 	Cache        string            `json:"cache"`
 	Disk         string            `json:"disk"`
 	Scheduler    string            `json:"scheduler"`
+	Cluster      string            `json:"cluster,omitempty"`
 	Tor          string            `json:"tor,omitempty"`
 	I2P          string            `json:"i2p,omitempty"`
 	Dynamic      map[string]string `json:"-"`

@@ -1,3 +1,6 @@
+# gitignore created on 12/27/25 at 16:41
+ignoredirmessage
+
 # Binaries
 binaries/
 *.exe

@@ -53,7 +53,7 @@ func TestResolveClientOutputEmojiEnvironmentOverride(t *testing.T) {
 	}{
 		{name: "disable", environment: "false", want: false},
 		{name: "enable", environment: "yes", want: true},
-		{name: "invalid", environment: "maybe", want: true, wantError: true},
+		{name: "invalid", environment: "maybe", want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := resolveClientOutputEmoji(&configured, test.environment, true)

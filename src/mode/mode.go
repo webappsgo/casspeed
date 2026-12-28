@@ -68,19 +68,11 @@ func Detect(modeFlag, debugFlag string) (*State, error) {
 
 	// Determine debug
 	if debugFlag != "" {
-		debug, err := config.ParseBool(debugFlag, false)
-		if err != nil {
-			return nil, fmt.Errorf("invalid debug flag: %w", err)
-		}
-		state.Debug = debug
+		state.Debug = config.ParseBoolOrDefault("--debug", debugFlag, state.Debug)
 	} else {
 		debugEnv := os.Getenv("DEBUG")
 		if debugEnv != "" {
-			debug, err := config.ParseBool(debugEnv, false)
-			if err != nil {
-				return nil, fmt.Errorf("invalid DEBUG environment variable: %w", err)
-			}
-			state.Debug = debug
+			state.Debug = config.ParseBoolOrDefault("DEBUG", debugEnv, state.Debug)
 		}
 	}
 

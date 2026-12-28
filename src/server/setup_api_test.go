@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,11 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/casapps/casspeed/src/admin"
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/logging"
+	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -45,6 +50,9 @@ func TestSetupWizardFormAndScriptTargetsExistInRouter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if !registered[http.MethodPost+" /server/administration/setup/recovery"] {
+		t.Error("credentials recovery form target is not registered")
+	}
 	formTarget := regexp.MustCompile(`(?:action|formaction)="([^"]+)"`)
 	for _, match := range formTarget.FindAllStringSubmatch(response.Body.String(), -1) {
 		key := http.MethodPost + " " + match[1]
@@ -52,7 +60,7 @@ func TestSetupWizardFormAndScriptTargetsExistInRouter(t *testing.T) {
 			t.Errorf("setup form target %s is not registered", key)
 		}
 	}
-	apiTargets := []string{"verify", "account", "token", "config", "security", "services", "complete", "totp/setup", "totp/verify", "totp/recovery-keys/ack"}
+	apiTargets := []string{"verify", "account", "token", "config", "security", "services", "complete", "recovery", "totp/setup", "totp/verify", "totp/recovery-keys/ack"}
 	for _, target := range apiTargets {
 		key := http.MethodPost + " " + s.Config.APIBasePath() + "/server/administration/setup/" + target
 		if !registered[key] {
@@ -98,8 +106,13 @@ func TestSetupAPIVerifyUsesBearerTokenWithoutSessionCookie(t *testing.T) {
 	statusRequest.Header.Set("Authorization", "Bearer "+token)
 	statusResponse := httptest.NewRecorder()
 	server.handleAdminSetupAPI(statusResponse, statusRequest)
-	if statusResponse.Code != http.StatusOK {
+	if statusResponse.Code != http.StatusOK || !strings.Contains(statusResponse.Body.String(), `"ok":true`) || strings.Contains(statusResponse.Body.String(), `"current_step"`) {
 		t.Fatalf("setup status request = %d, body = %s", statusResponse.Code, statusResponse.Body.String())
+	}
+	unauthorizedStatus := httptest.NewRecorder()
+	server.handleAdminSetupAPI(unauthorizedStatus, httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/setup", nil))
+	if unauthorizedStatus.Code != http.StatusUnauthorized {
+		t.Fatalf("setup status without bearer token = %d, body = %s", unauthorizedStatus.Code, unauthorizedStatus.Body.String())
 	}
 
 	accountRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/account", strings.NewReader(`{"admin_username":"root-casspeed","admin_email":"admin@example.test","admin_password":"strong-password-123"}`))
@@ -185,7 +198,7 @@ func TestSetupAPICompletesEveryStepWithBearerToken(t *testing.T) {
 		{"account", `{"admin_username":"setup-owner","admin_email":"admin@example.test","admin_password":"Strong-Setup-Password-782!"}`},
 		{"token", ""},
 		{"config", `{"app_name":"CasSpeed Test","domain":"localhost","mode":"development","timezone":"UTC"}`},
-		{"security", `{"enable_2fa":false,"backup_encryption_password":""}`},
+		{"security", `{"two_factor":false,"backup_password":"","confirm_password":""}`},
 		{"services", `{"enable_ssl":false,"enable_users":true}`},
 		{"complete", ""},
 	} {
@@ -215,12 +228,15 @@ func TestSetupAPICompletesEveryStepWithBearerToken(t *testing.T) {
 			}
 		}
 		if step.action == "config" {
+			if server.Config.Server.Scheduler.Timezone != "America/New_York" {
+				t.Fatalf("read-only setup timezone changed scheduler timezone to %q", server.Config.Server.Scheduler.Timezone)
+			}
 			secrets, err := os.ReadFile(secretsPath)
 			if err != nil || !strings.Contains(string(secrets), "adm_operator-test-token") {
 				t.Fatalf("config step changed the operator secret: %v", err)
 			}
 		}
-		if step.action == "complete" && !strings.Contains(response.Body.String(), `"success":true`) {
+		if step.action == "complete" && (!strings.Contains(response.Body.String(), `"ok":true`) || len(response.Result().Cookies()) != 0 || response.Header().Get("Set-Cookie") != "") {
 			t.Fatalf("setup completion response = %s", response.Body)
 		}
 	}
@@ -267,5 +283,86 @@ func TestSetupTOTPAPIRequiresSetupBearerAndAcknowledgesRecoveryKeys(t *testing.T
 	server.handleAdminTOTP(missingResponse, missingBearer)
 	if missingResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("setup TOTP without bearer token = %d %s", missingResponse.Code, missingResponse.Body)
+	}
+}
+
+func TestSetupCredentialsRecoveryUpdatesPasswordAndProfileTokenBeforeClearingMarker(t *testing.T) {
+	admin.SetSetupComplete(false)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	markerPath := filepath.Join(t.TempDir(), "setup_token.txt")
+	if _, err := admin.CreateSetupRecoveryToken(markerPath, "restore"); err != nil {
+		t.Fatal(err)
+	}
+	setupToken, err := admin.CreateSetupRecoveryToken(markerPath, "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.SetSetupComplete(true)
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	oldPassword := admin.HashPassword("Old-Primary-Password-2026!")
+	primary := &model.Admin{Username: "recover-primary", Password: oldPassword, Role: "primary", Enabled: true, Email: "recover@example.test"}
+	if err := database.CreateAdmin(t.Context(), primary); err != nil {
+		t.Fatal(err)
+	}
+	oldProfile := &model.APIToken{ID: "profile-before-recovery", OwnerType: "admin", OwnerID: strconv.Itoa(primary.ID), Name: "profile", Token: "old-profile-hash", TokenPrefix: "adm_old_", TokenLast4: "hash", Scope: "global", CreatedAt: time.Now().UTC()}
+	if err := database.CreateOwnedAPIToken(t.Context(), oldProfile); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateAdminSession(t.Context(), &model.AdminSession{ID: "primary-recovery-session", AdminID: primary.ID, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	logDir := t.TempDir()
+	logger, err := logging.New(logDir, cfg.Server.Logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close(context.Background()) })
+	server := &Server{Config: cfg, Store: database, Logger: logger}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/recovery", strings.NewReader(`{"password":"Recovered-Primary-Password-2026!"}`))
+	request.Header.Set("Authorization", "Bearer "+setupToken)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.handleSetupAPIRecovery(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"data"`) || !strings.Contains(response.Body.String(), `"token":"adm_`) {
+		t.Fatalf("recovery response = %d %s", response.Code, response.Body.String())
+	}
+	updated, err := database.GetAdminByID(t.Context(), primary.ID)
+	if err != nil || updated == nil || !admin.VerifyPassword("Recovered-Primary-Password-2026!", updated.Password) || updated.Username != primary.Username || updated.Email != primary.Email {
+		t.Fatalf("primary admin after recovery = %#v, err=%v", updated, err)
+	}
+	if old, err := database.GetOwnedAPIToken(t.Context(), oldProfile.ID); err != nil || old != nil {
+		t.Fatalf("old profile token remains: %#v err=%v", old, err)
+	}
+	profileTokens, err := database.GetOwnedAPITokens(t.Context(), "admin", strconv.Itoa(primary.ID))
+	if err != nil || len(profileTokens) != 1 || profileTokens[0].Name != "profile" {
+		t.Fatalf("profile token after recovery = %#v err=%v", profileTokens, err)
+	}
+	if session, err := database.GetAdminSession(t.Context(), "primary-recovery-session"); err != nil || session != nil {
+		t.Fatalf("primary session remains: %#v err=%v", session, err)
+	}
+	if admin.SetupRecoveryPending() {
+		t.Fatal("recovery marker remains after audited completion")
+	}
+	audit, err := os.ReadFile(filepath.Join(logDir, cfg.Server.Logs.Audit.Filename))
+	setupHash := sha256.Sum256([]byte(setupToken))
+	if err != nil || strings.Count(string(audit), `"event":"admin.credentials_recovered"`) != 1 || strings.Count(string(audit), `"event":"admin.restore_verified"`) != 1 || !strings.Contains(string(audit), hex.EncodeToString(setupHash[:])[:12]) {
+		t.Fatalf("recovery audit events = %s, err=%v", audit, err)
+	}
+}
+
+func TestSetupRecoveryRequiresCredentialMarker(t *testing.T) {
+	admin.SetSetupComplete(false)
+	t.Cleanup(func() { admin.SetSetupComplete(false) })
+	server := &Server{Config: config.Default()}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/recovery", strings.NewReader(`{"password":"Recovered-Primary-Password-2026!"}`))
+	response := httptest.NewRecorder()
+	server.handleSetupAPIRecovery(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "SETUP_STEP_ORDER") {
+		t.Fatalf("recovery without marker = %d %s", response.Code, response.Body.String())
 	}
 }

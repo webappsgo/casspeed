@@ -202,9 +202,9 @@ func formatAccessLog(format, custom string, r *http.Request, requestID, requestU
 	protocol := cleanLogField(r.Proto)
 	switch format {
 	case "nginx":
-		return fmt.Sprintf("%s - - [%s] %q %d %d", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), cleanLogField(r.Method+" "+requestURI+" "+protocol), status, size)
+		return fmt.Sprintf("%s - - [%s] %q %d %d request_id=%s", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), cleanLogField(r.Method+" "+requestURI+" "+protocol), status, size, cleanLogField(requestID))
 	case "json":
-		encoded, _ := json.Marshal(map[string]any{"ip": remoteIP, "time": time.Now().UTC().Format(time.RFC3339Nano), "method": r.Method, "path": path, "status": status, "size": size, "ua": userAgent})
+		encoded, _ := json.Marshal(map[string]any{"ip": remoteIP, "time": time.Now().UTC().Format(time.RFC3339Nano), "method": r.Method, "path": path, "status": status, "size": size, "ua": userAgent, "request_id": cleanLogField(requestID)})
 		return string(encoded)
 	case "custom":
 		if custom == "" {
@@ -239,7 +239,7 @@ func formatAccessLog(format, custom string, r *http.Request, requestID, requestU
 		custom = strings.NewReplacer(replacements...).Replace(custom)
 		return cleanLogField(custom)
 	default:
-		return fmt.Sprintf("%s - - [%s] %q %d %d %q %q", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), cleanLogField(r.Method+" "+requestURI+" "+protocol), status, size, cleanLogField(r.Referer()), userAgent)
+		return fmt.Sprintf("%s - - [%s] %q %d %d %q %q request_id=%q", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), cleanLogField(r.Method+" "+requestURI+" "+protocol), status, size, cleanLogField(r.Referer()), userAgent, cleanLogField(requestID))
 	}
 }
 
@@ -269,6 +269,10 @@ type Server struct {
 	submitGuard                    map[string]*submitGuardEntry
 	userNotificationMu             sync.Mutex
 	userNotificationHub            *userNotificationWSHub
+	manualBackupMu                 sync.Mutex
+	manualBackupRunning            bool
+	manualBackupShuttingDown       bool
+	manualBackupDone               chan struct{}
 	overlayStart                   sync.Once
 	overlayStartErr                error
 	routeMu                        sync.RWMutex
@@ -320,6 +324,7 @@ type Server struct {
 	restartBaseline                map[string]string
 	restartRequested               sync.Once
 	restartStarted                 atomic.Bool
+	shutdownStarted                atomic.Bool
 	adminRestart                   atomic.Bool
 	updateRestart                  atomic.Bool
 	restartDone                    chan struct{}
@@ -691,14 +696,12 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 			logger.Audit.Printf("%s\n", entry)
 		}
 	}
-	installationSecret, err := dbStore.GetOrCreateInstallationSecret(context.Background())
+	appSecrets, err := dbStore.InitializeAppSecrets(context.Background())
 	if err != nil {
-		return nil, fmt.Errorf("loading installation secret: %w", err)
+		return nil, fmt.Errorf("initializing application secrets: %w", err)
 	}
-	csrfSecret, err := dbStore.GetOrCreateCSRFSecret(context.Background())
-	if err != nil {
-		return nil, fmt.Errorf("loading CSRF secret: %w", err)
-	}
+	installationSecret := appSecrets["installation_secret"]
+	csrfSecret := appSecrets["csrf_token_secret"]
 	appSecretMetadata, ok := any(dbStore).(store.ClusterMetadataStore)
 	if !ok {
 		_ = dbStore.Close()
@@ -901,6 +904,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 	securityReports.SetAdminPageRenderer(adminHandler.RenderContentPage)
 	securityReports.SetPublicPageRenderer(s.renderPageShell)
 	securityReports.SetWebhookNotifier(s.enqueueWebhookEvent)
+	adminHandler.ConfigureSetupTokenValidator(s.validateFirstRunSetupToken)
 	adminHandler.ConfigureSetupStep(func(w http.ResponseWriter, r *http.Request, action string, body []byte) {
 		apiRequest := r.Clone(r.Context())
 		apiRequest = apiRequest.WithContext(context.WithValue(apiRequest.Context(), setupWebFlowContextKey{}, true))
@@ -1046,6 +1050,16 @@ func safeDatabaseInitializationError(err error, database config.Database) string
 }
 
 func (s *Server) setupMiddleware() {
+	s.Router.Use(requestIDHeaderMiddleware(s.Logger.Error))
+	s.Router.Use(middleware.RequestID)
+	s.Router.Use(s.buildStampMiddleware)
+	s.Router.Use(redactOneTimeTokenInAccessLog)
+	s.Router.Use(s.configuredAccessLogMiddleware())
+	s.Router.Use(srcMiddleware.URLNormalizeMiddleware)
+	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
+	s.Router.Use(securityHeaders(s))
+	s.Router.Use(middleware.Recoverer)
+
 	s.Router.Use(s.publicErrorShellMiddleware)
 	s.Router.Use(s.requestLimitsMiddleware)
 	s.Router.Use(s.submitIdempotencyMiddleware)
@@ -1071,20 +1085,6 @@ func (s *Server) setupMiddleware() {
 	s.Router.Use(s.offlinePageMiddleware)
 	s.Router.Use(s.userPermissionMiddleware)
 	s.Router.Use(s.maintenanceWriteMiddleware)
-
-	// URL normalization FIRST — trailing slash removal + 301 redirect (PART 16)
-	s.Router.Use(srcMiddleware.URLNormalizeMiddleware)
-
-	// Path security middleware — traversal blocking (PART 5 - NON-NEGOTIABLE)
-	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
-
-	// Security headers (PART 11 - NON-NEGOTIABLE)
-	s.Router.Use(securityHeaders(s))
-
-	s.Router.Use(middleware.RequestID)
-	s.Router.Use(redactOneTimeTokenInAccessLog)
-	s.Router.Use(s.configuredAccessLogMiddleware())
-	s.Router.Use(middleware.Recoverer)
 
 	if s.Mode.IsAppModeDev() || s.Mode.IsDebugEnabled() {
 		s.Router.Use(timeoutUnlessWebSocket(60 * time.Second))
@@ -1120,15 +1120,20 @@ func newStartupMaintenanceServer(cfg *config.Config, appMode *mode.State, config
 		return prefixPagePath(requestPathPrefix(r), path)
 	})
 	s.resetRouteRegistry(cfg)
+	s.Router.Use(requestIDHeaderMiddleware(s.Logger.Error))
 	s.Router.Use(middleware.RequestID)
-	s.Router.Use(securityHeaders(s))
-	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
+	s.Router.Use(s.buildStampMiddleware)
+	s.Router.Use(redactOneTimeTokenInAccessLog)
+	s.Router.Use(s.configuredAccessLogMiddleware())
 	s.Router.Use(srcMiddleware.URLNormalizeMiddleware)
+	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
+	s.Router.Use(securityHeaders(s))
+	s.Router.Use(middleware.Recoverer)
 	s.Router.Use(s.baseURLMiddleware)
 	s.Router.Use(s.requestLimitsMiddleware)
 	s.Router.Use(s.submitIdempotencyMiddleware)
 	s.Router.Use(s.maintenanceWriteMiddleware)
-	s.Router.Get("/api/healthz", s.handleHealth)
+	s.routeRegistry.MountOperationID(s.Router, "getHealthAlias", s.handleHealth)
 	s.Router.Get("/api/v1/server/healthz", s.handleHealth)
 	s.Router.Get("/server/healthz", s.handleHealth)
 	s.Router.Get("/server/healthz.json", s.handleHealth)
@@ -1161,14 +1166,19 @@ func newStartupReadOnlyServer(cfg *config.Config, appMode *mode.State, configDir
 	s.startupSharedConfig = sharedConfig
 	s.startupRecoveryDone = make(chan struct{})
 	s.resetRouteRegistry(cfg)
+	s.Router.Use(requestIDHeaderMiddleware(s.Logger.Error))
 	s.Router.Use(middleware.RequestID)
-	s.Router.Use(securityHeaders(s))
-	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
+	s.Router.Use(s.buildStampMiddleware)
+	s.Router.Use(redactOneTimeTokenInAccessLog)
+	s.Router.Use(s.configuredAccessLogMiddleware())
 	s.Router.Use(srcMiddleware.URLNormalizeMiddleware)
+	s.Router.Use(srcMiddleware.PathSecurityMiddleware)
+	s.Router.Use(securityHeaders(s))
+	s.Router.Use(middleware.Recoverer)
 	s.Router.Use(s.baseURLMiddleware)
 	s.Router.Use(s.startupReadOnlyRequestMiddleware)
 	s.Router.Use(s.maintenanceWriteMiddleware)
-	s.Router.Get("/api/healthz", s.handleHealth)
+	s.routeRegistry.MountOperationID(s.Router, "getHealthAlias", s.handleHealth)
 	s.Router.Get("/api/v1/server/healthz", s.handleHealth)
 	s.Router.Get("/server/healthz", s.handleHealth)
 	s.Router.Get("/server/healthz.json", s.handleHealth)
@@ -1313,7 +1323,7 @@ func (s *Server) apiTokenMiddleware(next http.Handler) http.Handler {
 		}
 		setupPath := apiPrefix + "/server/" + setupAdminPath + "/setup"
 		if r.URL.Path == setupPath || strings.HasPrefix(r.URL.Path, setupPath+"/") {
-			if _, valid := setupAPIKey(r); valid {
+			if _, valid := s.setupAPIKey(r); valid {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -1443,13 +1453,13 @@ func (s *Server) validateBearerToken(ctx context.Context, value string) (*model.
 	if validAdminAPITokenFormat(value) {
 		hash := sha256.Sum256([]byte(value))
 		account, err := s.Store.GetAdminByAPITokenHash(ctx, fmt.Sprintf("%x", hash[:]))
-		if err == nil && account != nil && account.Enabled {
+		if err == nil && account != nil && account.Enabled && (account.Role != "primary" || !admin.SetupRecoveryPending()) {
 			id := fmt.Sprintf("admin-%d", account.ID)
 			return &model.APIToken{ID: id, TokenPrefix: "adm_", Scope: "global"}, apiTokenIdentity{ID: id, Owner: "admin:" + strconv.Itoa(account.ID), Scope: "global", Admin: true}, true
 		}
 		if tokenStore, ok := s.Store.(store.AdminAPITokenStore); ok {
 			token, adminAccount, tokenErr := tokenStore.GetAdminAPITokenByToken(ctx, value)
-			if tokenErr == nil && token != nil && adminAccount != nil && adminAccount.Enabled && (token.ExpiresAt == nil || token.ExpiresAt.After(time.Now())) && validStoredBearerTokenScope(token) {
+			if tokenErr == nil && token != nil && adminAccount != nil && adminAccount.Enabled && (adminAccount.Role != "primary" || !admin.SetupRecoveryPending()) && (token.ExpiresAt == nil || token.ExpiresAt.After(time.Now())) && validStoredBearerTokenScope(token) {
 				id := fmt.Sprintf("admin-%d", adminAccount.ID)
 				return token, apiTokenIdentity{ID: id, TokenID: token.ID, Owner: "admin:" + strconv.Itoa(adminAccount.ID), Scope: token.Scope, AgentID: token.AgentID, Admin: true}, true
 			}
@@ -1831,10 +1841,10 @@ func (s *Server) setupRoutes() {
 				},
 				Status: response.Status, Version: response.Version, GoVersion: response.GoVersion,
 				Build:  graphql.HealthBuildSnapshot{Commit: response.Build.Commit, Date: response.Build.Date},
-				Uptime: response.Uptime, Mode: response.Mode, Timestamp: response.Timestamp.UTC().Format(time.RFC3339Nano),
+				Uptime: response.Uptime, Mode: response.Mode, Timestamp: response.Timestamp.UTC().Truncate(time.Second).Format(time.RFC3339),
 				Cluster: graphql.HealthClusterSnapshot{Enabled: response.Cluster.Enabled, Status: response.Cluster.Status},
 				Features: graphql.HealthFeaturesSnapshot{
-					Geoip: response.Features.GeoIP,
+					Geoip: response.Features.GeoIP == "active",
 					Tor: graphql.HealthTorSnapshot{
 						Enabled: response.Features.Tor.Enabled, Running: response.Features.Tor.Running,
 						Status: response.Features.Tor.Status, Hostname: response.Features.Tor.Hostname,
@@ -1852,7 +1862,7 @@ func (s *Server) setupRoutes() {
 	})
 	s.routeRegistry.MountOperationID(s.Router, "executeGraphQLAlias", http.HandlerFunc(graphqlHandler.ServeHTTP))
 	s.routeRegistry.MountOperationID(s.Router, "executeGraphQLQueryAlias", http.HandlerFunc(graphqlHandler.ServeHTTP))
-	s.Router.Get("/api/healthz", s.handleHealth)
+	s.routeRegistry.MountOperationID(s.Router, "getHealthAlias", s.handleHealth)
 
 	// Well-known files (PART 11 - NON-NEGOTIABLE)
 	s.Router.Get("/.well-known/acme-challenge/{token}", s.handleACMEHTTPChallenge)
@@ -2097,7 +2107,7 @@ func (s *Server) setupRoutes() {
 		r.Get("/server/"+adminPath+"/{username}/notifications/preferences", s.handleAdminNotificationPreferencesAPI)
 		r.Patch("/server/"+adminPath+"/{username}/notifications/preferences", s.handleAdminNotificationPreferencesAPI)
 		r.Get("/server/"+adminPath+"/setup", s.handleAdminSetupAPI)
-		for _, action := range []string{"verify", "account", "token", "config", "security", "services", "complete"} {
+		for _, action := range []string{"verify", "account", "token", "config", "security", "services", "complete", "recovery"} {
 			r.Post("/server/"+adminPath+"/setup/"+action, s.handleAdminSetupAPI)
 		}
 		r.Post("/server/"+adminPath+"/setup/totp/setup", s.handleAdminTOTP)
@@ -2331,6 +2341,7 @@ func (s *Server) setupRoutes() {
 
 	// Setup wizard — accessible without auth before setup is complete
 	s.Router.Post("/server/"+adminPath+"/setup", s.pageShellHandler(http.HandlerFunc(s.AdminHandler.SetupTokenHandler)).ServeHTTP)
+	s.Router.Post("/server/"+adminPath+"/setup/recovery", s.pageShellHandler(http.HandlerFunc(s.AdminHandler.SetupRecoveryHandler)).ServeHTTP)
 	s.Router.Get("/server/"+adminPath+"/setup", s.pageShellHandler(http.HandlerFunc(s.AdminHandler.SetupWizardHandler)).ServeHTTP)
 	for _, action := range []string{"account", "token", "config", "security", "services", "complete"} {
 		s.Router.Post("/server/"+adminPath+"/setup/"+action, s.pageShellHandler(http.HandlerFunc(s.AdminHandler.SetupStepHandler)).ServeHTTP)
@@ -2487,13 +2498,21 @@ func (s *Server) setupRoutes() {
 	s.Router.Post("/server/"+adminPath+"/database/test", s.AdminHandler.RequireAuth(s.handleAdminDatabasePage))
 	s.Router.Get("/server/"+adminPath+"/logs", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
 	s.Router.Post("/server/"+adminPath+"/logs", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
+	s.Router.Get("/server/"+adminPath+"/logs/settings", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
 	s.Router.Get("/server/"+adminPath+"/logs/security/fail2ban", s.AdminHandler.RequireAuth(s.handleAdminFail2BanPage))
 	s.Router.Get("/server/"+adminPath+"/logs/security/fail2ban/download", s.AdminHandler.RequireAuth(s.handleAdminFail2BanDownload))
 	s.Router.Post("/server/"+adminPath+"/logs/{type}/clear", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
 	s.Router.Post("/server/"+adminPath+"/logs/settings", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
 	s.Router.Post("/server/"+adminPath+"/logs/test-format", s.AdminHandler.RequireAuth(s.handleAdminLogsPage))
 	s.Router.Get("/server/"+adminPath+"/logs/audit", s.AdminHandler.RequireAuth(s.AdminHandler.ServerAuditLogs))
-	s.Router.Get("/server/"+adminPath+"/backup", s.AdminHandler.RequireAuth(s.AdminHandler.ServerBackup))
+	s.Router.Get("/server/"+adminPath+"/backup", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/settings", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/password", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/password/remove", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/test", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/restore", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
+	s.Router.Post("/server/"+adminPath+"/backup/{id}/delete", s.AdminHandler.RequireAuth(s.handleAdminBackupWeb))
 	s.Router.Get("/server/"+adminPath+"/updates", s.AdminHandler.RequireAuth(s.handleAdminUpdatesPage))
 	s.Router.Post("/server/"+adminPath+"/updates", s.AdminHandler.RequireAuth(s.handleAdminUpdatesPage))
 	s.Router.Post("/server/"+adminPath+"/updates/check", s.AdminHandler.RequireAuth(s.handleAdminUpdatesPage))
@@ -2840,6 +2859,9 @@ type healthStats = model.HealthStats
 
 // formatUptime renders a duration as a human-readable string (e.g. "2d 5h 30m")
 func formatUptime(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
 	days := int(d.Hours() / 24)
 	hours := int(d.Hours()) % 24
 	minutes := int(d.Minutes()) % 60
@@ -2854,12 +2876,19 @@ func formatUptime(d time.Duration) string {
 
 func (s *Server) buildHealthResponse() healthResponse {
 	cluster := s.clusterHealth()
+	s.configMu.RLock()
+	pendingRestart, restartReasons := s.pendingRestartLocked()
+	s.configMu.RUnlock()
 	m := metrics.GetMetrics()
 	s.cacheHealthMu.Lock()
 	cacheStatus := s.cacheHealthStatus
 	s.cacheHealthMu.Unlock()
 	if cacheStatus == "" {
 		cacheStatus = "ok"
+	}
+	cacheFallback := cacheStatus == "degraded" && (s.Config.Server.Cache.Type == "valkey" || s.Config.Server.Cache.Type == "redis")
+	if cacheFallback {
+		cacheStatus = "error"
 	}
 	i2pInfo := s.i2PHealth()
 	blocklistChecks, blocklistOrder := s.blocklistHealthChecks()
@@ -2879,10 +2908,20 @@ func (s *Server) buildHealthResponse() healthResponse {
 	schedulerStatus := "error"
 	if s.Scheduler != nil && s.SchedulerStore != nil {
 		if s.SchedulerStore.Ping(checkContext) == nil && s.SchedulerStore.ProbeWrite(checkContext) == nil {
-			schedulerStatus = "starting"
 			if s.Scheduler.Started() {
 				schedulerStatus = "ok"
 			}
+		}
+	}
+	clusterCheck := ""
+	if cluster.Enabled {
+		switch cluster.Status {
+		case "connected":
+			clusterCheck = "ok"
+		case "degraded":
+			clusterCheck = "degraded"
+		case "disconnected":
+			clusterCheck = "error"
 		}
 	}
 	diskStatus := "error"
@@ -2890,8 +2929,9 @@ func (s *Server) buildHealthResponse() healthResponse {
 		diskStatus = "ok"
 		if usage >= 100 {
 			diskStatus = "error"
-		} else if usage >= s.Config.Server.Maintenance.Cleanup.DiskThreshold {
-			diskStatus = "degraded"
+		}
+		if available, freeErr := diskFreeBytes(s.DataDir); freeErr != nil || available < 64*1024*1024 {
+			diskStatus = "error"
 		}
 		if usage >= s.Config.Server.Maintenance.Cleanup.DiskThreshold {
 			if err := s.runMaintenanceCleanup(time.Now().UTC()); err != nil && s.Logger != nil && s.Logger.Error != nil {
@@ -2935,7 +2975,7 @@ func (s *Server) buildHealthResponse() healthResponse {
 	}
 	if maintenanceReason != "" {
 		overallStatus = "maintenance"
-	} else if diskStatus != "ok" || schedulerStatus != "ok" || len(degradedReasons) > 0 {
+	} else if diskStatus != "ok" || schedulerStatus != "ok" || cacheFallback || clusterCheck == "degraded" || clusterCheck == "error" || len(degradedReasons) > 0 {
 		overallStatus = "degraded"
 	}
 	for _, status := range blocklistChecks {
@@ -2967,6 +3007,12 @@ func (s *Server) buildHealthResponse() healthResponse {
 	if overallStatus != "degraded" {
 		degradedReasons = nil
 	}
+	if pendingRestart && overallStatus == "healthy" {
+		overallStatus = "restart_required"
+	}
+	if s.shutdownStarted.Load() {
+		overallStatus = "shutting_down"
+	}
 	return healthResponse{
 		Project: healthProject{
 			Name:        s.Config.Server.Branding.Title,
@@ -2974,22 +3020,22 @@ func (s *Server) buildHealthResponse() healthResponse {
 			Description: s.Config.Server.Branding.Description,
 		},
 		Status:          overallStatus,
+		PendingRestart:  pendingRestart,
+		RestartReason:   restartReasons,
 		DegradedReasons: degradedReasons,
 		Version:         s.version,
 		GoVersion:       runtime.Version(),
 		Build: healthBuild{
 			Commit: s.commitID,
-			Date:   s.buildDate,
+			Date:   normalizeHealthBuildDate(s.buildDate),
 		},
 		Uptime:      formatUptime(time.Since(s.startTime)),
 		Mode:        s.Mode.GetAppModeString(),
-		Timestamp:   time.Now().UTC(),
+		Timestamp:   time.Now().UTC().Truncate(time.Second),
 		Cluster:     cluster,
-		ClusterSize: len(cluster.Nodes),
-		IsPrimary:   cluster.Role == "primary",
-		IsSecondary: cluster.Role == "member",
 		Features: healthFeatures{
-			GeoIP: true,
+			GeoIP: "active",
+			Cache: model.HealthCache{Fallback: cacheFallback},
 			Tor:   s.torHealth(),
 			I2P:   i2pInfo,
 		},
@@ -2998,6 +3044,7 @@ func (s *Server) buildHealthResponse() healthResponse {
 			Cache:        cacheStatus,
 			Disk:         diskStatus,
 			Scheduler:    schedulerStatus,
+			Cluster:      clusterCheck,
 			Tor:          torCheck,
 			I2P:          i2pCheck,
 			Dynamic:      blocklistChecks,
@@ -3012,6 +3059,14 @@ func (s *Server) buildHealthResponse() healthResponse {
 	}
 }
 
+func normalizeHealthBuildDate(value string) string {
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
+	if err != nil {
+		return strings.TrimSpace(value)
+	}
+	return parsed.UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
 func (s *Server) clusterHealth() healthCluster {
 	status := healthCluster{Nodes: []string{}}
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
@@ -3019,7 +3074,7 @@ func (s *Server) clusterHealth() healthCluster {
 		return status
 	}
 	status.Enabled = true
-	status.Status = "degraded"
+	status.Status = "disconnected"
 	if s.Config.Server.Cache.Type != "valkey" && s.Config.Server.Cache.Type != "redis" {
 		return status
 	}
@@ -3029,23 +3084,30 @@ func (s *Server) clusterHealth() healthCluster {
 	if err != nil {
 		return status
 	}
+	status.NodeCount = len(nodes)
+	publicNodes := make([]store.ClusterNode, 0, len(nodes))
 	active := make([]store.ClusterNode, 0, len(nodes))
 	for _, node := range nodes {
+		if validClusterPublicURL(node.PublicURL) {
+			publicNodes = append(publicNodes, node)
+		}
 		if node.Status == "healthy" && validClusterPublicURL(node.PublicURL) {
 			active = append(active, node)
 		}
 	}
+	sort.Slice(publicNodes, func(i, j int) bool { return publicNodes[i].ID < publicNodes[j].ID })
 	sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
+	for _, node := range publicNodes {
+		status.Nodes = append(status.Nodes, node.PublicURL)
+	}
 	if len(active) == 0 {
 		return status
 	}
 	status.Status = "connected"
 	status.Primary = active[0].PublicURL
-	status.Nodes = make([]string, 0, len(active))
 	var localHostname string
 	localHostname, _ = os.Hostname()
 	for _, node := range active {
-		status.Nodes = append(status.Nodes, node.PublicURL)
 		if node.Hostname == localHostname {
 			if node.ID == active[0].ID {
 				status.Role = "primary"
@@ -3077,7 +3139,7 @@ func (s *Server) invalidateHealthSnapshot() {
 }
 
 func (s *Server) cachedHealthResponse() healthResponse {
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Second)
 	s.healthSnapshotMu.RLock()
 	response := s.healthSnapshot
 	available := !s.healthSnapshotAt.IsZero()
@@ -3107,7 +3169,7 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	s.maintenanceMu.Lock()
 	defer s.maintenanceMu.Unlock()
 	if reason != "database_anomaly" && s.maintenanceReason == "database_anomaly" && !s.maintenanceSince.IsZero() {
-		return &healthMaintenance{Reason: s.maintenanceReason, Message: "Database integrity check failed", Since: s.maintenanceSince.Format(time.RFC3339Nano), SelfHealing: healthSelfHealingStatus{Enabled: false, Exhausted: true}}
+		return &healthMaintenance{Reason: s.maintenanceReason, Message: "Database integrity check failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false, Exhausted: true}}
 	}
 	if reason == "" {
 		if !s.maintenanceSince.IsZero() {
@@ -3152,18 +3214,18 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	}
 	status := healthSelfHealingStatus{Enabled: !s.maintenanceExhausted, Exhausted: s.maintenanceExhausted, Attempts: s.maintenanceAttempts}
 	if !s.maintenanceLastTry.IsZero() {
-		last := s.maintenanceLastTry.Format(time.RFC3339Nano)
+		last := s.maintenanceLastTry.UTC().Truncate(time.Second).Format(time.RFC3339)
 		status.LastAttempt = &last
 	}
 	if !s.maintenanceExhausted && !s.maintenanceNextTry.IsZero() {
-		next := s.maintenanceNextTry.Format(time.RFC3339Nano)
+		next := s.maintenanceNextTry.UTC().Truncate(time.Second).Format(time.RFC3339)
 		status.NextAttempt = &next
 	}
 	message := "Required filesystem access failed"
 	if s.maintenanceReason == "database_connection" {
 		message = "Database connection failed"
 	}
-	return &healthMaintenance{Reason: s.maintenanceReason, Message: message, Since: s.maintenanceSince.Format(time.RFC3339Nano), SelfHealing: status}
+	return &healthMaintenance{Reason: s.maintenanceReason, Message: message, Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: status}
 }
 
 func (s *Server) notifyMaintenance(subject, body string) {
@@ -3472,33 +3534,25 @@ func (s *Server) recordMaintenanceExhausted(attempts int, notify bool) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	resp := s.cachedHealthResponse()
+	statusCode := http.StatusOK
 	if resp.Status != "degraded" {
 		resp.DegradedReasons = nil
 	}
 	if resp.Status == "maintenance" {
 		s.setMaintenanceHeaders(w, resp.Maintenance)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		statusCode = http.StatusServiceUnavailable
 	}
 
-	// Content negotiation — .json/.txt extensions and Accept header (PART 13)
 	path := r.URL.Path
 	accept := r.Header.Get("Accept")
-
-	// Path extension takes priority
 	if len(path) > 5 && path[len(path)-5:] == ".json" {
 		accept = "application/json"
 	} else if len(path) > 4 && path[len(path)-4:] == ".txt" {
 		accept = "text/plain"
 	}
-
-	// API routes default to JSON when no explicit Accept header
-	if accept == "" && (len(path) >= 4 && path[:4] == "/api") {
-		accept = "application/json"
-	}
-
-	switch accept {
-	case "text/plain", "text/*":
+	if acceptsAPIContentType(accept, "text/plain") {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(statusCode)
 		_, _ = fmt.Fprintf(w, "status: %s\n", resp.Status)
 		if len(resp.DegradedReasons) > 0 {
 			_, _ = fmt.Fprintf(w, "degraded_reasons: %s\n", strings.Join(resp.DegradedReasons, ", "))
@@ -3526,15 +3580,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintln(w, line)
 		}
 
-	case "application/json", "application/*":
+		return
+	}
+	if acceptsAPIContentType(accept, "application/json") || isAPIRequestPath(path, s.Config.APIBasePath()) {
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusCode)
 		data, _ := json.MarshalIndent(resp, "", "  ")
 		_, _ = w.Write(data)
 		_, _ = w.Write([]byte("\n"))
-
-	default:
-		writeHealthPage(s, w, r, resp)
+		return
 	}
+	if statusCode != http.StatusOK {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(statusCode)
+	}
+	writeHealthPage(s, w, r, resp)
 }
 
 func (s *Server) refreshCacheHealth(parent context.Context) {
@@ -3550,7 +3610,22 @@ func (s *Server) refreshCacheHealth(parent context.Context) {
 	s.cacheHealthNext = now.Add(15 * time.Second)
 	s.cacheHealthMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, time.Second)
-	err := s.Cache.Ping(ctx)
+	const probeKey = "healthz:probe"
+	probeValue := make([]byte, 16)
+	_, err := rand.Read(probeValue)
+	if err == nil {
+		err = s.Cache.Set(ctx, probeKey, hex.EncodeToString(probeValue), 10*time.Second)
+	}
+	if err == nil {
+		var got string
+		got, err = s.Cache.Get(ctx, probeKey)
+		if err == nil && got != hex.EncodeToString(probeValue) {
+			err = errors.New("cache health probe returned a different value")
+		}
+	}
+	if deleteErr := s.Cache.Delete(ctx, probeKey); err == nil && deleteErr != nil {
+		err = deleteErr
+	}
 	cancel()
 	s.cacheHealthMu.Lock()
 	previous := s.cacheHealthStatus
@@ -4196,6 +4271,11 @@ func (s *Server) startOverlayManagers() error {
 }
 
 func (s *Server) Shutdown() error {
+	s.shutdownStarted.Store(true)
+	s.manualBackupMu.Lock()
+	s.manualBackupShuttingDown = true
+	backupDone := s.manualBackupDone
+	s.manualBackupMu.Unlock()
 	if s.clusterEncryptionKeySyncCancel != nil {
 		s.clusterEncryptionKeySyncCancel()
 	}
@@ -4210,6 +4290,19 @@ func (s *Server) Shutdown() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if backupDone != nil {
+		select {
+		case <-backupDone:
+		case <-ctx.Done():
+			if s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("manual backup exceeded shutdown deadline; waiting before closing shared stores")
+			}
+			<-backupDone
+			cancel()
+			ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+		}
+	}
 	if s.rateFlushCancel != nil {
 		s.rateFlushCancel()
 		if s.rateFlushDone != nil {
@@ -4354,10 +4447,11 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			s.recordAPIRateAbuse(r)
-			if retry := s.apiThreatThrottleRetry(peerIP(r.RemoteAddr), time.Now().UTC()); retry > 0 {
-				s.writeRateLimited(w, r, retry)
-				return
+			if tokenHash := s.recordAPIRateAbuse(r); tokenHash != "" {
+				if retry := s.apiThreatThrottleRetry(tokenHash, time.Now().UTC()); retry > 0 {
+					s.writeRateLimited(w, r, retry)
+					return
+				}
 			}
 		}
 		if r.Method == http.MethodPost && isLoginAttemptPath(r.URL.Path) {

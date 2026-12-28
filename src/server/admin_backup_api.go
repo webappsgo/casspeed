@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/casapps/casspeed/src/backup"
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/scheduler"
 	"github.com/casapps/casspeed/src/server/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -27,12 +29,21 @@ type adminBackupFile struct {
 }
 
 type adminBackupSettings struct {
-	MaxBackups    int    `json:"max_backups"`
-	KeepWeekly    int    `json:"keep_weekly"`
-	KeepMonthly   int    `json:"keep_monthly"`
-	KeepYearly    int    `json:"keep_yearly"`
-	MaxTotalSize  string `json:"max_total_size"`
-	HourlyEnabled bool   `json:"hourly_enabled"`
+	Backup struct {
+		Enabled       bool   `json:"enabled"`
+		HourlyEnabled bool   `json:"hourly_enabled"`
+		Schedule      string `json:"schedule"`
+		Retention     struct {
+			MaxBackups   int    `json:"max_backups"`
+			KeepWeekly   int    `json:"keep_weekly"`
+			KeepMonthly  int    `json:"keep_monthly"`
+			KeepYearly   int    `json:"keep_yearly"`
+			MaxTotalSize string `json:"max_total_size"`
+		} `json:"retention"`
+		Encryption struct {
+			Enabled bool `json:"enabled"`
+		} `json:"encryption"`
+	} `json:"backup"`
 }
 
 func (s *Server) adminBackupDirectory() string {
@@ -64,13 +75,13 @@ func (s *Server) adminBackupService(backupTypes ...string) *backup.Service {
 			if err := s.saveBackupMetadata(filename, backupType); err != nil && s.Logger != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("backup.metadata_save_failed filename=%q size=%d error=%q", filepath.Base(filename), size, err.Error())
 			}
-			if s.Logger != nil {
-				s.Logger.AuditLog("backup.created", map[string]interface{}{"source": "scheduler", "filename": filepath.Base(filename), "size": size, "encrypted": s.Config.Server.Backup.Encryption.Password != "", "verified": true, "created_by": "system"})
+			if s.Logger != nil && backupType == "auto" {
+				s.Logger.AuditLog("backup.created", map[string]interface{}{"source": "scheduler", "filename": filepath.Base(filename), "size": size, "encrypted": strings.HasSuffix(filename, ".enc"), "verified": true, "created_by": "system"})
 			}
 			_ = s.NotifyAdminEvent(context.Background(), "backup_complete", "success", "Backup completed", fmt.Sprintf("Backup %s completed (%d bytes).", filepath.Base(filename), size), "/server/"+configuredAdminPath(s.Config)+"/backup")
 		},
 		OnFailure: func(failure error) {
-			if s.Logger != nil {
+			if s.Logger != nil && backupType == "auto" {
 				s.Logger.AuditLog("backup.failed", map[string]interface{}{"source": "scheduler", "error": failure.Error()})
 			}
 			_ = s.NotifyAdminEvent(context.Background(), "backup_failed", "error", "Backup failed", "A backup could not be completed. Review the server logs for details.", "/server/"+configuredAdminPath(s.Config)+"/backup")
@@ -152,7 +163,23 @@ func (s *Server) handleAdminBackups(w http.ResponseWriter, r *http.Request) {
 			writeUserJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusServiceUnavailable)})
 			return
 		}
-		path, err := s.adminBackupService("manual").CreateSnapshotWithTimestamp(s.adminBackupSources(), time.Now().UTC())
+		var input struct {
+			Password string `json:"password"`
+		}
+		if r.Body != nil && r.Body != http.NoBody {
+			if err := decodeAdminBackupJSON(w, r, &input); err != nil || len(input.Password) > 1024 {
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+				return
+			}
+		}
+		service := s.adminBackupService("manual")
+		var path string
+		var err error
+		if input.Password == "" {
+			path, err = service.CreateSnapshotWithTimestamp(s.adminBackupSources(), time.Now().UTC())
+		} else {
+			path, err = service.CreateSnapshotWithPassword(s.adminBackupSources(), time.Now().UTC(), input.Password)
+		}
 		if err != nil {
 			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
 			return
@@ -382,6 +409,11 @@ func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archiv
 		s.Config.Server.Backup.Encryption.Password = scheduledPassword
 		s.Config.Server.Backup.Encryption.PasswordUnreadable = false
 	}
+	if err := s.markRestoreRecoveryPending(context.Background()); err != nil {
+		s.logBackupRestoreFailure("marking primary administrator restore verification failed")
+		s.restartAfterBackupRestore()
+		return
+	}
 	s.auditAdminBackupEvent("restored", backupID, actorID, clientIP)
 	s.restartAfterBackupRestore()
 }
@@ -440,11 +472,16 @@ func (s *Server) handleAdminBackupTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.BackupFile != "" {
-		path, pathErr := filepath.Abs(input.BackupFile)
-		root, rootErr := filepath.Abs(s.adminBackupDirectory())
-		if pathErr != nil || rootErr != nil || filepath.Dir(path) != root || !validAdminBackupID(filepath.Base(path)) {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
-			return
+		if validAdminBackupID(input.BackupFile) {
+			input.BackupFile = filepath.Join(s.adminBackupDirectory(), input.BackupFile)
+		} else {
+			path, pathErr := filepath.Abs(input.BackupFile)
+			root, rootErr := filepath.Abs(s.adminBackupDirectory())
+			if pathErr != nil || rootErr != nil || filepath.Dir(path) != root || !validAdminBackupID(filepath.Base(path)) {
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+				return
+			}
+			input.BackupFile = path
 		}
 	}
 	paths, err := s.adminBackupTestPaths(input.BackupFile)
@@ -486,6 +523,9 @@ func (s *Server) adminBackupTestPaths(backupFile string) ([]string, error) {
 		return nil, err
 	}
 	if backupFile != "" {
+		if validAdminBackupID(backupFile) {
+			backupFile = filepath.Join(root, backupFile)
+		}
 		path, err := filepath.Abs(backupFile)
 		if err != nil || filepath.Dir(path) != root || !validAdminBackupID(filepath.Base(path)) {
 			return nil, errors.New("backup file must be in the backup directory")
@@ -509,35 +549,115 @@ func (s *Server) adminBackupTestPaths(backupFile string) ([]string, error) {
 func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Request) {
 	s.configMu.RLock()
 	retention := s.Config.Server.Backup.Retention
-	task := s.Config.Server.Scheduler.Tasks["backup_hourly"]
-	settings := adminBackupSettings{MaxBackups: retention.MaxBackups, KeepWeekly: retention.KeepWeekly, KeepMonthly: retention.KeepMonthly, KeepYearly: retention.KeepYearly, MaxTotalSize: retention.MaxTotalSize, HourlyEnabled: task.Enabled}
+	daily := s.Config.Server.Scheduler.Tasks["backup_daily"]
+	hourly := s.Config.Server.Scheduler.Tasks["backup_hourly"]
+	settings := adminBackupSettings{}
+	settings.Backup.Enabled = daily.Enabled
+	settings.Backup.HourlyEnabled = hourly.Enabled
+	settings.Backup.Schedule = daily.Schedule
+	settings.Backup.Retention.MaxBackups = retention.MaxBackups
+	settings.Backup.Retention.KeepWeekly = retention.KeepWeekly
+	settings.Backup.Retention.KeepMonthly = retention.KeepMonthly
+	settings.Backup.Retention.KeepYearly = retention.KeepYearly
+	settings.Backup.Retention.MaxTotalSize = retention.MaxTotalSize
+	settings.Backup.Encryption.Enabled = s.Config.Server.Backup.Encryption.Password != "" || s.Config.Server.Backup.Encryption.PasswordUnreadable
 	s.configMu.RUnlock()
 	if r.Method == http.MethodGet {
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": settings})
 		return
 	}
-	var input struct {
-		Retention     map[string]json.RawMessage `json:"retention"`
-		HourlyEnabled *bool                      `json:"hourly_enabled"`
-	}
-	if err := decodeAdminBackupJSON(w, r, &input); err != nil || input.Retention == nil && input.HourlyEnabled == nil {
+	var input map[string]json.RawMessage
+	if err := decodeAdminBackupJSON(w, r, &input); err != nil || len(input) == 0 {
 		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 		return
 	}
-	for key, raw := range input.Retention {
-		if key == "max_total_size" {
+	backupFields, ok := rawObject(input["backup"])
+	if !ok || len(input) != 1 {
+		writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+		return
+	}
+	for key, raw := range backupFields {
+		switch key {
+		case "enabled", "hourly_enabled":
+			var value bool
+			if json.Unmarshal(raw, &value) != nil {
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+				return
+			}
+			if key == "enabled" {
+				settings.Backup.Enabled = value
+			} else {
+				settings.Backup.HourlyEnabled = value
+			}
+		case "schedule":
 			var value string
-			if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" || len(value) > 32 {
+			if json.Unmarshal(raw, &value) != nil || !validBackupSchedule(value) {
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+				return
+			}
+			settings.Backup.Schedule = strings.TrimSpace(value)
+		case "retention":
+			retentionFields, valid := rawObject(raw)
+			if !valid {
 				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 				return
 			}
-			settings.MaxTotalSize = strings.TrimSpace(value)
+			for key := range retentionFields {
+				if key != "max_backups" && key != "keep_weekly" && key != "keep_monthly" && key != "keep_yearly" && key != "max_total_size" {
+					writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+					return
+				}
+			}
+			if !applyBackupRetentionFields(&settings, retentionFields) {
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+				return
+			}
+		case "encryption":
+			encryptionFields, valid := rawObject(raw)
+			if !valid || len(encryptionFields) != 1 {
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+				return
+			}
+			if _, exists := encryptionFields["enabled"]; exists {
+				writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup.encryption.enabled is read-only"})
+				return
+			}
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+			return
+		default:
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+			return
+		}
+	}
+	if err := s.saveAdminBackupSettings(settings); err != nil {
+		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		return
+	}
+	s.auditAdminBackup(r, "settings_updated", "")
+	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": settings})
+}
+
+func rawObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var value map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil || value == nil {
+		return nil, false
+	}
+	return value, true
+}
+
+func applyBackupRetentionFields(settings *adminBackupSettings, fields map[string]json.RawMessage) bool {
+	for key, raw := range fields {
+		if key == "max_total_size" {
+			var value string
+			if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || len(value) > 32 || !validBackupTotalSize(value) {
+				return false
+			}
+			settings.Backup.Retention.MaxTotalSize = strings.TrimSpace(value)
 			continue
 		}
 		var value int
-		if err := json.Unmarshal(raw, &value); err != nil {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
-			return
+		if json.Unmarshal(raw, &value) != nil {
+			return false
 		}
 		max := 0
 		switch key {
@@ -550,55 +670,40 @@ func (s *Server) handleAdminBackupSettings(w http.ResponseWriter, r *http.Reques
 		case "keep_yearly":
 			max = 10
 		default:
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
-			return
+			return false
 		}
 		if value < 0 || value > max || key == "max_backups" && value < 1 {
-			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
-			return
+			return false
 		}
 		switch key {
 		case "max_backups":
-			settings.MaxBackups = value
+			settings.Backup.Retention.MaxBackups = value
 		case "keep_weekly":
-			settings.KeepWeekly = value
+			settings.Backup.Retention.KeepWeekly = value
 		case "keep_monthly":
-			settings.KeepMonthly = value
+			settings.Backup.Retention.KeepMonthly = value
 		case "keep_yearly":
-			settings.KeepYearly = value
+			settings.Backup.Retention.KeepYearly = value
 		}
 	}
-	if input.HourlyEnabled != nil {
-		settings.HourlyEnabled = *input.HourlyEnabled
+	return true
+}
+
+func validBackupTotalSize(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "0" {
+		return true
 	}
-	s.configMu.Lock()
-	s.Config.Server.Backup.Retention.MaxBackups = settings.MaxBackups
-	s.Config.Server.Backup.Retention.KeepWeekly = settings.KeepWeekly
-	s.Config.Server.Backup.Retention.KeepMonthly = settings.KeepMonthly
-	s.Config.Server.Backup.Retention.KeepYearly = settings.KeepYearly
-	s.Config.Server.Backup.Retention.MaxTotalSize = settings.MaxTotalSize
-	task = s.Config.Server.Scheduler.Tasks["backup_hourly"]
-	task.Enabled = settings.HourlyEnabled
-	s.Config.Server.Scheduler.Tasks["backup_hourly"] = task
-	err := config.Save(s.Config, s.ConfigPath)
-	s.configMu.Unlock()
-	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
-		return
+	if strings.HasSuffix(value, "%") {
+		number, err := strconv.Atoi(strings.TrimSuffix(value, "%"))
+		return err == nil && number > 0 && number <= 100
 	}
-	if s.Scheduler != nil {
-		if settings.HourlyEnabled {
-			err = s.Scheduler.EnableTask("backup_hourly")
-		} else {
-			err = s.Scheduler.DisableTask("backup_hourly")
-		}
-		if err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
-			return
-		}
-	}
-	s.auditAdminBackup(r, "settings_updated", "")
-	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": settings})
+	_, err := config.ParseRestoreSize(value)
+	return err == nil
+}
+
+func validBackupSchedule(value string) bool {
+	return len(strings.Fields(value)) == 5 && len(value) <= 128 && scheduler.ValidateSchedule(value) == nil
 }
 
 func validAdminBackupID(id string) bool {

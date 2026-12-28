@@ -166,18 +166,24 @@ func TestDetect_DebugFromEnv(t *testing.T) {
 	}
 }
 
-func TestDetect_InvalidDebugFlagReturnsError(t *testing.T) {
-	_, err := Detect("production", "maybe")
-	if err == nil {
-		t.Error("expected error for invalid debug flag 'maybe'")
+func TestDetect_InvalidDebugFlagKeepsDefault(t *testing.T) {
+	state, err := Detect("production", "maybe")
+	if err != nil {
+		t.Fatalf("invalid debug flag should not fail detection: %v", err)
+	}
+	if state.Debug {
+		t.Fatal("invalid debug flag changed the default debug value")
 	}
 }
 
-func TestDetect_InvalidDebugEnvReturnsError(t *testing.T) {
+func TestDetect_InvalidDebugEnvKeepsDefault(t *testing.T) {
 	t.Setenv("DEBUG", "certainly")
-	_, err := Detect("production", "")
-	if err == nil {
-		t.Error("expected error for invalid DEBUG env var")
+	state, err := Detect("production", "")
+	if err != nil {
+		t.Fatalf("invalid DEBUG should not fail detection: %v", err)
+	}
+	if state.Debug {
+		t.Fatal("invalid DEBUG changed the default debug value")
 	}
 }
 

@@ -322,6 +322,46 @@ func TestTLSCertificateSelectsActiveACMEALPNChallenge(t *testing.T) {
 	}
 }
 
+func TestCertificateMatchesTLSHostRequiresMatchingCurrentCertificate(t *testing.T) {
+	now := time.Now().UTC()
+	for _, testCase := range []struct {
+		name       string
+		commonName string
+		dnsNames   []string
+		notBefore  time.Time
+		notAfter   time.Time
+		want       bool
+	}{
+		{name: "SAN match", commonName: "other.example.com", dnsNames: []string{"example.com"}, notBefore: now.Add(-time.Hour), notAfter: now.Add(time.Hour), want: true},
+		{name: "CN match", commonName: "example.com", notBefore: now.Add(-time.Hour), notAfter: now.Add(time.Hour), want: true},
+		{name: "hostname mismatch", commonName: "other.example.com", dnsNames: []string{"other.example.com"}, notBefore: now.Add(-time.Hour), notAfter: now.Add(time.Hour)},
+		{name: "expired", commonName: "example.com", dnsNames: []string{"example.com"}, notBefore: now.Add(-2 * time.Hour), notAfter: now.Add(-time.Second)},
+		{name: "not yet valid", commonName: "example.com", dnsNames: []string{"example.com"}, notBefore: now.Add(time.Second), notAfter: now.Add(time.Hour)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			template := &x509.Certificate{
+				SerialNumber: big.NewInt(1),
+				Subject:      pkix.Name{CommonName: testCase.commonName},
+				DNSNames:     testCase.dnsNames,
+				NotBefore:    testCase.notBefore,
+				NotAfter:     testCase.notAfter,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certificate := &tls.Certificate{Certificate: [][]byte{der}}
+			if got := certificateMatchesTLSHost(certificate, "example.com", now); got != testCase.want {
+				t.Fatalf("certificateMatchesTLSHost() = %t, want %t", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestRunSSLRenewalRejectsDisabledAndUnsupportedChallenge(t *testing.T) {
 	server := minimalServer()
 	server.Config.Server.SSL.LetsEncrypt.Enabled = false

@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}-postgres
+    restart: "no"
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: casspeed_test
+      POSTGRES_PASSWORD: Casspeed-Test-Only-2026!
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        openssl req -new -x509 -days 1 -nodes -subj /CN=postgres -keyout /run/postgres-tls/server.key -out /run/postgres-tls/server.crt
+        chmod 600 /run/postgres-tls/server.key
+        chown postgres:postgres /run/postgres-tls/server.key /run/postgres-tls/server.crt
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/postgres-tls/server.crt -c ssl_key_file=/run/postgres-tls/server.key
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m
+      - /run/postgres-tls:size=1m
+    mem_limit: 1g
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U casspeed_test -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 36
+      start_period: 10s
+    networks:
+      - remote-test
+
+  mysql:
+    image: mysql:8.4
+    container_name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}-mysql
+    restart: "no"
+    environment:
+      MYSQL_ROOT_PASSWORD: Casspeed-Test-Only-2026!
+    tmpfs:
+      - /var/lib/mysql:size=1g
+    mem_limit: 1g
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 5s
+      timeout: 3s
+      retries: 36
+      start_period: 20s
+    networks:
+      - remote-test
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    container_name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}-mssql
+    restart: "no"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Casspeed-Test-Only-2026!
+    tmpfs:
+      - /var/opt/mssql:size=2g,uid=10001,gid=0,mode=0770
+    mem_limit: 3g
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 36
+      start_period: 45s
+    networks:
+      - remote-test
+
+networks:
+  remote-test:
+    name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}
+    driver: bridge

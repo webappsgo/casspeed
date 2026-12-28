@@ -20,6 +20,7 @@
 - Keep .gitignore, .dockerignore, README, and LICENSE aligned with their current PART requirements.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Resolve variables first, validate paths at boundaries, and keep generated/runtime files out of source.
 
 ---

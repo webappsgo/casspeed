@@ -118,6 +118,35 @@ func TestSecurityReportAdminViewAndForwardOnlyState(t *testing.T) {
 	}
 }
 
+func TestSecurityReportFormsHaveExplicitActions(t *testing.T) {
+	labels := map[string]string{"filter": "Filter", "status": "Status", "all": "All", "loading": "Loading", "tracking": "Tracking", "summary": "Summary", "severity": "Severity", "state": "State", "component": "Component", "received": "Received", "empty": "None"}
+	var list strings.Builder
+	if err := securityReportListTemplate.Execute(&list, struct {
+		Rows                              []securityReportListItem
+		Status, Base, BasePath, Lang, Dir string
+		Statuses                          []securityReportOption
+		Labels                            map[string]string
+	}{Base: "/server/administration/security/reports", Labels: labels}); err != nil {
+		t.Fatalf("render security report list: %v", err)
+	}
+	if !strings.Contains(list.String(), `method="get" action="/server/administration/security/reports"`) {
+		t.Fatalf("security report filter has no explicit action: %s", list.String())
+	}
+	var detail strings.Builder
+	if err := securityReportDetailTemplate.Execute(&detail, map[string]any{
+		"action": "/server/administration/security/reports/sec_test", "csrfToken": "csrf", "labels": map[string]string{
+			"researcher": "Researcher", "details": "Details", "status": "Status", "severity": "Severity", "comment": "Comment", "date": "Date", "save": "Save", "loading": "Saving...",
+		},
+		"statuses": []securityReportOption{{Value: "received", Label: "Received"}}, "severities": []securityReportOption{{Value: "low", Label: "Low"}},
+		"currentStatus": "received", "currentSeverity": "low",
+	}); err != nil {
+		t.Fatalf("render security report detail: %v", err)
+	}
+	if !strings.Contains(detail.String(), `method="post" action="/server/administration/security/reports/sec_test"`) {
+		t.Fatalf("security report update form has no explicit action: %s", detail.String())
+	}
+}
+
 func TestSecurityReportStatusWebhookContainsOnlyTrackingSummary(t *testing.T) {
 	service, _ := newSecurityReportService(t)
 	ctx := context.Background()

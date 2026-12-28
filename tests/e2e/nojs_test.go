@@ -23,6 +23,9 @@ import (
 )
 
 func TestNoJSSetupWizard(t *testing.T) {
+	if setupCompleted {
+		t.Skip("the no-JavaScript setup wizard requires a fresh E2E server; run this test alone")
+	}
 	tab, _ := newBrowser(t, true)
 	if err := chromedp.Run(tab,
 		emulation.SetScriptExecutionDisabled(true),
@@ -45,8 +48,11 @@ func TestNoJSSetupWizard(t *testing.T) {
 		t.Fatalf("submit the first setup step without JavaScript: %v", err)
 	}
 	if err := chromedp.Run(tab,
-		chromedp.Click("#token-saved"),
 		chromedp.Click("#setup-step-form button[name='setup_action'][value='token']"),
+		chromedp.WaitVisible("#step-indicator-2[aria-current='step']"),
+		chromedp.WaitVisible("#api-token"),
+		chromedp.Click("#token-saved"),
+		chromedp.Click("#setup-step-form button[name='setup_action'][value='token_ack']"),
 		chromedp.WaitVisible("#step-indicator-3[aria-current='step']"),
 	); err != nil {
 		t.Fatalf("submit the no-JavaScript setup token step: %v", err)
@@ -87,7 +93,7 @@ return {
 	}
 	if err := chromedp.Run(tab,
 		chromedp.Click("#setup-step-form button[name='setup_action'][value='complete']"),
-		waitForPath("/server/administration"),
+		waitForPath("/server/auth/login"),
 	); err != nil {
 		t.Fatalf("complete the no-JavaScript setup wizard: %v", err)
 	}
@@ -95,7 +101,7 @@ return {
 	if err := chromedp.Run(tab, chromedp.Location(&location), chromedp.Evaluate("document.body.innerText", &pageText)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(location, "/server/administration") || !strings.Contains(strings.ToLower(pageText), "dashboard") {
+	if !strings.HasSuffix(location, "/server/auth/login") || !strings.Contains(strings.ToLower(pageText), "login") {
 		t.Fatalf("no-JavaScript setup did not complete: location=%q", location)
 	}
 }

@@ -52,11 +52,15 @@ func TestMySQLDSNFromConfigUsesSharedBooleanParser(t *testing.T) {
 			}
 		})
 	}
-	if _, err := MySQLDSNFromConfig(config.Database{
+	dsn, err := MySQLDSNFromConfig(config.Database{
 		Driver: "mysql",
 		URL:    "mysql://db.example.test/casspeed?parseTime=none",
-	}); err == nil {
-		t.Fatal("expected unsupported boolean value to be rejected")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dsn, "parseTime=true") {
+		t.Fatalf("DSN = %q, parseTime should be disabled by none", dsn)
 	}
 }
 

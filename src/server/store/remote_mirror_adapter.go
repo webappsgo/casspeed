@@ -55,15 +55,15 @@ func (a *SQLRemoteMirrorAdapter) Snapshot(ctx context.Context, table MirrorTable
 	if err != nil {
 		return MirrorSnapshot{}, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT * FROM "+name)
+	columns, err := a.tableColumns(ctx, tx, table)
+	if err != nil {
+		return MirrorSnapshot{}, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+a.columnList(columns)+" FROM "+name)
 	if err != nil {
 		return MirrorSnapshot{}, fmt.Errorf("read remote mirror table %s: %w", table.Name, err)
 	}
 	defer func() { _ = rows.Close() }()
-	columns, err := rows.Columns()
-	if err != nil {
-		return MirrorSnapshot{}, err
-	}
 	if err := validateMirrorColumns(table, columns); err != nil {
 		return MirrorSnapshot{}, err
 	}
@@ -163,23 +163,31 @@ func (a *SQLRemoteMirrorAdapter) replayUnversioned(ctx context.Context, table Mi
 	if err != nil {
 		return false, sql.NullString{}, err
 	}
-	query := "SELECT * FROM " + name + " WHERE " + where
+	columns, err := a.tableColumns(ctx, tx, table)
+	if err != nil {
+		return false, sql.NullString{}, err
+	}
+	query := "SELECT " + a.columnList(columns) + " FROM " + name + " WHERE " + where
 	switch a.driver {
 	case "postgres", "mysql":
 		query += " FOR UPDATE"
 	case "mssql":
-		query = "SELECT * FROM " + name + " WITH (UPDLOCK, ROWLOCK) WHERE " + where
+		query = "SELECT " + a.columnList(columns) + " FROM " + name + " WITH (UPDLOCK, ROWLOCK) WHERE " + where
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, sql.NullString{}, err
 	}
-	columns, err := rows.Columns()
+	actualColumns, err := rows.Columns()
 	if err != nil {
 		_ = rows.Close()
 		return false, sql.NullString{}, err
 	}
-	if err := validateMirrorColumns(table, columns); err != nil {
+	if !sameStrings(actualColumns, columns) {
+		_ = rows.Close()
+		return false, sql.NullString{}, fmt.Errorf("remote table %s columns changed during query", table.Name)
+	}
+	if err := validateMirrorColumns(table, actualColumns); err != nil {
 		_ = rows.Close()
 		return false, sql.NullString{}, err
 	}
@@ -423,6 +431,64 @@ func (a *SQLRemoteMirrorAdapter) tableName(table MirrorTable) (string, error) {
 		return "dbo." + quoted, nil
 	}
 	return quoted, nil
+}
+
+func (a *SQLRemoteMirrorAdapter) tableColumns(ctx context.Context, tx *sql.Tx, table MirrorTable) ([]string, error) {
+	var query string
+	var args []any
+	switch a.driver {
+	case "postgres":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`
+		args = []any{postgresRemoteTableName(table.Name)}
+	case "mysql":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position`
+		args = []any{postgresRemoteTableName(table.Name)}
+	case "mssql":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema = 'dbo' AND table_name = @p1 ORDER BY ordinal_position`
+		args = []any{postgresRemoteTableName(table.Name)}
+	case "libsql":
+		query = `PRAGMA table_info("` + table.Name + `")`
+	default:
+		return nil, fmt.Errorf("unsupported remote mirror driver %q", a.driver)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("inspect remote mirror table %s: %w", table.Name, err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns := make([]string, 0)
+	for rows.Next() {
+		var column string
+		if a.driver == "libsql" {
+			var sequence, notNull, primaryKey int
+			var dataType string
+			var defaultValue any
+			if err := rows.Scan(&sequence, &column, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+				return nil, err
+			}
+		} else if err := rows.Scan(&column); err != nil {
+			return nil, err
+		}
+		columns = append(columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(columns) == 0 {
+		return nil, fmt.Errorf("remote mirror table %s has no columns", table.Name)
+	}
+	if err := validateMirrorColumns(table, columns); err != nil {
+		return nil, err
+	}
+	return columns, nil
+}
+
+func (a *SQLRemoteMirrorAdapter) columnList(columns []string) string {
+	quoted := make([]string, len(columns))
+	for i, column := range columns {
+		quoted[i] = a.quote(column)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func validateMirrorTable(table MirrorTable) error {

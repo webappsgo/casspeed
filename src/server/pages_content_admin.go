@@ -112,7 +112,7 @@ func (s *Server) resetAdminPageContent(w http.ResponseWriter, r *http.Request, p
 	writeUserJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-var helpAdminPageTemplate = template.Must(template.New("help-admin-page").Parse(`<form class="stack" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea class="input" id="help-content" name="content" rows="18">{{.Content}}</textarea><p><a href="{{.Preview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{index .Labels "save_page_settings"}}</button></form>`))
+var helpAdminPageTemplate = template.Must(template.New("help-admin-page").Parse(`<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="help-content">{{index .Labels "help_markdown"}}</label><textarea class="input" id="help-content" name="content" rows="18">{{.Content}}</textarea><p><a href="{{.Preview}}" target="_blank" rel="noopener">{{index .Labels "preview_public_page"}}</a></p><button class="btn btn-primary" type="submit" data-loading-text="{{$.Loading}}">{{index .Labels "save_page_settings"}}</button></form>`))
 
 func (s *Server) handleHelpAdminPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -153,7 +153,7 @@ func (s *Server) handleHelpAdminPage(w http.ResponseWriter, r *http.Request) {
 		body.WriteString(`<p role="status">` + html.EscapeString(serverAdminText(r, "admin.legacy.pages.help_saved")) + `</p>`)
 	}
 	catalog := serverAdminCatalog(r)
-	if err := helpAdminPageTemplate.Execute(&body, map[string]any{"Loading": serverAdminCatalog(r).T("common.loading", nil), "CSRF": csrf, "Content": content, "Preview": prefixPagePath(requestPathPrefix(r), "/server/help"), "Labels": serverAdminLabels(r, "admin.legacy.pages", "help_markdown", "preview_public_page", "save_page_settings")}); err != nil {
+	if err := helpAdminPageTemplate.Execute(&body, map[string]any{"Loading": serverAdminCatalog(r).T("common.loading", nil), "CSRF": csrf, "Content": content, "Action": r.URL.Path, "Preview": prefixPagePath(requestPathPrefix(r), "/server/help"), "Labels": serverAdminLabels(r, "admin.legacy.pages", "help_markdown", "preview_public_page", "save_page_settings")}); err != nil {
 		http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}

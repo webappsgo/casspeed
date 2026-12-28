@@ -22,6 +22,7 @@
 - Debug changes diagnostics only. Credentials remain redacted and security checks remain active.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Check defaults, precedence, invalid values, path safety, secrets, reload recovery, and proxy trust.
 
 ---

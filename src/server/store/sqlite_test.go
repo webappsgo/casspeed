@@ -557,7 +557,7 @@ func TestUserActivationTokenIsOneUseAndActivatesAccountAtomically(t *testing.T) 
 		t.Fatalf("complete activation = %t, %v", completed, err)
 	}
 	loaded, err := st.GetUser(ctx, model.UserIDString(user.ID))
-	if err != nil || loaded == nil || !loaded.Approved || loaded.Disabled || !loaded.EmailVerified || loaded.PasswordHash != "new-password-hash" {
+	if err != nil || loaded == nil || !loaded.Approved || loaded.Disabled || loaded.EmailVerified || loaded.AccountStatus != "active" || loaded.PasswordHash != "new-password-hash" {
 		t.Fatalf("activated user = %#v, %v", loaded, err)
 	}
 	completed, err = st.CompleteUserActivationToken(ctx, "activation-hash", time.Now().UTC(), "another-password-hash")
@@ -567,6 +567,31 @@ func TestUserActivationTokenIsOneUseAndActivatesAccountAtomically(t *testing.T) 
 	valid, err = st.ValidateUserActivationToken(ctx, "activation-hash", time.Now().UTC())
 	if err != nil || valid {
 		t.Fatalf("consumed activation token validation = %t, %v", valid, err)
+	}
+}
+
+func TestLegacyUserActivationTokensMigrateToCanonicalTable(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	user := &model.User{Username: "legacy-activation-user", Email: "legacy-activation@example.test", PasswordHash: "", Source: "admin", CreatedAt: time.Now().UTC()}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `CREATE TABLE user_activation_tokens (user_id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO user_activation_tokens(user_id,token_hash,expires_at) VALUES(?,?,?)`, user.ID, "legacy-activation-hash", time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrateLegacyUserActivationTokens(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrateLegacyUserActivationTokens(); err != nil {
+		t.Fatalf("repeated activation migration: %v", err)
+	}
+	valid, err := st.ValidateUserActivationToken(ctx, "legacy-activation-hash", time.Now().UTC())
+	if err != nil || !valid {
+		t.Fatalf("migrated activation token = %t, %v", valid, err)
 	}
 }
 
@@ -1846,12 +1871,12 @@ func TestAdminAPITokenIsHashedRevocableAndBoundToEnabledOwner(t *testing.T) {
 	}
 	secret := "adm_0123456789abcdefghijklmnopqrstuv"
 	expires := time.Now().UTC().Add(24 * time.Hour)
-	token := &model.APIToken{ID: "admin-login-token", UserID: fmt.Sprint(account.ID), Token: tokenHash(secret), TokenPrefix: secret[:8], Name: "login", Scope: "global", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
+	token := &model.APIToken{ID: "admin-login-token", UserID: fmt.Sprint(account.ID), Token: tokenHash(secret), TokenPrefix: secret[:8], Name: "login-1234abcd", Scope: "global", ExpiresAt: &expires, CreatedAt: time.Now().UTC()}
 	if err := st.CreateAdminAPIToken(ctx, token); err != nil {
 		t.Fatalf("create admin API token: %v", err)
 	}
 	got, owner, err := st.GetAdminAPITokenByToken(ctx, secret)
-	if err != nil || got == nil || owner == nil || owner.ID != account.ID || got.Name != "login" || got.Scope != "global" || got.ExpiresAt == nil || !got.ExpiresAt.Equal(expires) {
+	if err != nil || got == nil || owner == nil || owner.ID != account.ID || got.Name != token.Name || got.Scope != "global" || got.ExpiresAt == nil || !got.ExpiresAt.Equal(expires) {
 		t.Fatalf("admin token lookup = (%#v, %#v, %v)", got, owner, err)
 	}
 	if got.Token != tokenHash(secret) {
@@ -1974,12 +1999,15 @@ func TestUpdateUser(t *testing.T) {
 	}
 
 	u.Username = "newname"
+	changedAt := time.Now().UTC().Truncate(time.Second)
+	u.PasswordChangedAt = &changedAt
+	u.MustChangePassword = true
 	if err := st.UpdateUser(ctx, u); err != nil {
 		t.Fatalf("UpdateUser: %v", err)
 	}
 	got, _ := st.GetUser(ctx, model.UserIDString(u.ID))
-	if got == nil || got.Username != "newname" {
-		t.Errorf("Username after update = %q, want newname", got.Username)
+	if got == nil || got.Username != "newname" || !got.MustChangePassword || got.PasswordChangedAt == nil || !got.PasswordChangedAt.Equal(changedAt) {
+		t.Errorf("user after update = %+v, want updated name and password state", got)
 	}
 }
 
@@ -2191,10 +2219,11 @@ func TestUnifiedAPITokensSupportAllOwnerTypesAndLifecycle(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
+	orgExpiry := now.Add(72 * time.Hour)
 	for _, token := range []*model.APIToken{
 		{ID: "unified-admin", OwnerType: "admin", OwnerID: "7", Token: tokenHash("adm_unified_admin"), TokenPrefix: "adm_uni", Name: "operator", Scope: "global", CreatedAt: now},
 		{ID: "unified-user", OwnerType: "user", OwnerID: "11", Token: tokenHash("usr_unified_user"), TokenPrefix: "usr_uni", Name: "laptop", Scope: "read-write", CreatedAt: now},
-		{ID: "unified-org", OwnerType: "org", OwnerID: "23", Token: tokenHash("org_unified_org"), TokenPrefix: "org_uni", Name: "automation", Scope: "read", CreatedAt: now},
+		{ID: "unified-org", OwnerType: "org", OwnerID: "23", Token: tokenHash("org_unified_org"), TokenPrefix: "org_uni", TokenLast4: "_org", Name: "automation", Scope: "read", ExpiresAt: &orgExpiry, CreatedAt: now},
 	} {
 		if err := st.CreateOwnedAPIToken(ctx, token); err != nil {
 			t.Fatalf("create %s token: %v", token.OwnerType, err)
@@ -2210,14 +2239,15 @@ func TestUnifiedAPITokensSupportAllOwnerTypesAndLifecycle(t *testing.T) {
 	}
 	orgTokenID := orgTokens[0].ID
 	rotatedHash := tokenHash("org_rotated_token")
-	rotated, err := st.RotateOwnedAPIToken(ctx, "org", "23", orgTokenID, rotatedHash, "org_rot", "ated", now.Add(time.Minute))
+	rotatedExpiry := now.Add(24 * time.Hour)
+	rotated, err := st.RotateOwnedAPIToken(ctx, "org", "23", orgTokenID, rotatedHash, "org_rot", "ated", &rotatedExpiry, now.Add(time.Minute))
 	if err != nil || !rotated {
 		t.Fatalf("rotate org token = %t, %v", rotated, err)
 	}
 	if old, err := st.GetAPITokenByToken(ctx, "org_unified_org"); err != nil || old != nil {
 		t.Fatalf("org token must not resolve as a user token: %#v, %v", old, err)
 	}
-	if old, err := st.GetOwnedAPIToken(ctx, orgTokenID); err != nil || old == nil || old.Token != rotatedHash || old.TokenPrefix != "org_rot" {
+	if old, err := st.GetOwnedAPIToken(ctx, orgTokenID); err != nil || old == nil || old.Token != rotatedHash || old.TokenPrefix != "org_rot" || old.ExpiresAt == nil || !old.ExpiresAt.Equal(rotatedExpiry) {
 		t.Fatalf("rotated org token = %#v, %v", old, err)
 	}
 	revoked, err := st.DeleteOwnedAPIToken(ctx, "org", "23", orgTokenID)
@@ -2237,45 +2267,45 @@ func TestUnifiedAPITokensSupportAllOwnerTypesAndLifecycle(t *testing.T) {
 	}
 }
 
-func TestUnifiedLoginTokenAtomicallyReplacesPriorLogin(t *testing.T) {
+func TestUnifiedLoginTokensRemainIndependentAndNamedUniquely(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
-	first := &model.APIToken{ID: "login-first", OwnerType: "user", OwnerID: "12", Token: tokenHash("usr_login_first"), TokenPrefix: "usr_log", Scope: "read-write", CreatedAt: now}
-	second := &model.APIToken{ID: "login-second", OwnerType: "user", OwnerID: "12", Token: tokenHash("usr_login_second"), TokenPrefix: "usr_log", Scope: "read-write", CreatedAt: now.Add(time.Second)}
+	first := &model.APIToken{ID: "login-first", OwnerType: "user", OwnerID: "12", Name: "login-1234abcd", Token: tokenHash("usr_login_first"), TokenPrefix: "usr_log", Scope: "read-write", CreatedAt: now}
+	second := &model.APIToken{ID: "login-second", OwnerType: "user", OwnerID: "12", Name: "login-5678abcd", Token: tokenHash("usr_login_second"), TokenPrefix: "usr_log", Scope: "read-write", CreatedAt: now.Add(time.Second)}
 	if err := st.CreateLoginAPIToken(ctx, first); err != nil {
 		t.Fatalf("create first login token: %v", err)
 	}
 	if err := st.CreateLoginAPIToken(ctx, second); err != nil {
-		t.Fatalf("replace login token: %v", err)
+		t.Fatalf("create concurrent login token: %v", err)
 	}
-	if old, err := st.GetAPITokenByToken(ctx, "usr_login_first"); err != nil || old != nil {
-		t.Fatalf("prior login token lookup = %#v, %v; want revoked", old, err)
+	if old, err := st.GetAPITokenByToken(ctx, "usr_login_first"); err != nil || old == nil || old.Name != first.Name {
+		t.Fatalf("first login token lookup = %#v, %v; want active", old, err)
 	}
-	if current, err := st.GetAPITokenByToken(ctx, "usr_login_second"); err != nil || current == nil || current.ID != second.ID || current.Name != "login" {
+	if current, err := st.GetAPITokenByToken(ctx, "usr_login_second"); err != nil || current == nil || current.ID != second.ID || current.Name != second.Name {
 		t.Fatalf("current login token = %#v, %v", current, err)
 	}
 	userTokens, err := st.GetOwnedAPITokens(ctx, "user", "12")
-	if err != nil || len(userTokens) != 1 {
-		t.Fatalf("user login token inventory = %#v, %v; want one row", userTokens, err)
+	if err != nil || len(userTokens) != 2 {
+		t.Fatalf("user login token inventory = %#v, %v; want both rows", userTokens, err)
 	}
 	admin := &model.Admin{Username: "login-token-admin", Password: "hash", Role: "admin", Enabled: true}
 	if err := st.CreateAdmin(ctx, admin); err != nil {
 		t.Fatal(err)
 	}
 	adminID := fmt.Sprint(admin.ID)
-	adminFirst := &model.APIToken{ID: "admin-login-first", OwnerType: "admin", OwnerID: adminID, Token: tokenHash("adm_login_first"), TokenPrefix: "adm_log", Scope: "global", CreatedAt: now}
-	adminSecond := &model.APIToken{ID: "admin-login-second", OwnerType: "admin", OwnerID: adminID, Token: tokenHash("adm_login_second"), TokenPrefix: "adm_log", Scope: "global", CreatedAt: now.Add(time.Second)}
+	adminFirst := &model.APIToken{ID: "admin-login-first", OwnerType: "admin", OwnerID: adminID, Name: "login-1111abcd", Token: tokenHash("adm_login_first"), TokenPrefix: "adm_log", Scope: "global", CreatedAt: now}
+	adminSecond := &model.APIToken{ID: "admin-login-second", OwnerType: "admin", OwnerID: adminID, Name: "login-2222abcd", Token: tokenHash("adm_login_second"), TokenPrefix: "adm_log", Scope: "global", CreatedAt: now.Add(time.Second)}
 	if err := st.CreateLoginAPIToken(ctx, adminFirst); err != nil {
 		t.Fatalf("create first admin login token: %v", err)
 	}
 	if err := st.CreateLoginAPIToken(ctx, adminSecond); err != nil {
-		t.Fatalf("replace admin login token: %v", err)
+		t.Fatalf("create concurrent admin login token: %v", err)
 	}
-	if old, _, err := st.GetAdminAPITokenByToken(ctx, "adm_login_first"); err != nil || old != nil {
-		t.Fatalf("prior admin login token lookup = %#v, %v; want revoked", old, err)
+	if old, _, err := st.GetAdminAPITokenByToken(ctx, "adm_login_first"); err != nil || old == nil || old.Name != adminFirst.Name {
+		t.Fatalf("first admin login token lookup = %#v, %v; want active", old, err)
 	}
-	if current, owner, err := st.GetAdminAPITokenByToken(ctx, "adm_login_second"); err != nil || current == nil || current.ID != adminSecond.ID || owner == nil || owner.ID != admin.ID {
+	if current, owner, err := st.GetAdminAPITokenByToken(ctx, "adm_login_second"); err != nil || current == nil || current.ID != adminSecond.ID || current.Name != adminSecond.Name || owner == nil || owner.ID != admin.ID {
 		t.Fatalf("current admin login token = %#v, %#v, %v", current, owner, err)
 	}
 }
@@ -2646,6 +2676,48 @@ func TestGetOrCreateInstallationSecretPersistsValidBase64Secret(t *testing.T) {
 	}
 }
 
+func TestConcurrentAppSecretCreationReturnsOneSharedValue(t *testing.T) {
+	st := newTestStore(t)
+	const callers = 16
+	results := make(chan []byte, callers)
+	errors := make(chan error, callers)
+	var ready sync.WaitGroup
+	ready.Add(callers)
+	start := make(chan struct{})
+	for range callers {
+		go func() {
+			ready.Done()
+			<-start
+			secret, err := st.GetOrCreateAppSecret(context.Background(), "installation_secret")
+			if err != nil {
+				errors <- err
+				return
+			}
+			results <- secret
+		}()
+	}
+	ready.Wait()
+	close(start)
+	var first []byte
+	for range callers {
+		select {
+		case err := <-errors:
+			t.Fatalf("concurrent app secret creation failed: %v", err)
+		case secret := <-results:
+			if len(secret) != 32 {
+				t.Fatalf("secret length = %d, want 32", len(secret))
+			}
+			if first == nil {
+				first = secret
+				continue
+			}
+			if string(secret) != string(first) {
+				t.Fatal("concurrent app secret creation returned different values")
+			}
+		}
+	}
+}
+
 func TestExternalIdentityPersistenceAndLookup(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
@@ -2844,5 +2916,34 @@ func TestMigrateLegacyInvitesPreservesLifecycleAndIsIdempotent(t *testing.T) {
 	var migrated int
 	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE code_hash LIKE 'legacy-%'`).Scan(&migrated); err != nil || migrated != len(want) {
 		t.Errorf("migrated row count = %d, err=%v; want %d", migrated, err, len(want))
+	}
+}
+
+func TestExpireInvitesProcessesMultipleBoundedBatches(t *testing.T) {
+	st := newBareTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	cutoff := now.Unix()
+	err := st.WriteUser(ctx, func(tx sqlTransaction) error {
+		for i := 0; i < 501; i++ {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO invites(kind,code_hash,role,max_uses,use_count,status,expires_at,created_by,created_at) VALUES('server_admin',?,'admin',1,0,'active',?,1,?)`, fmt.Sprintf("expired-%d", i), cutoff, cutoff-60); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO invites(kind,code_hash,role,max_uses,use_count,status,expires_at,created_by,created_at) VALUES('server_admin','not-expired','admin',1,0,'active',?,1,?)`, cutoff+60, cutoff-60)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed expired invites: %v", err)
+	}
+	if err := st.ExpireInvites(ctx, now); err != nil {
+		t.Fatalf("ExpireInvites(): %v", err)
+	}
+	var expired, active int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE status='expired'`).Scan(&expired); err != nil || expired != 501 {
+		t.Fatalf("expired invite count = %d, err=%v; want 501", expired, err)
+	}
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE status='active'`).Scan(&active); err != nil || active != 1 {
+		t.Fatalf("active invite count = %d, err=%v; want 1", active, err)
 	}
 }

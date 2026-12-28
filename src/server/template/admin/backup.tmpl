@@ -1,0 +1,116 @@
+<div class="stack">
+  {{if .ToastMessage}}<p class="visually-hidden" role="status" data-toast-message="{{.ToastMessage}}" data-toast-type="info">{{.ToastMessage}}</p>{{end}}
+  {{if .Message}}<p class="alert alert-success" role="status">{{.Message}}</p>{{end}}
+  {{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}
+  {{if .BackupListError}}<p class="alert alert-danger" role="alert">{{.BackupListError}}</p>{{end}}
+
+  <section class="section-card" aria-labelledby="backup-settings-title">
+    <h2 id="backup-settings-title">{{call .Text "settings"}}</h2>
+    <form class="stack" method="post" action="{{.Path}}/settings">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <input type="hidden" name="backup.enabled" value="0">
+      <label class="check"><input type="checkbox" name="backup.enabled" value="true" {{if .DailyEnabled}}checked{{end}}> {{call .Text "daily_enabled"}}</label>
+      <input type="hidden" name="backup.hourly_enabled" value="0">
+      <label class="check"><input type="checkbox" name="backup.hourly_enabled" value="true" {{if .HourlyEnabled}}checked{{end}}> {{call .Text "hourly_enabled"}}</label>
+      <label for="backup-daily-schedule">{{call .Text "daily_schedule"}}</label>
+      <input class="input" id="backup-daily-schedule" name="backup.schedule" value="{{.DailySchedule}}" required>
+      <label for="backup-max-backups">{{call .Text "max_backups"}}</label>
+      <input class="input" id="backup-max-backups" type="number" name="backup.retention.max_backups" min="1" max="365" value="{{.MaxBackups}}" required>
+      <label for="backup-keep-weekly">{{call .Text "keep_weekly"}}</label>
+      <input class="input" id="backup-keep-weekly" type="number" name="backup.retention.keep_weekly" min="0" max="52" value="{{.KeepWeekly}}" required>
+      <label for="backup-keep-monthly">{{call .Text "keep_monthly"}}</label>
+      <input class="input" id="backup-keep-monthly" type="number" name="backup.retention.keep_monthly" min="0" max="12" value="{{.KeepMonthly}}" required>
+      <label for="backup-keep-yearly">{{call .Text "keep_yearly"}}</label>
+      <input class="input" id="backup-keep-yearly" type="number" name="backup.retention.keep_yearly" min="0" max="10" value="{{.KeepYearly}}" required>
+      <label for="backup-max-total-size">{{call .Text "max_total_size"}}</label>
+      <input class="input" id="backup-max-total-size" name="backup.retention.max_total_size" value="{{.MaxTotalSize}}" required>
+      <button class="btn btn-primary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "save_settings"}}</button>
+    </form>
+  </section>
+
+  <section class="section-card" aria-labelledby="backup-encryption-title">
+    <h2 id="backup-encryption-title">{{call .Text "encryption"}}</h2>
+    {{if .EncryptionActive}}<p role="status">{{call .Text "encryption_enabled"}}</p>{{else}}<p>{{call .Text "encryption_disabled"}}</p>{{end}}
+    {{if .PasswordUnreadable}}<p class="alert alert-danger" role="alert">{{call .Text "password_unreadable"}}</p>{{end}}
+    <form class="stack" method="post" action="{{.Path}}/password">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <label for="backup-current-password">{{call .Text "current_password"}}</label>
+      <input class="input" id="backup-current-password" type="password" name="current_password" autocomplete="current-password" required>
+      <label for="backup-new-password">{{call .Text "new_password"}}</label>
+      <input class="input" id="backup-new-password" type="password" name="password" autocomplete="new-password" required>
+      <label for="backup-confirm-password">{{call .Text "confirm_password"}}</label>
+      <input class="input" id="backup-confirm-password" type="password" name="confirm_password" autocomplete="new-password" required>
+      <button class="btn btn-primary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "set_password"}}</button>
+    </form>
+    {{if .EncryptionActive}}
+    <form class="stack" method="post" action="{{.Path}}/password/remove">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <label for="backup-remove-current-password">{{call .Text "remove_password_confirm"}}</label>
+      <input class="input" id="backup-remove-current-password" type="password" name="current_password" autocomplete="current-password" required>
+      <button class="btn btn-secondary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "remove_password"}}</button>
+    </form>
+    {{end}}
+  </section>
+
+  <section class="section-card" aria-labelledby="backup-create-title">
+    <h2 id="backup-create-title">{{call .Text "manual_backup"}}</h2>
+    <form class="stack" method="post" action="{{.Path}}">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{if not .EncryptionActive}}
+      <label for="backup-optional-password">{{call .Text "optional_password"}}</label>
+      <input class="input" id="backup-optional-password" type="password" name="password" autocomplete="new-password">
+      {{end}}
+      <button class="btn btn-primary" type="submit" data-loading-text="{{call .Text "loading"}}">{{call .Text "create_backup"}}</button>
+    </form>
+  </section>
+
+  <section class="section-card" aria-labelledby="backup-inventory-title">
+    <h2 id="backup-inventory-title">{{call .Text "inventory"}}</h2>
+    <div class="table-wrapper" role="region" aria-labelledby="backup-inventory-title" tabindex="0">
+      <table class="data-table">
+        <caption>{{call .Text "inventory"}}</caption>
+        <thead><tr><th scope="col">{{call .Text "name"}}</th><th scope="col">{{call .Text "created_at"}}</th><th scope="col">{{call .Text "size"}}</th><th scope="col">{{call .Text "actions"}}</th></tr></thead>
+        <tbody>
+          {{range $index, $backup := .Backups}}
+          <tr>
+            <th scope="row"><code class="long-string">{{$backup.Name}}</code></th>
+            <td>{{$backup.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</td>
+            <td>{{backupSize $backup.Size}}</td>
+            <td>
+              <div class="stack">
+                <a class="btn btn-secondary" href="{{$.Path}}/{{urlquery $backup.ID}}/download">{{call $.Text "download"}}</a>
+                <form class="stack" method="post" action="{{$.Path}}/test">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+                  <input type="hidden" name="backup_file" value="{{$backup.ID}}">
+                  <label for="backup-test-password-{{$index}}">{{call $.Text "archive_password"}}</label>
+                  <input class="input" id="backup-test-password-{{$index}}" type="password" name="password" autocomplete="current-password">
+                  <button class="btn btn-secondary" type="submit" data-loading-text="{{call $.Text "loading"}}">{{call $.Text "test"}}</button>
+                </form>
+                <form class="stack" method="post" action="{{$.Path}}/restore">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+                  <input type="hidden" name="backup_file" value="{{$backup.ID}}">
+                  <label for="backup-restore-password-{{$index}}">{{call $.Text "archive_password"}}</label>
+                  <input class="input" id="backup-restore-password-{{$index}}" type="password" name="password" autocomplete="current-password">
+                  <label for="backup-scheduled-password-{{$index}}">{{call $.Text "scheduled_password"}}</label>
+                  <input class="input" id="backup-scheduled-password-{{$index}}" type="password" name="scheduled_backup_password" autocomplete="new-password">
+                  <label for="backup-restore-confirm-{{$index}}">{{call $.Text "restore_confirmation"}}</label>
+                  <input class="input" id="backup-restore-confirm-{{$index}}" name="confirm" autocomplete="off" required>
+                  <button class="btn btn-secondary" type="submit" data-loading-text="{{call $.Text "loading"}}">{{call $.Text "restore"}}</button>
+                </form>
+                <form class="stack" method="post" action="{{$.Path}}/{{urlquery .ID}}/delete">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+                  <label for="backup-delete-confirm-{{$index}}">{{call $.Text "delete_confirmation"}}</label>
+                  <input class="input" id="backup-delete-confirm-{{$index}}" name="confirm" autocomplete="off" required>
+                  <button class="btn btn-secondary" type="submit" data-loading-text="{{call $.Text "loading"}}">{{call $.Text "delete"}}</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {{else}}
+          <tr><td colspan="4">{{call .Text "empty"}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>

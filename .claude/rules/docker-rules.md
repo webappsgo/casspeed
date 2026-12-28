@@ -20,6 +20,7 @@
 - OCI labels and multi-arch annotations are supplied by the required workflow build metadata.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PART before making a change.
 Review Dockerfile, entrypoint, compose, image labels, health, privileges, volumes, and all deployment variants.
 
 ---

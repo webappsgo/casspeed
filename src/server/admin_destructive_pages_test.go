@@ -46,11 +46,9 @@ func TestAdminDestructivePagesRequireConfirmationPopovers(t *testing.T) {
 				t.Fatalf("destructive action lacks a confirmation popover: %s", page)
 			}
 			if name == "users" {
-				for _, value := range []string{"invite", "direct"} {
-					want := `type="submit" name="delivery" value="` + value + `" data-loading-text="Loading…"`
-					if !strings.Contains(page, want) {
-						t.Errorf("user creation submitter %q lacks explicit submit and loading behavior: %s", value, page)
-					}
+				want := `type="submit" name="action" value="create-account" data-loading-text="Loading…"`
+				if !strings.Contains(page, want) {
+					t.Errorf("user creation action lacks explicit submit and loading behavior: %s", page)
 				}
 			}
 		})

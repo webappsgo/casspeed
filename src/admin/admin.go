@@ -41,18 +41,19 @@ func AdminIDFromContext(ctx context.Context) (int, bool) {
 }
 
 type Handler struct {
-	store             store.Store
-	settingsMu        sync.Mutex
-	config            *config.Config
-	configPath        string
-	version           string
-	logDir            string
-	startedAt         time.Time
-	setupStep         func(http.ResponseWriter, *http.Request, string, []byte)
-	statusProvider    func(context.Context) (string, error)
-	restartProvider   func(context.Context) ([]string, error)
-	sslExpiryProvider func(context.Context) (string, int, bool)
-	pathBuilder       func(*http.Request, string) string
+	store               store.Store
+	settingsMu          sync.Mutex
+	config              *config.Config
+	configPath          string
+	version             string
+	logDir              string
+	startedAt           time.Time
+	setupStep           func(http.ResponseWriter, *http.Request, string, []byte)
+	setupTokenValidator func(context.Context, string) bool
+	statusProvider      func(context.Context) (string, error)
+	restartProvider     func(context.Context) ([]string, error)
+	sslExpiryProvider   func(context.Context) (string, int, bool)
+	pathBuilder         func(*http.Request, string) string
 }
 
 var errInvalidSettings = errors.New("settings values are outside the allowed range")
@@ -75,11 +76,13 @@ type testSettingsUpdate struct {
 
 type settingsPageData struct {
 	Mode          string
-	Port          int
-	MaxThreads    int
-	Duration      int
-	MaxConcurrent int
+	Port          string
+	MaxThreads    string
+	Duration      string
+	MaxConcurrent string
 	Saved         bool
+	Error         string
+	ErrorField    string
 	AdminRoot     string
 	CSRFToken     string
 	Lang          string
@@ -307,6 +310,22 @@ func (h *Handler) ConfigureSetupStep(handler func(http.ResponseWriter, *http.Req
 	h.settingsMu.Lock()
 	defer h.settingsMu.Unlock()
 	h.setupStep = handler
+}
+
+func (h *Handler) ConfigureSetupTokenValidator(validator func(context.Context, string) bool) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	h.setupTokenValidator = validator
+}
+
+func (h *Handler) validateSetupToken(ctx context.Context, token string) bool {
+	h.settingsMu.Lock()
+	validator := h.setupTokenValidator
+	h.settingsMu.Unlock()
+	if validator != nil {
+		return validator(ctx, token)
+	}
+	return ValidateSetupToken(token)
 }
 
 // ConfigureChrome wires request-aware health and path rendering into the admin shell.
@@ -664,6 +683,15 @@ func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 			return
 		}
+		if SetupRecoveryPending() {
+			if accounts, ok := h.store.(store.AdminPasswordLifecycleStore); ok {
+				account, accountErr := accounts.GetAdminByID(ctx, session.AdminID)
+				if accountErr != nil || account == nil || account.Role == "primary" {
+					http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+					return
+				}
+			}
+		}
 
 		if !requestutil.IsHeadRequest(ctx) {
 			if err := h.store.UpdateAdminSessionActivity(ctx, session.ID); err != nil {
@@ -681,7 +709,7 @@ func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, adminText(r, "errors.settings_form_invalid"), http.StatusBadRequest)
+			h.renderSettingsPage(w, r, false, http.StatusBadRequest, "", adminText(r, "errors.settings_form_invalid"))
 			return
 		}
 		if !validAdminCSRF(r) {
@@ -690,27 +718,28 @@ func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		port, err := strconv.Atoi(r.FormValue("port"))
 		if err != nil {
-			http.Error(w, adminText(r, "errors.port_number"), http.StatusBadRequest)
+			h.renderSettingsPage(w, r, false, http.StatusBadRequest, "port", adminText(r, "errors.port_number"))
 			return
 		}
 		threads, err := strconv.Atoi(r.FormValue("max_threads"))
 		if err != nil {
-			http.Error(w, adminText(r, "errors.threads_number"), http.StatusBadRequest)
+			h.renderSettingsPage(w, r, false, http.StatusBadRequest, "max_threads", adminText(r, "errors.threads_number"))
 			return
 		}
 		duration, err := strconv.Atoi(r.FormValue("duration"))
 		if err != nil {
-			http.Error(w, adminText(r, "errors.duration_number"), http.StatusBadRequest)
+			h.renderSettingsPage(w, r, false, http.StatusBadRequest, "duration", adminText(r, "errors.duration_number"))
 			return
 		}
 		concurrent, err := strconv.Atoi(r.FormValue("max_concurrent"))
 		if err != nil {
-			http.Error(w, adminText(r, "errors.concurrent_number"), http.StatusBadRequest)
+			h.renderSettingsPage(w, r, false, http.StatusBadRequest, "max_concurrent", adminText(r, "errors.concurrent_number"))
 			return
 		}
 		if err := h.saveSettings(settingsUpdate{Server: serverSettingsUpdate{Port: &port, Mode: r.FormValue("mode")}, Test: testSettingsUpdate{MaxThreads: &threads, DefaultDuration: &duration, MaxConcurrent: &concurrent}}); err != nil {
 			if err == errInvalidSettings {
-				http.Error(w, adminText(r, "errors.settings_invalid"), http.StatusBadRequest)
+				field := invalidSettingsField(port, r.FormValue("mode"), threads, duration, concurrent)
+				h.renderSettingsPage(w, r, false, http.StatusBadRequest, field, adminText(r, "errors.settings_invalid"))
 			} else {
 				http.Error(w, adminText(r, "errors.settings_save_failed"), http.StatusInternalServerError)
 			}
@@ -735,6 +764,10 @@ func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, adminText(r, "error.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
+	h.renderSettingsPage(w, r, r.URL.Query().Get("saved") == "1", http.StatusOK, "", "")
+}
+
+func (h *Handler) renderSettingsPage(w http.ResponseWriter, r *http.Request, saved bool, status int, errorField, message string) {
 	h.settingsMu.Lock()
 	if h.config == nil {
 		h.settingsMu.Unlock()
@@ -752,12 +785,44 @@ func (h *Handler) ServerSettings(w http.ResponseWriter, r *http.Request) {
 		csrfToken = cookie.Value
 	}
 	catalog, language := adminLocale(r)
-	settings := settingsPageData{Mode: h.config.Server.Mode, Port: configPort(h.config), MaxThreads: h.config.Test.MaxThreads, Duration: h.config.Test.DefaultDuration, MaxConcurrent: h.config.Test.MaxConcurrent, Saved: r.URL.Query().Get("saved") == "1", AdminRoot: adminRoot, CSRFToken: csrfToken, Lang: language, Direction: catalog.Meta.Direction}
+	settings := settingsPageData{
+		Mode: h.config.Server.Mode, Port: strconv.Itoa(configPort(h.config)),
+		MaxThreads: strconv.Itoa(h.config.Test.MaxThreads), Duration: strconv.Itoa(h.config.Test.DefaultDuration),
+		MaxConcurrent: strconv.Itoa(h.config.Test.MaxConcurrent), Saved: saved, Error: message,
+		ErrorField: errorField, AdminRoot: adminRoot, CSRFToken: csrfToken, Lang: language, Direction: catalog.Meta.Direction,
+	}
+	if status != http.StatusOK && r.Method == http.MethodPost {
+		settings.Mode = r.FormValue("mode")
+		settings.Port = r.FormValue("port")
+		settings.MaxThreads = r.FormValue("max_threads")
+		settings.Duration = r.FormValue("duration")
+		settings.MaxConcurrent = r.FormValue("max_concurrent")
+	}
 	h.settingsMu.Unlock()
 	if pathBuilder != nil {
 		settings.AdminRoot = pathBuilder(r, settings.AdminRoot)
 	}
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	h.renderAdminTemplate(w, r, "settings.html", settings)
+}
+
+func invalidSettingsField(port int, mode string, threads, duration, concurrent int) string {
+	switch {
+	case port < 1 || port > 65535:
+		return "port"
+	case mode != "production" && mode != "development":
+		return "mode"
+	case threads < 1 || threads > 16:
+		return "max_threads"
+	case duration < 1 || duration > 60:
+		return "duration"
+	case concurrent < 1 || concurrent > 100:
+		return "max_concurrent"
+	default:
+		return ""
+	}
 }
 
 // ServerInfo shows server info page

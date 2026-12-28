@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const serviceDocumentationURL = "https://github.com/webappsgo/casspeed/tree/main/docs"
+
 // Manager handles systemd service management
 type Manager struct {
 	ServiceName string
@@ -830,8 +832,10 @@ func (m *Manager) Status() (string, error) {
 // installLinux installs systemd service
 func (m *Manager) installLinux() error {
 	servicePath := m.systemdServicePath()
+	configDir, dataDir, cacheDir, logsDir, runDir := m.serviceDirs()
 	content := fmt.Sprintf(`[Unit]
 Description=%s service
+Documentation=%s
 After=network-online.target
 Wants=network-online.target
 
@@ -841,22 +845,24 @@ ExecStart=%s
 Restart=on-failure
 RestartSec=5
 ExecReload=/bin/kill -HUP $MAINPID
-`, m.ServiceName, m.BinaryPath)
+	`, m.ServiceName, serviceDocumentationURL, m.BinaryPath)
 	if !m.userMode {
-		content += `StandardOutput=journal
+		content += fmt.Sprintf(`StandardOutput=journal
 StandardError=journal
+Environment="HOME=%s"
 ProtectSystem=true
 ProtectHome=yes
 PrivateTmp=yes
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/casapps/casspeed /var/lib/casapps/casspeed /var/cache/casapps/casspeed /var/log/casapps/casspeed /var/run/casapps/casspeed
-ReadWritePaths=-/etc/casapps/casspeed
-ReadWritePaths=-/var/lib/casapps/casspeed
-ReadWritePaths=-/var/cache/casapps/casspeed
-ReadWritePaths=-/var/log/casapps/casspeed
-ReadWritePaths=-/var/run/casapps/casspeed
-ReadWritePaths=-/mnt/Backups/casapps/casspeed
+ExecStartPre=+/usr/bin/install -d -m 0755 %s %s %s %s %s
+ReadWritePaths=-%s
+ReadWritePaths=-%s
+ReadWritePaths=-%s
+ReadWritePaths=-%s
+ReadWritePaths=-%s
+ReadWritePaths=-/mnt/Backups/casapps/%s
 ReadWritePaths=-/usr/local/bin
-`
+
+`, dataDir, configDir, dataDir, cacheDir, logsDir, runDir, configDir, dataDir, cacheDir, logsDir, runDir, m.ServiceName)
 	}
 	content += "\n[Install]\nWantedBy=multi-user.target\n"
 	if m.userMode {
@@ -1051,7 +1057,8 @@ func (m *Manager) writeExecutable(path, content string) error {
 }
 
 func (m *Manager) installOpenRC() error {
-	content := fmt.Sprintf("#!/sbin/openrc-run\nname=%s\ndescription=%s service\ncommand=%s\ncommand_args=\"\"\npidfile=\"/var/run/casapps-%s.pid\"\ncommand_background=true\noutput_log=\"/var/log/casapps/%s/server.log\"\nerror_log=\"/var/log/casapps/%s/error.log\"\nextra_commands=\"reload\"\nreload() { start-stop-daemon --signal HUP --pidfile \"$pidfile\"; }\ndepend() { need net; after firewall; use dns logger; }\nstart_pre() { checkpath -d -m 0755 /var/run/casapps; checkpath -d -m 0755 /var/log/casapps; checkpath -d -m 0755 -o %s:%s /var/run/casapps/%s; checkpath -d -m 0755 -o %s:%s /var/log/casapps/%s; }\n", shellQuote(m.ServiceName), m.ServiceName, shellQuote(m.BinaryPath), m.ServiceName, m.ServiceName, m.ServiceName, m.User, m.User, m.ServiceName, m.User, m.User, m.ServiceName)
+	_, dataDir, _, logsDir, runDir := m.serviceDirs()
+	content := fmt.Sprintf("#!/sbin/openrc-run\nname=%s\ndescription=%s service\ncommand=%s\ncommand_args=\"\"\nexport HOME=%q\npidfile=%q\ncommand_background=true\noutput_log=%q\nerror_log=%q\nextra_commands=\"reload\"\nreload() { start-stop-daemon --signal HUP --pidfile \"$pidfile\"; }\ndepend() { need net; after firewall; use dns logger; }\nstart_pre() { checkpath -d -m 0755 %s; checkpath -d -m 0755 %s; checkpath -d -m 0755 -o %s:%s %s; checkpath -d -m 0755 -o %s:%s %s; }\n", shellQuote(m.ServiceName), m.ServiceName, shellQuote(m.BinaryPath), dataDir, filepath.Join("/var/run", "casapps-"+m.ServiceName+".pid"), filepath.Join(logsDir, "server.log"), filepath.Join(logsDir, "error.log"), runDir, logsDir, m.User, m.User, runDir, m.User, m.User, logsDir)
 	if err := m.writeExecutable(m.initScriptPath(), content); err != nil {
 		return err
 	}

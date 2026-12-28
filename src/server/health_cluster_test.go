@@ -22,7 +22,7 @@ func (s healthClusterStoreStub) ListClusterNodes(context.Context, time.Time) ([]
 	return s.nodes, nil
 }
 
-func TestHealthClusterPublishesOnlyHealthyPublicNodesAndElectsLowestID(t *testing.T) {
+func TestHealthClusterReportsNodeCountAndPublicNodeURLs(t *testing.T) {
 	server := newRouteDriftServer(t)
 	nodeStore := server.Store.(store.ClusterNodeStore)
 	serverHostname, err := os.Hostname()
@@ -49,10 +49,10 @@ func TestHealthClusterPublishesOnlyHealthyPublicNodesAndElectsLowestID(t *testin
 	if health.Cluster.Primary != "https://node-a.example.com" || health.Cluster.Role != "member" {
 		t.Fatalf("cluster primary=%q role=%q; want node-a primary and this node member", health.Cluster.Primary, health.Cluster.Role)
 	}
-	if len(health.Cluster.Nodes) != 2 || health.Cluster.Nodes[0] != "https://node-a.example.com" || health.Cluster.Nodes[1] != "https://node-b.example.com" {
-		t.Fatalf("advertised nodes = %#v; want only healthy public nodes in ID order", health.Cluster.Nodes)
+	if len(health.Cluster.Nodes) != 3 || health.Cluster.Nodes[0] != "https://node-a.example.com" || health.Cluster.Nodes[1] != "https://node-b.example.com" || health.Cluster.Nodes[2] != "https://offline.example.com" {
+		t.Fatalf("advertised nodes = %#v; want every safe public node in ID order", health.Cluster.Nodes)
 	}
-	if health.ClusterSize != 2 || health.IsPrimary || !health.IsSecondary {
-		t.Fatalf("root cluster metadata size=%d primary=%t secondary=%t", health.ClusterSize, health.IsPrimary, health.IsSecondary)
+	if health.Cluster.NodeCount != 5 || health.Cluster.Role != "member" {
+		t.Fatalf("cluster node metadata count=%d role=%q", health.Cluster.NodeCount, health.Cluster.Role)
 	}
 }

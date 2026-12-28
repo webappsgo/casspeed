@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -109,6 +110,110 @@ func TestAdminPasswordChangeAndRotationKeepsHistoryOwnerScoped(t *testing.T) {
 	history, err := st.PasswordHistory(ctx, "admin", "1")
 	if err != nil || len(history) != 1 || history[0] != oldHash {
 		t.Fatalf("administrator history = %#v err=%v", history, err)
+	}
+}
+
+func TestPrimaryAdminCredentialRecoveryReplacesOnlyPasswordAndProfileToken(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	oldHash := admin.HashPassword("Original-Password-1!")
+	primary := &model.Admin{Username: "recovery-primary", Password: oldHash, Role: "primary", Enabled: true, Email: "primary@example.test"}
+	other := &model.Admin{Username: "recovery-secondary", Password: admin.HashPassword("Secondary-Password-2!"), Role: "admin", Enabled: true}
+	if err := st.CreateAdmin(ctx, primary); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAdmin(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	oldProfile := &model.APIToken{ID: "profile-old", OwnerType: "admin", OwnerID: fmt.Sprint(primary.ID), Name: "profile", Token: "old-profile-hash", TokenPrefix: "adm_old", TokenLast4: "hash", Scope: "global", CreatedAt: time.Now().UTC()}
+	otherToken := &model.APIToken{ID: "other-token", OwnerType: "admin", OwnerID: fmt.Sprint(primary.ID), Name: "diagnostics", Token: "other-admin-hash", TokenPrefix: "adm_oth", TokenLast4: "hash", Scope: "global", CreatedAt: time.Now().UTC()}
+	secondaryToken := &model.APIToken{ID: "secondary-token", OwnerType: "admin", OwnerID: fmt.Sprint(other.ID), Name: "profile", Token: "secondary-hash", TokenPrefix: "adm_sec", TokenLast4: "hash", Scope: "global", CreatedAt: time.Now().UTC()}
+	for _, token := range []*model.APIToken{oldProfile, otherToken, secondaryToken} {
+		if err := st.CreateOwnedAPIToken(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newHash := admin.HashPassword("Replacement-Password-3!")
+	newProfile := &model.APIToken{ID: "profile-new", OwnerType: "admin", OwnerID: fmt.Sprint(primary.ID), Name: "profile", Token: "new-profile-hash", TokenPrefix: "adm_new", TokenLast4: "hash", Scope: "global", CreatedAt: time.Now().UTC()}
+	if err := st.RecoverPrimaryAdminCredentials(ctx, primary.ID, newHash, time.Now().UTC(), 5, newProfile); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.GetAdminByID(ctx, primary.ID)
+	if err != nil || updated == nil || updated.Password != newHash || updated.Username != primary.Username || updated.Email != primary.Email || updated.Role != "primary" {
+		t.Fatalf("recovered primary admin = %#v, err=%v", updated, err)
+	}
+	tokens, err := st.GetOwnedAPITokens(ctx, "admin", fmt.Sprint(primary.ID))
+	if err != nil || len(tokens) != 2 {
+		t.Fatalf("primary token inventory = %#v, err=%v", tokens, err)
+	}
+	got := map[string]string{}
+	for _, token := range tokens {
+		got[token.Name] = token.Token
+	}
+	if got["profile"] != newProfile.Token || got["diagnostics"] != otherToken.Token {
+		t.Fatalf("primary tokens after recovery = %#v", got)
+	}
+	secondaryTokens, err := st.GetOwnedAPITokens(ctx, "admin", fmt.Sprint(other.ID))
+	if err != nil || len(secondaryTokens) != 1 || secondaryTokens[0].Token != secondaryToken.Token {
+		t.Fatalf("secondary admin token changed: %#v, err=%v", secondaryTokens, err)
+	}
+}
+
+func TestPrimaryAdminMFARecoveryRemovesOnlyPrimaryFactors(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	primary := &model.Admin{Username: "mfa-primary", Password: admin.HashPassword("Primary-Password-3!"), Role: "primary", Enabled: true}
+	secondary := &model.Admin{Username: "mfa-secondary", Password: admin.HashPassword("Secondary-Password-3!"), Role: "admin", Enabled: true}
+	for _, account := range []*model.Admin{primary, secondary} {
+		if err := st.CreateAdmin(ctx, account); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, adminID := range []int{primary.ID, secondary.ID} {
+		if err := st.SaveAdminTOTP(ctx, &model.AdminTOTPSecret{AdminID: adminID, EncryptedSecret: "encrypted-secret", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SavePasskey(ctx, &model.Passkey{ID: fmt.Sprintf("passkey-%d", adminID), UserType: "admin", UserID: fmt.Sprint(adminID), Name: "key", CredentialJSON: "public", Active: true, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		recoveryHashes := make([]string, 10)
+		for index := range recoveryHashes {
+			recoveryHashes[index] = fmt.Sprintf("key-hash-%d-%d", adminID, index)
+		}
+		if err := st.CreatePendingRecoveryKeySet(ctx, "admin", fmt.Sprint(adminID), recoveryHashes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.RecoverPrimaryAdminMFA(ctx, primary.ID); err != nil {
+		t.Fatal(err)
+	}
+	primaryTOTP, err := st.GetAdminTOTP(ctx, primary.ID)
+	if err != nil || primaryTOTP != nil {
+		t.Fatalf("primary TOTP remained after recovery: %#v, err=%v", primaryTOTP, err)
+	}
+	primaryPasskeys, err := st.GetPasskeys(ctx, "admin", fmt.Sprint(primary.ID))
+	if err != nil || len(primaryPasskeys) != 0 {
+		t.Fatalf("primary passkeys after recovery = %#v, err=%v", primaryPasskeys, err)
+	}
+	primaryKeys, err := st.CountActiveRecoveryKeys(ctx, "admin", fmt.Sprint(primary.ID))
+	if err != nil || primaryKeys != 0 {
+		t.Fatalf("primary recovery keys after recovery = %d, err=%v", primaryKeys, err)
+	}
+	secondaryTOTP, err := st.GetAdminTOTP(ctx, secondary.ID)
+	if err != nil || secondaryTOTP == nil || !secondaryTOTP.Enabled {
+		t.Fatalf("secondary TOTP changed: %#v, err=%v", secondaryTOTP, err)
+	}
+	secondaryPasskeys, err := st.GetPasskeys(ctx, "admin", fmt.Sprint(secondary.ID))
+	if err != nil || len(secondaryPasskeys) != 1 {
+		t.Fatalf("secondary passkeys changed: %#v, err=%v", secondaryPasskeys, err)
 	}
 }
 

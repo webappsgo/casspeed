@@ -10,6 +10,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Define project endpoints in IDEA.md and implement AI.md template routes; keep router, generated OpenAPI, GraphQL/MCP visibility, and route registry aligned.
+- Treat IDEA source rows, mounted router rows, and served OpenAPI rows as separate contract layers with their stated conditions and visibility.
 - Return required JSON success/error envelopes, status codes, headers, text/binary forms, and negotiated representations.
 - Use the operation contract for route auth, visibility, schemas, primary values, messages, and binary/debug metadata.
 - Persist certificate/account state securely; implement bounded challenges, renewal, listener behavior, and failure recovery.
@@ -20,6 +21,7 @@
 - Health output, API error bodies, and response negotiation have dedicated PART requirements.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PARTs before making a change.
 Verify method, auth, ownership, CSRF, status, headers, body schema, and every generated/API documentation view.
 
 ---

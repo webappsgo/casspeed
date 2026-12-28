@@ -20,6 +20,7 @@
 - Run one Make invocation at a time per project.
 
 ## QUICK REFERENCE
+This is a summary only; re-read the live named AI.md PART before making a change.
 Check target completeness, shell paths, variable hygiene, cache mounts, resource names, and cleanup.
 
 ---

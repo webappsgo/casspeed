@@ -334,7 +334,8 @@
             "username_reminder_message": "If an account with that email exists and email delivery is configured, a username reminder will be sent.",
             "send_username_reminder": "Send username reminder",
             "keypair_rotate_warning": "Rotating replaces the active keypair and its public fingerprint. Publish the new key again after rotation.",
-            "keypair_delete_warning": "Deleting this keypair is permanent and removes its published public key. This action cannot be undone."
+            "keypair_delete_warning": "Deleting this keypair is permanent and removes its published public key. This action cannot be undone.",
+            "keypair_description": "Manage the server key used to encrypt researcher reports."
         },
         "external_username": {
             "title": "Choose your username",
@@ -422,6 +423,135 @@
         "degraded_reasons": "Degraded reasons",
         "server_token_invalid": "Operator token is invalid",
         "secrets_unreadable": "Secrets file is unreadable"
+    },
+    "health": {
+        "section": {
+            "version": "Version",
+            "runtime": "Runtime",
+            "cluster": "Cluster",
+            "features": "Features",
+            "checks": "Component Status",
+            "stats": "Server Statistics"
+        },
+        "page": {
+            "last_checked": "Last checked",
+            "refresh": "Refresh",
+            "unknown": "Unknown",
+            "nodes": {
+                "one": "node",
+                "other": "nodes"
+            }
+        },
+        "field": {
+            "version": "Version",
+            "go_version": "Go version",
+            "commit": "Build commit",
+            "build_date": "Build date",
+            "uptime": "Uptime",
+            "mode": "Mode",
+            "checked": "Checked",
+            "cluster_status": "Cluster status",
+            "node_count": "Node count",
+            "cluster_role": "Node role",
+            "primary": "Primary URL",
+            "nodes": "Node URLs",
+            "check": "Component",
+            "status": "Status"
+        },
+        "status": {
+            "healthy": "All Systems Operational",
+            "degraded": "Degraded Performance",
+            "restart_required": "Restart Required",
+            "unhealthy": "Systems Unhealthy",
+            "maintenance": "Maintenance in Progress",
+            "shutting_down": "Shutting Down"
+        },
+        "mode": {
+            "production": "Production",
+            "development": "Development",
+            "debug": "Debug"
+        },
+        "cluster": {
+            "disabled": "Standalone",
+            "connected": "Connected",
+            "degraded": "Degraded",
+            "primary": "Primary",
+            "member": "Member"
+        },
+        "feature": {
+            "geoip": "🌍 GeoIP",
+            "cache": "⚡ Cache fallback",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P"
+        },
+        "geoip": {
+            "active": "Active",
+            "degraded": "Degraded",
+            "error": "Unavailable"
+        },
+        "cache": {
+            "fallback": "Local fallback active",
+            "normal": "External cache active"
+        },
+        "overlay": {
+            "healthy": "Healthy",
+            "starting": "Starting",
+            "disabled": "Disabled",
+            "unavailable": "Unavailable"
+        },
+        "check": {
+            "database": "🗄️ Database",
+            "cache": "⚡ Cache",
+            "disk": "💾 Disk",
+            "scheduler": "⏱️ Scheduler",
+            "cluster": "🌐 Cluster",
+            "tor": "🧅 Tor",
+            "i2p": "🛰️ I2P",
+            "geoip_country": "🌍 GeoIP country",
+            "cve_nvd": "🛡️ CVE data",
+            "unknown": "Check: {key}"
+        },
+        "check_kind": {
+            "blocklist": "🛡️ Blocklist: {id}",
+            "data": "📄 Data: {id}",
+            "geoip": "🌍 GeoIP: {id}",
+            "cve": "🛡️ CVE: {id}"
+        },
+        "check_status": {
+            "ok": "OK",
+            "degraded": "Degraded",
+            "error": "Error"
+        },
+        "stat": {
+            "requests_total": "📥 Total Requests",
+            "requests_24h": "📅 Requests (24 hours)",
+            "active_connections": "🔌 Active Connections"
+        },
+        "duration": {
+            "days": {
+                "one": "{count} day",
+                "other": "{count} days"
+            },
+            "hours": {
+                "one": "{count} hour",
+                "other": "{count} hours"
+            },
+            "minutes": {
+                "one": "{count} minute",
+                "other": "{count} minutes"
+            },
+            "seconds": {
+                "one": "{count} second",
+                "other": "{count} seconds"
+            }
+        },
+        "degraded_reasons_title": "Degraded reasons",
+        "degraded_reasons": {
+            "server_token_invalid": "Operator token is invalid",
+            "secrets_unreadable": "Secrets file is unreadable",
+            "config_conflict": "Configuration conflict",
+            "config_migration_failed": "Configuration migration failed"
+        }
     },
     "errors": {
         "http_400_title": "Invalid request",
@@ -718,6 +848,7 @@
         "active": "Active",
         "disabled": "Disabled",
         "pending_approval": "Pending approval",
+        "pending_verification": "Pending activation",
         "suspend": "Suspend",
         "unsuspend": "Unsuspend",
         "revoke_sessions": "Revoke sessions",
@@ -993,6 +1124,7 @@
             "error_no_search": "No vanity search is running.",
             "error_action": "Unknown Tor vanity action.",
             "error_restart": "Unable to restart Tor.",
+            "address_ready": "The new onion address is ready.",
             "error_number": "Enter valid numeric Tor settings.",
             "error_config": "The Tor configuration is invalid.",
             "error_apply": "Unable to apply the Tor configuration."
@@ -1069,6 +1201,54 @@
         "share_copied": "Share link copied to clipboard."
     },
     "admin": {
+        "backup_page": {
+            "title": "Backups",
+            "description": "Create, verify, restore, and manage server backups.",
+            "saved": "Backup settings saved.",
+            "created": "Backup created successfully.",
+            "backup_started": "Backup started.",
+            "restoring": "The restore has started. The server is restarting.",
+            "action_failed": "The backup action could not be completed. Review the submitted values and server logs.",
+            "settings": "Backup schedule and retention",
+            "daily_enabled": "Enable scheduled daily backups",
+            "hourly_enabled": "Enable hourly incremental backups",
+            "daily_schedule": "Daily backup schedule (five-field cron)",
+            "max_backups": "Daily full backups to keep",
+            "keep_weekly": "Weekly backups to keep",
+            "keep_monthly": "Monthly backups to keep",
+            "keep_yearly": "Yearly backups to keep",
+            "max_total_size": "Maximum total backup size",
+            "save_settings": "Save settings",
+            "encryption": "Backup encryption",
+            "encryption_enabled": "Encrypted backups are enabled.",
+            "encryption_disabled": "Backups are not encrypted.",
+            "password_unreadable": "The stored encryption password cannot be read. Set a new password before creating encrypted backups.",
+            "current_password": "Current admin password",
+            "new_password": "New backup encryption password",
+            "confirm_password": "Confirm backup encryption password",
+            "set_password": "Set or change encryption password",
+            "remove_password": "Remove encryption password",
+            "remove_password_confirm": "Confirm password removal with your current admin password",
+            "manual_backup": "Create a backup now",
+            "optional_password": "Optional archive password (leave blank to use the scheduled backup password)",
+            "create_backup": "Create backup",
+            "inventory": "Available backups",
+            "empty": "No backups are available yet.",
+            "name": "File",
+            "created_at": "Created",
+            "size": "Size",
+            "actions": "Actions",
+            "download": "Download",
+            "test": "Verify backup",
+            "archive_password": "Archive password, if encrypted",
+            "restore": "Restore backup",
+            "scheduled_password": "New scheduled-backup password for an encrypted restore",
+            "restore_confirmation": "Type RESTORE to replace live server data",
+            "delete_confirmation": "Type the backup file name to delete this backup",
+            "delete": "Delete backup",
+            "loading": "Working…",
+            "backup_list_unavailable": "The backup inventory could not be loaded."
+        },
         "ssl_expiring_banner": "TLS certificate for {domain} expires in {count} days.",
         "ssl": {
             "manage_certificate": "Manage certificate"
@@ -1312,7 +1492,8 @@
             "rotate": "Regenerate operator token",
             "one_time_notice": "Copy this token now. It will not be shown again.",
             "invalid": "The request could not be authenticated.",
-            "rotation_failed": "Unable to regenerate the operator token."
+            "rotation_failed": "Unable to regenerate the operator token.",
+            "rotate_encryption_key": "Rotate encryption key"
         },
         "restart": {
             "title": "Restart server",
@@ -1645,7 +1826,15 @@
             "logs_audit_notice": "Audit logs are append-only and cannot be cleared.",
             "logs_cleared": "The selected log was cleared.",
             "logs_invalid_type": "Choose a supported log type.",
-            "logs_clear_rejected": "Audit logs cannot be cleared, or the selected log is unavailable."
+            "logs_clear_rejected": "Audit logs cannot be cleared, or the selected log is unavailable.",
+            "logs_access_format": "Access log format",
+            "logs_custom_access_format": "Custom access log format",
+            "logs_kind": "Log kind",
+            "logs_format": "Log format",
+            "logs_custom_format": "Custom log format",
+            "logs_save_settings": "Save log settings",
+            "logs_test_format": "Test format",
+            "logs_clear_prompt": "Type CLEAR to confirm clearing this log."
         },
         "blocklists_page": {
             "title": "Blocklists",
@@ -2396,6 +2585,50 @@
             "invalid_origin": "Invalid server.public_origin value. Use an absolute origin without a path, query, fragment, or user information; clearnet origins require HTTPS.",
             "save_failed": "URL settings could not be saved. Check server health and try again.",
             "csrf_error": "This request could not be verified. Reload the page and submit the form again."
+        },
+        "cluster": {
+            "title": "Add a node",
+            "actions_heading": "Cluster actions",
+            "lead": "Generate a one-use join token or join this node to an existing cluster.",
+            "global_key_warning_before": "CLUSTER_API_KEY is enabled:",
+            "global_key_warning_after": "a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it.",
+            "token_once": "This join token is shown once. Copy it to the joining node now.",
+            "generate_heading": "Generate a join token",
+            "hostname": "Joining node hostname",
+            "label_optional": "Label (optional)",
+            "generate_token": "Generate token",
+            "api_key_heading": "Global automation key",
+            "api_key_set_label": "Set or replace key",
+            "api_key_set": "Set key",
+            "api_key_remove_heading": "Remove global key",
+            "api_key_remove_warning": "Removing this key does not affect nodes that already joined. Automation using it will stop working.",
+            "api_key_remove": "Remove key",
+            "join_heading": "Join an existing cluster",
+            "primary_url": "Existing node HTTPS URL",
+            "join_token": "One-use join token",
+            "join": "Join cluster",
+            "request_invalid": "The request could not be validated. Check the form and try again.",
+            "cluster_unavailable": "Cluster services are unavailable or not ready.",
+            "token_failed": "The join token could not be created. Try again.",
+            "join_complete": "This node joined the cluster. The server will restart to apply the cluster configuration.",
+            "join_failed": "This node could not join the cluster. Check the primary URL and join token, then try again.",
+            "api_key_invalid": "The key must contain 64–512 printable ASCII characters with no spaces.",
+            "api_key_failed": "The cluster API key could not be updated. Try again."
+        },
+        "encryption_key": {
+            "title": "Rotate Encryption Key",
+            "lead": "Rotate the primary encryption key used to protect stored secrets.",
+            "description": "This operation re-encrypts stored secrets and invalidates the previous key.",
+            "current_password": "Current primary administrator password",
+            "confirm_prompt": "Type ROTATE to confirm",
+            "reason": "Reason for rotation",
+            "rotate": "Rotate encryption key",
+            "request_invalid": "The request could not be validated.",
+            "password_invalid": "The current password is incorrect.",
+            "confirm_invalid": "Type ROTATE exactly to confirm this operation.",
+            "reason_invalid": "Enter a reason between 10 and 500 characters.",
+            "rotation_failed": "The encryption key could not be rotated.",
+            "rotation_success": "The encryption key was rotated successfully."
         }
     },
     "contact": {
