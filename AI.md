@@ -3473,7 +3473,7 @@ Logout cleared the cookie in the browser but kept the session row valid, so a co
 | Human-owned tasks | `TODO.md` | Never emptied or deleted by AI; mark items done in place |
 | Defects found while doing other work, including the exploratory pass | Fixed immediately, otherwise `TODO.AI.md` | Never left only in conversation |
 | Findings from an explicit audit (the user said "audit") with more than 5 issues | Temporary `AUDIT.AI.md` | Not `TODO.AI.md`; deleted when every issue is resolved. Five or fewer are fixed directly with no tracking file |
-| Defects or contradictions in `AI.md` itself | The local decision (follow `AI.md` as written when the project has no `SPEC.md`; record it in `SPEC.md` only when the project must deviate), plus a report appended as one bullet under `## {project_name} AI.md issues` in the ONE template-maintainers' inbox, `~/Projects/github/claudemgr/TODO.TEMPLATES.md` (the per-org files `TODO.API.md` and `TODO.SERVER.md` in the project's parent directory are symlinks to it, so writing to either lands in the same file; never replace a symlink with a regular file). The bullet starts with the project name and the date, names the template section by its heading or its text (never by a line number alone), says what contradicts what, and suggests the fix; it does not have to name the template, because the maintainers infer it from the subject (an admin web UI is SERVER, an anonymous API surface is API, a rule every template shares applies to all of them). The report applies only while the directory `~/Projects/github/claudemgr/` exists (a project on a machine without it keeps the local decision and states the defect in its final report). Before appending, search the inbox and `AI.md` for the same issue and add nothing that is already there. The inbox holds defects of `AI.md` itself only (a line or section that contradicts another, or is undefined), never project work, test, build or CI failures, or findings about the code, docs, `AUDIT.*` or `TODO.*`, which follow the project's own rules | `AI.md` is read-only: never edit it, and never log its defects in `TODO.AI.md`. Maintainers clear the inbox once the template is fixed |
+| Defects or contradictions in `AI.md` itself | The local decision (follow `AI.md` as written when the project has no `SPEC.md`; record it in `SPEC.md` only when the project must deviate), plus a report appended as one bullet under `## {project_name} AI.md issues` in the ONE template-maintainers' inbox, `~/Projects/github/claudemgr/TODO.TEMPLATES.md` (the per-org files `TODO.API.md` and `TODO.SERVER.md` in the project's parent directory are symlinks to it, so writing to either lands in the same file; never replace a symlink with a regular file). The bullet starts with the project name and the date, names the template section by its heading or its text (never by a line number alone), says what contradicts what, and suggests the fix; it does not have to name the template, because the maintainers infer it from the subject (an admin web UI belongs to the server type, an anonymous API surface belongs to the API type, and a shared rule applies to every template that owns it). The report applies only while the directory `~/Projects/github/claudemgr/` exists (a project on a machine without it keeps the local decision and states the defect in its final report). Before appending, search the inbox and `AI.md` for the same issue and add nothing that is already there. The inbox holds defects of `AI.md` itself only (a line or section that contradicts another, or is undefined), never project work, test, build or CI failures, or findings about the code, docs, `AUDIT.*` or `TODO.*`, which follow the project's own rules | `AI.md` is read-only: never edit it, and never log its defects in `TODO.AI.md`. Maintainers clear the inbox once the template is fixed |
 
 **`TODO.AI.md` holds THIS project's implementation work only.** A defect or contradiction in the template (`AI.md`) is never an item in it: it follows the `AI.md` row of the table above, so it never blocks, delays or reopens a `TODO.AI.md` completion.
 
@@ -7726,7 +7726,7 @@ func normalizePath(input string) string {
     return cleaned
 }
 
-// validatePathSegment checks a single path segment (e.g., "admin" in "/server/admin/dashboard")
+// validatePathSegment checks a single path segment (e.g., "section" in "/server/section/dashboard")
 func validatePathSegment(segment string) error {
     if segment == "" {
         return ErrInvalidPath
@@ -7817,11 +7817,11 @@ func SafeResourcePath(input string) (string, error) {
 | `/my//admin` | `my/admin` | ✓ |
 | `///a//b///` | `a/b` | ✓ |
 | `/../admin` | ✗ rejected | Path traversal |
-| `/server/admin/../secret` | ✗ rejected | Path traversal |
-| `/server/admin/..` | ✗ rejected | Path traversal |
+| `/server/section/../secret` | ✗ rejected | Path traversal |
+| `/server/section/..` | ✗ rejected | Path traversal |
 | `....` | ✗ rejected | Path traversal (any `..` in an identifier path is rejected) |
 | `/Admin` | ✗ rejected | Uppercase not allowed |
-| `/server/admin/<script>` | ✗ rejected | Invalid chars |
+| `/server/section/<script>` | ✗ rejected | Invalid chars |
 
 ### Apply Everywhere
 
@@ -7939,12 +7939,12 @@ func PathSecurityMiddleware(next http.Handler) http.Handler {
 
 | Request | Result | Status |
 |---------|--------|--------|
-| `GET /server/admin//settings` | `/server/{admin_path}/settings` | 200 |
-| `GET //api///v1//users` | `/api/{api_version}/users` | 200 |
+| `GET /server/section//settings` | `/server/section/settings` | 200 |
+| `GET //api///{api_version}//users` | `/api/{api_version}/users` | 200 |
 | `GET ///` | `/` | 200 |
-| `GET /static/../server/admin` | Blocked | 400 |
+| `GET /static/../server/section` | Blocked | 400 |
 | `GET /api/{api_version}/files/..%2F..%2Fetc/passwd` | Blocked | 400 |
-| `GET /server/admin/....//secret` | Blocked | 400 |
+| `GET /server/section/....//secret` | Blocked | 400 |
 
 Repeated slashes are collapsed BEFORE any trailing-slash redirect, so `///` normalizes straight to `/` (no `//` intermediate redirect).
 
@@ -8871,7 +8871,7 @@ Wherever this specification says a setting is set "in `server.yml`", it means th
 |------|---------|
 | `dir` | A directory: `config.dir`, `data.dir`, `cache.dir`, `log.dir`, `backup.dir` (the `--config`, `--data`, `--cache`, `--log` and `--backup` flags set them; flag, then environment, then key, then the platform default; `config.dir` can only come from the flag or the environment, because it locates the file itself) |
 | `file` | A file name inside its directory: `log.access.file`, `log.error.file` (default `{kind}.log`) |
-| `type` | A kind or layout choice: `log.access.type` (`apache`, `nginx`, `json`, `custom`), `cache.type`, `db.driver` |
+| `type` | A kind or layout choice: `log.access.type` (`apache`, `apache_common`, `nginx`, `json`, `custom`), `cache.type`, `db.driver` |
 | `enabled` | A switch, any truthy or falsy form of "Boolean Handling" (`true`, `yes`, `on`, `1`; `false`, `no`, `off`, `0`): `tor.enabled`, `i2p.enabled` |
 | `token`, `password` | A secret, kept in `secrets.yml`: `metrics.loki.token.push`, `db.password` |
 
@@ -8917,7 +8917,7 @@ metrics:
 | `server.fqdn` | `{hostname}` | Host name detected at first run, informational: `DOMAIN` fixes the public host (PART 8) |
 | `config.dir` | `{config_dir}` | The configuration directory |
 | `log.dir` | `{log_dir}` | The log directory |
-| `log.access.type` | `apache`, `nginx`, `json`, `custom` | The access log layout |
+| `log.access.type` | `apache`, `apache_common`, `nginx`, `json`, `custom` | The access log layout |
 | `log.error.file` | `error.log` | The error log file name |
 | `tor.enabled` | `true` or `false` | Start the hidden service (needs the `tor` binary) |
 | `i2p.enabled` | `true` or `false` | Start the I2P eepsite (default on only in an application container) |
@@ -9027,7 +9027,7 @@ metrics:
 |-----|---------|-------------|
 | `log.dir` | `{log_dir}` | Log directory (`--log`, then `LOG_DIR`, then this key) |
 | `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
-| `log.access.type` | `apache` | Access log layout: `apache`, `nginx`, `json` or `custom` |
+| `log.access.type` | `apache` | Access log layout: `apache` (Combined), `apache_common`, `nginx`, `json` or `custom` |
 | `log.access.file` | `access.log` | Access log file name inside `log.dir` |
 | `log.error.file` | `error.log` | Error log file name inside `log.dir` |
 | `log.custom` | `""` | Format string of the ACCESS log when `log.access.type` is `custom` (`custom` is accepted for the access log only; every other kind keeps the formats of its own row in "Log Files", and a `type: custom` set on another kind is invalid and ignored with one warning, the kind keeping its default). `log.access.custom` wins over this key. When the type is `custom` and both are empty, the access log uses its default layout, `apache`, with ONE warning; a configuration is never rejected for it ("Startup Never Fails") |
@@ -9045,6 +9045,8 @@ metrics:
 | `log.security.type` | `fail2ban` | Security log format |
 | `log.debug.enabled` | `false` | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | `text` | Debug log format |
+| `log.protocol.{service_id}.{log_id}.file` | service-conventional filename | Unique safe basename inside `log.dir` for the declared service and stream identified by `{service_id}` and `{log_id}`; no path separators or traversal |
+| `log.protocol.{service_id}.{log_id}.type` | service format default | The declared service-stream format; accepted values are the formats documented for that stream in "Protocol Service Logs" |
 | `log.syslog.enabled` | `false` | requires a valid address when enabled |
 | `log.syslog.forward_debug` | `false` | true also forwards the debug stream to this sink only |
 | `log.syslog.address` | `""` | Syslog target: `host`, `host:port` (an IPv6 literal in brackets, `[::1]:514`) or an absolute Unix socket path; a missing port takes the default of `log.syslog.transport` (UDP and TCP 514, TLS 6514); empty = no syslog |
@@ -19716,12 +19718,18 @@ CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
 
 | Log | Purpose | Default Format | Available Formats |
 |-----|---------|----------------|-------------------|
-| `access.log` | HTTP requests | `apache` | `apache`, `nginx`, `json`, `custom` (the format string and variables below) |
+| `access.log` | HTTP requests | `apache` (Combined) | `apache` (Combined), `apache_common`, `nginx`, `json`, `custom` (the format string and variables below) |
 | `server.log` | Application events | `text` | `text`, `json` |
 | `error.log` | Error messages | `text` | `text`, `json` |
 | `audit.log` | Security events | `json` | `json` only (must be machine-parseable) |
 | `security.log` | Security/auth events | `fail2ban` | `fail2ban`, `syslog`, `cef`, `json`, `text` |
 | `debug.log` | Debug (dev mode) | `text` | `text`, `json` |
+
+### Protocol Service Logs
+
+`access.log` contains HTTP requests. The general `server.log`, `error.log`, audit, security and debug records remain process-wide as defined above. Additional service logs supplement those general records and never mislabel another protocol's transaction as an HTTP access record. When this project also implements another listener or protocol, it MUST define protocol-specific records for the service's transaction/access outcomes and errors; one service's events never get mislabeled as another service's access records. Follow the expected file layout: records may share a conventional log (for example a mail service's `maillog`), while distinct DNS query and transfer categories use separate declared streams. Apply this only to services declared by the project. Follow the protocol's RFC or other authoritative standard for record fields and wire behavior wherever it defines them. Use the established service and target-platform filename and format conventions where no standard defines them; do not claim an RFC mandates a filename or log format when it does not. For example, HTTP uses access and error logs with an explicitly selected Apache Common, Apache Combined, Nginx-compatible, JSON or documented custom access layout; DNS logging distinguishes query, query-error and zone-transfer activity (for example, BIND categories `queries`, `query-errors`, `xfer-in` and `xfer-out`), with log channels and filenames following the target resolver and platform conventions; mail services use the platform's conventional mail log name (such as `maillog` or `mail.log`) and record queue, connection and delivery outcomes there. Keep each declared stream under `{log_dir}` with a unique configurable safe basename (no path separators or traversal), the common rotation/retention and permission rules, and a documented format default. If a stream supports multiple formats, expose an operator setting that selects among its documented formats and validate it against that stream's own allowed list.
+
+Additional non-HTTP protocol service settings use `log.protocol.{service_id}.{log_id}.file` and `log.protocol.{service_id}.{log_id}.type`; `{service_id}` is the stable identifier of an implemented service declared by the project; `{log_id}` is the stable identifier of one log stream declared for that service (for example `queries`, `query-errors`, `xfer-in`, `xfer-out`, `access` or `error`). Both are lowercase slugs using `[a-z0-9_-]+`, with no dots or slashes, so `protocol.{service_id}.{log_id}` is an unambiguous log type. A service may declare separate transaction, error, query, transfer or delivery streams as its implemented protocols require. Each declared stream has its own documented conventional filename and format default, and its accepted formats are listed beside that stream. These settings do not enable or invent a service. Protocol transaction failures, rejected requests and remote-peer connection or delivery failures are recorded in the corresponding service log stream at the appropriate severity and follow the protocol's response/retry contract. When a standard specifies record framing or structure that conflicts with the generic one-event-per-line rule below, the standard controls; otherwise use one event per line.
 
 ### Health-Check Log Suppression
 
@@ -19746,10 +19754,11 @@ Successful health-check requests are excluded from EVERY request log output (`ac
 | Format | Description | Example |
 |--------|-------------|---------|
 | `apache` | Apache Combined Log Format (default) plus the request ID as a final quoted field | `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/{api_version}/server/healthz HTTP/1.1" 200 2326 "-" "curl/7.64.1" "7b0c5a1e-2f4d-4c8a-9a51-3d6f1e8b2c47"` |
-| `nginx` | Nginx Common Log Format plus the request ID as a final quoted field | `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/{api_version}/server/healthz HTTP/1.1" 200 2326 "7b0c5a1e-2f4d-4c8a-9a51-3d6f1e8b2c47"` |
+| `apache_common` | Apache Common Log Format plus the request ID as a final quoted field | `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/{api_version}/server/healthz HTTP/1.1" 200 2326 "7b0c5a1e-2f4d-4c8a-9a51-3d6f1e8b2c47"` |
+| `nginx` | Nginx Combined-style access format plus the request ID as a final quoted field | `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/{api_version}/server/healthz HTTP/1.1" 200 2326 "-" "curl/7.64.1" "7b0c5a1e-2f4d-4c8a-9a51-3d6f1e8b2c47"` |
 | `json` | Structured JSON | `{"ip":"127.0.0.1","time":"2024-10-10T13:55:36Z","method":"GET","path":"/api/{api_version}/server/healthz","status":200,"size":2326,"ua":"curl/7.64.1","request_id":"7b0c5a1e-2f4d-4c8a-9a51-3d6f1e8b2c47"}` |
 
-**Request ID in every access entry.** Every access format carries the request ID of "Request ID Handling" (the `X-Request-ID` value): the `apache` and `nginx` formats append it as one final double-quoted field (a parser of the standard format that ignores trailing fields keeps working), `json` has the key `request_id`, and `custom` has `{request_id}`; a `custom` format that does not contain `{request_id}` has ` request_id={request_id}` appended by the server, so no access entry is ever without it.
+**Request ID in every access entry.** Every access format carries the request ID of "Request ID Handling" (the `X-Request-ID` value): the `apache`, `apache_common` and `nginx` formats append it as one final double-quoted field (a parser of the standard format that ignores trailing fields keeps working), `json` has the key `request_id`, and `custom` has `{request_id}`; a `custom` format that does not contain `{request_id}` has ` request_id={request_id}` appended by the server, so no access entry is ever without it.
 
 **Access-log privacy boundary.** The access-log fields defined above are the narrow operational exception to the rule that application logs and diagnostics redact submitted personal data: access logs retain the resolved client IP, request method and path, status, response size, User-Agent and Referer, plus the timestamp and request ID. Do not add request bodies or arbitrary headers. Query parameters in logged URLs are subject to the Output Sanitization Pipeline's sensitive-parameter redaction. Client IPs remain unmodified in access, security and audit records; access control and retention protect these records. The privacy exception does not permit personal data in other application, error or debug log fields unless that log's event schema explicitly names the field.
 
@@ -19800,11 +19809,11 @@ maxretry = 5
 
 | Route | Contract |
 |-------|----------|
-| `GET /api/{api_version}/server/{admin_path}/logs/settings` | The log format settings in the standard envelope. `data` is `{ "log": { ... }, "allowed_types": { ... } }`: `log` is the YAML nesting of the keys, each key's path split at the dots (`log.access.type` is `log.access.type`, `log.custom` is `log.custom`, `log.syslog.enabled` is `log.syslog.enabled`), holding `access.type`, `access.custom`, `custom`, `server.type`, `error.type`, `audit.type`, `security.type`, `debug.type`, `compress` and the `syslog` object, without any file path of a secret (a TLS file key is returned as its name inside `{config_dir}/ssl/`); `allowed_types` maps each kind (`access`, `server`, `error`, `audit`, `security`, `debug`) to the array of `type` values it accepts |
-| `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | A partial update of exactly those keys. The body is the same `{ "log": { ... } }` object with only the keys to change (for example `{ "log": { "access": { "type": "json" }, "syslog": { "enabled": true, "address": "logs.example.com:514" } } }`); an unknown key answers `422 VALIDATION_FAILED` naming it, and the `200` response is the same `data` as the GET after the change. every value is validated against the key table (a kind's `type` must be one of its own formats, `custom` only for the access log, a syslog `address` valid when `log.syslog.enabled`): `422 VALIDATION_FAILED` names the key and changes nothing. A valid write is saved to the configuration, applies by hot reload without a restart, and writes the audit event `config.updated` (the changed keys, never a secret). The page form is `POST /server/{admin_path}/logs/settings` |
-| `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` | A filtered export of one log as a download: query `format` (`json`, `text`, or `cef` for the security log only when `log.security.type` is `cef`, else `422`), `since` and `until` (UTC RFC 3339), `q` (a case-sensitive substring of the raw line) and `limit` (default and maximum 100,000 entries). `format` defaults to `text`, `since` to the start of the log and `until` to now; `q` is optional and an empty `q` filters nothing. A `since` later than `until`, an unknown `format` or a `limit` above the maximum answers `422` (a limit is never silently lowered). An empty result is `200` with an empty file. When more entries match than `limit`, the file holds the NEWEST `limit` of them in time order and the response carries `X-Export-Truncated: true`. The serialization is one entry per line and never reformats a stored line: `text` is `text/plain; charset=utf-8` with the raw lines exactly as stored, `cef` the same lines, `json` is `application/x-ndjson` with one object per line, `{ "time": "RFC 3339 UTC", "line": "the raw stored line" }` (a line whose kind is stored as `json` keeps its own fields under `"entry"` instead of `"line"`); the file name is `{internal_name}-{type}-{YYYYMMDDHHMMSS}.log` (`.ndjson` for `json`); streamed with `Content-Disposition: attachment`, `Cache-Control: no-store` (a successful export is the file itself, not an enveloped response; every failure answers the standard envelope), at most 100 MiB (`413` beyond it, narrow the filter); `404` for an unknown type; the audit log is exportable like any log. The audit event `log.exported` records the type, the filters and the entry count |
+| `GET /api/{api_version}/server/{admin_path}/logs/settings` | The log format settings in the standard envelope. `data` is `{ "log": { ... }, "allowed_types": { ... } }`: `log` is the YAML nesting of the keys, each key's path split at the dots (`log.access.type` is `log.access.type`, `log.custom` is `log.custom`, `log.syslog.enabled` is `log.syslog.enabled`), holding `access.type`, `access.custom`, `custom`, `server.type`, `error.type`, `audit.type`, `security.type`, `debug.type`, `compress`, the `syslog` object, and each declared log stream's `protocol.{service_id}.{log_id}.file` and `protocol.{service_id}.{log_id}.type`, without any file path of a secret (a TLS file key is returned as its name inside `{config_dir}/ssl/`); `allowed_types` maps each built-in kind (`access`, `server`, `error`, `audit`, `security`, `debug`) and each declared `protocol.{service_id}.{log_id}` log to that stream's accepted `type` values |
+| `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | A partial update of exactly those keys, including `protocol.{service_id}.{log_id}.file` and `protocol.{service_id}.{log_id}.type` only for declared service log streams. The body is the same `{ "log": { ... } }` object with only the keys to change (for example `{ "log": { "access": { "type": "json" }, "syslog": { "enabled": true, "address": "logs.example.com:514" } } }`); an unknown key answers `422 VALIDATION_FAILED` naming it, and the `200` response is the same `data` as the GET after the change. every value is validated against the key table (a built-in kind's `type` must be one of its own formats, a protocol log stream's `type` must be in that declared stream's allowed list, its `file` must be a unique safe basename inside `log.dir`, `custom` only for the access log, and a syslog `address` valid when `log.syslog.enabled`): `422 VALIDATION_FAILED` names the key and changes nothing. A valid write is saved to the configuration, applies by hot reload without a restart, and writes the audit event `config.updated` (the changed keys, never a secret). The page form is `POST /server/{admin_path}/logs/settings` |
+| `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` | A filtered export of one built-in log or declared `protocol.{service_id}.{log_id}` log as a download (the `{type}` path segment is a built-in kind or `protocol.{service_id}.{log_id}`): query `format` (`json`, `text`, or `cef` for the security log only when `log.security.type` is `cef`, else `422`), `since` and `until` (UTC RFC 3339), `q` (a case-sensitive substring of the raw line) and `limit` (default and maximum 100,000 entries). `format` defaults to `text`, `since` to the start of the log and `until` to now; `q` is optional and an empty `q` filters nothing. A `since` later than `until`, an unknown `format` or a `limit` above the maximum answers `422` (a limit is never silently lowered). An empty result is `200` with an empty file. When more entries match than `limit`, the file holds the NEWEST `limit` of them in time order and the response carries `X-Export-Truncated: true`. The serialization is one entry per line and never reformats a stored line: `text` is `text/plain; charset=utf-8` with the raw lines exactly as stored, `cef` the same lines, `json` is `application/x-ndjson` with one object per line, `{ "time": "RFC 3339 UTC", "line": "the raw stored line" }` (a line whose kind is stored as `json` keeps its own fields under `"entry"` instead of `"line"`); the file name is `{internal_name}-{type}-{YYYYMMDDHHMMSS}.log` (`.ndjson` for `json`); streamed with `Content-Disposition: attachment`, `Cache-Control: no-store` (a successful export is the file itself, not an enveloped response; every failure answers the standard envelope), at most 100 MiB (`413` beyond it, narrow the filter); `404` for an unknown type; the audit log is exportable like any log. The audit event `log.exported` records the type, the filters and the entry count |
 | `GET /api/{api_version}/server/{admin_path}/logs/security/fail2ban` | Generates the two Fail2ban files for this server from the Fail2ban support block (`{log_dir}`, `{internal_name}` and the `security.log` path filled in): `200` with `{ "filter": { "file": "{internal_name}.conf", "install_to": "/etc/fail2ban/filter.d/", "content": "…" }, "jail": { "file": "{internal_name}.local", "install_to": "/etc/fail2ban/jail.d/", "content": "…" } }`; query `part=filter` or `part=jail` returns that one file as `text/plain` with `Content-Disposition: attachment`. It only GENERATES text: there is no write route, the server never installs, reloads or edits anything of Fail2ban or the firewall, and the operator copies the files and configures Fail2ban themselves. Answers `409 CONFLICT` when `log.security.type` is not `fail2ban` (the rules match only that format) |
-| `POST /api/{api_version}/server/{admin_path}/logs/test-format` | `{ "kind": "access\|server\|error\|audit\|security\|debug", "type": "fail2ban\|syslog\|cef\|json\|text\|apache\|nginx\|custom", "custom": "…" }`: `kind` selects whose entry schema is rendered and `type` must be one of that kind's allowed types (`422` otherwise; `custom` only for `access`). It renders ONE built-in sample entry of that kind in that format (a fixed fake event with the documentation address `192.0.2.1`) and answers `200 { "ok": true, "data": { "kind": "…", "type": "…", "line": "…" } }` in the standard envelope; nothing is written to any log and no sink is contacted; `422` for an invalid type or a `custom` string that fails the variable validation |
+| `POST /api/{api_version}/server/{admin_path}/logs/test-format` | `{ "kind": "access|server|error|audit|security|debug|protocol", "service_id": "optional; required for protocol", "log_id": "optional; required for protocol", "type": "one of the selected kind or service-log-stream allowed formats", "custom": "optional" }`: `kind` selects whose entry schema is rendered; `service_id` and `log_id` are both required and must identify a declared service log stream when `kind` is `protocol`, and are forbidden otherwise. `type` must be in the selected kind or service log stream's allowed list (`422` otherwise; `custom` only for `access`). It renders ONE built-in sample entry of that kind in that format (a fixed fake event with the documentation address `192.0.2.1`) and answers `200 { "ok": true, "data": { "kind": "…", "type": "…", "line": "…" } }` in the standard envelope; nothing is written to any log and no sink is contacted; `422` for an invalid type or a `custom` string that fails the variable validation |
 
 ### Custom Format Variables
 
@@ -19874,7 +19883,7 @@ log:
 
   # Each kind lists only what differs from the defaults
   access:
-    # Format: apache, nginx, json, custom
+    # Format: apache (Combined), apache_common, nginx, json, custom
     type: apache
     rotate: monthly
 
@@ -19903,6 +19912,11 @@ log:
     enabled: false
     # Format: text, json
     type: text
+  protocol:
+    "{service_id}":
+      "{log_id}":
+        file: "{service_conventional_filename}"
+        type: "{service_format}"
 ```
 
 ### Remote Log Delivery
@@ -21635,7 +21649,7 @@ labels:
 ```
 
 **Behavior:**
-- All routes prefixed with baseurl (e.g., `/myproject/server/healthz`, `/myproject/api/v1/...`)
+- All routes prefixed with baseurl (e.g., `/myproject/server/healthz`, `/myproject/api/{api_version}/...`)
 - Static assets served from `{baseurl}/static/`
 - Admin panel at `{baseurl}/server/{admin_path}`
 - Generated URLs (redirects, links) use detected baseurl
@@ -36358,7 +36372,7 @@ All thresholds named below (`per_ip`, `per_email`, `global`, `window`, `reject_m
   <section id="getting-started">
     <h2>Getting Started</h2>
     <p>Get a random joke with a single request:</p>
-    <pre><code>curl https://jokes.example.com/api/v1/joke</code></pre>
+    <pre><code>curl https://jokes.example.com/api/{api_version}/joke</code></pre>
 
     <p>Response:</p>
     <pre><code>{
@@ -36374,17 +36388,17 @@ All thresholds named below (`per_ip`, `per_email`, `global`, `window`, `reject_m
 
     <h3>Categories</h3>
     <p>Filter jokes by category:</p>
-    <pre><code>curl https://jokes.example.com/api/v1/joke?category=programming</code></pre>
+    <pre><code>curl https://jokes.example.com/api/{api_version}/joke?category=programming</code></pre>
     <p>Available categories: <code>programming</code>, <code>misc</code>, <code>dark</code>, <code>pun</code></p>
 
     <h3>Safe Mode</h3>
     <p>Filter out NSFW content:</p>
-    <pre><code>curl https://jokes.example.com/api/v1/joke?safe=true</code></pre>
+    <pre><code>curl https://jokes.example.com/api/{api_version}/joke?safe=true</code></pre>
 
     <h3>Response Formats</h3>
     <p>Get jokes in different formats:</p>
-    <pre><code>curl -H "Accept: text/plain" https://jokes.example.com/api/v1/joke
-curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></pre>
+    <pre><code>curl -H "Accept: text/plain" https://jokes.example.com/api/{api_version}/joke
+curl -H "Accept: application/xml" https://jokes.example.com/api/{api_version}/joke</code></pre>
   </section>
 
   <section id="faq">
@@ -36397,7 +36411,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
     <p>Yes, 100 requests per minute per IP address.</p>
 
     <h3>Can I submit jokes?</h3>
-    <p>Yes, use the <code>POST /api/v1/joke/submit</code> endpoint.</p>
+    <p>Yes, use the <code>POST /api/{api_version}/joke/submit</code> endpoint.</p>
   </section>
 
   <section id="troubleshooting">
@@ -36511,7 +36525,7 @@ curl -H "Accept: application/xml" https://jokes.example.com/api/v1/joke</code></
 ```json
 {
   "enabled": true,
-  "url": "https://host/api/v1/server/mcp",
+  "url": "https://host/api/{api_version}/server/mcp",
   "aliases": ["https://host/api/mcp", "https://host/mcp"],
   "auth": { "scheme": "Bearer" },
   "tools": [ { "name": "operationId", "description": "..." } ],
@@ -37300,7 +37314,7 @@ On first run, a one-time setup token is generated and displayed once only to an 
 
 During setup, the no-JavaScript TOTP enrollment forms post to `/server/{admin_path}/setup/totp/setup`, `/server/{admin_path}/setup/totp/verify`, and `/server/{admin_path}/setup/totp/recovery-keys/ack`. Each is CSRF-protected, carries the setup token in its hidden field, and validates that token on every request. These setup-scoped handlers call the same enrollment, verification, and acknowledgement services as the profile security handlers, but do not require a current password because the account is being enrolled before setup completes. Their API counterparts are the `/api/{api_version}/server/{admin_path}/setup/totp/...` routes and require the setup Bearer token.
 
-**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered form, CSRF-protected except the token entry form (it carries only `setup_token`: the token is the credential and no cookie exists yet), that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
+**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered form, CSRF-protected except the token entry form (it carries only `setup_token`: the token is the credential and no cookie exists yet), that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/{admin_path}/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
 
 **Setup Wizard Steps (`/server/{admin_path}/setup`):**
 
@@ -37871,9 +37885,9 @@ Pages that live under a page of the table above. Every row is an HTML `GET` page
 
 | Route | Method | Page | Description |
 |-------|--------|------|-------------|
-| `/server/{admin_path}/logs/settings` | GET | Log Settings | The form of the `log.*` format keys and `log.syslog.*` ("Log settings, export, Fail2ban rules and format test"): a type dropdown per log kind limited to the kind's allowed types, the access-log `custom` field, the `compress` toggle, the syslog group and a test-format control; it posts to `POST /server/{admin_path}/logs/settings` and reads and writes through the `logs/settings` API |
+| `/server/{admin_path}/logs/settings` | GET | Log Settings | The form of the `log.*` format keys and `log.syslog.*` ("Log settings, export, Fail2ban rules and format test"): a type dropdown per built-in log kind and each declared protocol service, limited to that kind or service's allowed types; a filename field for each declared protocol log stream; the access-log `custom` field, the `compress` toggle, the syslog group and a test-format control; it posts to `POST /server/{admin_path}/logs/settings` and reads and writes through the `logs/settings` API |
 | `/server/{admin_path}/logs/security/fail2ban` | GET | Fail2ban Rules | A rendered page (never a file): the generated filter and jail files with Copy controls and links to the two downloads, and the line that the operator installs and enables them (the page changes nothing); `409` with the explanation when `log.security.type` is not `fail2ban` |
-| `/server/{admin_path}/logs/{type}` | GET | Log View | Newest-first entries of one log type, with the filters of the API route |
+| `/server/{admin_path}/logs/{type}` | GET | Log View | Newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log, with the filters of the API route |
 | `/server/{admin_path}/security/reports/{tracking_id}` | GET | Report Detail | One security report (triage controls) |
 | `/server/{admin_path}/{admin_username}/profile/security` | GET | Admin Profile Security | Two-factor, passkeys, recovery keys and the admin's own sessions |
 | `/server/{admin_path}/nodes/{node}` | GET | Node Detail | One cluster node (PART 34) |
@@ -37897,8 +37911,8 @@ GET routes under the admin session that answer with a file, not an HTML page. Th
 
 | Route | Method | Download | Description |
 |-------|--------|----------|-------------|
-| `/server/{admin_path}/logs/{type}/download` | GET | Log File | The log file as an attachment (`Content-Disposition: attachment`) |
-| `/server/{admin_path}/logs/{type}/export` | GET | Log Export | The filtered export of one log as an attachment (the query of the API route; `Content-Disposition: attachment`) |
+| `/server/{admin_path}/logs/{type}/download` | GET | Log File | A built-in or declared `protocol.{service_id}.{log_id}` log file as an attachment (`Content-Disposition: attachment`) |
+| `/server/{admin_path}/logs/{type}/export` | GET | Log Export | The filtered export of one built-in or declared `protocol.{service_id}.{log_id}` log as an attachment (the query of the API route; `Content-Disposition: attachment`) |
 | `/server/{admin_path}/logs/security/fail2ban/download` | GET | Fail2ban File | One generated Fail2ban file as an attachment: `?part=filter` (`{internal_name}.conf`) or `?part=jail` (`{internal_name}.local`); the API route with the same `part` |
 | `/server/{admin_path}/security/blocked-ips/export` | GET | Blocked IPs Export | The current blocks as a `csv` or `json` attachment (`?format=`) |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/report` | GET | Authority Report | The authority report draft download (`?authority=&format=`) |
@@ -37997,9 +38011,9 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/backup/test` | `backup_file` (optional: omitted tests the default restore set, named tests only that archive), `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
 | `POST /server/{admin_path}/backup/restore` | `backup_file`, `password` and `scheduled_backup_password` when encrypted, `confirm` (the typed word `RESTORE`) | `POST /api/{api_version}/server/{admin_path}/backup/restore` |
 | `POST /server/{admin_path}/backup/{id}/delete` | `confirm` (the backup id, typed; checked by the form handler only) | `DELETE /api/{api_version}/server/{admin_path}/backup/{id}` |
-| `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
-| `POST /server/{admin_path}/logs/settings` | the `log.*` format keys and `log.syslog.*` of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
-| `POST /server/{admin_path}/logs/test-format` | `kind`, `type` and, for `custom`, `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
+| `POST /server/{admin_path}/logs/{type}/clear` | `confirm` (the typed word `CLEAR`); `audit` is refused; built-in and declared protocol types are accepted | `DELETE /api/{api_version}/server/{admin_path}/logs/{type}` |
+| `POST /server/{admin_path}/logs/settings` | the `log.*` and `log.syslog.*` keys, including each declared service's `log.protocol.{service_id}.{log_id}.file` and `log.protocol.{service_id}.{log_id}.type`, of "Log settings, export, Fail2ban rules and format test" | `PATCH /api/{api_version}/server/{admin_path}/logs/settings` |
+| `POST /server/{admin_path}/logs/test-format` | `kind`, `type`, `service_id` and `log_id` when `kind` is `protocol`, and `custom` when `type` is `custom` | `POST /api/{api_version}/server/{admin_path}/logs/test-format`; the page answers `200` with the same page and the rendered sample line |
 | `POST /server/{admin_path}/database` | `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, `sslmode` (a secret left empty is unchanged) | `PUT /api/{api_version}/server/{admin_path}/settings/database`; `303` back with "restart required" |
 | `POST /server/{admin_path}/database/test` | the same fields | `POST /api/{api_version}/server/{admin_path}/settings/database/test`; the page answers `200` with a result notice |
 | `POST /server/{admin_path}/security/reports/{tracking_id}` | `status`, `severity`, `researcher_comment`, `disclosure_date`, `cve_id` | `PATCH /api/{api_version}/server/{admin_path}/security/reports/{tracking_id}` |
@@ -38812,6 +38826,7 @@ Response `data` (inside the standard `{"ok": true, "data": ...}` envelope) for `
 | Audit | Security/admin events |
 | Security | Auth failures, blocked IPs |
 | Debug | Debug output (dev mode) |
+| Protocol `{service_id}/{log_id}` | Records for that declared service log stream; one entry per configured stream |
 
 **Clear Logs** truncates the selected file and is offered for every log type except Audit: `audit.log` is append-only and is removed only by rotation (PART 11), so the button is not rendered while Audit is selected and the API route refuses it.
 
@@ -39184,12 +39199,12 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/logs` | GET | List log files |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first log entries; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
-| `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download log file |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate the log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
+| `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download one built-in or declared `protocol.{service_id}.{log_id}` log file |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate a built-in or declared protocol log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
 | `/api/{api_version}/server/{admin_path}/logs/settings` | GET | The log format and syslog settings ("Log settings, export, Fail2ban rules and format test") |
 | `/api/{api_version}/server/{admin_path}/logs/settings` | PATCH | Update them (validated; the page form is `POST /server/{admin_path}/logs/settings`) |
-| `/api/{api_version}/server/{admin_path}/logs/{type}/export` | GET | A filtered export of one log as a download |
+| `/api/{api_version}/server/{admin_path}/logs/{type}/export` | GET | A filtered export of one built-in or declared `protocol.{service_id}.{log_id}` log as a download |
 | `/api/{api_version}/server/{admin_path}/logs/security/fail2ban` | GET | Generate the Fail2ban filter and jail files for this server (text only; the operator installs and configures them) |
 | `/api/{api_version}/server/{admin_path}/logs/test-format` | POST | Render one sample entry in a chosen format; writes nothing |
 | `/api/{api_version}/server/{admin_path}/settings/database` | PUT | Replace the `db.*` connection settings (typed fields, write-only secrets); `200 { "saved": true, "restart_required": true, "driver": "…" }`; the change applies at the next start ("Method 2: Admin WebUI") |
@@ -40911,6 +40926,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
 
 **Two notification systems available. WebUI is always available. Email requires SMTP.**
 
+**Protocol notification boundary:** record routine transaction outcomes and failures in the relevant protocol logs and follow the protocol's response/retry contract. Do not send an operator email, webhook or notification-center alert for each ordinary request or individual DNS query (including a failed lookup), mail delivery outcome, or failed peer connection. A failed lookup or a mail relay's inability to connect to another relay is not by itself an application-wide incident. Alert only for an independent product or security event defined by IDEA.md or this template, or for a sustained service-level state change with a defined threshold, deduplication and recovery rule; routine protocol transaction outcomes are never such alerts. This rule does not suppress the response returned to the requesting client.
+
 | System | Availability | Use When |
 |--------|--------------|----------|
 | **WebUI (Toast/Banner)** | Always available | User is actively using the app |
@@ -42461,23 +42478,23 @@ metrics:
 
 # HELP {project_name}_http_requests_total Total number of HTTP requests
 # TYPE {project_name}_http_requests_total counter
-{project_name}_http_requests_total{method="GET",path="/api/v1/items",status="200"} 1523
-{project_name}_http_requests_total{method="GET",path="/api/v1/items/:id",status="200"} 892
-{project_name}_http_requests_total{method="GET",path="/api/v1/items/:id",status="404"} 23
-{project_name}_http_requests_total{method="POST",path="/api/v1/items",status="201"} 42
+{project_name}_http_requests_total{method="GET",path="/api/{api_version}/items",status="200"} 1523
+{project_name}_http_requests_total{method="GET",path="/api/{api_version}/items/:id",status="200"} 892
+{project_name}_http_requests_total{method="GET",path="/api/{api_version}/items/:id",status="404"} 23
+{project_name}_http_requests_total{method="POST",path="/api/{api_version}/items",status="201"} 42
 {project_name}_http_requests_total{method="GET",path="/server/healthz",status="200"} 8640
 
 # HELP {project_name}_http_request_duration_seconds HTTP request duration in seconds
 # TYPE {project_name}_http_request_duration_seconds histogram
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.001"} 120
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.005"} 890
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.01"} 1400
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.025"} 1500
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.05"} 1510
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="0.1"} 1520
-{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/v1/items",le="+Inf"} 1523
-{project_name}_http_request_duration_seconds_sum{method="GET",path="/api/v1/items"} 12.456
-{project_name}_http_request_duration_seconds_count{method="GET",path="/api/v1/items"} 1523
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.001"} 120
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.005"} 890
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.01"} 1400
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.025"} 1500
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.05"} 1510
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="0.1"} 1520
+{project_name}_http_request_duration_seconds_bucket{method="GET",path="/api/{api_version}/items",le="+Inf"} 1523
+{project_name}_http_request_duration_seconds_sum{method="GET",path="/api/{api_version}/items"} 12.456
+{project_name}_http_request_duration_seconds_count{method="GET",path="/api/{api_version}/items"} 1523
 
 # HELP {project_name}_http_active_requests Number of active HTTP requests
 # TYPE {project_name}_http_active_requests gauge
@@ -54716,15 +54733,15 @@ curl -q -LSsf -H "Accept: text/plain" /users/john
 ```bash
 # Every API route MUST be tested with BOTH:
 # Returns JSON
-curl -q -LSsf -H "Accept: application/json" /api/v1/resource
+curl -q -LSsf -H "Accept: application/json" /api/{api_version}/resource
 # Returns plain text
-curl -q -LSsf -H "Accept: text/plain" /api/v1/resource
+curl -q -LSsf -H "Accept: text/plain" /api/{api_version}/resource
 
 # Example: Test jokes API
 # JSON response
-curl -q -LSsf -H "Accept: application/json" /api/v1/jokes/random
+curl -q -LSsf -H "Accept: application/json" /api/{api_version}/jokes/random
 # Plain text response
-curl -q -LSsf -H "Accept: text/plain" /api/v1/jokes/random
+curl -q -LSsf -H "Accept: text/plain" /api/{api_version}/jokes/random
 ```
 
 **Backend .txt Endpoint Testing (ALL endpoints):**
@@ -54735,13 +54752,13 @@ curl -q -LSsf /robots.txt
 # Security policy (well-known)
 curl -q -LSsf /.well-known/security.txt
 # API .txt extension
-curl -q -LSsf /api/v1/jokes/random.txt
+curl -q -LSsf /api/{api_version}/jokes/random.txt
 
 # ALL API endpoints that support .txt MUST be tested with .txt
 # User profile as text
-curl -q -LSsf /api/v1/items/john.txt
+curl -q -LSsf /api/{api_version}/items/john.txt
 # Weather as text
-curl -q -LSsf /api/v1/weather/Chicago.txt
+curl -q -LSsf /api/{api_version}/weather/Chicago.txt
 ```
 
 **Test Matrix Template:**
@@ -59230,7 +59247,7 @@ func handleError(w http.ResponseWriter, r *http.Request, code string) {
 }
 ```
 
-Response for `GET /api/v1/items/999?lang=es`:
+Response for `GET /api/{api_version}/items/999?lang=es`:
 
 ```json
 {
@@ -59375,7 +59392,7 @@ func (c *Client) newRequest(method, path string, body io.Reader) (*http.Request,
 
 | Priority | Source | Example |
 |----------|--------|---------|
-| 1 | `?lang=` query param | `/api/v1/endpoint?lang=es` |
+| 1 | `?lang=` query param | `/api/{api_version}/endpoint?lang=es` |
 | 2 | `lang` cookie | Set by previous `?lang=` visit |
 | 3 | `Accept-Language` header | Sent by CLI/agent/browser |
 | 4 | `i18n.default_language` | `en` unless configured |
@@ -63806,7 +63823,7 @@ func EnsureConfigured() error {
 | **Linux** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, zero CGO — `goffi` `dlopen`s `libX11`/`libwayland-client` at runtime, no link-time C dependency; native Wayland, not XWayland compat. The binary still needs the system loader, so it is the separate `gui` build only |
 | **macOS** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, no cgo — Metal access via the Objective-C runtime through `goffi` |
 | **Windows** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, no cgo — DX12 via `goffi` |
-| **BSD** | none | `gogpu/gogpu`'s windowing layer does not implement BSD yet (stubbed via build tags). Compile GUI support out on `freebsd`/`netbsd`/`openbsd` (`caps.GUISupported == false`); automatic mode falls back to TUI, or CLI if no TTY (see APPLICATION.md's Smart Detect Rules); a forced `gui` mode fails with `gui_unavailable` |
+| **BSD** | none | `gogpu/gogpu`'s windowing layer does not implement BSD yet (stubbed via build tags). Compile GUI support out on `freebsd`/`netbsd`/`openbsd` (`caps.GUISupported == false`); automatic mode falls back to TUI, or CLI if no TTY; a forced `gui` mode fails with `gui_unavailable` |
 
 **GUI build separation (REQUIRED).** `gogpu` loads the platform's graphics libraries through `goffi`, so a binary that contains it depends on the system dynamic loader even with `CGO_ENABLED=0` (built in the Alpine toolchain on Linux, that is the musl loader): it is NOT a static, cross-distribution binary and it would not even start in a Debian test container. The GUI is therefore compiled out of every default build. The default client `{project_name}-cli-{os}-{arch}` (and the server and the TUI) is built WITHOUT the `gui` build tag: fully static, runs on every distribution, and `caps.GUISupported` is `false`, so automatic mode resolves to the TUI; an explicitly forced `display.mode: gui` still fails with `gui_unavailable` and never degrades. The GUI is a separate, OPTIONAL artifact `{project_name}-cli-gui-{os}-{arch}`, built with `-tags gui` for Linux, macOS and Windows only; it is documented as dynamically linked (on Linux it needs the loader of the toolchain that built it) and desktop-only, and the update flow of the static client never replaces it.
 
@@ -70886,9 +70903,9 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/logs` | GET | List log files |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first log entries; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
-| `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download log file |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate the log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
+| `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download one built-in or declared `protocol.{service_id}.{log_id}` log file |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate a built-in or declared protocol log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
 
 ## Email Templates (User-Related)
 
