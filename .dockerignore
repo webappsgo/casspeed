@@ -1,24 +1,41 @@
 # Git
 .git/
 .gitignore
+.gitattributes
 
-# GitHub/Gitea workflows
+# CI/CD workflows (not needed in container)
 .github/
 .gitea/
-
-# Docker compose files (not needed in image)
-docker/docker-compose*.yml
+.forgejo/
+.gitlab-ci.yml
+Jenkinsfile
 
 # Runtime volume data (NEVER include in image)
-rootfs/
+volumes/
 
-# Build output
+# Build output (container builds from source)
 binaries/
 releases/
+# Never sent into an image build (see the .gitignore entry)
+.ci-tmp/
+
+# Tests (not needed in production image)
+tests/
+
+# Documentation (not needed in container)
+docs/
+*.md
+# Builds and embedded tests read the root README, so keep it
+!README.md
+
+# Build files (not needed - build happens inside Docker)
+Makefile
 
 # IDE
 .idea/
 .vscode/
+*.swp
+*.swo
 
 # AI config directories
 .claude/
@@ -26,9 +43,3 @@ releases/
 .aider/
 .ai/
 .windsurf/
-
-# Docs (not needed in image)
-docs/
-*.md
-!IDEA.md
-!docker/rootfs/**
