@@ -788,6 +788,7 @@ The keys are `smtp.mx.*`, `smtp.submission.*` and `smtp.smtps.*` and the overrid
 
 | Rule | Description |
 |------|-------------|
+| **Shell context values** | In GitHub Actions, Gitea Actions and Forgejo Actions, pass every `github.*` value used by a `run:` script through that step's `env:` map and use the shell variable. Never interpolate a context expression directly into shell text. This rule covers `run:` scripts; provider expressions in YAML fields such as `if:`, `with:` and `env:` remain valid. |
 | **NEVER use Makefile in CI** | Workflows have explicit commands with all env vars |
 | **GitHub/Gitea/Jenkins must match** | Same platforms, same env vars, same logic |
 | **VERSION precedence** | CI release = the pushed stable tag (`MAJOR.MINOR.PATCH`, optional leading `v` or `V`) with that letter stripped; CI beta = the pushed `-beta` tag (`YYYYMMDDHHMMSS-beta`, or `MAJOR.MINOR.PATCH-beta` with an optional leading `v` or `V`) with that letter stripped; CI devel = short commit id; CI never reads `release.txt`; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
@@ -1010,8 +1011,10 @@ The `release` job already has `contents: write` to push assets — this covers t
     fetch-depth: 0
 
 - name: Ensure release tag
+  env:
+    CONTEXT_REF: ${{ github.ref }}
   run: |
-    ref="${{ github.ref }}"
+    ref="${CONTEXT_REF}"
     if [[ "$ref" != refs/tags/* ]]; then
       echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
       exit 1
@@ -1484,11 +1487,11 @@ paths:
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- ❌ Guess or assume - READ THE SPEC or ASK
+- ❌ Guess or assume - read the owning spec or research authoritative external sources; ask only when an unresolved project-specific decision is not defined in the spec
 - ❌ Implement without reading relevant PART first
 - ❌ Modify AI.md PART content (read-only spec)
 - ❌ Add features not in spec without asking
-- ❌ Use "I think" or "probably" - KNOW from spec or ASK
+- ❌ Use "I think" or "probably" - KNOW from the spec or authoritative sources, or ASK only for an unresolved project-specific choice
 - ❌ Ask multiple plain-text questions in separate messages - use AskUserQuestion wizard instead
 - ❌ Use generic placeholder content ("Your app name", "Feature 1")
 - ❌ Create /server/about or /server/help with placeholder text
@@ -1504,7 +1507,8 @@ paths:
 - ✅ Follow spec EXACTLY - no "improvements" without approval
 - ✅ Update IDEA.md when features change
 - ✅ Keep all docs in sync with code
-- ✅ When unsure, ASK - never guess or assume
+- ✅ Internet access is available and must be used when external or technical facts are uncertain or may have changed: research current authoritative documentation and project sites, standards/RFCs, release notes, security advisories/CVEs, and any other source needed to verify the fact; cite sources in the report when useful
+- ✅ Ask only when the remaining uncertainty is a project-specific choice not settled by AI.md, IDEA.md, or an authoritative external source
 - ✅ Use AskUserQuestion wizard - one question at a time, options + custom input
 - ✅ Source /server/about and /server/help content from IDEA.md
 - ✅ Implement features 100% complete - no stubs, no TODOs, no "future"
@@ -1577,7 +1581,7 @@ For complete details, see AI.md PART 0, 1, 37
 - ✅ All pages fully functional - no "coming soon" or placeholder pages
 - ✅ All routes this specification or the project's IDEA.md defines are implemented - no 501 Not Implemented responses
 
-**Routes that only IDEA.md names.** This specification is the contract for every route it defines; an implementation never invents a request or response shape. A route or API that IDEA.md lists but this specification does not define is built only when IDEA.md states its complete contract: method and path, authentication and role, request fields and limits, response body and status codes, persistence, failure behavior and the audit event. A listed route without that contract is NOT built, NOT stubbed and NOT answered with `501`: it is left out of the route inventory, the OpenAPI document and the help pages, and the gap is reported to the user and recorded in `TODO.AI.md` so the contract is written first. The contract also names the identity that owns what the route creates (an individual account, an organization or both) and how a request selects it. The same holds for a setting IDEA.md names without a key (a threshold, a limit, a default): it is a project-specific key, so IDEA.md declares its key, type, default and validation, and this specification never infers it.
+**Routes that only IDEA.md names.** This specification is the contract for every route it defines; an implementation never invents a request or response shape. A route or API that IDEA.md lists but this specification does not define is built only when IDEA.md states its complete contract: method and path, authentication and role, request fields and limits, response body and status codes, persistence, failure behavior and the audit event. Only routes with that complete contract belong in IDEA.md’s methoded `### API routes` or `### Page routes` inventory. A planned route without the contract stays outside those inventories and is recorded in `TODO.AI.md` until the contract is written. An incomplete row in an IDEA.md route inventory is a spec defect: the route-drift parser treats every syntactically valid row as expected and does not infer contract completeness, so fix or remove the row before running the drift test. An incomplete route is NOT built, NOT stubbed and NOT answered with `501`; it is absent from the mounted routes, OpenAPI document and help pages. The contract also names the identity that owns what the route creates (an individual account, an organization or both) and how a request selects it. The same holds for a setting IDEA.md names without a key (a threshold, a limit, a default): it is a project-specific key, so IDEA.md declares its key, type, default and validation, and this specification never infers it.
 
 **Route inventory layers.** IDEA.md `### API routes` and `### Page routes` are source-contract inventories and contain only routes with complete contracts. A path mentioned only in prose, or recorded as an incomplete gap in `TODO.AI.md`, is not an inventory row and is not part of the expected route union. The template rows plus complete IDEA.md source rows define the expected contract set. The router registry is the mounted-route inventory; a source row with `x-mounted-when` is mounted only while its stated condition is true. The served OpenAPI document is the public inventory and omits internal or `x-listed: false` rows. Drift checks compare these layers using those conditions, so an incomplete route is never treated as an expected mounted route or public operation.
 
@@ -12719,7 +12723,7 @@ PHASE 5: Server startup (actual server start)
    ├─ Container vs local (/.dockerenv exists? container env var?)
    └─ Detect service manager (systemd, launchd, runit, etc.)
 
-7. Resolve ALL paths ONCE and cache them (CLI flags → env vars → the `data.dir`, `log.dir`, `cache.dir` and `backup.dir` keys of the merged `server.yml`/`server.d/` view, read by the early peek, which opens the file only after `enforcePrivate` has run on `{config_dir}/server.yml`, `{config_dir}/server.d/` and every drop-in in it (`{config_dir}` comes from the flags, the environment and the context defaults, never from the file; a wrong mode is fixed, and a path that is neither private nor fixable stops the start with exit `78`, "Private path enforcement"), and nothing else of the file → context-based defaults):
+7. Resolve ALL paths ONCE and cache them (CLI flags → env vars → the `data.dir`, `log.dir`, `cache.dir` and `backup.dir` keys of the merged `server.yml`/`server.d/` view, read by the early peek, which opens the file only after `enforcePrivate` has run on `{config_dir}/server.yml`, `{config_dir}/secrets.yml`, `{config_dir}/setup_token.txt` while setup is pending, `{config_dir}/server.d/` and every drop-in in it (`{config_dir}` comes from the flags, the environment and the context defaults, never from the file; a wrong mode is fixed, and a path that is neither private nor fixable stops the start with exit `78`, "Private path enforcement"), and nothing else of the file → context-based defaults):
    ├─ Mode (system vs user) = EUID at start; locked for process lifetime
    ├─ {config_dir}  (/etc/... or ~/.config/...)
    ├─ {data_dir}    (/var/lib/... or ~/.local/share/...)
@@ -13418,7 +13422,7 @@ Use --service --install for Windows Service (it also enables and starts it)
 |-------|---------|-------------------|
 | In-flight requests | 30s | Force close connections |
 | Child processes | 10s | SIGKILL children |
-| Database flush | 5s | Log warning, continue |
+| Database flush, including the counter flush and SQLite WAL checkpoint | 5s | This shutdown-specific deadline covers the whole phase and overrides the ordinary query/write deadlines; on expiry log a warning, continue closing connections and exit |
 | Log flush | 2s | Skip, exit anyway |
 
 **Implementation (Platform-Dependent with Build Tags):**
@@ -14049,7 +14053,7 @@ See **PART 10: DATABASE & CLUSTER** for full cluster configuration.
 | Feature | SQLite | PostgreSQL/MySQL |
 |---------|--------|------------------|
 | Files | `server.db`, `users.db` | Single DB, prefixed tables (`srv_*`, `usr_*`) |
-| Timestamps | `strftime('%s','now')` | `EXTRACT(EPOCH FROM NOW())::bigint` / `UNIX_TIMESTAMP()` (MySQL 8.0.28+ or MariaDB 11.5+, which return values past 2038; on older servers the application writes the time itself) |
+| Timestamps | `strftime('%s','now')` | `EXTRACT(EPOCH FROM NOW())::bigint` / `UNIX_TIMESTAMP()` (on 64-bit servers, MySQL 8.0.28+ supports Unix-time conversion through 3001 and MariaDB Community 11.5+ / Enterprise 11.4+ through 2106; otherwise the application writes the time itself, and DB-side conversion is never used beyond that server version/platform range) |
 | Unix-seconds and integer columns | `INTEGER` (always 64-bit) | `BIGINT` on every remote driver, never `INT`: a 32-bit column overflows on 2038-01-19 |
 | Auto-increment | `AUTOINCREMENT` | `SERIAL` / `AUTO_INCREMENT` |
 | Upsert | `ON CONFLICT DO UPDATE` | `ON CONFLICT DO UPDATE` / `ON DUPLICATE KEY` |
@@ -16413,7 +16417,7 @@ In doubt, do not delete: report the wrong type. The reverse never applies: a dir
 | **Permissions (user)** | Directories: `0700`, Files: `0600`, PID: `0600` |
 | **Backup archives** | Created `0600`, owned by the service identity `{internal_name}:{internal_name}`. A root-run `--maintenance backup` (and any other root write into `{backup_dir}`) chowns every file and directory it creates to the service identity, so the service can later read, verify and prune them. A retention sweep that cannot delete a file logs a WARN with the path and mode, continues, and never fails the backup |
 | **Private paths (root AND user mode)** | Directories `0700` and files `0600`, whoever runs the server, on: `{config_dir}/server.yml`, `{config_dir}/secrets.yml`, `{config_dir}/setup_token.txt` (the setup-token hash, while setup is pending), `{config_dir}/server.d/` and its drop-ins, `{data_dir}/assets/`, `{config_dir}/ssl/`, `{config_dir}/tor/`, `{config_dir}/i2p/`, `{data_dir}/security/` and `{data_dir}/tor/` INCLUDING `tor/site/`, each with EVERYTHING below it. `secrets.yml` holds `server.token`, the encryption key and every other credential, and an operator may hand-write a secret into `server.yml` or a drop-in until the next start moves it, so those files are private too. Files and directories are CREATED with these modes (never created `0644`/`0755` and fixed later) |
-| **Private path enforcement** | `enforcePrivate` runs on every private path at every start, BEFORE the first read of `server.yml` and BEFORE any child process (tor, i2pd) is spawned. A wrong mode is FIXED, never reported as a config load failure; only a path that is neither private nor fixable stops the start, with an error naming the path and its mode (never any content). The unit test builds the tree at `0755`/`0644` and asserts every private path ends `0700`/`0600`, `tor/site` and `server.yml` included |
+| **Private path enforcement** | `enforcePrivate` runs at every start in two phases. Before the early read of `server.yml`, it enforces `{config_dir}/server.yml`, `{config_dir}/secrets.yml`, `{config_dir}/setup_token.txt` while setup is pending, `{config_dir}/server.d/` and every drop-in; `{config_dir}` is resolved from flags, environment and context defaults without reading `server.yml`. After that protected read resolves `{data_dir}` and the remaining paths, it enforces every other private path before any child process (tor, i2pd) is spawned. A wrong mode is FIXED, never reported as a config load failure; only a path that is neither private nor fixable stops the start, with an error naming the path and its mode (never any content). The unit test checks that each private path reaches `0700`/`0600` at the phase when its location is known, including `tor/site` and `server.yml` |
 | **Windows private ACL (system mode)** | Under `%ProgramData%` the inherited ACL lets `BUILTIN\Users` read, so every private path gets a PROTECTED ACL (inheritance removed) granting Full Control only to `NT SERVICE\{internal_name}` (the service identity), `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`, applied to the directory with inheritance to its children (`icacls "{path}" /inheritance:r /grant:r "NT SERVICE\{internal_name}:(OI)(CI)F" "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"`, or the equivalent `SetNamedSecurityInfo` call). User mode keeps the ACL inherited from `%APPDATA%` and `%LOCALAPPDATA%`, which already is user-only. `enforcePrivate` applies it at every start like the Unix modes |
 | **PID directory (root)** | `/var/run/{internal_org}/{internal_name}/`, one directory per service, `0755`, owned by `{internal_name}:{internal_name}`, created in the root phase (PART 8 startup step 8b) or by the init script before the start. Never a directory shared between services of one org: a service account can then remove only its own PID file on shutdown and can never touch another service's |
 | **Validate writable** | Not being able to read and write an app directory is a major bug: fail fast. The one exception is `{backup_dir}`, which may be remote: the server starts and backups go to `{data_dir}/backup/` until it is back ("Backup Directory Fallback", PART 21) |
@@ -17638,7 +17642,7 @@ SQLite allows ONE writer at a time. Without the rules below, concurrent requests
 | Busy wait | `busy_timeout=10000` (10 s) on EVERY connection, set through the DSN so the pool applies it to each new connection |
 | Two handles | `writeDB`: `SetMaxOpenConns(1)`, `SetMaxIdleConns(1)`, no connection lifetime, `_txlock=immediate` (every transaction starts with `BEGIN IMMEDIATE`, so the write lock is taken up front and a busy wait is honored). `readDB`: `SetMaxOpenConns(pool.max_open)`, `query_only(1)`. Only the store layer sees the handles; it exposes `Write(ctx, fn)` and `Read(ctx, fn func(ReadQuerier) error)`, where `ReadQuerier` exposes query methods but never the raw `*sql.DB`, so consumers cannot pick the wrong handle |
 | Writes only through `Write` | Every INSERT, UPDATE, DELETE, DDL and every transaction that may write goes through `Write`. A read-then-write flow runs entirely inside ONE `Write` transaction; it never reads on `readDB` and then writes |
-| Short transactions | A write transaction holds no network call, email send, file I/O, sleep or user callback. Target under 100 ms; `Write` has a 10 s context deadline. The two operations the specification requires to be ONE atomic transaction, owner privacy deletion and PGP key rotation re-encryption (PART 11), are explicit exceptions to this target and to the batch limit below: each runs as one transaction under a dedicated 5-minute deadline, bounded by the owner's own rows or the stored reports, and keeps its crash-recovery marker inside the same transaction |
+| Short transactions | A write transaction holds no network call, email send, file I/O, sleep or user callback. Target under 100 ms; `Write` defaults to a 10 s context deadline and honors a caller-supplied deadline. The two operations the specification requires to be ONE atomic transaction, owner privacy deletion and PGP key rotation re-encryption (PART 11), are explicit exceptions to this target and to the batch limit below: each runs as one transaction under a dedicated 5-minute deadline, bounded by the owner's own rows or the stored reports, and keeps its crash-recovery marker inside the same transaction. Schema migrations are another explicit exception and use a 5-minute `Write` deadline |
 | Rows are closed first | Rows from a query are fully read and closed before a write in the same flow: collect the ids, close, then write. A cursor held open across a write is a defect |
 | Batches | Cleanup, retention, audit purge and import work in batches of at most 500 rows per transaction, with a short yield between batches (the scheduler tasks of PART 19). `VACUUM` runs only from a maintenance task on the write handle, never inside a transaction and never during a request |
 | Hot counters | Rate-limit counters, request metrics, session `last_used` and other per-request bookkeeping are NOT written per request. They live in memory and one goroutine flushes them every 30 s and on shutdown, in one transaction per database file (a single transaction cannot span `server.db` and `users.db`): a failed flush of one file leaves its counters in memory for the next flush and never blocks or rolls back the other. `last_used` (a token's `last_used_at`, and a session's where the template has sessions) is updated only when the stored value is older than 60 seconds and then reaches the database with the next flush, so a token or session is written at most once a minute |
@@ -17729,7 +17733,7 @@ func isBusy(err error) bool {
 | INSERT/UPDATE/DELETE | 10 seconds | Write operations |
 | Transactions (multi-statement) | 30 seconds | Bounds the whole `BeginTx`...`Commit`/`Rollback` span, not per-statement. On SQLite the `Write` helper's 10-second deadline bounds the whole write transaction instead ("SQLite Concurrency Contract"), so the 30 seconds apply to remote drivers only |
 | Bulk operations | 60 seconds | Large data sets |
-| Migrations | 5 minutes | Schema changes |
+| Migrations | 5 minutes | Schema changes; on SQLite the migration supplies this deadline to `Write`, overriding its ordinary 10-second default while retaining the same serialized writer, retry and transaction behavior |
 | Reports | 2 minutes | Aggregations |
 
 ### Implementation
@@ -17985,7 +17989,7 @@ func isSerializationError(err error) bool {
 | `mode` (`production` / `development` / `debug`) | `/server/healthz` | Operational diagnostic; debug output is gated separately |
 | `db_type` (`sqlite` / `postgres` / `valkey` / etc.) | `/server/healthz` | Just the engine family — no host, no creds |
 | `db_locality` (`local` / `remote`) | `/server/healthz` | Fuzzy — no host name or IP |
-| `cluster_size`, `is_primary`, `is_secondary` | `/server/healthz` | Cluster state |
+| `cluster.node_count`, `cluster.role` | `/server/healthz` | Cluster size and this node's role; these are the canonical health fields defined in PART 13 |
 | `cluster.primary`, `cluster.nodes` | `/server/healthz` | The nodes' PUBLIC URLs only (the domains visitors already use, never an internal IP, private hostname or port) so the CLI and agents can fail over |
 | `request_count_24h`, `active_connections`, `total_connections` | `/server/healthz` (under `metrics`) | Operational, aggregate |
 | `unique_visitors_24h`, `peak_concurrent` | `/server/healthz` (aggregate only) | Bragging rights / monitoring; no per-IP detail |
@@ -19747,6 +19751,8 @@ Successful health-check requests are excluded from EVERY request log output (`ac
 
 **Request ID in every access entry.** Every access format carries the request ID of "Request ID Handling" (the `X-Request-ID` value): the `apache` and `nginx` formats append it as one final double-quoted field (a parser of the standard format that ignores trailing fields keeps working), `json` has the key `request_id`, and `custom` has `{request_id}`; a `custom` format that does not contain `{request_id}` has ` request_id={request_id}` appended by the server, so no access entry is ever without it.
 
+**Access-log privacy boundary.** The access-log fields defined above are the narrow operational exception to the rule that application logs and diagnostics redact submitted personal data: access logs retain the resolved client IP, request method and path, status, response size, User-Agent and Referer, plus the timestamp and request ID. Do not add request bodies or arbitrary headers. Query parameters in logged URLs are subject to the Output Sanitization Pipeline's sensitive-parameter redaction. Client IPs remain unmodified in access, security and audit records; access control and retention protect these records. The privacy exception does not permit personal data in other application, error or debug log fields unless that log's event schema explicitly names the field.
+
 **Security Log Formats:**
 | Format | Description | Use Case |
 |--------|-------------|----------|
@@ -21197,6 +21203,8 @@ security:
 
 **Data Model:**
 
+**API representation:** `AllowlistEntry` is the stored/domain model and has no `id` field. The GET API uses a separate response representation that copies its fields and adds `id`, derived as the unpadded base64url encoding of the normalized CIDR. The ID is not stored in the database or configuration. DELETE decodes that same ID to the normalized CIDR described in the API table.
+
 ```go
 type AllowlistEntry struct {
     // IP or CIDR (e.g., "192.168.1.0/24", "2001:db8::1")
@@ -22065,7 +22073,7 @@ contact:
 | `mattermost` | Incoming Webhook URL | Slack-compatible body |
 | `pushover` | `https://api.pushover.net/1/messages.json` with `user` and `token` query parameters | `POST {url}` form fields `user`, `token`, `title` (the subject), `message` (the body) and `priority` (mapping below) |
 | `gotify` | Gotify URL | `POST {url}/message?token={token}` body `{"title", "message", "priority"}` (mapping below) |
-| `generic` | Any HTTPS URL | `POST {url}` JSON body: `{role, event, subject, body, severity, timestamp, project_name, project_version, app_url, tracking_id?}` |
+| `generic` | Any HTTPS URL | `POST {url}` JSON body: `{role, event, subject, body, severity, timestamp, project_name, project_version, tracking_id?}` |
 
 **Generic payload `timestamp`.** The event time as an RFC 3339 string in UTC with a `Z` suffix and whole seconds (`2026-01-15T10:30:00Z`), set by the server when the event is raised, never local time. It is the immutable event time and is NOT the `X-Webhook-Timestamp` header: that header is the send time of THIS delivery attempt, so every retry gets a fresh one and stays inside the receiver's replay window.
 
@@ -34699,7 +34707,7 @@ Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the po
 
 | Element | Type | Description |
 |---------|------|-------------|
-| CORS Origins | Text input | Comma-separated list of allowed origins |
+| CORS Origins | Text input | `*`, empty, or a comma-separated list of explicit origins and the `fqdn` / `remote` keywords; lists also include `DOMAIN` entries and trusted-proxy-learned origins |
 | Allow All | Toggle | Quick toggle for `*` (all origins) |
 | Root `/healthz` alias | Toggle | Enables `healthz.root.enabled` for compatibility with tools that require `/healthz` |
 | Clear-Site-Data | Toggles | The `web.headers.clear_site_data_on_*` switches and `clear_site_data_execution_contexts` (the `clear_site_data_on_*` switches paragraph of the security header contract): this page and its API own them, so the bounded `/security/settings` API gains no key |
@@ -35608,7 +35616,7 @@ func trackingScript(r *http.Request) template.HTML {
 
 ### Token Fields (any page that shows or needs a token)
 
-**A page never asks a signed-in user to paste a token, and never shows a raw token except at creation.** Account sessions identify the user, so no form takes a token as input. A token the user already has is shown masked with its last 4 characters (`usr_••••••••••••••••••••••••XXXX`, plain text in `.copy-value`, never a disabled `<input>`), with its Manage link; a newly created token is shown once, in full, on the page the creating action ends on (a `.section-card` "Your token" with Copy, "Shown once, on this page load", `Cache-Control: no-store`, delivered through the one-use delivery record below, whose cookie holds only an opaque id). A token control carries no `placeholder`, and its wording never says "paste". Where a help page shows a request (`Authorization: Bearer {token}`), the placeholder is the literal `{token}`, never a real value. Account passwords and the operator token use their own login fields (`type="password"`, no placeholder, never prefilled).
+**A page never asks a signed-in user to paste a token, and never shows a raw token except at creation.** Account sessions identify the user, so no form takes a token as input. A token the user already has is shown masked with its last 4 characters (`usr_••••••••••••••••••••••••XXXX`, plain text in `.copy-value`, never a disabled `<input>`), with its Manage link; a newly created token is shown once, in full, either in the direct `200` POST response required by its route contract or, when the action redirects to a corresponding GET page, on that page (a `.section-card` "Your token" with Copy, "Shown once, on this page load", and `Cache-Control: no-store`); only the redirect flow uses the one-use delivery record below, whose cookie holds only an opaque id. A token control carries no `placeholder`, and its wording never says "paste". Where a help page shows a request (`Authorization: Bearer {token}`), the placeholder is the literal `{token}`, never a real value. Account passwords and the operator token use their own login fields (`type="password"`, no placeholder, never prefilled).
 
 **One-use delivery records (how a created token or invite code is shown once on the redirected page, on any node).** Only the SHA-256 of a token or invite code is stored, so the raw value cannot be re-read from the token row; the action that creates it keeps it for ONE page load in the table `delivery_views`:
 
@@ -37411,7 +37419,7 @@ Admin clicks "Invite New Admin"
 ```
 
 **Invite Rules:**
-- Invite link is single-use by default (`max_uses` = 1, invalidated after first use or expiry); admin may raise `max_uses` (0 = unlimited)
+- Invite link is single-use by default (`max_uses` = 1, invalidated after first use or expiry); admin may set `max_uses` from 1–100; `0` requests unlimited use and is accepted only when explicitly requested
 - Default expiry: 7 days (configurable: 1h, 6h, 24h, 48h, 7d)
 - The invite acceptance form collects username, email and password; username validation ignores the additional-user blocklist for admins but enforces the reserved-name list, and email must be valid and unique
 - The new admin sets their own password and may enroll optional 2FA after activation
@@ -37983,7 +37991,7 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/scheduler/{id}/enable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/enable` |
 | `POST /server/{admin_path}/scheduler/{id}/disable` | none | `POST /api/{api_version}/server/{admin_path}/scheduler/{id}/disable` |
 | `POST /server/{admin_path}/backup` | `password` (optional, encrypts the archive) | `POST /api/{api_version}/server/{admin_path}/backup` |
-| `POST /server/{admin_path}/backup/settings` | the keys of the Backup table except `backup.encryption.enabled` and `backup.encryption.password` ("Backup settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
+| `POST /server/{admin_path}/backup` | the keys of the Backup table except `backup.encryption.enabled` and `backup.encryption.password` ("Backup settings API contract") | `PATCH /api/{api_version}/server/{admin_path}/backup/settings` |
 | `POST /server/{admin_path}/backup/password` | `current_password`, `password`, `confirm_password` (sets `backup.encryption.password` in `secrets.yml`, stored as `enc:v1:`; never echoed) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
 | `POST /server/{admin_path}/backup/password/remove` | `current_password` (removes `backup.encryption.password`; refused with `409 COMPLIANCE_REQUIRES_ENCRYPTION` while compliance mode is on) | N/A (admin panel only; a project without an admin panel edits `secrets.yml` itself) |
 | `POST /server/{admin_path}/backup/test` | `backup_file` (optional: omitted tests the default restore set, named tests only that archive), `password` when encrypted | `POST /api/{api_version}/server/{admin_path}/backup/test` |
@@ -38008,7 +38016,7 @@ The page shows the translated message of that code with the same status, and an 
 | `POST /server/{admin_path}/security/locked-accounts/{kind}/{id}/unlock` | none | `DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` |
 | `POST /server/{admin_path}/security/tokens/{token_id}/revoke` | none | `DELETE /api/{api_version}/server/{admin_path}/security/tokens/{token_id}` |
 | `POST /server/{admin_path}/security/tokens/{token_id}/rotate` | none (the new value is shown once) | `POST /api/{api_version}/server/{admin_path}/security/tokens/{token_id}/rotate` |
-| `POST /server/{admin_path}/admins/invite` | `expires_at` (optional RFC 3339), `max_uses` (optional, default 1, `0` = unlimited) | `POST /api/{api_version}/server/{admin_path}/admins/invite`; answers `200` from this POST-only route with the one-use invitation URL in a no-store result page; there is no GET destination |
+| `POST /server/{admin_path}/admins/invite` | `expires_at` (optional RFC 3339), `max_uses` (optional, default 1; finite values 1–100; `0` is accepted only when unlimited use is explicitly requested) | `POST /api/{api_version}/server/{admin_path}/admins/invite`; answers `200` from this POST-only route with the one-use invitation URL in a no-store result page; there is no GET destination |
 | `POST /server/{admin_path}/admins/invites/{id}/revoke` | none (only the caller's own invite) | `DELETE /api/{api_version}/server/{admin_path}/admins/invites/{id}` |
 | `POST /server/{admin_path}/admins/manage` | `username` (typed: another admin is reached only by knowing the name, never by a list, "Server Admin Privacy"), `action` (`disable`, `enable` or `delete`), `reason` (10-500 characters; `disable` and `enable`) and, for `delete`, `confirm` (the username typed again) | by `action`: `POST /api/{api_version}/server/{admin_path}/admins/{username}/disable`, `POST /api/{api_version}/server/{admin_path}/admins/{username}/enable` or `DELETE /api/{api_version}/server/{admin_path}/admins/{username}`; an unknown username gives the same generic "no such admin or not allowed" message as a forbidden target |
 | `POST /server/{admin_path}/{admin_username}/profile` | `username`, `email`, `notification_email`, and `current_password` when an address changes (plus `totp_code` when the account email changes and 2FA is enabled) | `PATCH /api/{api_version}/server/{admin_path}/{admin_username}/profile` |
@@ -38168,7 +38176,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `limit.auth_failures.global_requests` | Number | `1000` | No | Failed attempts server-wide |
 | `limit.file_upload.requests` | Number | `10` | No | File uploads per window, per authenticated principal and client IP |
 | `limit.{class}.window` | Duration | `60` (`strict` and `auth_failures`: `900`; `file_upload`: `3600`) | No | Per-class rate limit window for `read`, `write`, `health`, `strict`, `auth_failures` and `file_upload`, integer seconds 1 to 86,400 ("Duration controls") |
-| `web.cors` | Text | `*` | No | The ONE CORS setting (PART 16 "CORS"): `*` (the default: allow all origins, nothing narrows it), a comma-separated list of origins, or empty to disable CORS. There is no separate enable switch or methods setting: the allowed methods are those of the matched route |
+| `web.cors` | Text | `*` | No | The ONE CORS setting (PART 16 "CORS"): `*` (the default: allow all origins, nothing narrows it), a comma-separated list of explicit origins and the `fqdn` / `remote` keywords, or empty to disable CORS. A list is additive with `DOMAIN` entries and trusted-proxy-learned origins. There is no separate enable switch or methods setting: the allowed methods are those of the matched route |
 | `web.csp.enabled` | Toggle | On | No | Content Security Policy (PART 16 "Content Security Policy") |
 | `web.hsts.enabled` | Toggle | On | No | HTTP Strict Transport Security |
 | `web.hsts.max_age_seconds` | Duration | `63072000` (seconds; 2 years) | No | HSTS max age in seconds; `0` disables HSTS and the page shows the startup warning, below `31536000` makes the site preload-ineligible |
@@ -38255,7 +38263,7 @@ Every `Setting` below is a key of the "Configuration Key Reference" (the full do
 | `import.max_file_size` | Text | `"512M"` | No | Max size of any single extracted file (import feature only) |
 | `import.max_ratio` | Number | `100` | No | Max expanded-to-compressed ratio (`100` = `100:1`); extraction aborts above it (import feature only) |
 
-**Backup settings API contract.** The Backup page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/backup/settings` cover exactly the keys of the Backup table above except `backup.encryption.enabled` and `backup.encryption.password`. `backup.encryption.enabled` is derived (true exactly when the backup password is set): `GET` returns it and a `PATCH` that carries it answers `400`. The password is written only by the web routes `POST /server/{admin_path}/backup/password` (set or change) and `POST /server/{admin_path}/backup/password/remove` (remove it; refused with `409 COMPLIANCE_REQUIRES_ENCRYPTION` while compliance mode is on), and no route ever returns it. `backup.enabled`, `backup.hourly_enabled` and `backup.schedule` are the API and form names of three configuration keys of the Backup table, `scheduler.backup_daily.enabled`, `scheduler.backup_hourly.enabled` and `scheduler.backup_daily.schedule` (that mapping is the only place the aliases exist: they are never configuration keys), and the values are stored under those keys, so this page and the Scheduler page edit the same values. For every other key the web form posts the configuration key verbatim and JSON nests it as written (`{ "backup": { "enabled": true, "schedule": "0 2 * * *", "retention": { "max_backups": 3 } }, "import": { "max_files": 5000 } }`). `PATCH` takes a partial body: an unknown key answers `400`, an invalid value `422` (a `schedule` that is not a five-field cron expression, a count below its minimum, a size that does not parse); it returns the full `settings` object in the standard envelope.
+**Backup settings API contract.** The Backup page and `GET` and `PATCH` `/api/{api_version}/server/{admin_path}/backup/settings` cover exactly the keys of the Backup table above except `backup.encryption.enabled` and `backup.encryption.password`. `backup.encryption.enabled` is derived (true exactly when the backup password is set): `GET` returns it and a `PATCH` that carries it answers `400`. During initial setup, `POST /server/{admin_path}/setup/security` and its paired API route write `backup.encryption.password` from `backup_password` after it matches `confirm_password`, using the setup authorization defined in "Setup state and token acknowledgement". After setup, the password is written only by the web routes `POST /server/{admin_path}/backup/password` (set or change) and `POST /server/{admin_path}/backup/password/remove` (remove it; refused with `409 COMPLIANCE_REQUIRES_ENCRYPTION` while compliance mode is on), and no route ever returns it. `backup.enabled`, `backup.hourly_enabled` and `backup.schedule` are the API and form names of three configuration keys of the Backup table, `scheduler.backup_daily.enabled`, `scheduler.backup_hourly.enabled` and `scheduler.backup_daily.schedule` (that mapping is the only place the aliases exist: they are never configuration keys), and the values are stored under those keys, so this page and the Scheduler page edit the same values. For every other key the web form posts the configuration key verbatim and JSON nests it as written (`{ "backup": { "enabled": true, "schedule": "0 2 * * *", "retention": { "max_backups": 3 } }, "import": { "max_files": 5000 } }`). `PATCH` takes a partial body: an unknown key answers `400`, an invalid value `422` (a `schedule` that is not a five-field cron expression, a count below its minimum, a size that does not parse); it returns the full `settings` object in the standard envelope.
 
 #### Update Section (`/server/{admin_path}/updates`)
 
@@ -38978,7 +38986,7 @@ Setup writes every choice to the file that supplies that key, which on a fresh i
 | `/api/{api_version}/server/{admin_path}/admins/{username}` | DELETE | Delete admin by username (must know it; non-primary only) |
 | `/api/{api_version}/server/{admin_path}/admins/{username}/disable` | POST | Disable admin by username (must know it) |
 | `/api/{api_version}/server/{admin_path}/admins/{username}/enable` | POST | Enable admin by username (must know it) |
-| `/api/{api_version}/server/{admin_path}/admins/invite` | POST | Generate an anonymous admin invite link: JSON `{ "expires_at": "RFC 3339 timestamp or null", "max_uses": 1 }`, both optional (`max_uses` defaults to 1, `0` = unlimited), no recipient name or email; returns `201` with `{ "id": "…", "url": "…", "expires_at": "…", "max_uses": 1 }`, the one-time URL shown once |
+| `/api/{api_version}/server/{admin_path}/admins/invite` | POST | Generate an anonymous admin invite link: JSON `{ "expires_at": "RFC 3339 timestamp or null", "max_uses": 1 }`, both optional (`max_uses` defaults to 1; finite values are 1–100; `0` is accepted only when unlimited use is explicitly requested), no recipient name or email; returns `201` with `{ "id": "…", "url": "…", "expires_at": "…", "max_uses": 1 }`, the one-time URL shown once |
 | `/api/{api_version}/server/{admin_path}/admins/invites` | GET | List the caller's own admin invites (never another admin's; no URL or hash) |
 | `/api/{api_version}/server/{admin_path}/admins/invites/{id}` | DELETE | Revoke one of the caller's own admin invites (`404` for another admin's) |
 
@@ -45730,7 +45738,7 @@ list                                  - List all server admins
 invite                                - Create an anonymous admin invite link
                                         Prints the one-time URL; the admin sets own username and password
     --expires DURATION  Link lifetime (optional)
-    --max-uses N        Allowed uses (optional, default 1, 0 = unlimited)
+    --max-uses N        Allowed uses (optional, default 1, finite values 1–100; 0 only for explicitly requested unlimited use)
 
 remove <username>                     - Remove server admin
                                         Cannot remove Primary Admin
@@ -49194,9 +49202,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Run tests with coverage
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -49242,15 +49252,21 @@ jobs:
           fetch-depth: 0
       - name: Pick the scan scope
         id: scope
+        env:
+          CONTEXT_EVENT_AFTER: ${{ github.event.after }}
+          CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+          CONTEXT_EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           ZERO=0000000000000000000000000000000000000000
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          if [ "${CONTEXT_EVENT_NAME}" = "pull_request" ]; then
+            echo "base=${CONTEXT_PR_BASE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_PR_HEAD_SHA}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO" ]; then
-            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
+          elif [ "${CONTEXT_EVENT_NAME}" = "push" ] && [ "${CONTEXT_EVENT_BEFORE}" != "$ZERO" ]; then
+            echo "base=${CONTEXT_EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_EVENT_AFTER}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
           else
             echo "results=verified" >> "$GITHUB_OUTPUT"
@@ -49457,8 +49473,10 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure release tag
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
-          ref="${{ github.ref }}"
+          ref="${CONTEXT_REF}"
           if [[ "$ref" != refs/tags/* ]]; then
             echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
             exit 1
@@ -50092,10 +50110,12 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REF: ${{ github.ref }}
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -50104,11 +50124,11 @@ jobs:
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
           printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
-          if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
+          if [[ "${CONTEXT_REF}" == refs/tags/* && "${CONTEXT_REF}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
             echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
-          elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+          elif [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
             BETA_TAG="${GITHUB_REF#refs/tags/}"
             echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
@@ -50122,6 +50142,8 @@ jobs:
 
       - name: Determine tags (standard)
         id: tags
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
           TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
 
@@ -50130,7 +50152,7 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            if [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
           fi
@@ -50232,10 +50254,11 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -50386,10 +50409,12 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REF: ${{ github.ref }}
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -50398,11 +50423,11 @@ jobs:
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
           printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
-          if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
+          if [[ "${CONTEXT_REF}" == refs/tags/* && "${CONTEXT_REF}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
             echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
-          elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+          elif [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
             BETA_TAG="${GITHUB_REF#refs/tags/}"
             echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
@@ -50416,6 +50441,8 @@ jobs:
 
       - name: Determine tags (all-in-one)
         id: tags
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
           # AIO uses same repo with -aio tag suffix: {repo}:{tag}-aio
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
@@ -50426,7 +50453,7 @@ jobs:
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            if [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
           fi
@@ -50627,9 +50654,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Run tests with coverage
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -50675,15 +50704,21 @@ jobs:
           fetch-depth: 0
       - name: Pick the scan scope
         id: scope
+        env:
+          CONTEXT_EVENT_AFTER: ${{ github.event.after }}
+          CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+          CONTEXT_EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           ZERO=0000000000000000000000000000000000000000
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          if [ "${CONTEXT_EVENT_NAME}" = "pull_request" ]; then
+            echo "base=${CONTEXT_PR_BASE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_PR_HEAD_SHA}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$ZERO" ]; then
-            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
+          elif [ "${CONTEXT_EVENT_NAME}" = "push" ] && [ "${CONTEXT_EVENT_BEFORE}" != "$ZERO" ]; then
+            echo "base=${CONTEXT_EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_EVENT_AFTER}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
           else
             echo "results=verified" >> "$GITHUB_OUTPUT"
@@ -50865,8 +50900,10 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure release tag
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
-          ref="${{ github.ref }}"
+          ref="${CONTEXT_REF}"
           if [[ "$ref" != refs/tags/* ]]; then
             echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/{tag})."
             exit 1
@@ -51378,14 +51415,17 @@ jobs:
           sha512sum $FILES > sha512.txt
 
       - name: Delete previous devel release
+        env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
           # Use Gitea API to delete previous devel release
           curl -X DELETE \
             -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases/tags/devel" || true
+            "${CONTEXT_SERVER_URL}/api/v1/repos/${CONTEXT_REPOSITORY}/releases/tags/devel" || true
           curl -X DELETE \
             -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/tags/devel" || true
+            "${CONTEXT_SERVER_URL}/api/v1/repos/${CONTEXT_REPOSITORY}/tags/devel" || true
 
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
@@ -51447,15 +51487,18 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Set registry from server URL
+        env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
           # Extract registry from Gitea server URL (works with self-hosted)
           # Example: https://git.example.com -> git.example.com
-          SERVER_URL="${{ github.server_url }}"
+          SERVER_URL="${CONTEXT_SERVER_URL}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
           echo "REGISTRY=${REGISTRY}" >> $GITHUB_ENV
           # Container registries require a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
@@ -51466,10 +51509,12 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REF: ${{ github.ref }}
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -51478,12 +51523,12 @@ jobs:
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
           printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
-          if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
+          if [[ "${CONTEXT_REF}" == refs/tags/* && "${CONTEXT_REF}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF_NAME}"
             # Strip 'v' prefix
             echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
-          elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+          elif [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
             BETA_TAG="${GITHUB_REF_NAME}"
             echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
@@ -51497,6 +51542,8 @@ jobs:
 
       - name: Determine tags (standard)
         id: tags
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
           # Use self-hosted registry URL
           TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
@@ -51508,7 +51555,7 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
             # A *-beta tag also gets the beta image tag
-            if [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
           fi
@@ -51602,13 +51649,16 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Set registry from server URL
+        env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
-          SERVER_URL="${{ github.server_url }}"
+          SERVER_URL="${CONTEXT_SERVER_URL}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
           echo "REGISTRY=${REGISTRY}" >> $GITHUB_ENV
           # Container registries require a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
@@ -51619,10 +51669,11 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -51764,13 +51815,16 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Set registry from server URL
+        env:
+          CONTEXT_REPOSITORY: ${{ github.repository }}
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
-          SERVER_URL="${{ github.server_url }}"
+          SERVER_URL="${CONTEXT_SERVER_URL}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
           echo "REGISTRY=${REGISTRY}" >> $GITHUB_ENV
           # Container registries require a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
@@ -51781,10 +51835,12 @@ jobs:
 
       - name: Set build info
         env:
+          CONTEXT_REF: ${{ github.ref }}
+          CONTEXT_REPOSITORY: ${{ github.repository }}
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "IMAGE_NAME=$(echo "${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
@@ -51793,11 +51849,11 @@ jobs:
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
           printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
           echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
-          if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
+          if [[ "${CONTEXT_REF}" == refs/tags/* && "${CONTEXT_REF}" != refs/tags/*-beta ]]; then
             VERSION="${GITHUB_REF_NAME}"
             echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=true" >> $GITHUB_ENV
-          elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+          elif [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
             BETA_TAG="${GITHUB_REF_NAME}"
             echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
             echo "IS_TAG=false" >> $GITHUB_ENV
@@ -51811,6 +51867,8 @@ jobs:
 
       - name: Determine tags (all-in-one)
         id: tags
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
           # AIO uses same repo with -aio tag suffix: {repo}:{tag}-aio
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
@@ -51821,7 +51879,7 @@ jobs:
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            if [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "${CONTEXT_REF}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
           fi
@@ -54594,7 +54652,7 @@ A script that starts a container, sidecar or network records each exact name and
 - Run the basic tier with `./tests/run_tests.sh` (it runs `docker.sh` only); `incus.sh`, `virt.sh` and `e2e.sh` are separate, explicit runs by the developer
 - A `tests/*.sh` script never calls `make`: `make test` runs `run_tests.sh`, so a script that called `make build` would make the Makefile gate depend on itself. A script that needs a binary builds its own local-platform debug binary with the direct toolchain-container command of "Testing Workflow" step 1; `make build` there is for a developer or an AI session, never for a script
 - `./tests/*` means executable shell scripts in the repository-root `tests/` directory
-- Minimum required scripts: `./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`, `./tests/e2e.sh` (browser E2E — see "Browser E2E Testing" below; standalone entry point, not invoked by `./tests/run_tests.sh`). `./tests/virt.sh` is OPTIONAL (a project adds it only when a clean OS in a real VM is needed) and is also standalone
+- Minimum required scripts: `./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`, `./tests/e2e.sh` (browser E2E — see "Browser E2E Testing" below; standalone entry point, not invoked by `./tests/run_tests.sh`), and `./tests/database_compatibility.sh` (quarterly/manual remote-driver check; never invoked by `./tests/run_tests.sh`). `./tests/virt.sh` is OPTIONAL (a project adds it only when a clean OS in a real VM is needed) and is also standalone
 - Additional helper scripts are allowed (for example `./tests/test_content_negotiation.sh`)
 - These scripts complement binary coverage; they do **NOT** replace required Go unit tests in `*_test.go`
 
@@ -54943,9 +55001,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Run tests with coverage
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -55367,45 +55427,42 @@ docker run --rm \
     #
     # Test ALL project-specific endpoints defined in IDEA.md
 
-    echo '=== Admin Setup & API Token Creation ==='
-    # Rotate the pending setup token through a root-only TTY command; never scrape logs
+    echo '=== Ordered Admin Setup & API Token Creation ==='
+    SETUP_API="http://localhost:64580/api/{api_version}/server/{admin_path}/setup"
     SETUP_TOKEN=\$(script -qefc "/app/\${PROJECT_NAME} --maintenance setup-token" /dev/null | sed -n 's/^Setup token (shown once): //p' | tr -d '\r')
+    [ -n \"\$SETUP_TOKEN\" ] || fail 'setup token was not disclosed on the operator TTY'
 
-    if [ -n \"\$SETUP_TOKEN\" ]; then
-        echo \"Setup token rotated through the root-only TTY command\"
+    # Verify the setup token before writing any setup state.
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        \"\$SETUP_API/verify\" >/dev/null || fail 'setup token verification'
 
-        # Create admin account
-        curl -q -LSsf -X POST \\
-            -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
-            -H \"Content-Type: application/json\" \\
-            -d '{\"username\":\"testadmin\",\"password\":\"TestPass123!\"}' \\
-            http://localhost:64580/api/{api_version}/server/{admin_path}/setup/account || echo 'Admin setup failed (may already exist)'
+    # Step 1: create the pending admin account.
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        -H \"Content-Type: application/json\" \\
+        -d '{\"username\":\"testadmin\",\"email\":\"testadmin@example.invalid\",\"password\":\"TestPass123!\",\"confirm_password\":\"TestPass123!\"}' \\
+        \"\$SETUP_API/account\" >/dev/null || fail 'setup account step'
 
-        # Login and get session
-        SESSION=\$(curl -q -LSsf -X POST \\
-            -H \"Content-Type: application/json\" \\
-            -d '{\"username\":\"testadmin\",\"password\":\"TestPass123!\"}' \\
-            http://localhost:64580/api/{api_version}/server/auth/login | grep -oP '\"token\":\\s*\"\\K[^\"]+' || echo '')
+    # Step 2: the response is the one-time disclosure and acknowledgement of the admin API token.
+    API_TOKEN=\$(curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        \"\$SETUP_API/token\" | jq -er '.data.token | select(type == "string" and length > 0)') || fail 'setup token step or one-time token response'
+    [ -n \"\${API_TOKEN:-}\" ] || fail 'setup token response did not contain an API token'
 
-        if [ -n \"\$SESSION\" ]; then
-            echo '✓ Admin login successful'
+    # Steps 3–5 save the default server configuration, disable optional 2FA, and keep service defaults.
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        -H \"Content-Type: application/json\" -d '{}' \\
+        \"\$SETUP_API/config\" >/dev/null || fail 'setup config step'
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        -H \"Content-Type: application/json\" -d '{\"two_factor\":false}' \\
+        \"\$SETUP_API/security\" >/dev/null || fail 'setup security step'
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        -H \"Content-Type: application/json\" -d '{}' \\
+        \"\$SETUP_API/services\" >/dev/null || fail 'setup services step'
 
-            # Generate API token for CLI/Agent testing
-            API_TOKEN=\$(curl -q -LSsf -X POST \\
-                -H \"Authorization: Bearer \$SESSION\" \\
-                http://localhost:64580/api/{api_version}/server/{admin_path}/{admin_username}/profile/token | grep -oP '\"token\":\\s*\"\\K[^\"]+' || echo '')
-
-            if [ -n \"\$API_TOKEN\" ]; then
-                echo \"✓ API token created: \${API_TOKEN:0:12}...\"
-            else
-                echo 'API token creation failed (continuing without token)'
-            fi
-        else
-            echo 'Admin login failed (continuing without session)'
-        fi
-    else
-        echo 'No setup token found (server may already be configured)'
-    fi
+    # Step 6: activate the pending admin and invalidate the setup token.
+    curl -q -LSsf -X POST -H \"Authorization: Bearer \$SETUP_TOKEN\" \\
+        -H \"Content-Type: application/json\" -d '{}' \\
+        \"\$SETUP_API/complete\" >/dev/null || fail 'setup completion step'
+    echo '✓ All setup steps completed; setup API token is ready for CLI/Agent tests'
 
     echo '=== Binary Rename Tests ==='
     # Test that binaries show ACTUAL name in --help/--version (not hardcoded)
@@ -67741,7 +67798,7 @@ Admin clicks "Invite New User"
 5. Account active after password set
 
 **User invite and activation rules:**
-- A user invitation is bound to the ONE username the admin chose and is ALWAYS single-use (`max_uses` is fixed at 1; invalidated after first use or expiry). Raising `max_uses` (0 = unlimited) exists only for the generic Server Admin invite, where each recipient picks their own username
+- A user invitation is bound to the ONE username the admin chose and is ALWAYS single-use (`max_uses` is fixed at 1; invalidated after first use or expiry). Values above `1` are allowed only for the generic Server Admin invite, where each recipient picks their own username; `0` means unlimited and is accepted only when an operator explicitly requests it
 - User invitation expiry defaults to 7 days and is configurable to 1h, 6h, 24h, 48h or 7d. An admin-created account activation link expires exactly 24 hours after creation and is not configurable
 - Only Server Admin can generate invites or activation links (users cannot invite other users)
 
@@ -69933,7 +69990,7 @@ PATCH /api/{api_version}/users/settings/privacy
 | `Bearer` | `Authorization: Bearer adm_…` / `usr_…` / `org_…` (or agent variants) | `tokens` table; SHA-256 hash compared (PART 11 → "API Token Security") | token creation flow |
 | `Reset token` | one-shot path token (`/server/auth/password/reset/{token}`) | hashed in `password_resets` table; single-use; expires per `user.password_reset_ttl` (default 1h); redacted from logs and referrers | `/server/auth/password/forgot` flow (sent via email) |
 | `Verify token` | one-shot URL param (`/server/auth/verify/{token}`) | hashed in `email_verifications` table; single-use; expires per `user.registration.email_verify_ttl` (default 48h) | sent via email on registration / email change |
-| `Invite token` | one-shot URL param (`/server/auth/invite/{user|server}/{token}`) | hashed in `invites` table; single-use by default (`max_uses` = 1; 0 = unlimited exists only for the generic Server Admin invite, while user and org invites are bound to one account or address and are always single-use); expires per `user.registration.invite_expiration` for user invites (default `7d`, one of `1h`, `6h`, `24h`, `48h`, `7d`) and per `org.invites.expiration_days` for org invites (`1`, `7`, `14` or `30` days, default `7`) | admin issues from `/server/{admin_path}/admins` (server invite) or user from `/orgs/{slug}/invites` (org invite) |
+| `Invite token` | one-shot URL param (`/server/auth/invite/{user|server}/{token}`) | hashed in `invites` table; single-use by default (`max_uses` = 1; user and org invites are bound to one account or address and are always single-use; only the generic Server Admin invite may set a finite `max_uses` from 1–100, and `0` is accepted only when an operator explicitly requests unlimited use); expires per `user.registration.invite_expiration` for user invites (default `7d`, one of `1h`, `6h`, `24h`, `48h`, `7d`) and per `org.invites.expiration_days` for org invites (`1`, `7`, `14` or `30` days, default `7`) | admin issues from `/server/{admin_path}/admins` (server invite) or user from `/orgs/{slug}/invites` (org invite) |
 | `Tracking token` | one-shot URL param (`/server/security/report/{tracking_id}?token=…`) | per-tracking-id token; single-use-per-day (researcher can refresh by re-clicking the email link); expires 30 days after report closes | sent via email when researcher submits a security report (PART 11 → "Security Reports") |
 | `Partial-session` | short-lived single-use credential issued mid-flow (post-password-correct, pre-2FA): ONE server-side record whose value the browser carries in a cookie named `partial_session` (HttpOnly, SameSite=Strict, Path `/server/auth`, `Secure` on HTTPS and not on an I2P request, Max-Age equal to the TTL, deleted by the response that consumes it) and the API carries as the body field `partial_token` (the API sets no cookie, "API login"); both transports are the same record with the same lifetime | `partial_sessions` table; consumed when 2FA / recovery completes; expires per `user.auth.partial_session_ttl` (default `5m`, allowed `1m` to `15m`, single use) | `/server/auth/login` flow when 2FA is required |
 
@@ -70199,7 +70256,7 @@ curl -q -LSsf https://api.example.com/api/autodiscover
 | `/users/settings` | Account settings |
 | `/users/tokens` | Manage API tokens |
 | `/users/security` | Password, 2FA, sessions, recovery |
-| `/users/security/password` | Change password |
+| `/users/security/password` | Change the signed-in user's password: form fields `current_password`, `new_password` and `confirm_password`; the current password is verified in constant time, and the full password policy and history apply. On success, one `users.db` transaction stores the new Argon2id hash, appends the history entry, sets `password_changed_at`, updates the current `user_sessions.created_at` to that timestamp and deletes every other session for the user; a failed transaction changes nothing. The current web session survives and all other sessions stop working at commit. The form answers `303` back to this page; its API twin is `POST /api/{api_version}/users/security/password` and answers `204`. Audit `user.password_changed` and send the `password_changed` notification after commit. |
 | `/users/security/sessions` | Active sessions: one row per session of the signed-in user (never another user's), each with a revoke form `POST /users/security/sessions/{session_id}/revoke` (CSRF, no fields besides the token, `303` back to this page with the result message; revoking the current session signs the user out: `303` to `/server/auth/login` with the logout cleanup headers). The API twin is the `DELETE` row of the API table |
 | `/users/security/2fa` | Two-factor settings |
 | `/users/security/recovery` | View/regenerate recovery keys |
@@ -70523,7 +70580,7 @@ Organizations - only for projects with multi-user collaboration.
 | `/api/{api_version}/users/settings/privacy` | PATCH | Update the privacy settings: a partial object of the Privacy Settings keys |
 | `/api/{api_version}/users/settings/appearance` | GET | Get the appearance settings |
 | `/api/{api_version}/users/settings/appearance` | PATCH | Update the appearance settings: a partial object of the Appearance Settings keys |
-| `/api/{api_version}/users/security/password` | POST | Change password |
+| `/api/{api_version}/users/security/password` | POST | Change the signed-in user's password: body `{ "current_password", "new_password" }`; the current password is verified in constant time, and the full password policy and history apply. `confirm_password` is accepted by the web form but is not required in the API body. API routes authenticate with a Bearer `usr_` token, not a `user_session` cookie. On success, one `users.db` transaction stores the new Argon2id hash, appends the history entry, sets `password_changed_at` and deletes every `user_sessions` row for the user; a failed transaction changes nothing. The API token is not a `user_sessions` row and follows its own token lifecycle. `204` on success; audit `user.password_changed` and send the `password_changed` notification after commit |
 | `/api/{api_version}/users/security/sessions` | GET | List the signed-in user's active sessions, never another user's: the standard list envelope (`data` is the array, `pagination` is `{ "page", "limit", "total", "pages" }`, query `page` and `limit` as in "Pagination"), ordered by `last_seen_at` descending. An item is exactly `{ "session_id", "created_at", "last_seen_at", "ip", "user_agent", "source", "current" }`: `last_seen_at` is the `last_active` column of the session row, and `session_id` is the opaque `user_sessions.id` that `DELETE .../sessions/{session_id}` takes (never the cookie value or its hash), the times are RFC 3339 UTC, `source` is `local` or `oidc:{provider}`, `saml:{provider}` or `ldap:{provider}`, and `current` is `true` for the session making the request |
 | `/api/{api_version}/users/security/sessions/{session_id}` | DELETE | Revoke session |
 | `/api/{api_version}/users/security/2fa` | GET | Get 2FA status |
@@ -70648,7 +70705,7 @@ User registration invite codes (multi-user apps only).
 | `/api/{api_version}/server/{admin_path}/admins/{username}` | DELETE | Delete admin by username (must know it; non-primary only) |
 | `/api/{api_version}/server/{admin_path}/admins/{username}/disable` | POST | Disable admin by username (must know it) |
 | `/api/{api_version}/server/{admin_path}/admins/{username}/enable` | POST | Enable admin by username (must know it) |
-| `/api/{api_version}/server/{admin_path}/admins/invite` | POST | Generate an anonymous admin invite link: JSON `{ "expires_at": "RFC 3339 timestamp or null", "max_uses": 1 }`, both optional (`max_uses` defaults to 1, `0` = unlimited), no recipient name or email; returns `201` with `{ "id": "…", "url": "…", "expires_at": "…", "max_uses": 1 }`, the one-time URL shown once |
+| `/api/{api_version}/server/{admin_path}/admins/invite` | POST | Generate an anonymous admin invite link: JSON `{ "expires_at": "RFC 3339 timestamp or null", "max_uses": 1 }`, both optional (`max_uses` defaults to 1; finite values are 1–100; `0` is accepted only when unlimited use is explicitly requested), no recipient name or email; returns `201` with `{ "id": "…", "url": "…", "expires_at": "…", "max_uses": 1 }`, the one-time URL shown once |
 | `/api/{api_version}/server/{admin_path}/admins/invites` | GET | List the caller's own admin invites (never another admin's; no URL or hash) |
 | `/api/{api_version}/server/{admin_path}/admins/invites/{id}` | DELETE | Revoke one of the caller's own admin invites (`404` for another admin's) |
 
@@ -70687,7 +70744,7 @@ Moderation detail includes assigned role, the last 20 successful/failed login ti
 | `/api/{api_version}/server/{admin_path}/moderation/orgs/invites` | POST | Issue a creation code for the `invite` mode |
 | `/api/{api_version}/server/{admin_path}/moderation/orgs/invites/{invite_id}` | DELETE | Revoke a creation code |
 
-List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum 100), `status` (`active`, `disabled`, `deleted`), and `q` (case-insensitive prefix match on slug/name). It returns `{ "items": [{"id","slug","name","visibility","status","created_at","member_count"}], "next_cursor": null|string }`; never return member emails or private profile fields. Detail returns the same organization fields plus `description`, `owner_id`, `updated_at`, and aggregate `member_count`, with no member listing. Organization rows persist `status` (`active` default), `disabled_at`, `disabled_by`, and `deleted_at`. Disable/enable accept no body, are idempotent, return `200` with `{ "slug", "status" }`, and disabling blocks new writes and member access without deleting data. DELETE requires `{ "confirm": true, "reason": "…" }`, reason 10–500 characters; it returns `202` with `{ "slug", "status": "deleted", "purge_after": "<RFC3339 UTC>" }`, immediately blocks access, and schedules permanent removal of the org, memberships, tokens, invites, and org-owned data after 30 days. Organization audit records remain with a slug snapshot. `404` unknown slug, `409` already deleted, `400` invalid body, and `500` persistence failure use the shared error envelope. The status/timestamp columns are additive migrations and default existing organizations to `active`.
+List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum 100), `status` (`active`, `disabled`, `deleted`), and `q` (case-insensitive prefix match on slug/name). It returns `{ "items": [{"id","slug","name","visibility","status","created_at","member_count"}], "next_cursor": null|string }`; never return member emails or private profile fields. Detail returns the same organization fields plus `description`, `owner_id`, `updated_at`, and aggregate `member_count`, with no member listing. Organization rows persist `status` (`active` default), `disabled_at`, `disabled_by`, and `deleted_at`. Disable/enable accept no body, are idempotent, return `200` with `{ "slug", "status" }`, and disabling blocks new writes and member access without deleting data. DELETE requires `{ "confirm": true, "slug": "…", "reason": "…" }`, where `slug` must exactly match the path slug and `reason` is 10–500 characters; `confirm` is a boolean API acknowledgement, while the paired HTML form takes the typed slug in its `confirm` field; it returns `202` with `{ "slug", "status": "deleted", "purge_after": "<RFC3339 UTC>" }`, immediately blocks access, and schedules permanent removal of the org, memberships, tokens, invites, and org-owned data after 30 days. Organization audit records remain with a slug snapshot. `404` unknown slug, `409` already deleted, `400` invalid body, and `500` persistence failure use the shared error envelope. The status/timestamp columns are additive migrations and default existing organizations to `active`.
 
 ### Admin - Profile (`/api/{api_version}/server/{admin_path}/{admin_username}/profile/`)
 
@@ -71882,13 +71939,15 @@ When using remote database, the same tables are created but with appropriate typ
 | TEXT | TEXT | VARCHAR(255) / TEXT | NVARCHAR(255) for keys and indexed columns, otherwise NVARCHAR(MAX) |
 | INTEGER | BIGINT | BIGINT | BIGINT |
 | BOOLEAN | BOOLEAN | TINYINT(1) | BIT |
-| TIMESTAMP | TIMESTAMPTZ | DATETIME (never MySQL `TIMESTAMP`, which ends on 2038-01-19) | DATETIME2 |
+| TIMESTAMP | TIMESTAMPTZ | DATETIME (never MySQL/MariaDB `TIMESTAMP`; MySQL ends at `2038-01-19 03:14:07 UTC`, and MariaDB ends at 2038 or 2106 depending on server version/platform) | DATETIME2 |
 | UUID | UUID | CHAR(36) | UNIQUEIDENTIFIER |
 | JSON | JSONB | JSON | NVARCHAR(MAX) with a `CHECK (ISJSON(col) = 1)` |
 
 **Character limits.** A `VARCHAR(n)` of the schema listings that holds user-entered text and is not an indexed key (for example `security_reports.credit_name`, 100 characters) is a limit of n Unicode characters. PostgreSQL and MySQL/MariaDB (utf8mb4) count characters, so the column keeps `VARCHAR(n)`. MSSQL `VARCHAR(n)` counts bytes and `NVARCHAR(n)` counts UTF-16 code units (two for a character outside the Basic Multilingual Plane), so on MSSQL the column is `NVARCHAR(2n)` (at most `NVARCHAR(4000)`), which holds every value the character validator accepts without truncation. An MSSQL database that holds the narrower `VARCHAR(n)` of an earlier version is upgraded by the idempotent schema step with `ALTER COLUMN` to `NVARCHAR(2n)`, keeping the column's nullability and default; the step widens only and never rewrites or truncates a value. Indexed and key columns keep the `VARCHAR(255)` / `NVARCHAR(255)` mapping of the table above.
 
-**Year 2038.** Every time value is either a 64-bit Unix-seconds integer or a date-time column from the row above, on every driver; no column, variable or wire field holds seconds in 32 bits. The migration test writes and reads back `2040-01-01T00:00:00Z` and `9999-12-31T23:59:59Z` in an epoch column and a `TIMESTAMP` column on every supported driver and asserts both round-trip unchanged.
+**Year 2038 regression coverage.** Every timestamp path uses a signed 64-bit Unix-seconds representation or the driver-specific date-time type in the table above; no column, variable, API value, or wire field narrows epoch seconds to 32 bits. The ordinary unit-test suite checks conversion, parsing, and serialization at Unix seconds `2147483647` (`2038-01-19T03:14:07Z`), `2147483648` (one second later), `2208988800` (`2040-01-01T00:00:00Z`), and `253402300799` (`9999-12-31T23:59:59Z`). These tests run with the normal unit-test gate and do not require a database.
+
+The separate `./tests/database_compatibility.sh` suite is a manual test target and runs at least quarterly through each provider's scheduled CI trigger where supported. It also runs when a database driver, schema, or date/time mapping changes; it is never part of `make test` or ordinary push/pull-request gates. It exercises every SQL driver supported by this template: bind and read back the signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402300799`, and round-trip the matching UTC date/time values `2038-01-19T03:14:07Z`, `2038-01-19T03:14:08Z`, `2040-01-01T00:00:00Z`, and `9999-12-31T23:59:59Z` using each driver's mapped types. It asserts that schema types match the mapping table and fails on truncation, overflow, mapping mismatch, or changed values. MySQL and MariaDB must use `DATETIME`, never `TIMESTAMP`, so range behavior does not depend on server version or platform. The test binds values directly and does not depend on database-side Unix-time conversion functions. See [MySQL date and time types](https://dev.mysql.com/doc/refman/8.4/en/datetime.html) and [MariaDB `TIMESTAMP`](https://mariadb.com/docs/server/reference/data-types/date-and-time-data-types/timestamp).
 
 ## Database Schema
 
@@ -72013,7 +72072,7 @@ When using remote database, the same tables are created but with appropriate typ
 | `code_hash` | String | Unique SHA-256 of the invite token; the token itself is never stored (shown once, in the create response and the emailed or copied link) |
 | `username` | String | `user` invites only: the ONE username the invite activates; NULL for `server_admin` |
 | `role` | String | Role the accepted account gets (`user` invites: the admin's choice, default `user`; `server_admin` invites: the admin role) |
-| `max_uses` | Integer | Always `1` for `user` invites; `server_admin` invites `1` by default, `0` = unlimited |
+| `max_uses` | Integer | Always `1` for `user` invites; `server_admin` invites default to `1`, allow finite values 1–100, and accept `0` only for explicitly requested unlimited use |
 | `use_count` | Integer | Current use count |
 | `status` | String | `active`, `used` (single-use and consumed, or `use_count` reached `max_uses`), `revoked` or `expired`; rows are kept after use or revocation so the list shows history |
 | `revoked_at` | Timestamp | Set by revocation; NULL otherwise |
