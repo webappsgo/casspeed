@@ -149,13 +149,21 @@ if [ "$tor_ready" -ne 1 ]; then
   echo 'SKIP: no outbound network' >&2
 fi
 
+password_mode="$(docker exec --user postgres "$name" stat -c %a /data/db/postgres/app-password)"
+if [ "$password_mode" != 600 ]; then
+  echo "ERROR: PostgreSQL app-password mode is $password_mode, expected 600" >&2
+  exit 1
+fi
+
 docker exec "$name" bash -ec '
 test "$(id -u casspeed)" = 899
 test "$(stat -c %a /run/valkey)" = 2770
 test "$(stat -c %g /run/valkey)" = 899
-test "$(stat -c %a /data/db/postgres/app-password)" = 600
 test "$(/usr/bin/valkey-cli -s /run/valkey/valkey.sock ping)" = PONG
 test "$(supervisorctl -c /etc/supervisor/supervisord.conf status | grep -c -- RUNNING)" = 3
+'
+
+docker exec --user 899 "$name" bash -ec '
 app_pid=""
 for executable in /proc/[0-9]*/exe; do
   pid="${executable#/proc/}"
@@ -163,10 +171,16 @@ for executable in /proc/[0-9]*/exe; do
   target="$(readlink "$executable" 2>/dev/null || true)"
   if [ "$target" = /usr/local/bin/casspeed ]; then app_pid="$pid"; break; fi
 done
-test -n "$app_pid"
+if [ -z "$app_pid" ]; then
+  echo "ERROR: application process is not visible to its service identity" >&2
+  exit 1
+fi
 uid_line=$(grep ^Uid: /proc/$app_pid/status)
 set -- $uid_line
-test $2 = 899
+if [ "$2" != 899 ]; then
+  echo "ERROR: application process UID is $2, expected 899" >&2
+  exit 1
+fi
 '
 
 docker stop -t 30 "$name" >/dev/null

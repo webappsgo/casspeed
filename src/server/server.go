@@ -60,6 +60,7 @@ import (
 	"github.com/casapps/casspeed/src/tor"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
 )
@@ -366,6 +367,7 @@ type Server struct {
 	maintenanceMu                  sync.Mutex
 	maintenanceSince               time.Time
 	maintenanceReason              string
+	maintenanceEpisodeID           string
 	maintenanceAttempts            int
 	maintenanceLastTry             time.Time
 	maintenanceNextTry             time.Time
@@ -858,6 +860,13 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 		},
 		metricsLogDir: logDir,
 	}
+	if episode, episodeErr := readMaintenanceEpisode(dataDir); episodeErr == nil {
+		s.maintenanceEpisodeID = episode.EpisodeID
+		s.maintenanceReason = episode.Reason
+		s.maintenanceSince = episode.Since.UTC()
+	} else if !errors.Is(episodeErr, os.ErrNotExist) && logger.Error != nil {
+		logger.Error.Printf("maintenance state could not be restored: %v", episodeErr)
+	}
 	if clusterSecretSnapshot != nil {
 		s.clusterSecretsVersion = clusterSecretSnapshot.version
 		s.clusterSecretValues = clusterSecretSnapshot.values
@@ -1111,6 +1120,13 @@ func newStartupMaintenanceServer(cfg *config.Config, appMode *mode.State, config
 		version: version, commitID: commitID, buildDate: buildDate, restartDone: make(chan struct{}), maintenanceOnly: true,
 		maintenanceSince: time.Now().UTC(), maintenanceReason: "database_connection",
 		torState: tor.State{Status: "disabled"}, i2pState: i2p.State{Status: "disabled"},
+	}
+	if episode, err := readMaintenanceEpisode(dataDir); err == nil {
+		s.maintenanceEpisodeID = episode.EpisodeID
+		s.maintenanceReason = episode.Reason
+		s.maintenanceSince = episode.Since.UTC()
+	} else if !errors.Is(err, os.ErrNotExist) && logger != nil && logger.Error != nil {
+		logger.Error.Printf("maintenance state could not be restored: %v", err)
 	}
 	s.AdminHandler = admin.NewHandler(nil)
 	s.AdminHandler.ConfigureSettings(cfg, s.ConfigPath, version, logDir)
@@ -3029,10 +3045,10 @@ func (s *Server) buildHealthResponse() healthResponse {
 			Commit: s.commitID,
 			Date:   normalizeHealthBuildDate(s.buildDate),
 		},
-		Uptime:      formatUptime(time.Since(s.startTime)),
-		Mode:        s.Mode.GetAppModeString(),
-		Timestamp:   time.Now().UTC().Truncate(time.Second),
-		Cluster:     cluster,
+		Uptime:    formatUptime(time.Since(s.startTime)),
+		Mode:      s.Mode.GetAppModeString(),
+		Timestamp: time.Now().UTC().Truncate(time.Second),
+		Cluster:   cluster,
 		Features: healthFeatures{
 			GeoIP: "active",
 			Cache: model.HealthCache{Fallback: cacheFallback},
@@ -3174,9 +3190,41 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	if reason == "" {
 		if !s.maintenanceSince.IsZero() {
 			reason := s.maintenanceReason
+			episodeID := s.maintenanceEpisodeID
 			duration := time.Since(s.maintenanceSince).String()
+			if episodeID != "" {
+				if s.Logger == nil {
+					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery audit is unavailable", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+				}
+				filename := s.Config.Server.Logs.Audit.Filename
+				if filename == "" {
+					filename = "audit.log"
+				}
+				recorded, err := maintenanceExitRecorded(s.LogDir, filename, episodeID)
+				if err == nil && !recorded {
+					err = s.Logger.AuditLogError("server.maintenance_exited", map[string]interface{}{"reason": reason, "duration": duration, "episode_id": episodeID})
+				}
+				if err != nil {
+					if s.Logger.Error != nil {
+						s.Logger.Error.Printf("maintenance recovery audit append failed: %v", err)
+					}
+					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery audit failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+				}
+			}
+			if s.Config.Server.Maintenance.Notify.OnExit {
+				s.notifyMaintenanceRecovery(duration)
+			}
+			if episodeID != "" {
+				if err := removeMaintenanceEpisode(s.DataDir); err != nil {
+					if s.Logger != nil && s.Logger.Error != nil {
+						s.Logger.Error.Printf("maintenance state cleanup failed: %v", err)
+					}
+					return &healthMaintenance{Reason: s.maintenanceReason, Message: "Maintenance recovery state cleanup failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false}}
+				}
+			}
 			s.maintenanceSince = time.Time{}
 			s.maintenanceReason = ""
+			s.maintenanceEpisodeID = ""
 			s.maintenanceAttempts = 0
 			s.maintenanceLastTry = time.Time{}
 			s.maintenanceNextTry = time.Time{}
@@ -3185,18 +3233,20 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 			if s.Logger != nil && s.Logger.Server != nil {
 				s.Logger.Server.Printf("Issue resolved, exiting maintenance mode after %s", duration)
 			}
-			if s.Logger != nil && s.Logger.Audit != nil {
-				s.Logger.AuditLog("server.maintenance_exited", map[string]interface{}{"reason": reason, "duration": duration})
-			}
-			if s.Config.Server.Maintenance.Notify.OnExit {
-				s.notifyMaintenanceRecovery(duration)
-			}
 		}
 		return nil
 	}
 	if s.maintenanceSince.IsZero() || s.maintenanceReason != reason {
-		s.maintenanceSince = time.Now().UTC()
+		s.maintenanceSince = time.Now().UTC().Truncate(time.Second)
 		s.maintenanceReason = reason
+		episodeID, idErr := uuid.NewV7()
+		if idErr == nil {
+			s.maintenanceEpisodeID = episodeID.String()
+		}
+		durable := idErr == nil && writeMaintenanceEpisode(s.DataDir, maintenanceEpisode{EpisodeID: s.maintenanceEpisodeID, Reason: reason, Since: s.maintenanceSince, Phase: "open"}) == nil
+		if !durable && s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("maintenance episode could not be made durable; remaining in maintenance mode")
+		}
 		s.maintenanceAttempts = 0
 		s.maintenanceLastTry = time.Time{}
 		s.maintenanceExhausted = false
@@ -3205,10 +3255,12 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("critical %s failure detected; entering read-only maintenance mode", reason)
 		}
-		if s.Logger != nil && s.Logger.Audit != nil {
-			s.Logger.AuditLog("server.maintenance_entered", map[string]interface{}{"reason": reason})
+		if durable && s.Logger != nil && s.Logger.Audit != nil {
+			if err := s.Logger.AuditLogError("server.maintenance_entered", map[string]interface{}{"reason": reason, "episode_id": s.maintenanceEpisodeID}); err != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("maintenance entry audit append failed: %v", err)
+			}
 		}
-		if s.Config.Server.Maintenance.Notify.OnEnter {
+		if durable && s.Config.Server.Maintenance.Notify.OnEnter {
 			s.notifyMaintenance("Server entered maintenance mode", "The server detected a critical infrastructure failure ("+reason+") and entered read-only maintenance mode.")
 		}
 	}

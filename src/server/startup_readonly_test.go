@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/logging"
+	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
 
@@ -101,6 +103,53 @@ func TestMaintenanceSelfHealingAttemptLimitStopsImmediately(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("self-healing did not make its first retry")
+}
+
+func TestMaintenanceEpisodeIsPersistedBeforeEntryIsReported(t *testing.T) {
+	dataDir := t.TempDir()
+	server := &Server{Config: config.Default(), DataDir: dataDir}
+	maintenance := server.observeMaintenance("database_connection")
+	if maintenance == nil || maintenance.Reason != "database_connection" {
+		t.Fatalf("maintenance response = %#v", maintenance)
+	}
+	episode, err := readMaintenanceEpisode(dataDir)
+	if err != nil {
+		t.Fatalf("read durable maintenance episode: %v", err)
+	}
+	id, err := uuid.Parse(episode.EpisodeID)
+	if err != nil || id.Version() != uuid.Version(7) {
+		t.Fatalf("episode ID = %q, error = %v; want UUIDv7", episode.EpisodeID, err)
+	}
+	if episode.Reason != maintenance.Reason || episode.Phase != "open" {
+		t.Fatalf("persisted episode = %#v", episode)
+	}
+	info, err := os.Stat(maintenanceStatePath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("maintenance state permissions = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestMaintenanceExitAuditLookupFindsEpisodeID(t *testing.T) {
+	logDir := t.TempDir()
+	logger, err := logging.New(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close(context.Background())
+	if err := logger.AuditLogError("server.maintenance_exited", map[string]interface{}{"episode_id": "episode-123"}); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := maintenanceExitRecorded(logDir, "audit.log", "episode-123")
+	if err != nil || !recorded {
+		t.Fatalf("maintenance exit lookup = %t, error = %v", recorded, err)
+	}
+	recorded, err = maintenanceExitRecorded(logDir, "audit.log", "episode-456")
+	if err != nil || recorded {
+		t.Fatalf("unrelated maintenance exit lookup = %t, error = %v", recorded, err)
+	}
 }
 
 func TestMaintenanceSelfHealingUnlimitedAttemptsContinue(t *testing.T) {
