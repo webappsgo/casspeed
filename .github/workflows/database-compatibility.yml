@@ -1,0 +1,46 @@
+name: Database Compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - 'src/server/db_migration.go'
+      - 'src/server/store/**'
+      - 'tests/database_compatibility.go'
+      - 'tests/database_compatibility.sh'
+      - '.github/workflows/database-compatibility.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+      - 'src/server/db_migration.go'
+      - 'src/server/store/**'
+      - 'tests/database_compatibility.go'
+      - 'tests/database_compatibility.sh'
+      - '.github/workflows/database-compatibility.yml'
+  schedule:
+    - cron: '0 6 1 1,4,7,10 *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  database-compatibility:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check database timestamp compatibility
+        run: ./tests/database_compatibility.sh
