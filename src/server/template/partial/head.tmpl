@@ -1,6 +1,7 @@
 {{define "head"}}
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if .MetaRefresh}}{{.MetaRefresh}}{{end}}
   {{if or .NoIndex .SEO.NoIndex}}<meta name="robots" content="noindex,nofollow">{{else}}<meta name="robots" content="index,follow">{{end}}
   <meta name="description" content="{{.SEODescription}}">
   {{if .SEO.Author}}<meta name="author" content="{{.SEO.Author}}">{{end}}

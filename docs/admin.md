@@ -127,3 +127,7 @@ The dashboard includes a no-JavaScript restart form. It requires typing `RESTART
 ## Operational guidance
 
 Protect the data and log directories, use HTTPS on untrusted networks, rotate exposed credentials, and keep backups outside the service data volume. Review audit logs after administrative changes. The admin interface does not replace OS-level access controls or backup testing.
+
+## Viewing server logs
+
+The Logs page at `/server/{admin_path}/logs` shows the latest entries for a selected built-in log and filters them by a literal text query. Choose **Auto-refresh: ON** to reload the server-rendered first page every 30 seconds; the selected log and search query stay in the URL. Choose **Auto-refresh: OFF** to disable the timer. The page uses a meta refresh and does not poll an API from JavaScript. Audit logs remain append-only.

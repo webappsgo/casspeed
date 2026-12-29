@@ -129,6 +129,36 @@ func TestAdminLogsPageUsesLabelledEntriesCard(t *testing.T) {
 	}
 }
 
+func TestAdminLogsPageAutoRefreshPreservesFiltersAndCanBeDisabled(t *testing.T) {
+	server := newRouteDriftServer(t)
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/administration/logs?type=access&q=denied", nil)
+	response := httptest.NewRecorder()
+	server.handleAdminLogsPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET returned %d: %s", response.Code, response.Body.String())
+	}
+	for _, want := range []string{`href="/server/administration/logs?q=denied&amp;refresh=30&amp;type=access"`, "Auto-refresh: ON"} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("manual-refresh page is missing %q", want)
+		}
+	}
+	if strings.Contains(response.Body.String(), `<meta http-equiv="refresh"`) {
+		t.Fatal("auto-refresh meta tag rendered while auto-refresh was off")
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/administration/logs?type=access&q=denied&refresh=30", nil)
+	response = httptest.NewRecorder()
+	server.handleAdminLogsPage(response, request)
+	for _, want := range []string{`<meta http-equiv="refresh" content="30">`, `href="/server/administration/logs?q=denied&amp;type=access"`, "Auto-refresh: OFF"} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("auto-refresh page is missing %q", want)
+		}
+	}
+	if metaIndex, headEnd := strings.Index(response.Body.String(), `<meta http-equiv="refresh"`), strings.Index(response.Body.String(), `</head>`); metaIndex < 0 || metaIndex > headEnd {
+		t.Fatal("auto-refresh meta tag was not rendered in the document head")
+	}
+}
+
 func TestAdminLogsSettingsPageRendersOnGet(t *testing.T) {
 	server := newRouteDriftServer(t)
 	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/administration/logs/settings", nil)

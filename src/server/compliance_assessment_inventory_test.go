@@ -2,6 +2,10 @@ package server
 
 import (
 	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +14,9 @@ import (
 	"testing"
 
 	"github.com/casapps/casspeed/src/config"
+	"github.com/casapps/casspeed/src/email"
+	"github.com/casapps/casspeed/src/logging"
+	"github.com/casapps/casspeed/src/server/store"
 	"github.com/casapps/casspeed/src/swagger"
 )
 
@@ -56,6 +63,45 @@ func TestCCPAOptOutAssessmentTracksConfiguredSaleState(t *testing.T) {
 	status, evidence = server.assessComplianceControl(control)
 	if status != "pass" || !strings.Contains(evidence, "privacy.data.sold=true") || !strings.Contains(evidence, "server/ccpa: present") {
 		t.Fatalf("sale-enabled assessment = %q, %q", status, evidence)
+	}
+}
+
+func TestBreachNotificationAssessmentRequiresOperationalDependencies(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	delivered := make(chan string, 1)
+	smtpErrors := make(chan error, 1)
+	go serveAdminResetSMTP(t, listener, delivered, smtpErrors)
+	service := email.NewService(&email.Config{Enabled: true, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, From: "breach@example.test", TLS: "none"})
+	if err := service.Probe(); err != nil {
+		t.Fatalf("probe SMTP: %v", err)
+	}
+
+	config := config.Default()
+	adminPath := configuredAdminPath(config)
+	registry := &routeRegistry{apiBasePath: internalAPIBasePath, adminPath: adminPath}
+	pageRoute := "/server/" + adminPath + "/compliance/breaches"
+	apiRoute := configuredAdminAPIPath(config) + "/compliance/breaches"
+	registry.Add(swagger.Route{Method: http.MethodGet, Methods: []string{http.MethodGet}, Path: pageRoute})
+	registry.Add(swagger.Route{Method: http.MethodGet, Methods: []string{http.MethodGet}, Path: apiRoute})
+	server := &Server{Config: config, Store: database, EmailService: service, Logger: &logging.Logger{Audit: log.New(io.Discard, "", 0)}, routeRegistry: registry}
+	status, evidence := server.assessComplianceControl(complianceControlDefinition{Label: "Breach notification"})
+	if status != "partial" || !strings.Contains(evidence, "Breach Management") || !strings.Contains(evidence, "regulator notification remains the operator's responsibility") {
+		t.Fatalf("available breach notification assessment = %q, %q", status, evidence)
+	}
+
+	server.EmailService = nil
+	status, evidence = server.assessComplianceControl(complianceControlDefinition{Label: "Breach notification"})
+	if status != "fail" || !strings.Contains(evidence, "affected-user email delivery unavailable") {
+		t.Fatalf("unavailable breach delivery assessment = %q, %q", status, evidence)
 	}
 }
 

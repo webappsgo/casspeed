@@ -2737,6 +2737,7 @@ type renderedPageSection struct {
 }
 
 type publicPageTemplateData struct {
+	MetaRefresh          template.HTML
 	Loading              string
 	TemplatePage         string
 	Title                string

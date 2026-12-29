@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/casapps/casspeed/src/server/store"
 )
 
 type complianceControlDefinition struct {
@@ -257,6 +259,8 @@ func (s *Server) assessComplianceControl(control complianceControlDefinition) (s
 			return "pass", "privacy.data.sold=true; server/ccpa: present"
 		}
 		return "pass", "privacy.data.sold=false; no-sale notice is configured and opt-out control is hidden"
+	case "Breach notification":
+		return s.assessBreachNotificationControl()
 	}
 	if routes := complianceRoutePattern.FindAllString(control.Detail, -1); len(routes) > 0 {
 		routes = normalizedUnique(routes)
@@ -308,7 +312,46 @@ func (s *Server) assessComplianceControl(control complianceControlDefinition) (s
 	return "not_assessed", "no runtime check is defined for this control"
 }
 
+func (s *Server) assessBreachNotificationControl() (string, string) {
+	if s == nil || s.Store == nil {
+		return "fail", "Breach Management: server database unavailable"
+	}
+	if _, ok := s.Store.(store.ComplianceDatabaseStore); !ok {
+		return "fail", "Breach Management: database persistence unavailable"
+	}
+	if _, ok := s.Store.(store.BreachNotificationStore); !ok {
+		return "fail", "Breach Management: notification queue unavailable"
+	}
+	if _, ok := s.Store.(store.UserLifecycleStore); !ok {
+		return "fail", "Breach Management: affected-user lookup unavailable"
+	}
+	if _, ok := s.Store.(store.AdminDirectoryStore); !ok {
+		return "fail", "Breach Management: administrator lookup unavailable"
+	}
+	if _, ok := s.Store.(store.AdminNotificationStore); !ok {
+		return "fail", "Breach Management: administrator alerts unavailable"
+	}
+	if s.Logger == nil || s.Logger.Audit == nil {
+		return "fail", "Breach Management: audit log unavailable"
+	}
+	if s.EmailService == nil || !s.EmailService.Available() {
+		return "fail", "Breach Management: affected-user email delivery unavailable"
+	}
+	adminPage := "/server/" + configuredAdminPath(s.Config) + "/compliance/breaches"
+	adminAPI := configuredAdminAPIPath(s.Config) + "/compliance/breaches"
+	if !s.complianceRoutesPresent([]string{adminPage, adminAPI}) {
+		return "fail", "Breach Management: operator page or API route unavailable"
+	}
+	return "partial", "Breach Management: persisted records, lifecycle, audit, operator alerts, and affected-user email delivery available; regulator notification remains the operator's responsibility"
+}
+
 func (s *Server) complianceRoutePresent(route string) bool {
+	if strings.HasPrefix(route, "/api/") {
+		_, path, found := strings.Cut(strings.TrimPrefix(route, "/api/"), "/")
+		if found {
+			route = "/" + path
+		}
+	}
 	for _, registered := range s.openapiRouteInventory() {
 		registeredPath := strings.TrimPrefix(registered.Path, internalAPIBasePath)
 		if registeredPathMatches(registeredPath, route) {
