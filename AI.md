@@ -788,6 +788,7 @@ The keys are `smtp.mx.*`, `smtp.submission.*` and `smtp.smtps.*` and the overrid
 
 | Rule | Description |
 |------|-------------|
+| Run history cleanup | After a successful run, the AI has standing permission to delete every older completed failed run and its logs for the same workflow and ref, without asking. If no successful run exists for that workflow/ref, retain failures for diagnosis. Preserve running and successful runs, tags, releases and published artifacts. Use existing authenticated provider access only; never add credentials, secrets or permissions. Artifact retention remains separate. |
 | **Shell context values** | In GitHub Actions, Gitea Actions and Forgejo Actions, pass every `github.*` value used by a `run:` script through that step's `env:` map and use the shell variable. Never interpolate a context expression directly into shell text. This rule covers `run:` scripts; provider expressions in YAML fields such as `if:`, `with:` and `env:` remain valid. |
 | **NEVER use Makefile in CI** | Workflows have explicit commands with all env vars |
 | **GitHub/Gitea/Jenkins must match** | Same platforms, same env vars, same logic |
@@ -13990,7 +13991,7 @@ db:
 **Always on.** Whenever the primary driver is a remote database, the server keeps a local SQLite mirror of it; there is no `enabled` or `offline_mode` key (both are removed legacy keys, "Legacy Keys"). With the local `sqlite` primary there is no mirror. The mirror lets the server keep serving, reads AND writes, while the remote is down; it is never a reason to leave a remote outage unfixed.
 
 - **Normal operation:** reads check the mirror first; writes go to the remote, then update the mirror
-- **Freshness and scope:** the mirror keeps one `cache_meta` row per mirrored table (`table_name`, `synced_at` in UTC written inside the batch transaction of a successful sync, and `watermark`, the highest `updated_at` already applied); `max_age` is measured from `synced_at`, so an older table is read from the remote while it is reachable. The mirrored set is every table of the standard schema except the rate-limit counters (memory only); `app_secrets` is mirrored ENCRYPTED ("Secrets while degraded" below); a table without an `updated_at` column is re-read in full each sync. A mirror that has never completed a sync is never served. The default path is `{data_dir}/db/cache.db`, the file is `0600` and its directory `0700`
+- **Freshness and scope:** the mirror keeps one `cache_meta` row per mirrored table (`table_name`, `synced_at` in UTC written inside the batch transaction of a successful sync, and `watermark`, the highest `updated_at` already applied); `max_age` is measured from `synced_at`, so an older table is read from the remote while it is reachable. The mirrored set is every table of the standard schema except the rate-limit counters; their storage and outage behavior are defined under `Hot counters`; `app_secrets` is mirrored ENCRYPTED ("Secrets while degraded" below); a table without an `updated_at` column is re-read in full each sync. A mirror that has never completed a sync is never served. The default path is `{data_dir}/db/cache.db`, the file is `0600` and its directory `0700`
 - **One namespace:** the mirror is ONE SQLite file for the whole remote database, so the server tables and the users tables share one namespace there. Table names are unique across both schemas (the same rule that lets the shared remote database hold them side by side under the `srv_` and `usr_` prefixes, "Table Prefixes in Shared Database"): a project's own table never reuses a name that the server or the users schema already defines, and a name that both would define (a `replication_*` table in each) gets its schema prefix in BOTH. The mirror uses the remote's table names unchanged and every scoped query resolves its table through the one name function, so a query never addresses a table of the other schema
 - **Degraded (remote unreachable):** the first remote call that fails with a connection error, or a failed `database_check` probe, switches the server to the mirror at once: `status` becomes `degraded` and every read and write is served by the mirror (the request that hit the error is retried there). Each write is applied to the mirror and appended, in the SAME local transaction, to the journal table `mirror_journal` (`seq` increasing, `table_name`, `row_key`, `op` `insert`/`update`/`delete`, `row_data` as JSON, `base_updated_at` = the row's `updated_at` before the write, `base_row` = the full row before the write as JSON (null for an insert), `written_at` UTC). Secret rotation is refused while degraded (PART 11 → "Rotation contract")
 - **Reconnect and full sync:** when the remote answers again: (1) the journal is replayed in `seq` order, each entry in its own remote transaction; an entry applies when the remote row's `updated_at` still equals `base_updated_at`, or, for a table without an `updated_at` column, when the remote row still equals `base_row` column by column (for an insert, in both cases, when the row is absent); an entry whose effect is already on the remote (the remote row equals the values the entry writes, `new_row`, column by column; for a delete the row is absent) was applied by an earlier replay that crashed before its journal removal, so it is skipped and removed and is never a conflict; otherwise the REMOTE value is kept and the entry is a conflict, recorded as audit event `db.sync_conflict` (table, row key, the local and remote `updated_at`; never a value of a secret or encrypted column) and counted for the recovery alert; an entry is removed from the journal only after its remote commit, so a crash resumes at the first unapplied `seq`; a crash AFTER the remote commit but BEFORE the local removal replays an already-applied entry, which must not be mistaken for a conflict: before the base check, an entry whose journaled RESULT already equals the remote row (the same `updated_at` the entry wrote, or every column equal to the journaled new row; for a delete, the row absent) is treated as applied, removed from the journal and not counted as a conflict; writes made during the replay are journaled and replayed in the same pass; (2) once the journal is empty, a FULL sync re-reads every mirrored table from the remote and replaces it in ONE local transaction per table (never incremental), and while it runs writes answer `503` with the `MAINTENANCE` error (`details.reason`: `database_sync`) and `Retry-After: 5`; (3) only then the server leaves `degraded`, writes go to the remote again, the audit log records `db.recovered` and the `database_recovered` notification is sent. The mirror file is never deleted or rebuilt while its journal is not empty
@@ -32333,7 +32334,7 @@ ERROR: VALIDATION_FAILED: email must be valid
 | Object | `OK: {message}`, then `key: value` lines in the model's declared field order. Nested objects flatten with dot notation (`stats.requests_24h: 45678`); a list of scalars joins with `, ` on one line |
 | List of scalars | `OK: {n} items found`, then one item per line |
 | List of objects | `OK: {n} items found`, then each object as `key: value` lines, objects separated by one blank line |
-| No data (create, update, delete, empty success) | `OK: {message}` only |
+| No data (create, update, delete, empty success) | `OK: {message}` only when the route returns a response body; a route-defined `204 No Content` has no body for any representation |
 | Binary success (an image or a file) | Not text-serializable: a route declared `Binary` keeps its own `Content-Type` and bytes for `Accept: text/plain`, for a detected HTTP tool and for every other client, and it has no `.txt` form (a `.txt` request is `404 NOT_FOUND`); only its error responses follow the negotiation rules |
 | Error | `ERROR: {code}: {message}`, with the same HTTP status as the JSON error |
 | Health (`/api/{api_version}/server/healthz`) | The flat `key: value` layout defined with the health endpoint, no `OK:` line (its JSON is the bare health object) |
@@ -35563,7 +35564,7 @@ func trackingScript(r *http.Request) template.HTML {
 |------|--------|
 | **Container** | `.container` plus ONE width modifier: `container-sm` (forms, 40rem), `container-md` (default, 56rem) or `container-lg` (data tables, 72rem). A page never sets its own width |
 | **Headings** | Exactly one `<h1 class="page-title">`; one `<h2>` per card; `<h3>` inside a card; levels are never skipped; the page title is never repeated in a card |
-| **Back link** | The `.breadcrumb` sits above the `<h1>` and its text is translation keys. It is defined for three areas, and a page outside them has none: (1) the public hubs: every registered page below `/server/preferences` has ONE link to `/server/preferences` (`← Preferences`) and every one below `/server/help` ONE link to `/server/help` (`← Help`); (2) the account hub, when the project implements PART 34: `/users/settings` is the hub and has none, every page below it (`/users/settings/privacy`, `/users/settings/appearance`, the email, password and 2FA pages) has ONE link `← Account settings` to `/users/settings`; every other account page (the profile, the tokens, the sessions) is reached from the account menu and has none; (3) the admin pages: no page has a back link, the `.breadcrumb` holds the trail `Dashboard > {section} > {page}`, built by the layout from the route: `Dashboard` links to `/server/{admin_path}`, `{section}` is the first segment after `{admin_path}` (a name of `validAdminRootPaths`, shown as its sidebar group label) and links to the section's own page when the hierarchy lists one (`/server/{admin_path}/settings`) and is plain text otherwise (`/server/{admin_path}/network/`), and `{page}` is the current page (plain text); the admin's own pages `/server/{admin_path}/{admin_username}/*` use `Dashboard > {admin_username} > {page}` with the middle item plain text. The hubs themselves, the dashboard and every other page have none |
+| **Back link** | The `.breadcrumb` sits above the `<h1>` and its text is translation keys. It is defined for three areas, and a page outside them has none: (1) the public hubs: every registered page below `/server/preferences` has ONE link to `/server/preferences` (`← Preferences`) and every one below `/server/help` ONE link to `/server/help` (`← Help`); (2) the account hub, when the project implements PART 34: `/users/settings` is the hub and has none, every page below it (`/users/settings/privacy`, `/users/settings/appearance`, the email, password and 2FA pages) has ONE link `← Account settings` to `/users/settings`; every other account page (the profile, the tokens, the sessions) is reached from the account menu and has none; (3) the admin pages: no page has a back link, the `.breadcrumb` holds the trail `Dashboard > {section} > {page}`, built by the layout from the route: `Dashboard` links to `/server/{admin_path}`, `{section}` is the first segment after `{admin_path}` (a name of `validAdminRootPaths`, shown as its sidebar group label) and links to that section's registered page at its canonical route when one exists (for example, Network links to `/server/{admin_path}/network`); otherwise it is plain text. `{page}` is the current page (plain text); the admin's own pages `/server/{admin_path}/{admin_username}/*` use `Dashboard > {admin_username} > {page}` with the middle item plain text. The hubs themselves, the dashboard and every other page have none |
 | **Cards** | Content lives in `.section-card`, one concern per card, each labelled by its `<h2>` (`aria-labelledby`). No bare `<h2>` sections on the page background, no card inside a card, no card without a heading. This rule is for the `/server/*` pages only: the homepage `/` follows "Homepage Rendering" and never wraps the project's tool or its results in cards |
 | **Classes** | Only the shared theme classes (see "Shared Theme Classes"). A page never borrows a wrapper class from another page type (a help page is not a `search-section`, a preferences page is not a `paste-view`) and never invents a page-specific wrapper or a class that styles anything. A hook-only name is allowed: a semantic scope or content class such as `about-page`, `privacy-policy`, `tagline` or `key-point` that has NO rule of its own in any stylesheet (it exists for anchors, tests and readable markup; every look comes from the shared classes and components). A hook-only name is only ever ADDED to an element that already carries the catalog class giving it its look: no section, card, grid, button row or code block relies on a hook-only name for its layout, because nothing styles it ("Homepage Rendering") |
 | **Frontend rules** | The "HTML5 & CSS Over JavaScript", "CSS Rules", "JavaScript Rules", "Template Rules" and "CSRF" sections apply unchanged: semantic HTML5 first, no inline `style`, executable `<script>` body (the `application/ld+json` data block is the one exception) or `on*` handler, every state-changing form is a `POST` with the CSRF token, and the page is fully usable without JavaScript |
@@ -35975,20 +35976,20 @@ Language is detected automatically and changed in Preferences. It is never a hea
     </div>
   </section>
 
-  <!-- Data Collection - admin-defined content -->
+  <!-- Data Collection - built-in project data -->
   <section id="data-collection">
     <h2>Data We Collect</h2>
     {{ .Content.DataCollection | markdownToHTML }}
   </section>
 
-  <!-- Data Usage - admin-defined content -->
+  <!-- Data Usage - built-in project data -->
   <!-- Dynamic: GetDataUsageContent() returns data_usage or data_usage_if_sold based on data.sold -->
   <section id="data-usage">
     <h2>How We Use Your Data</h2>
     {{ .Privacy.GetDataUsageContent | markdownToHTML }}
   </section>
 
-  <!-- Data Security - admin-defined content -->
+  <!-- Data Security - built-in project data -->
   <section id="data-security">
     <h2>Data Security</h2>
     {{ .Content.DataSecurity | markdownToHTML }}
@@ -38845,7 +38846,7 @@ Response `data` (inside the standard `{"ok": true, "data": ...}` envelope) for `
 │ Logs                                                                     │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  [Access ▼]  [Last 100 ▼]  [Search...        ]  [Auto-refresh: ON]     │
+│  [Access ▼]  [Last 100 ▼]  [Search...        ]  [Refresh]              │
 │                                                                         │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
 │  │ 2025-01-15 10:30:45  GET  /api/{api_version}/server/healthz 200  12ms  192.168.1.1│    │
@@ -39244,7 +39245,7 @@ Passkey rename PATCH uses `{ "name": "…" }`, trimmed to 1–64 Unicode charact
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/logs` | GET | List log files |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The Logs page uses a user-activated Refresh link that preserves filters and makes one request |
 | `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download one built-in or declared `protocol.{service_id}.{log_id}` log file |
 | `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate a built-in or declared protocol log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
 | `/api/{api_version}/server/{admin_path}/logs/settings` | GET | The log format and syslog settings ("Log settings, export, Fail2ban rules and format test") |
@@ -41228,6 +41229,8 @@ Every row of this table is a BLOCKING error: the template is not loaded (the emb
   "created_at": "2025-01-15T10:30:00Z"
 }
 ```
+
+**Notification ID compatibility.** The canonical external ID is `notif_` plus a ULID. If an existing `admin_notifications.id` or `user_notifications.id` uses another primary-key type, preserve it as an internal key and add nullable `public_id TEXT` with a unique index; backfill every row with a `notif_` ULID. Every `notification_id` route parameter, response record `id`, and WebSocket frame `id` uses `public_id` on that upgraded database, never the internal key. New rows write both IDs. Fresh databases use the canonical text `id` and do not need `public_id`.
 
 `link` is optional and is a same-origin path: it starts with one `/`, never `//`, never contains a scheme, a backslash or a control character, and is checked when the notification is created and again by the client before it navigates (a value that fails the check is dropped, the notification stays without a link). It travels in the stored record and in the WebSocket frame, so a click needs no extra request.
 
@@ -52455,6 +52458,19 @@ release:
     # downstream to jobs that `needs:` the exporting job) - so the export
     # must live upstream, not here
     - echo "${RELEASE_VERSION}" > binaries/version.txt
+    - git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+    - PREV_TAG="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${CI_COMMIT_TAG}^" 2>/dev/null || true)"
+    - RANGE="${CI_COMMIT_TAG}"
+    - if [ -n "$PREV_TAG" ]; then RANGE="${PREV_TAG}..${CI_COMMIT_TAG}"; fi
+    - |
+      {
+        echo "## Changes"
+        git log --no-merges --format='- %s (%h)' "$RANGE"
+        BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+        echo
+        echo "## Breaking changes"
+        echo "${BREAKING:-None.}"
+      } > binaries/release-notes.md
     # Source archive - the job runs in the full repo checkout (not an
     # isolated directory), so already-staged release assets (binaries, sbom,
     # checksums) are excluded to avoid archiving our own output
@@ -52481,7 +52497,7 @@ release:
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Release $CI_COMMIT_TAG"
-    description: "Release created by GitLab CI"
+    description: "./binaries/release-notes.md"
     assets:
       links:
         - name: "${PROJECT_NAME}-linux-amd64"
@@ -54714,7 +54730,7 @@ A script that starts a container, sidecar or network records each exact name and
 - Run the basic tier with `./tests/run_tests.sh` (it runs `docker.sh` only); `incus.sh`, `virt.sh` and `e2e.sh` are separate, explicit runs by the developer
 - A `tests/*.sh` script never calls `make`: `make test` runs `run_tests.sh`, so a script that called `make build` would make the Makefile gate depend on itself. A script that needs a binary builds its own local-platform debug binary with the direct toolchain-container command of "Testing Workflow" step 1; `make build` there is for a developer or an AI session, never for a script
 - `./tests/*` means executable shell scripts in the repository-root `tests/` directory
-- Minimum required scripts: `./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`, `./tests/e2e.sh` (browser E2E — see "Browser E2E Testing" below; standalone entry point, not invoked by `./tests/run_tests.sh`), and `./tests/database_compatibility.sh` (quarterly/manual disposable-local database check requiring no user or service credentials; never invoked by `./tests/run_tests.sh`). `./tests/virt.sh` is OPTIONAL (a project adds it only when a clean OS in a real VM is needed) and is also standalone
+- Minimum required scripts: `./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`, `./tests/e2e.sh` (browser E2E — see "Browser E2E Testing" below; standalone entry point, not invoked by `./tests/run_tests.sh`), and `./tests/database_compatibility.sh` (standalone script for quarterly scheduled or maintenance runs, using disposable local databases and no user or service credentials; never invoked by `./tests/run_tests.sh` or a Makefile target). `./tests/virt.sh` is OPTIONAL (a project adds it only when a clean OS in a real VM is needed) and is also standalone
 - Additional helper scripts are allowed (for example `./tests/test_content_negotiation.sh`)
 - These scripts complement binary coverage; they do **NOT** replace required Go unit tests in `*_test.go`
 
@@ -70948,7 +70964,7 @@ List accepts `cursor` (opaque, default first page), `limit` (default 50, maximum
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/{api_version}/server/{admin_path}/logs` | GET | List log files |
-| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The page's auto-refresh is a plain meta refresh of the page itself ("Logs" page), which re-renders the first page with the same filters, so it adds no API behavior |
+| `/api/{api_version}/server/{admin_path}/logs/{type}` | GET | Get newest-first entries for one built-in log or declared `protocol.{service_id}.{log_id}` log; query `limit` (default 100, maximum 500), `cursor` (opaque next-page cursor), `q` (case-insensitive literal substring over the rendered message and structured non-secret fields), and optional UTC RFC 3339 `since`/`until` (inclusive lower/exclusive upper bounds). Response is `{entries, next_cursor}`; no regex, arbitrary sort, or unbounded result. The Logs page uses a user-activated Refresh link that preserves filters and makes one request |
 | `/api/{api_version}/server/{admin_path}/logs/{type}/download` | GET | Download one built-in or declared `protocol.{service_id}.{log_id}` log file |
 | `/api/{api_version}/server/{admin_path}/logs/{type}` | DELETE | Truncate a built-in or declared protocol log file (every type except `audit`; for `audit` it answers `403` with the code `FORBIDDEN`, because the audit log is append-only) |
 
@@ -72009,7 +72025,7 @@ When using remote database, the same tables are created but with appropriate typ
 
 **Year 2038 regression coverage.** Numeric Unix-seconds values use signed 64-bit representations; SQL date/time columns use the driver-specific type in the table above. A schema may explicitly declare an RFC 3339 UTC text timestamp, written with a `Z` suffix and parsed by the shared timestamp parser; no timestamp column, variable, API value or wire field narrows epoch seconds to 32 bits. The ordinary unit-test suite checks conversion, parsing and serialization at Unix seconds `2147483647` (`2038-01-19T03:14:07Z`), `2147483648` (one second later), `2208988800` (`2040-01-01T00:00:00Z`) and `253402300799` (`9999-12-31T23:59:59Z`), including round-trips through every schema-declared text timestamp. These tests run with the normal unit-test gate and do not require a database.
 
-The separate `./tests/database_compatibility.sh` suite is a manual test target and runs at least quarterly through each provider's scheduled CI trigger where supported. It also runs when a database driver, schema, or date/time mapping changes; it is never part of `make test` or ordinary push/pull-request gates. It uses only disposable local database instances in an isolated test environment, never production or managed services, and never requires, creates, stores, logs, or commits user, project, production, or managed-service credentials. It exercises every SQL driver supported by this template: bind and read back the signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402300799`, and round-trip the matching UTC date/time values `2038-01-19T03:14:07Z`, `2038-01-19T03:14:08Z`, `2040-01-01T00:00:00Z`, and `9999-12-31T23:59:59Z` using each driver's mapped types. For each schema-declared text timestamp, assert the column remains textual and round-trip the same RFC 3339 UTC values through the application parser. It asserts that schema types match the mapping table and fails on truncation, overflow, mapping mismatch, or changed values. MySQL and MariaDB must use `DATETIME`, never `TIMESTAMP`, so range behavior does not depend on server version or platform. The test binds values directly and does not depend on database-side Unix-time conversion functions. See [MySQL date and time types](https://dev.mysql.com/doc/refman/8.4/en/datetime.html) and [MariaDB `TIMESTAMP`](https://mariadb.com/docs/server/reference/data-types/date-and-time-data-types/timestamp).
+The standalone `./tests/database_compatibility.sh` script runs directly from a quarterly scheduled CI job where supported and after a database driver, schema, or date/time mapping changes. It is never part of `make test` or exposed as a Makefile target; the fixed Makefile target set stays unchanged. It uses only disposable local database instances in an isolated test environment, never production or managed services, and never requires, creates, stores, logs, or commits user, project, production, or managed-service credentials. It exercises every SQL driver supported by this template: bind and read back the signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402300799`, and round-trip the matching UTC date/time values `2038-01-19T03:14:07Z`, `2038-01-19T03:14:08Z`, `2040-01-01T00:00:00Z`, and `9999-12-31T23:59:59Z` using each driver's mapped types. For each schema-declared text timestamp, assert the column remains textual and round-trip the same RFC 3339 UTC values through the application parser. It asserts that schema types match the mapping table and fails on truncation, overflow, mapping mismatch, or changed values. MySQL and MariaDB must use `DATETIME`, never `TIMESTAMP`, so range behavior does not depend on server version or platform. The test binds values directly and does not depend on database-side Unix-time conversion functions. See [MySQL date and time types](https://dev.mysql.com/doc/refman/8.4/en/datetime.html) and [MariaDB `TIMESTAMP`](https://mariadb.com/docs/server/reference/data-types/date-and-time-data-types/timestamp).
 
 ## Database Schema
 
@@ -75158,7 +75174,7 @@ make docker
 ## DATE/TIME AND DATABASE COMPATIBILITY CHECKLIST
 
 - [ ] The ordinary unit-test suite covers signed 64-bit epoch values `2147483647`, `2147483648`, `2208988800`, and `253402300799`, including schema-declared text timestamp round-trips; these checks need no database and run with the normal test gate
-- [ ] `./tests/database_compatibility.sh` uses only disposable local databases and never requires, creates, stores, logs, or commits user, project, production, or managed-service credentials; it verifies each supported SQL driver against the schema mapping table (MySQL/MariaDB use `DATETIME`, never `TIMESTAMP`), runs at least quarterly through scheduled CI where supported and after driver/schema/date-time mapping changes, and stays manual outside `make test` and ordinary push/PR gates
+- [ ] `./tests/database_compatibility.sh` uses only disposable local databases and never requires, creates, stores, logs, or commits user, project, production, or managed-service credentials; it verifies each supported SQL driver against the schema mapping table (MySQL/MariaDB use `DATETIME`, never `TIMESTAMP`), runs directly from quarterly scheduled CI where supported and after driver/schema/date-time mapping changes, and is excluded from `make test` and from the fixed Makefile target set
 
 ## SECURITY AUDIT CHECKLIST
 
