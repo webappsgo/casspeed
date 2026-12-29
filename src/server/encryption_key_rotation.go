@@ -6,7 +6,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -303,7 +302,7 @@ func reencryptEncryptionKeyData(ctx context.Context, rotationStore store.Encrypt
 	if err := reencryptUserDataExports(filepath.Join(dataDir, "exports"), previousKey, currentKey); err != nil {
 		return err
 	}
-	return reencryptComplianceBreaches(filepath.Join(filepath.Dir(secretsPath), "compliance-breaches.json"), previousKey, currentKey)
+	return nil
 }
 
 func reencryptClusterSecretRows(ctx context.Context, secretStore store.ClusterSecretsStore, previousKey, currentKey []byte) error {
@@ -504,57 +503,6 @@ func reencryptUserDataExports(directory string, previousKey, currentKey []byte) 
 		}
 	}
 	return nil
-}
-
-func reencryptComplianceBreaches(path string, previousKey, currentKey []byte) error {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var envelope struct {
-		Version    int    `json:"version"`
-		Nonce      []byte `json:"nonce"`
-		Ciphertext []byte `json:"ciphertext"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Version != 1 || len(envelope.Nonce) == 0 || len(envelope.Ciphertext) == 0 {
-		return errors.New("encrypted compliance data has an invalid format")
-	}
-	open := func(key []byte) ([]byte, error) {
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			return nil, err
-		}
-		aead, err := cipher.NewGCM(block)
-		if err != nil {
-			return nil, err
-		}
-		return aead.Open(nil, envelope.Nonce, envelope.Ciphertext, []byte("casspeed-compliance-breaches-v1"))
-	}
-	if _, err := open(currentKey); err == nil {
-		return nil
-	}
-	plaintext, err := open(previousKey)
-	if err != nil {
-		return errors.New("encrypted compliance data cannot be decrypted by either rotation key")
-	}
-	sealed, err := encryptAEADEnvelope(currentKey, plaintext, []byte("casspeed-compliance-breaches-v1"))
-	if err != nil {
-		return err
-	}
-	nonceSize := 12
-	rotated := struct {
-		Version    int    `json:"version"`
-		Nonce      []byte `json:"nonce"`
-		Ciphertext []byte `json:"ciphertext"`
-	}{Version: 1, Nonce: sealed[:nonceSize], Ciphertext: sealed[nonceSize:]}
-	encoded, err := json.Marshal(rotated)
-	if err != nil {
-		return err
-	}
-	return writeSyncedPrivateFile(path, encoded)
 }
 
 func reencryptYAMLValue(value any, previousKey, currentKey []byte) (any, bool, error) {

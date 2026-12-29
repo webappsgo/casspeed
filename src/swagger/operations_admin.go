@@ -194,5 +194,19 @@ func adminOperations() []Operation {
 			op(http.MethodPost, base+"/{provider}/test", "testAdmin"+prefix+"Provider", "Test "+strings.ToUpper(kind)+" provider", "Test connectivity and configuration for one "+strings.ToUpper(kind)+" provider.", "200", true),
 		)
 	}
+	for index := range operations {
+		switch operations[index].OperationID {
+		case "createAdminComplianceReport":
+			operations[index].RequestBody["required"] = false
+		case "getAdminComplianceReport":
+			operations[index].Description = "Return 202 while the report is queued or running, 200 with its immutable snapshot when ready, 500 with code REPORT_FAILED when generation failed, or 404 when unknown or expired."
+			operations[index].Responses = map[string]any{
+				"200": response("200")["200"],
+				"202": response("202")["202"],
+				"404": response("404")["404"],
+				"500": response("500")["500"],
+			}
+		}
+	}
 	return operations
 }

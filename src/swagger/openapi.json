@@ -6353,7 +6353,7 @@
               }
             }
           },
-          "required": true
+          "required": false
         },
         "responses": {
           "202": {
@@ -6377,7 +6377,7 @@
     },
     "/server/{adminPath}/compliance/report/{reportID}": {
       "get": {
-        "description": "Return a generated compliance report.",
+        "description": "Return 202 while the report is queued or running, 200 with its immutable snapshot when ready, 500 with code REPORT_FAILED when generation failed, or 404 when unknown or expired.",
         "operationId": "getAdminComplianceReport",
         "parameters": [
           {
@@ -6399,6 +6399,39 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Operation result"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Operation result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Operation result"
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {

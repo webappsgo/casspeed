@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -74,6 +75,10 @@ type adminBreach struct {
 	Timeline                    []adminBreachEvent      `json:"timeline"`
 	Compliance                  []string                `json:"compliance"`
 	NotifyDeadline              time.Time               `json:"notify_deadline"`
+	databaseExpectedStatus      *string
+	databaseExpectedUpdated     int64
+	databaseExpectedEvents      int
+	databaseCreatedAt           int64
 }
 
 func (breach *adminBreach) UnmarshalJSON(raw []byte) error {
@@ -128,13 +133,25 @@ func (breach *adminBreach) UnmarshalJSON(raw []byte) error {
 type adminBreachStore struct {
 	Breaches []adminBreach           `json:"breaches"`
 	Reports  []adminComplianceReport `json:"reports,omitempty"`
+	revision *int64
 }
 
 type adminComplianceReport struct {
-	ID          string         `json:"id"`
-	GeneratedAt time.Time      `json:"generated_at"`
-	Status      string         `json:"status"`
-	Snapshot    map[string]any `json:"snapshot"`
+	ID                      string         `json:"id"`
+	GeneratedAt             time.Time      `json:"generated_at"`
+	Status                  string         `json:"status"`
+	Snapshot                map[string]any `json:"snapshot"`
+	Standard                string         `json:"-"`
+	RequestedBy             string         `json:"-"`
+	CreatedAt               time.Time      `json:"-"`
+	StartedAt               *time.Time     `json:"-"`
+	ReadyAt                 *time.Time     `json:"-"`
+	ExpiresAt               *time.Time     `json:"-"`
+	SHA256                  string         `json:"-"`
+	Error                   string         `json:"-"`
+	databaseExpectedState   *string
+	databaseExpectedUpdated int64
+	databaseUpdatedAt       int64
 }
 
 type complianceStandard struct {
@@ -163,7 +180,7 @@ func (s *Server) adminBreachPath() string {
 	return filepath.Join(filepath.Dir(s.ConfigPath), "compliance-breaches.json")
 }
 
-func (s *Server) loadAdminBreaches() (adminBreachStore, error) {
+func (s *Server) loadLegacyAdminBreaches() (adminBreachStore, error) {
 	var data adminBreachStore
 	raw, err := os.ReadFile(s.adminBreachPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -193,7 +210,6 @@ func (s *Server) loadAdminBreaches() (adminBreachStore, error) {
 		return data, err
 	}
 	plaintext, err := aead.Open(nil, envelope.Nonce, envelope.Ciphertext, []byte("casspeed-compliance-breaches-v1"))
-	usedPreviousKey := false
 	if err != nil {
 		previous := s.previousEncryptionKeyForRead()
 		if len(previous) != 32 {
@@ -203,18 +219,12 @@ func (s *Server) loadAdminBreaches() (adminBreachStore, error) {
 		if err != nil {
 			return data, errors.New("compliance breach data failed authentication")
 		}
-		usedPreviousKey = true
 	}
 	if err := json.Unmarshal(plaintext, &data); err != nil {
 		return data, err
 	}
 	if data.Breaches == nil {
 		data.Breaches = []adminBreach{}
-	}
-	if usedPreviousKey {
-		if err := s.saveAdminBreaches(data); err != nil {
-			return data, errors.New("compliance breach data could not be re-encrypted")
-		}
 	}
 	return data, nil
 }
@@ -237,7 +247,7 @@ func marshalAdminBreaches(data adminBreachStore) ([]byte, error) {
 	return json.Marshal(persisted)
 }
 
-func (s *Server) saveAdminBreaches(data adminBreachStore) error {
+func (s *Server) saveLegacyAdminBreaches(data adminBreachStore) error {
 	path := s.adminBreachPath()
 	key := s.currentEncryptionKey()
 	if len(key) != 32 {
@@ -294,6 +304,197 @@ func (s *Server) saveAdminBreaches(data adminBreachStore) error {
 		return err
 	}
 	return nil
+}
+
+func (s *Server) loadAdminBreaches() (adminBreachStore, error) {
+	database, ok := s.Store.(store.ComplianceDatabaseStore)
+	if !ok {
+		return s.loadLegacyAdminBreaches()
+	}
+	state, err := database.LoadComplianceDatabaseState(context.Background())
+	if err != nil {
+		return adminBreachStore{}, err
+	}
+	if !state.LegacyMigrated {
+		legacy, legacyErr := s.loadLegacyAdminBreaches()
+		if legacyErr != nil {
+			return adminBreachStore{}, fmt.Errorf("read legacy compliance data: %w", legacyErr)
+		}
+		knownBreaches := make(map[string]struct{}, len(state.Breaches))
+		for _, breach := range state.Breaches {
+			knownBreaches[breach.ID] = struct{}{}
+		}
+		for _, breach := range legacy.Breaches {
+			if _, exists := knownBreaches[breach.ID]; !exists {
+				state.Breaches = append(state.Breaches, breachToDatabase(breach))
+			}
+		}
+		knownReports := make(map[string]struct{}, len(state.Reports))
+		for _, report := range state.Reports {
+			knownReports[report.ID] = struct{}{}
+		}
+		for _, report := range legacy.Reports {
+			if _, exists := knownReports[report.ID]; !exists {
+				state.Reports = append(state.Reports, reportToDatabase(report))
+			}
+		}
+		if state.Revision, err = database.SaveComplianceDatabaseState(context.Background(), state); err != nil {
+			return adminBreachStore{}, fmt.Errorf("import legacy compliance data: %w", err)
+		}
+		if err := os.Remove(s.adminBreachPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return adminBreachStore{}, fmt.Errorf("remove imported compliance file: %w", err)
+		}
+		state, err = database.LoadComplianceDatabaseState(context.Background())
+		if err != nil {
+			return adminBreachStore{}, err
+		}
+	}
+	data, err := breachStoreFromDatabase(state)
+	if err != nil {
+		return adminBreachStore{}, err
+	}
+	now := time.Now().UTC()
+	recovered := false
+	for index := range data.Reports {
+		report := &data.Reports[index]
+		if report.Status == "running" && report.StartedAt != nil && now.Sub(*report.StartedAt) > 10*time.Minute {
+			report.Status = "queued"
+			report.StartedAt = nil
+			recovered = true
+		}
+	}
+	if recovered {
+		if err := s.saveAdminBreaches(data); err != nil {
+			return adminBreachStore{}, err
+		}
+	}
+	return data, nil
+}
+
+func (s *Server) saveAdminBreaches(data adminBreachStore) error {
+	database, ok := s.Store.(store.ComplianceDatabaseStore)
+	if !ok {
+		return s.saveLegacyAdminBreaches(data)
+	}
+	state := store.ComplianceDatabaseState{Breaches: make([]store.ComplianceDatabaseBreach, 0, len(data.Breaches)), Reports: make([]store.ComplianceDatabaseReport, 0, len(data.Reports))}
+	if data.revision != nil {
+		state.Revision = *data.revision
+	}
+	for _, breach := range data.Breaches {
+		state.Breaches = append(state.Breaches, breachToDatabase(breach))
+	}
+	for _, report := range data.Reports {
+		state.Reports = append(state.Reports, reportToDatabase(report))
+	}
+	revision, err := database.SaveComplianceDatabaseState(context.Background(), state)
+	if err != nil {
+		return err
+	}
+	if data.revision != nil {
+		*data.revision = revision
+	} else {
+		data.revision = &revision
+	}
+	for index := range data.Breaches {
+		data.Breaches[index].databaseExpectedStatus = state.Breaches[index].ExpectedStatus
+		data.Breaches[index].databaseExpectedUpdated = state.Breaches[index].ExpectedUpdated
+		data.Breaches[index].databaseExpectedEvents = len(data.Breaches[index].Timeline)
+		data.Breaches[index].databaseCreatedAt = state.Breaches[index].CreatedAt
+	}
+	for index := range data.Reports {
+		data.Reports[index].databaseExpectedState = state.Reports[index].ExpectedState
+		data.Reports[index].databaseExpectedUpdated = state.Reports[index].ExpectedUpdated
+		data.Reports[index].databaseUpdatedAt = state.Reports[index].UpdatedAt
+		data.Reports[index].CreatedAt = state.Reports[index].CreatedAt
+	}
+	return nil
+}
+
+func writeComplianceStoreError(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, store.ErrComplianceStateConflict) {
+		status = http.StatusConflict
+	}
+	writeUserJSON(w, status, map[string]any{"ok": false, "error": localizedHTTPMessage(r, status)})
+}
+
+func breachToDatabase(breach adminBreach) store.ComplianceDatabaseBreach {
+	affectedData, _ := json.Marshal(breach.AffectedData)
+	compliance, _ := json.Marshal(breach.Compliance)
+	metadata, _ := json.Marshal(struct {
+		NotificationCounts          string                  `json:"notification_counts,omitempty"`
+		NotificationCountsAudited   bool                    `json:"notification_counts_audited,omitempty"`
+		NotificationSnapshotAudited bool                    `json:"notification_snapshot_audited,omitempty"`
+		PendingAuditEvents          []adminBreachAuditEvent `json:"pending_audit_events,omitempty"`
+		Timeline                    []adminBreachEvent      `json:"timeline_metadata,omitempty"`
+	}{breach.NotificationCounts, breach.NotificationCountsAudited, breach.NotificationSnapshotAudited, breach.PendingAuditEvents, breach.Timeline})
+	createdAt := breach.databaseCreatedAt
+	if createdAt == 0 {
+		createdAt = breach.DiscoveredAt.UTC().Unix()
+		if breach.DiscoveredAt.IsZero() {
+			createdAt = time.Now().UTC().Unix()
+		}
+	}
+	result := store.ComplianceDatabaseBreach{ID: breach.ID, Status: breach.Status, Severity: breach.Severity, Type: breach.Type, Summary: breach.Summary, Description: breach.Description, OccurredAt: breach.OccurredAt, DiscoveredAt: breach.DiscoveredAt, DetectedBy: breach.DetectedBy, DetectionMethod: breach.DetectionMethod, AffectedDataJSON: string(affectedData), AffectedCount: breach.AffectedUsers, Containment: breach.Containment, RootCause: breach.RootCause, Remediation: breach.Remediation, ContainedAt: breach.ContainedAt, NotifiedAt: breach.NotifiedAt, ResolvedAt: breach.ResolvedAt, ComplianceJSON: string(compliance), NotifyDeadline: breach.NotifyDeadline, MetadataJSON: metadata, ExpectedStatus: breach.databaseExpectedStatus, ExpectedUpdated: breach.databaseExpectedUpdated, ExpectedEvents: breach.databaseExpectedEvents, CreatedAt: createdAt, UpdatedAt: breach.databaseExpectedUpdated}
+	for _, event := range breach.Timeline {
+		result.Events = append(result.Events, store.ComplianceDatabaseEvent{At: event.At, Actor: event.Actor, Action: event.Action, Details: event.Details})
+	}
+	return result
+}
+
+func reportToDatabase(report adminComplianceReport) store.ComplianceDatabaseReport {
+	snapshot, _ := json.Marshal(report.Snapshot)
+	createdAt := report.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = report.GeneratedAt
+	}
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	return store.ComplianceDatabaseReport{ID: report.ID, Standard: report.Standard, State: report.Status, RequestedBy: report.RequestedBy, CreatedAt: createdAt, StartedAt: report.StartedAt, ReadyAt: report.ReadyAt, ExpiresAt: report.ExpiresAt, Snapshot: snapshot, SHA256: report.SHA256, Error: report.Error, ExpectedState: report.databaseExpectedState, ExpectedUpdated: report.databaseExpectedUpdated, UpdatedAt: report.databaseUpdatedAt}
+}
+
+func breachStoreFromDatabase(state store.ComplianceDatabaseState) (adminBreachStore, error) {
+	data := adminBreachStore{Breaches: make([]adminBreach, 0, len(state.Breaches)), Reports: make([]adminComplianceReport, 0, len(state.Reports)), revision: &state.Revision}
+	for _, record := range state.Breaches {
+		var affected []string
+		var compliance []string
+		var metadata struct {
+			NotificationCounts          string                  `json:"notification_counts"`
+			NotificationCountsAudited   bool                    `json:"notification_counts_audited"`
+			NotificationSnapshotAudited bool                    `json:"notification_snapshot_audited"`
+			PendingAuditEvents          []adminBreachAuditEvent `json:"pending_audit_events"`
+			Timeline                    []adminBreachEvent      `json:"timeline_metadata"`
+		}
+		if err := json.Unmarshal([]byte(record.AffectedDataJSON), &affected); err != nil {
+			return data, err
+		}
+		if err := json.Unmarshal([]byte(record.ComplianceJSON), &compliance); err != nil {
+			return data, err
+		}
+		if err := json.Unmarshal(record.MetadataJSON, &metadata); err != nil {
+			return data, err
+		}
+		breach := adminBreach{ID: record.ID, Status: record.Status, Severity: record.Severity, Type: record.Type, Summary: record.Summary, Description: record.Description, OccurredAt: record.OccurredAt, DiscoveredAt: record.DiscoveredAt, DetectedAt: record.DiscoveredAt, DetectedBy: record.DetectedBy, DetectionMethod: record.DetectionMethod, AffectedData: affected, AffectedUsers: record.AffectedCount, Containment: record.Containment, RootCause: record.RootCause, Remediation: record.Remediation, ContainedAt: record.ContainedAt, NotifiedAt: record.NotifiedAt, ResolvedAt: record.ResolvedAt, Compliance: compliance, NotifyDeadline: record.NotifyDeadline, NotificationCounts: metadata.NotificationCounts, NotificationCountsAudited: metadata.NotificationCountsAudited, NotificationSnapshotAudited: metadata.NotificationSnapshotAudited, PendingAuditEvents: metadata.PendingAuditEvents, databaseExpectedStatus: record.ExpectedStatus, databaseExpectedUpdated: record.ExpectedUpdated, databaseExpectedEvents: record.ExpectedEvents, databaseCreatedAt: record.CreatedAt}
+		for index, event := range record.Events {
+			if index < len(metadata.Timeline) && metadata.Timeline[index].At.Equal(event.At) && metadata.Timeline[index].Action == event.Action {
+				breach.Timeline = append(breach.Timeline, metadata.Timeline[index])
+			} else {
+				breach.Timeline = append(breach.Timeline, adminBreachEvent{At: event.At, Actor: event.Actor, Action: event.Action, Details: event.Details})
+			}
+		}
+		data.Breaches = append(data.Breaches, breach)
+	}
+	for _, record := range state.Reports {
+		var snapshot map[string]any
+		if len(record.Snapshot) > 0 && string(record.Snapshot) != "null" {
+			if err := json.Unmarshal(record.Snapshot, &snapshot); err != nil {
+				return data, err
+			}
+		}
+		data.Reports = append(data.Reports, adminComplianceReport{ID: record.ID, GeneratedAt: record.CreatedAt, Status: record.State, Snapshot: snapshot, Standard: record.Standard, RequestedBy: record.RequestedBy, CreatedAt: record.CreatedAt, StartedAt: record.StartedAt, ReadyAt: record.ReadyAt, ExpiresAt: record.ExpiresAt, SHA256: record.SHA256, Error: record.Error, databaseExpectedState: record.ExpectedState, databaseExpectedUpdated: record.ExpectedUpdated, databaseUpdatedAt: record.UpdatedAt})
+	}
+	return data, nil
 }
 
 func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +607,11 @@ func (s *Server) handleAdminComplianceAPI(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleAdminComplianceReportCreate(w http.ResponseWriter, r *http.Request) {
+	adminID, authenticated := adminIDFromRequest(r)
+	if !authenticated {
+		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized)})
+		return
+	}
 	var input struct {
 		Standard string `json:"standard"`
 	}
@@ -420,9 +626,9 @@ func (s *Server) handleAdminComplianceReportCreate(w http.ResponseWriter, r *htt
 		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
-	id, err := s.createAdminComplianceReport()
+	id, err := s.createAdminComplianceReportFor(input.Standard, strconv.Itoa(adminID))
 	if err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		writeComplianceStoreError(w, r, err)
 		return
 	}
 	s.auditComplianceEvent(r, "compliance.report_queued", id, "", "queued")
@@ -431,6 +637,10 @@ func (s *Server) handleAdminComplianceReportCreate(w http.ResponseWriter, r *htt
 }
 
 func (s *Server) createAdminComplianceReport() (string, error) {
+	return s.createAdminComplianceReportFor("", "")
+}
+
+func (s *Server) createAdminComplianceReportFor(standard, requestedBy string) (string, error) {
 	complianceFileMu.Lock()
 	defer complianceFileMu.Unlock()
 	data, err := s.loadAdminBreaches()
@@ -442,7 +652,8 @@ func (s *Server) createAdminComplianceReport() (string, error) {
 		return "", err
 	}
 	id := "cr_" + hex.EncodeToString(random[:])
-	data.Reports = append(data.Reports, adminComplianceReport{ID: id, GeneratedAt: time.Now().UTC(), Status: "queued"})
+	now := time.Now().UTC()
+	data.Reports = append(data.Reports, adminComplianceReport{ID: id, GeneratedAt: now, CreatedAt: now, Standard: standard, RequestedBy: requestedBy, Status: "queued"})
 	if err := s.saveAdminBreaches(data); err != nil {
 		return "", err
 	}
@@ -450,6 +661,26 @@ func (s *Server) createAdminComplianceReport() (string, error) {
 }
 
 func (s *Server) generateAdminComplianceReport(id, standardID string) {
+	complianceFileMu.Lock()
+	data, err := s.loadAdminBreaches()
+	if err != nil {
+		complianceFileMu.Unlock()
+		return
+	}
+	claimed := false
+	for index := range data.Reports {
+		if data.Reports[index].ID == id && data.Reports[index].Status == "queued" {
+			now := time.Now().UTC()
+			data.Reports[index].Status = "running"
+			data.Reports[index].StartedAt = &now
+			claimed = s.saveAdminBreaches(data) == nil
+			break
+		}
+	}
+	complianceFileMu.Unlock()
+	if !claimed {
+		return
+	}
 	standards := s.complianceStandards()
 	if standardID != "" {
 		filtered := make([]complianceStandard, 0, 1)
@@ -463,6 +694,42 @@ func (s *Server) generateAdminComplianceReport(id, standardID string) {
 	scores, findings := s.complianceAssessment(standards)
 	now := time.Now().UTC()
 	snapshot := map[string]any{"id": id, "generated_at": now, "standards": standards, "scores": scores, "findings": findings}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		s.markAdminComplianceReportFailed(id, "REPORT_GENERATION_FAILED")
+		return
+	}
+	digest := sha256.Sum256(encoded)
+	complianceFileMu.Lock()
+	data, err = s.loadAdminBreaches()
+	if err != nil {
+		complianceFileMu.Unlock()
+		return
+	}
+	for index := range data.Reports {
+		if data.Reports[index].ID != id || data.Reports[index].Status != "running" {
+			continue
+		}
+		data.Reports[index].GeneratedAt = now
+		data.Reports[index].Status = "ready"
+		data.Reports[index].Snapshot = snapshot
+		data.Reports[index].ReadyAt = &now
+		expires := now.Add(7 * 24 * time.Hour)
+		data.Reports[index].ExpiresAt = &expires
+		data.Reports[index].SHA256 = hex.EncodeToString(digest[:])
+		saveErr := s.saveAdminBreaches(data)
+		complianceFileMu.Unlock()
+		if saveErr == nil && s.Logger != nil && s.Logger.Audit != nil {
+			s.Logger.Audit.Printf("compliance.report_ready id=%q\n", id)
+		} else if saveErr != nil {
+			s.markAdminComplianceReportFailed(id, "REPORT_PERSISTENCE_FAILED")
+		}
+		return
+	}
+	complianceFileMu.Unlock()
+}
+
+func (s *Server) markAdminComplianceReportFailed(id, errorCode string) {
 	complianceFileMu.Lock()
 	defer complianceFileMu.Unlock()
 	data, err := s.loadAdminBreaches()
@@ -470,17 +737,40 @@ func (s *Server) generateAdminComplianceReport(id, standardID string) {
 		return
 	}
 	for index := range data.Reports {
-		if data.Reports[index].ID != id || data.Reports[index].Status != "queued" {
+		if data.Reports[index].ID != id || data.Reports[index].Status != "running" {
 			continue
 		}
-		data.Reports[index].GeneratedAt = now
-		data.Reports[index].Status = "ready"
-		data.Reports[index].Snapshot = snapshot
-		if s.saveAdminBreaches(data) == nil && s.Logger != nil && s.Logger.Audit != nil {
-			s.Logger.Audit.Printf("compliance.report_ready id=%q\n", id)
+		data.Reports[index].Status = "failed"
+		data.Reports[index].Error = errorCode
+		if err := s.saveAdminBreaches(data); err != nil {
+			return
+		}
+		if s.Logger != nil && s.Logger.Audit != nil {
+			s.Logger.Audit.Printf("compliance.report_failed id=%q code=%q\n", id, errorCode)
 		}
 		return
 	}
+}
+
+func (s *Server) processComplianceReportQueue(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	complianceFileMu.Lock()
+	data, err := s.loadAdminBreaches()
+	complianceFileMu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, report := range data.Reports {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if report.Status == "queued" {
+			s.generateAdminComplianceReport(report.ID, report.Standard)
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleAdminComplianceReportRead(w http.ResponseWriter, r *http.Request) {
@@ -497,8 +787,16 @@ func (s *Server) handleAdminComplianceReportRead(w http.ResponseWriter, r *http.
 	}
 	for _, report := range data.Reports {
 		if report.ID == id {
-			if report.Status == "queued" {
-				writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "report_id": id, "status": "queued"})
+			if report.ExpiresAt != nil && !report.ExpiresAt.After(time.Now().UTC()) {
+				writeUserJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusNotFound)})
+				return
+			}
+			if report.Status == "queued" || report.Status == "running" {
+				writeUserJSON(w, http.StatusAccepted, map[string]any{"ok": true, "report_id": id, "status": report.Status})
+				return
+			}
+			if report.Status == "failed" {
+				writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "report_id": id, "code": "REPORT_FAILED", "error": report.Error})
 				return
 			}
 			if report.Status != "ready" {
@@ -705,7 +1003,7 @@ func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request)
 	data.Breaches = append(data.Breaches, breach)
 	breach = data.Breaches[len(data.Breaches)-1]
 	if err := s.saveAdminBreaches(data); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		writeComplianceStoreError(w, r, err)
 		return
 	}
 	if err := s.flushBreachAuditEvents(&data, &data.Breaches[len(data.Breaches)-1]); err != nil {
@@ -988,7 +1286,7 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 		details = fmt.Sprintf("snapshot_size=%d queued=%d sent=0 failed=0", snapshotSize, queued)
 		breach.Timeline = append(breach.Timeline, adminBreachEvent{At: attemptAt, Actor: actor, Action: action, Details: details, SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())})
 		if err := s.saveAdminBreaches(data); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+			writeComplianceStoreError(w, r, err)
 			return
 		}
 		if err := s.auditBreachNotificationSnapshot(breach); err != nil {
@@ -996,7 +1294,7 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 			return
 		}
 		if err := s.saveAdminBreaches(data); err != nil {
-			writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+			writeComplianceStoreError(w, r, err)
 			return
 		}
 		writeUserJSON(w, http.StatusOK, map[string]any{"ok": true, "breach": breach})
@@ -1011,7 +1309,7 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 	breach.Timeline = append(breach.Timeline, adminBreachEvent{At: time.Now().UTC(), Actor: actor, Action: action, Details: details, SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())})
 	breach.PendingAuditEvents = append(breach.PendingAuditEvents, adminBreachAuditEvent{Event: "compliance.breach." + action, Data: map[string]interface{}{"breach_id": breach.ID, "actor_id": actor, "source": "api", "ip": r.RemoteAddr}})
 	if err := s.saveAdminBreaches(data); err != nil {
-		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
+		writeComplianceStoreError(w, r, err)
 		return
 	}
 	if err := s.flushBreachAuditEvents(&data, breach); err != nil {
@@ -1284,7 +1582,7 @@ func (s *Server) handleClusterNodeToken(w http.ResponseWriter, r *http.Request, 
 	}
 	shared, ok := s.Store.(store.SharedClusterNodeStore)
 	if !ok || !shared.IsSharedClusterStore() || s.Config == nil || (s.Config.Server.Cache.Type != "valkey" && s.Config.Server.Cache.Type != "redis") {
-		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "cluster_not_ready", "message": localizedHTTPMessage(r, http.StatusConflict),})
+		writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "cluster_not_ready", "message": localizedHTTPMessage(r, http.StatusConflict)})
 		return
 	}
 	node, err := s.ensureLocalClusterNode(r, nodes, time.Now().UTC())
@@ -1319,7 +1617,7 @@ func (s *Server) handleClusterNodeToken(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := nodes.CreateClusterJoinToken(r.Context(), store.ClusterJoinToken{ID: id, TokenHash: hex.EncodeToString(hash[:]), CreatedBy: createdBy, Hostname: hostname, Label: label, CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}); err != nil {
 		if errors.Is(err, store.ErrClusterJoinTokenPending) {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict),})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})
@@ -1436,7 +1734,7 @@ func (s *Server) handleClusterNodeAPIKeyJoin(w http.ResponseWriter, r *http.Requ
 	now := time.Now().UTC()
 	if err := nodes.CreateClusterJoinToken(r.Context(), store.ClusterJoinToken{ID: tokenID, TokenHash: hex.EncodeToString(tokenHash[:]), CreatedBy: "cluster_api_key", Hostname: hostname, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
 		if errors.Is(err, store.ErrClusterJoinTokenPending) {
-			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict),})
+			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "join_token_pending", "message": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		writeUserJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusInternalServerError)})

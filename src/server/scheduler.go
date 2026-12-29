@@ -140,6 +140,7 @@ func (s *Server) initializeScheduler(timezone string) error {
 		s.configuredSchedulerTask("token_cleanup", "Token and CAPTCHA cleanup", "*/15 * * * *", s.cleanupTokens),
 		s.configuredSchedulerTask("privacy_request_worker", "Process privacy export and deletion requests", "*/1 * * * *", s.processPrivacyRequests),
 		s.configuredSchedulerTask("breach_notification_worker", "Deliver queued breach notifications", "*/1 * * * *", s.processBreachNotifications),
+		s.configuredSchedulerTask("compliance_report_worker", "Generate queued compliance reports", "*/1 * * * *", s.processComplianceReportQueue),
 		s.configuredSchedulerTask("webhook_delivery_worker", "Deliver configured webhook notifications", "*/1 * * * *", s.processWebhookDeliveries),
 		s.configuredSchedulerTask("learned_origins_cleanup", "Expire trusted-proxy learned origins", "0 3 * * *", s.cleanupLearnedOrigins),
 		s.configuredSchedulerTask("privacy_request_cleanup", "Expire privacy exports and request history", "45 3 * * *", s.cleanupUserPrivacyRequests),
@@ -1037,6 +1038,13 @@ func (s *Server) cleanupSecurityData(ctx context.Context) error {
 	}
 	if err := s.SecurityKeypair.CleanupOldPrivateKey(time.Now().UTC()); err != nil {
 		return fmt.Errorf("remove retired security key: %w", err)
+	}
+	if cleanup, ok := s.Store.(interface {
+		CleanupExpiredComplianceReports(context.Context, time.Time) (int64, error)
+	}); ok {
+		if _, err := cleanup.CleanupExpiredComplianceReports(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("remove expired compliance reports: %w", err)
+		}
 	}
 	if cleanup, ok := s.Store.(interface {
 		CleanupPremigrationSnapshots(context.Context, time.Time) error

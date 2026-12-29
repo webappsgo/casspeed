@@ -233,7 +233,8 @@ func (s *Server) handleComplianceReportForm(w http.ResponseWriter, r *http.Reque
 		http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/compliance?error=invalid_standard"), http.StatusSeeOther)
 		return
 	}
-	id, err := s.createAdminComplianceReport()
+	adminID, _ := adminIDFromRequest(r)
+	id, err := s.createAdminComplianceReportFor(standard, strconv.Itoa(adminID))
 	if err != nil {
 		http.Redirect(w, r, prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/compliance?error=report_failed"), http.StatusSeeOther)
 		return
@@ -260,11 +261,19 @@ func (s *Server) handleComplianceReportPage(w http.ResponseWriter, r *http.Reque
 		if report.ID != id {
 			continue
 		}
-		if report.Status == "queued" {
+		if report.ExpiresAt != nil && !report.ExpiresAt.After(time.Now().UTC()) {
+			s.renderPrivatePageError(w, r, http.StatusNotFound)
+			return
+		}
+		if report.Status == "queued" || report.Status == "running" {
 			labels := serverAdminLabels(r, "admin.compliance", "report_snapshot_title", "report_snapshot_description", "queued", "loading")
 			labels["loading"] = serverAdminText(r, "common.loading")
 			content := "<p role=\"status\">" + template.HTMLEscapeString(labels["queued"]) + "</p>"
 			s.AdminHandler.RenderContentPage(w, r, labels["report_snapshot_title"], labels["report_snapshot_description"], content)
+			return
+		}
+		if report.Status == "failed" {
+			http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 			return
 		}
 		if report.Status != "ready" {
