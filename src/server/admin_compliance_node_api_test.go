@@ -323,18 +323,19 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 	}
 	var reportSnapshot struct {
 		Data struct {
-			Scores   map[string]json.RawMessage `json:"scores"`
-			Findings []complianceFinding        `json:"findings"`
+			Standards []string                   `json:"standards"`
+			Scores    map[string]json.RawMessage `json:"scores"`
+			Findings  []complianceFinding        `json:"findings"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(readReport.Body.Bytes(), &reportSnapshot); err != nil {
 		t.Fatalf("decode report snapshot: %v", err)
 	}
-	if len(reportSnapshot.Data.Scores) != 1 || len(reportSnapshot.Data.Findings) != 0 {
-		t.Fatalf("report scores/findings = %d/%d", len(reportSnapshot.Data.Scores), len(reportSnapshot.Data.Findings))
+	if len(reportSnapshot.Data.Standards) != 1 || reportSnapshot.Data.Standards[0] != "gdpr" || len(reportSnapshot.Data.Scores) != 1 || len(reportSnapshot.Data.Findings) != 0 {
+		t.Fatalf("report standards/scores/findings = %#v/%d/%d", reportSnapshot.Data.Standards, len(reportSnapshot.Data.Scores), len(reportSnapshot.Data.Findings))
 	}
 	var disabledScore complianceScore
-	if err := json.Unmarshal(reportSnapshot.Data.Scores["gdpr"], &disabledScore); err != nil || disabledScore.Score != nil || len(disabledScore.Controls) != 0 {
+	if err := json.Unmarshal(reportSnapshot.Data.Scores["gdpr"], &disabledScore); err != nil || disabledScore.Score != nil || disabledScore.Pass != 0 || disabledScore.Partial != 0 || disabledScore.Fail != 0 || disabledScore.NotAssessed != 0 || len(disabledScore.Controls) != 0 {
 		t.Fatalf("disabled standard score = %#v, err=%v", disabledScore, err)
 	}
 	if got := call(s.handleAdminComplianceAPI, http.MethodGet, base+"/compliance/report/missing", "", ""); got.Code != http.StatusNotFound {
@@ -561,5 +562,67 @@ func TestConfiguredAdminAPIPathAndNormalizedUnique(t *testing.T) {
 	got := normalizedUnique([]string{" alpha ", "alpha", "", "beta", " BETA "})
 	if len(got) != 2 || got[0] != "alpha" || got[1] != "beta" {
 		t.Fatalf("normalized unique values = %#v", got)
+	}
+}
+
+func TestComplianceAssessmentUsesSnapshotContract(t *testing.T) {
+	server := &Server{Config: &config.Config{}}
+	scores, findings := server.complianceAssessment([]complianceStandard{{ID: "gdpr", Enabled: true}})
+	if got := complianceControlID("gdpr", "Data Export"); got != "gdpr/data-export" {
+		t.Fatalf("compliance control ID = %q", got)
+	}
+	encodedScore, err := json.Marshal(scores["gdpr"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var score map[string]json.RawMessage
+	if err := json.Unmarshal(encodedScore, &score); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"score", "pass", "partial", "fail", "not_assessed"} {
+		if _, exists := score[field]; !exists {
+			t.Errorf("compliance score is missing %q: %s", field, encodedScore)
+		}
+	}
+	if len(score) != 5 {
+		t.Errorf("compliance score has %d fields, want 5: %s", len(score), encodedScore)
+	}
+	if _, exists := score["controls"]; exists {
+		t.Fatalf("compliance score contains non-contract controls: %s", encodedScore)
+	}
+	if scores["gdpr"].NotAssessed == 0 {
+		t.Fatal("controls without a runtime check were not counted as not assessed")
+	}
+	var cookieControl *complianceControlAssessment
+	for index := range scores["gdpr"].Controls {
+		if scores["gdpr"].Controls[index].Label == "Cookie consent" {
+			cookieControl = &scores["gdpr"].Controls[index]
+			break
+		}
+	}
+	if cookieControl == nil || cookieControl.Status != "not_assessed" {
+		t.Fatalf("cookie consent control assessment = %#v", cookieControl)
+	}
+	if len(findings) == 0 {
+		t.Fatal("enabled standard has no product findings")
+	}
+	encodedFinding, err := json.Marshal(findings[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finding map[string]json.RawMessage
+	if err := json.Unmarshal(encodedFinding, &finding); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"control_id", "standard", "requirement", "status", "severity", "evidence_source", "evidence", "remediation"} {
+		if _, exists := finding[field]; !exists {
+			t.Errorf("compliance finding is missing %q: %s", field, encodedFinding)
+		}
+	}
+	if len(finding) != 8 {
+		t.Errorf("compliance finding has %d fields, want 8: %s", len(finding), encodedFinding)
+	}
+	if _, exists := finding["id"]; exists {
+		t.Fatalf("compliance finding contains non-contract id: %s", encodedFinding)
 	}
 }

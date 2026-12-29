@@ -162,7 +162,7 @@ func adminOperations() []Operation {
 		op(http.MethodGet, "/server/{adminPath}/compliance/standards", "getAdminComplianceStandards", "Get compliance standards", "Return configured compliance standards.", "200", false),
 		op(http.MethodPatch, "/server/{adminPath}/compliance/standards", "updateAdminComplianceStandards", "Update compliance standards", "Validate and save compliance standard settings.", "200", true),
 		op(http.MethodPost, "/server/{adminPath}/compliance/report", "createAdminComplianceReport", "Create compliance report", "Generate a compliance report.", "202", true),
-		op(http.MethodGet, "/server/{adminPath}/compliance/report/{reportID}", "getAdminComplianceReport", "Get compliance report", "Return a generated compliance report.", "200", false),
+		op(http.MethodGet, "/server/{adminPath}/compliance/report/{report_id}", "getAdminComplianceReport", "Get compliance report", "Return a generated compliance report.", "200", false),
 		op(http.MethodGet, "/server/{adminPath}/compliance/audit", "listAdminComplianceAudit", "List compliance audit events", "Return compliance related audit events.", "200", false),
 		op(http.MethodGet, "/server/{adminPath}/compliance/breaches", "listAdminBreaches", "List security breaches", "List recorded security breaches.", "200", false),
 		op(http.MethodPost, "/server/{adminPath}/compliance/breaches", "createAdminBreach", "Record security breach", "Record a security breach.", "201", true),
@@ -200,6 +200,8 @@ func adminOperations() []Operation {
 			operations[index].RequestBody["required"] = false
 		case "getAdminComplianceReport":
 			operations[index].Description = "Return 202 while the report is queued or running, 200 with its immutable snapshot when ready, 500 with code REPORT_FAILED when generation failed, or 404 when unknown or expired."
+			operations[index].Response = ComplianceReport{}
+			operations[index].ResponseCode = "200"
 			operations[index].Responses = map[string]any{
 				"200": response("200")["200"],
 				"202": response("202")["202"],

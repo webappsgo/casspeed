@@ -20,7 +20,8 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 		"standards": "Enabled standards", "enabled": "Enabled", "no": "No", "yes": "Yes", "save": "Save",
 		"score": "Compliance score", "disclaimer": "Implementation checklist", "not_scored": "Not scored",
 		"disabled": "Disabled", "no_standards": "No standards", "issues": "Issues", "finding_details": "Details",
-		"evidence": "Evidence", "remediation": "Remediation", "no_findings": "No findings", "data_requests": "Data requests",
+		"requirement": "Requirement", "evidence_source": "Evidence source", "evidence": "Evidence", "remediation": "Remediation", "no_findings": "No findings", "data_requests": "Data requests",
+		"status_pass": "Pass", "status_partial": "Partial", "status_fail": "Fail", "status_not_assessed": "Not assessed",
 		"pending_data_requests": "Pending requests", "breach_log": "Breach log", "id": "ID", "status": "Status",
 		"summary": "Summary", "detected": "Detected", "no_breaches": "No breaches", "reports": "Reports",
 		"report_standard": "Standard", "all_standards": "All standards", "generate_report": "Generate report",
@@ -28,10 +29,10 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 	}
 	data := map[string]any{
 		"Path": "/server/administration/compliance", "CSRF": "csrf-value", "Labels": labels,
-		"StatusLabels": map[string]string{"pass": "Pass", "partial": "Partial", "fail": "Fail", "operator": "Operator responsibility", "not_applicable": "Not applicable", "high": "High", "medium": "Medium"},
+		"StatusLabels": map[string]string{"pass": "Pass", "partial": "Partial", "fail": "Fail", "operator": "Operator responsibility", "not_applicable": "Not applicable", "not_assessed": "Not assessed", "high": "High", "medium": "Medium"},
 		"Standards":    []map[string]any{{"ID": "gdpr", "PageName": "GDPR", "Enabled": true}},
-		"ScoreRows":    []map[string]any{{"ID": "gdpr", "Name": "GDPR", "Enabled": true, "Score": intPointer(75), "Controls": []complianceControlAssessment{{ID: "gdpr/privacy_policy", Status: "pass"}}}},
-		"Findings":     []complianceFinding{{ID: "gdpr/data_export", Severity: "high", Evidence: "export route", Remediation: "enable route"}},
+		"ScoreRows":    []map[string]any{{"ID": "gdpr", "Name": "GDPR", "Enabled": true, "Score": intPointer(75), "Pass": 5, "Partial": 2, "Fail": 1, "NotAssessed": 3}},
+		"Findings":     []complianceFinding{{ControlID: "gdpr/data-export", Requirement: "Data export", Severity: "high", EvidenceSource: "/users/data/export", Evidence: "route present", Remediation: "Provide Data export: /users/data/export endpoint enabled"}},
 		"Breaches":     []adminBreach{{ID: "br_test", Status: "detected", Summary: "<script>alert(1)</script>", DiscoveredAt: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)}},
 		"ReportRows":   []map[string]any{{"ID": "cr_test", "Status": "ready", "GeneratedAt": "2026-11-30T00:00:00Z", "ViewPath": "/server/administration/compliance/report/cr_test", "DownloadPath": "/server/administration/compliance/report/cr_test?download=1"}, {"ID": "cr_queued", "Status": "queued", "ViewPath": "/server/administration/compliance/report/cr_queued", "DownloadPath": "/server/administration/compliance/report/cr_queued?download=1"}},
 		"DataRequests": 2, "Upcoming": []map[string]any{{"Name": "SSL renewal", "NextRun": "2026-12-01T00:00:00Z"}}, "Flash": "Updated", "FlashRole": "status",
@@ -46,6 +47,7 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 		`name="enabled"`, `method="post"`, `<details>`, `scope="col"`, `Pending requests: 2`, `SSL renewal`,
 		`/report/cr_test?download=1`,
 		`/report/cr_queued`, `Queued`,
+		`Pass: 5`, `Partial: 2`, `Fail: 1`, `Not assessed: 3`, `gdpr/data-export`, `Evidence source`, `route present`,
 	} {
 		if !strings.Contains(content, expected) {
 			t.Errorf("rendered compliance page is missing %q", expected)

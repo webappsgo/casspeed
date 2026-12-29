@@ -35,12 +35,22 @@ func TestComplianceReportOpenAPIContract(t *testing.T) {
 	if requestBody["required"] != false {
 		t.Fatalf("embedded create report request body required = %#v", requestBody["required"])
 	}
-	readPath := paths["/server/{adminPath}/compliance/report/{reportID}"].(map[string]any)
+	readPath := paths["/server/{adminPath}/compliance/report/{report_id}"].(map[string]any)
 	readOperation := readPath["get"].(map[string]any)
 	responses := readOperation["responses"].(map[string]any)
 	for _, status := range []string{"200", "202", "404", "500"} {
 		if _, ok := responses[status]; !ok {
 			t.Errorf("embedded read report contract is missing %s response", status)
+		}
+	}
+	response200 := responses["200"].(map[string]any)
+	content := response200["content"].(map[string]any)
+	jsonContent := content["application/json"].(map[string]any)
+	schema := jsonContent["schema"].(map[string]any)
+	properties := schema["properties"].(map[string]any)
+	for _, field := range []string{"id", "generated_at", "standards", "scores", "findings"} {
+		if _, exists := properties[field]; !exists {
+			t.Errorf("embedded ComplianceReport schema is missing %q", field)
 		}
 	}
 }

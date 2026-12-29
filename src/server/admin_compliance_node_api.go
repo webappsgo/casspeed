@@ -682,18 +682,28 @@ func (s *Server) generateAdminComplianceReport(id, standardID string) {
 		return
 	}
 	standards := s.complianceStandards()
+	selectedStandards := make([]complianceStandard, 0, len(standards))
 	if standardID != "" {
-		filtered := make([]complianceStandard, 0, 1)
 		for _, standard := range standards {
 			if standard.ID == standardID {
-				filtered = append(filtered, standard)
+				selectedStandards = append(selectedStandards, standard)
+				break
 			}
 		}
-		standards = filtered
+	} else {
+		for _, standard := range standards {
+			if standard.Enabled {
+				selectedStandards = append(selectedStandards, standard)
+			}
+		}
 	}
-	scores, findings := s.complianceAssessment(standards)
+	standardCodes := make([]string, 0, len(selectedStandards))
+	for _, standard := range selectedStandards {
+		standardCodes = append(standardCodes, standard.ID)
+	}
+	scores, findings := s.complianceAssessment(selectedStandards)
 	now := time.Now().UTC()
-	snapshot := map[string]any{"id": id, "generated_at": now, "standards": standards, "scores": scores, "findings": findings}
+	snapshot := map[string]any{"id": id, "generated_at": now, "standards": standardCodes, "scores": scores, "findings": findings}
 	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		s.markAdminComplianceReportFailed(id, "REPORT_GENERATION_FAILED")

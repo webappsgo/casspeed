@@ -113,20 +113,28 @@ type complianceControlAssessment struct {
 }
 
 type complianceScore struct {
-	Score    *int                          `json:"score"`
-	Controls []complianceControlAssessment `json:"controls"`
+	Score       *int                          `json:"score"`
+	Pass        int                           `json:"pass"`
+	Partial     int                           `json:"partial"`
+	Fail        int                           `json:"fail"`
+	NotAssessed int                           `json:"not_assessed"`
+	Controls    []complianceControlAssessment `json:"-"`
 }
 
 type complianceFinding struct {
-	ID          string `json:"id"`
-	ControlID   string `json:"control_id"`
-	Standard    string `json:"standard"`
-	Evidence    string `json:"evidence"`
-	Remediation string `json:"remediation"`
-	Severity    string `json:"severity"`
+	ID             string `json:"-"`
+	ControlID      string `json:"control_id"`
+	Standard       string `json:"standard"`
+	Requirement    string `json:"requirement"`
+	Status         string `json:"status"`
+	Severity       string `json:"severity"`
+	EvidenceSource string `json:"evidence_source"`
+	Evidence       string `json:"evidence"`
+	Remediation    string `json:"remediation"`
 }
 
 var complianceRoutePattern = regexp.MustCompile("/(?:server|users)/[A-Za-z0-9_/{}/.-]+")
+var complianceEvidenceSourcePattern = regexp.MustCompile("`([^`]+)`")
 
 func complianceControlID(standard, label string) string {
 	var normalized strings.Builder
@@ -136,11 +144,11 @@ func complianceControlID(standard, label string) string {
 			normalized.WriteRune(char)
 			separator = false
 		} else if !separator && normalized.Len() > 0 {
-			normalized.WriteByte('_')
+			normalized.WriteByte('-')
 			separator = true
 		}
 	}
-	return standard + "/" + strings.Trim(normalized.String(), "_")
+	return standard + "/" + strings.Trim(normalized.String(), "-")
 }
 
 func (s *Server) complianceAssessment(standards []complianceStandard) (map[string]complianceScore, []complianceFinding) {
@@ -152,7 +160,7 @@ func (s *Server) complianceAssessment(standards []complianceStandard) (map[strin
 			continue
 		}
 		controls := make([]complianceControlAssessment, 0)
-		passed, partial, failed := 0, 0, 0
+		passed, partial, failed, notAssessed := 0, 0, 0, 0
 		for _, definition := range casspeedComplianceControls {
 			if definition.Standard != standard.ID {
 				continue
@@ -162,7 +170,7 @@ func (s *Server) complianceAssessment(standards []complianceStandard) (map[strin
 				controls = append(controls, complianceControlAssessment{ID: controlID, Label: definition.Label, Status: definition.Kind})
 				continue
 			}
-			status := s.assessComplianceControl(definition)
+			status, evidence := s.assessComplianceControl(definition)
 			controls = append(controls, complianceControlAssessment{ID: controlID, Label: definition.Label, Status: status})
 			switch status {
 			case "pass":
@@ -171,17 +179,24 @@ func (s *Server) complianceAssessment(standards []complianceStandard) (map[strin
 				partial++
 			case "fail":
 				failed++
+			case "not_assessed":
+				notAssessed++
 			}
-			if status == "pass" {
+			if status != "partial" && status != "fail" {
 				continue
 			}
 			severity := "medium"
 			if status == "fail" {
 				severity = "high"
 			}
-			findings = append(findings, complianceFinding{ID: controlID, ControlID: controlID, Standard: standard.ID, Evidence: definition.Detail, Remediation: "Verify and complete the documented control: " + definition.Detail, Severity: severity})
+			source := complianceEvidenceSourcePattern.FindStringSubmatch(definition.Detail)
+			evidenceSource := "Compliance-Specific Behaviors"
+			if len(source) == 2 {
+				evidenceSource = source[1]
+			}
+			findings = append(findings, complianceFinding{ID: controlID, ControlID: controlID, Standard: standard.ID, Requirement: definition.Label, Status: status, Severity: severity, EvidenceSource: evidenceSource, Evidence: evidence, Remediation: "Provide " + definition.Label + ": " + definition.Detail})
 		}
-		scores[standard.ID] = complianceScore{Score: roundedComplianceScore(passed, partial, failed), Controls: controls}
+		scores[standard.ID] = complianceScore{Score: roundedComplianceScore(passed, partial, failed), Pass: passed, Partial: partial, Fail: failed, NotAssessed: notAssessed, Controls: controls}
 	}
 	severityOrder := map[string]int{"high": 0, "medium": 1}
 	sort.Slice(findings, func(i, j int) bool {
@@ -202,58 +217,55 @@ func roundedComplianceScore(passed, partial, failed int) *int {
 	return &value
 }
 
-func (s *Server) assessComplianceControl(control complianceControlDefinition) string {
+func (s *Server) assessComplianceControl(control complianceControlDefinition) (string, string) {
 	detail := strings.ToLower(control.Detail)
 	if route := complianceRoutePattern.FindString(control.Detail); route != "" {
 		for _, registered := range s.openapiRouteInventory() {
 			registeredPath := strings.TrimPrefix(registered.Path, internalAPIBasePath)
 			if registeredPathMatches(registeredPath, route) {
-				return "pass"
+				return "pass", "route " + route + ": present"
 			}
 		}
-		return "fail"
+		return "fail", "route " + route + ": absent"
 	}
 	if strings.Contains(detail, "encryption") || strings.Contains(detail, "cryptography") || strings.Contains(detail, "safeguards") || strings.Contains(detail, "protection") {
 		if len(s.currentEncryptionKey()) == 32 {
-			return "partial"
+			return "partial", "server.security.encryption_key: configured"
 		}
-		return "fail"
+		return "fail", "server.security.encryption_key: unavailable"
 	}
 	if strings.Contains(detail, "audit log") || strings.Contains(detail, "audit trail") || strings.Contains(detail, "audit logging") {
 		if s.Logger != nil && s.Logger.Audit != nil {
-			return "partial"
+			return "partial", "audit_log: available"
 		}
-		return "fail"
+		return "fail", "audit_log: unavailable"
 	}
 	if strings.Contains(detail, "required for all users") {
 		if s.Config != nil && s.Config.Server.Users.Auth.Require2FA {
-			return "pass"
+			return "pass", "security.users.auth.require_2fa: enabled"
 		}
-		return "fail"
+		return "fail", "security.users.auth.require_2fa: disabled"
 	}
 	if strings.Contains(detail, "minutes maximum") {
 		if s.Config == nil {
-			return "fail"
+			return "fail", "server.session.*.idle_timeout: unavailable"
 		}
 		for _, timeout := range []string{s.Config.Server.Session.User.IdleTimeout, s.Config.Server.Session.Admin.IdleTimeout} {
 			duration, err := time.ParseDuration(timeout)
 			if err != nil || duration > 15*time.Minute {
-				return "fail"
+				return "fail", "server.session.*.idle_timeout: invalid or over limit"
 			}
 		}
-		return "pass"
+		return "pass", "server.session.*.idle_timeout: within limit"
 	}
 	if strings.Contains(detail, "12+ chars") {
 		if s.Config != nil {
 			auth := s.Config.Server.Users.Auth
 			if auth.PasswordMinLength >= 12 && auth.PasswordRequireUppercase && auth.PasswordRequireNumber && auth.PasswordRequireSpecial {
-				return "partial"
+				return "partial", "security.users.auth.password_policy: configured"
 			}
 		}
-		return "fail"
+		return "fail", "security.users.auth.password_policy: does not meet requirement"
 	}
-	if strings.Contains(detail, "never stored and never logged") {
-		return "pass"
-	}
-	return "partial"
+	return "not_assessed", "no runtime check is defined for this control"
 }

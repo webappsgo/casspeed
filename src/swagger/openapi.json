@@ -6375,7 +6375,7 @@
         "x-text-message": "Created successfully"
       }
     },
-    "/server/{adminPath}/compliance/report/{reportID}": {
+    "/server/{adminPath}/compliance/report/{report_id}": {
       "get": {
         "description": "Return 202 while the report is queued or running, 200 with its immutable snapshot when ready, 500 with code REPORT_FAILED when generation failed, or 404 when unknown or expired.",
         "operationId": "getAdminComplianceReport",
@@ -6390,7 +6390,7 @@
           },
           {
             "in": "path",
-            "name": "reportID",
+            "name": "report_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -6402,7 +6402,108 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "findings": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "control_id": {
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "type": "string"
+                          },
+                          "evidence_source": {
+                            "type": "string"
+                          },
+                          "remediation": {
+                            "type": "string"
+                          },
+                          "requirement": {
+                            "type": "string"
+                          },
+                          "severity": {
+                            "type": "string"
+                          },
+                          "standard": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "control_id",
+                          "standard",
+                          "requirement",
+                          "status",
+                          "severity",
+                          "evidence_source",
+                          "evidence",
+                          "remediation"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "generated_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "scores": {
+                      "additionalProperties": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "fail": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "not_assessed": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "partial": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "pass": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "score": {
+                            "format": "int64",
+                            "nullable": true,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "pass",
+                          "partial",
+                          "fail",
+                          "not_assessed"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "object"
+                    },
+                    "standards": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "generated_at",
+                    "standards",
+                    "scores",
+                    "findings"
+                  ],
                   "type": "object"
                 }
               }

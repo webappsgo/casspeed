@@ -45,7 +45,12 @@ var complianceAdminPageTemplate = template.Must(template.New("compliance-admin")
     <h3 id="score-{{.ID}}">{{.Name}}</h3>
     {{if .Enabled}}
       {{if .Score}}<p><strong>{{.Score}}%</strong></p>{{else}}<p>{{index $.Labels "not_scored"}}</p>{{end}}
-      <ul>{{range .Controls}}<li><code>{{.ID}}</code>: {{index $.StatusLabels .Status}}</li>{{end}}</ul>
+      <ul>
+        <li>{{index $.Labels "status_pass"}}: {{.Pass}}</li>
+        <li>{{index $.Labels "status_partial"}}: {{.Partial}}</li>
+        <li>{{index $.Labels "status_fail"}}: {{.Fail}}</li>
+        <li>{{index $.Labels "status_not_assessed"}}: {{.NotAssessed}}</li>
+      </ul>
     {{else}}
       <p>{{index $.Labels "disabled"}}</p>
     {{end}}
@@ -58,8 +63,10 @@ var complianceAdminPageTemplate = template.Must(template.New("compliance-admin")
   <h2 id="compliance-issues-heading">{{index .Labels "issues"}}</h2>
   <ul>
     {{range .Findings}}
-    <li><strong>{{index $.StatusLabels .Severity}}</strong> <code>{{.ID}}</code>
+    <li><strong>{{index $.StatusLabels .Severity}}</strong> <code>{{.ControlID}}</code>
       <details><summary>{{index $.Labels "finding_details"}}</summary>
+        <p><strong>{{index $.Labels "requirement"}}</strong> {{.Requirement}}</p>
+        <p><strong>{{index $.Labels "evidence_source"}}</strong> {{.EvidenceSource}}</p>
         <p><strong>{{index $.Labels "evidence"}}</strong> {{.Evidence}}</p>
         <p><strong>{{index $.Labels "remediation"}}</strong> {{.Remediation}}</p>
       </details>
@@ -128,7 +135,7 @@ func (s *Server) handleAdminCompliancePage(w http.ResponseWriter, r *http.Reques
 		http.Error(w, serverAdminCatalog(r).T("errors.http_500_message", nil), http.StatusInternalServerError)
 		return
 	}
-	labels := serverAdminLabels(r, "admin.compliance", "title", "description", "standards", "enabled", "no", "yes", "save", "score", "disclaimer", "not_scored", "disabled", "no_standards", "issues", "finding_details", "evidence", "remediation", "no_findings", "data_requests", "pending_data_requests", "data_requests_unavailable", "breach_log", "id", "status", "summary", "detected", "no_breaches", "reports", "report_standard", "all_standards", "generate_report", "download_json", "no_reports", "upcoming", "no_upcoming", "error_invalid_standard", "error_save_failed", "error_report_failed", "updated", "report_generated", "report_snapshot", "queued", "standard_gdpr", "standard_ccpa", "standard_hipaa", "standard_soc2", "standard_pci_dss", "standard_iso27001", "standard_fedramp", "standard_lgpd", "standard_pipeda", "standard_appi", "standard_pdpa", "status_pass", "status_partial", "status_fail", "status_operator", "status_not_applicable", "severity_high", "severity_medium", "loading")
+	labels := serverAdminLabels(r, "admin.compliance", "title", "description", "standards", "enabled", "no", "yes", "save", "score", "disclaimer", "not_scored", "disabled", "no_standards", "issues", "finding_details", "requirement", "evidence_source", "evidence", "remediation", "no_findings", "data_requests", "pending_data_requests", "data_requests_unavailable", "breach_log", "id", "status", "summary", "detected", "no_breaches", "reports", "report_standard", "all_standards", "generate_report", "download_json", "no_reports", "upcoming", "no_upcoming", "error_invalid_standard", "error_save_failed", "error_report_failed", "updated", "report_generated", "report_snapshot", "queued", "standard_gdpr", "standard_ccpa", "standard_hipaa", "standard_soc2", "standard_pci_dss", "standard_iso27001", "standard_fedramp", "standard_lgpd", "standard_pipeda", "standard_appi", "standard_pdpa", "status_pass", "status_partial", "status_fail", "status_operator", "status_not_applicable", "status_not_assessed", "severity_high", "severity_medium", "loading")
 	labels["loading"] = serverAdminText(r, "common.loading")
 	standards := s.complianceStandards()
 	pageStandards := make([]map[string]any, 0, len(standards))
@@ -137,7 +144,8 @@ func (s *Server) handleAdminCompliancePage(w http.ResponseWriter, r *http.Reques
 	for _, standard := range standards {
 		pageName := labels["standard_"+standard.ID]
 		pageStandards = append(pageStandards, map[string]any{"ID": standard.ID, "PageName": pageName, "Enabled": standard.Enabled})
-		scoreRows = append(scoreRows, map[string]any{"ID": standard.ID, "Name": pageName, "Enabled": standard.Enabled, "Score": scores[standard.ID].Score, "Controls": scores[standard.ID].Controls})
+		score := scores[standard.ID]
+		scoreRows = append(scoreRows, map[string]any{"ID": standard.ID, "Name": pageName, "Enabled": standard.Enabled, "Score": score.Score, "Pass": score.Pass, "Partial": score.Partial, "Fail": score.Fail, "NotAssessed": score.NotAssessed})
 	}
 	sort.Slice(stored.Reports, func(i, j int) bool { return stored.Reports[i].GeneratedAt.After(stored.Reports[j].GeneratedAt) })
 	openRequests, requestErr := 0, ""
@@ -172,7 +180,7 @@ func (s *Server) handleAdminCompliancePage(w http.ResponseWriter, r *http.Reques
 		requestErr = labels["data_requests_unavailable"]
 	}
 	flash, flashRole := compliancePageFlash(labels, r.URL.Query())
-	statusLabels := map[string]string{"pass": labels["status_pass"], "partial": labels["status_partial"], "fail": labels["status_fail"], "operator": labels["status_operator"], "not_applicable": labels["status_not_applicable"], "high": labels["severity_high"], "medium": labels["severity_medium"]}
+	statusLabels := map[string]string{"pass": labels["status_pass"], "partial": labels["status_partial"], "fail": labels["status_fail"], "operator": labels["status_operator"], "not_applicable": labels["status_not_applicable"], "not_assessed": labels["status_not_assessed"], "high": labels["severity_high"], "medium": labels["severity_medium"]}
 	content := executeTemplate(complianceAdminPageTemplate, map[string]any{"Path": base, "BreachPath": prefixPagePath(requestPathPrefix(r), "/server/"+configuredAdminPath(s.Config)+"/compliance/breaches"), "CSRF": csrf, "Labels": labels, "StatusLabels": statusLabels, "Standards": pageStandards, "ScoreRows": scoreRows, "Findings": findings, "Breaches": stored.Breaches, "ReportRows": reportRows, "DataRequests": openRequests, "DataRequestsError": requestErr, "Upcoming": upcoming, "Flash": flash, "FlashRole": flashRole})
 	s.AdminHandler.RenderContentPage(w, r, labels["title"], labels["description"], content)
 }
