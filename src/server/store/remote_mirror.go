@@ -274,7 +274,7 @@ func (m *RemoteMirror) Meta(ctx context.Context, table string) (MirrorMeta, bool
 	if err != nil {
 		return MirrorMeta{}, false, err
 	}
-	meta.SyncedAt, err = time.Parse(time.RFC3339Nano, synced)
+	meta.SyncedAt, err = parseStoredTimestamp(synced)
 	return meta, err == nil, err
 }
 
@@ -489,7 +489,7 @@ func (m *RemoteMirror) Journal(ctx context.Context, limit int) ([]MirrorJournalE
 		e.RowKey = json.RawMessage(key)
 		e.RowData = json.RawMessage(data)
 		e.BaseRow = json.RawMessage(base)
-		e.WrittenAt, err = time.Parse(time.RFC3339Nano, written)
+		e.WrittenAt, err = parseStoredTimestamp(written)
 		if err != nil {
 			return nil, err
 		}

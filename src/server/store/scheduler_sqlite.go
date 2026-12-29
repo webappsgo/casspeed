@@ -168,7 +168,7 @@ func (s *SchedulerSQLiteStore) migrate() error {
 			name TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
 			version INTEGER NOT NULL DEFAULT 1,
-			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+			updated_at TEXT NOT NULL
 		)`,
 			`CREATE TABLE IF NOT EXISTS maintenance_probe (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -341,7 +341,7 @@ func (s *SchedulerSQLiteStore) migrate() error {
 
 func (s *SchedulerSQLiteStore) migrateSQLite() error {
 	statements := []string{
-		`CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY,value TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY,value TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS maintenance_probe (id INTEGER PRIMARY KEY CHECK (id = 1),nonce TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT,timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),level TEXT NOT NULL DEFAULT 'info',category TEXT NOT NULL,action TEXT NOT NULL,actor_type TEXT,actor_id TEXT,actor_ip TEXT,target_type TEXT,target_id TEXT,details TEXT,success INTEGER NOT NULL DEFAULT 1)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)`,
@@ -355,7 +355,7 @@ func (s *SchedulerSQLiteStore) migrateSQLite() error {
 		`CREATE TABLE IF NOT EXISTS ssl_certificate_reminders (certificate_fingerprint TEXT NOT NULL,rung_days INTEGER NOT NULL CHECK (rung_days IN (30,14,7,3,1)),notified_at INTEGER NOT NULL,PRIMARY KEY (certificate_fingerprint, rung_days))`,
 		`CREATE TABLE IF NOT EXISTS webhook_outbox (id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK (role IN ('admin','security','abuse','general')),transport TEXT NOT NULL,event TEXT NOT NULL,payload TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,status TEXT NOT NULL CHECK (status IN ('pending','delivered','failed')),last_error TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,locked_until INTEGER)`,
 	}
-	return writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
+	if err := writeStoreTransactionWithTimeout(context.Background(), s.db, 5*time.Minute, func(tx sqlTransaction) error {
 		for _, statement := range statements {
 			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX") || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE UNIQUE INDEX") {
 				continue
@@ -417,7 +417,10 @@ func (s *SchedulerSQLiteStore) migrateSQLite() error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return ensureSQLiteAppSecretsTextSchema(s.db)
 }
 
 // UpdateCheckState is the last successfully persisted release-channel check.

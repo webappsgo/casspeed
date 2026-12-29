@@ -34,7 +34,7 @@ func (s *SQLiteStore) ListAppSecrets(ctx context.Context) (secrets []AppSecret, 
 		if err := rows.Scan(&item.Name, &item.Value, &item.Version, &updated); err != nil {
 			return nil, err
 		}
-		item.UpdatedAt, err = parseAppSecretUpdatedAt(updated)
+		item.UpdatedAt, err = parseStoredTimestamp(updated)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +82,7 @@ func (s *SQLiteStore) RestoreAppSecrets(ctx context.Context, secrets []AppSecret
 	return installed, err
 }
 
-func parseAppSecretUpdatedAt(raw any) (time.Time, error) {
+func parseStoredTimestamp(raw any) (time.Time, error) {
 	if value, ok := raw.(time.Time); ok {
 		return value.UTC(), nil
 	}
@@ -93,7 +93,7 @@ func parseAppSecretUpdatedAt(raw any) (time.Time, error) {
 		}
 	}
 	if !ok {
-		return time.Time{}, errors.New("stored application secret timestamp is invalid")
+		return time.Time{}, errors.New("stored timestamp is invalid")
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, value)
 	if err == nil {
@@ -108,5 +108,5 @@ func parseAppSecretUpdatedAt(raw any) (time.Time, error) {
 			return parsed, nil
 		}
 	}
-	return time.Time{}, errors.New("stored application secret timestamp is invalid")
+	return time.Time{}, errors.New("stored timestamp is invalid")
 }

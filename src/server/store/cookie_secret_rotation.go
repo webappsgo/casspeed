@@ -23,11 +23,11 @@ type CookieSigningKeyRotationAuditIntent struct {
 
 // CookieSigningKeyRotationResult describes the outcome of one due check.
 type CookieSigningKeyRotationResult struct {
-	Created            bool
-	Rotated            bool
-	PreviousExists     bool
-	InvalidUpdatedAt   bool
-	UpdatedAtValue     string
+	Created          bool
+	Rotated          bool
+	PreviousExists   bool
+	InvalidUpdatedAt bool
+	UpdatedAtValue   string
 }
 
 // CookieSigningKeyRotationStore persists cookie signing-key rotations and their audit intent.
@@ -75,7 +75,7 @@ func (s *SQLiteStore) RotateCookieSigningKeyIfDue(ctx context.Context, now time.
 			result.PreviousExists = true
 			return nil
 		}
-		parsedAt, parseErr := parseAppSecretUpdatedAt(storedAt)
+		parsedAt, parseErr := parseStoredTimestamp(storedAt)
 		if parseErr != nil {
 			result.InvalidUpdatedAt = true
 			if value, ok := storedAt.(string); ok {

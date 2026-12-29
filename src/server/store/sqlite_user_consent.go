@@ -59,7 +59,7 @@ func (s *SQLiteStore) ListUserConsents(ctx context.Context, userID string) ([]Us
 			return nil, err
 		}
 		record.Granted = granted != 0
-		record.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt)
+		record.OccurredAt, err = parseStoredTimestamp(occurredAt)
 		if err != nil {
 			return nil, fmt.Errorf("parse user consent timestamp: %w", err)
 		}

@@ -641,8 +641,8 @@ func sameNullableString(left, right sql.NullString) bool {
 }
 
 func compareMirrorTimestamps(left, right string) int {
-	if leftTime, err := time.Parse(time.RFC3339Nano, left); err == nil {
-		if rightTime, rightErr := time.Parse(time.RFC3339Nano, right); rightErr == nil {
+	if leftTime, err := parseStoredTimestamp(left); err == nil {
+		if rightTime, rightErr := parseStoredTimestamp(right); rightErr == nil {
 			if leftTime.Before(rightTime) {
 				return -1
 			}

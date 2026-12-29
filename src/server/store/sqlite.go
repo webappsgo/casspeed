@@ -809,7 +809,7 @@ CREATE TABLE IF NOT EXISTS app_secrets (
 	name TEXT PRIMARY KEY,
 	value TEXT NOT NULL,
 	version INTEGER NOT NULL DEFAULT 1,
-	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS app_secret_revocations (
@@ -1659,7 +1659,58 @@ func (s *SQLiteStore) migrateAppSecrets(database *instrumentedDB) error {
 			return err
 		}
 	}
-	return nil
+	return ensureSQLiteAppSecretsTextSchema(database)
+}
+
+func ensureSQLiteAppSecretsTextSchema(database *instrumentedDB) error {
+	rows, err := database.Query(`PRAGMA table_info(app_secrets)`)
+	if err != nil {
+		return err
+	}
+	updatedAtIsText, updatedAtHasDefault := false, false
+	for rows.Next() {
+		var index, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if name == "updated_at" {
+			updatedAtIsText = strings.EqualFold(dataType, "TEXT")
+			updatedAtHasDefault = defaultValue.Valid
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if updatedAtIsText && !updatedAtHasDefault {
+		return nil
+	}
+	return writeStoreTransactionWithTimeout(context.Background(), database, 5*time.Minute, func(tx sqlTransaction) error {
+		if _, err := tx.Exec(`CREATE TABLE app_secrets_timestamp_rebuild (name TEXT PRIMARY KEY,value TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)`); err != nil {
+			return fmt.Errorf("create text timestamp secret table: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT INTO app_secrets_timestamp_rebuild(name,value,version,updated_at) SELECT name,value,version,updated_at FROM app_secrets`); err != nil {
+			return fmt.Errorf("copy application secret rows: %w", err)
+		}
+		var sourceCount, rebuiltCount int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM app_secrets`).Scan(&sourceCount); err != nil {
+			return fmt.Errorf("count application secret rows: %w", err)
+		}
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM app_secrets_timestamp_rebuild`).Scan(&rebuiltCount); err != nil {
+			return fmt.Errorf("count rebuilt application secret rows: %w", err)
+		}
+		if rebuiltCount != sourceCount {
+			return fmt.Errorf("application secret row count changed during timestamp conversion")
+		}
+		if _, err := tx.Exec(`DROP TABLE app_secrets`); err != nil {
+			return fmt.Errorf("replace application secret table: %w", err)
+		}
+		if _, err := tx.Exec(`ALTER TABLE app_secrets_timestamp_rebuild RENAME TO app_secrets`); err != nil {
+			return fmt.Errorf("install text timestamp secret table: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteStore) migratePasskeys() error {
