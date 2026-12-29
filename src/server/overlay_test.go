@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/casapps/casspeed/src/i2p"
 	"github.com/casapps/casspeed/src/tor"
@@ -27,6 +28,26 @@ func TestTorHealthHostnameRequiresExposureOptIn(t *testing.T) {
 	s.Config.Server.Tor.Expose = true
 	if got := s.torHealth().Hostname; got != "secret.onion" {
 		t.Fatalf("exposed Tor hostname = %q, want secret.onion", got)
+	}
+}
+
+func TestOverlayStateChangesInvalidateHealthSnapshot(t *testing.T) {
+	tests := []struct {
+		name  string
+		apply func(*Server)
+	}{
+		{name: "Tor", apply: func(server *Server) { server.setTorState(tor.State{Enabled: true, Running: true, Status: "healthy"}) }},
+		{name: "I2P", apply: func(server *Server) { server.setI2PState(i2p.State{Enabled: true, Running: true, Status: "running"}) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := minimalServer()
+			server.healthSnapshotAt = time.Now().UTC()
+			test.apply(server)
+			if !server.healthSnapshotAt.IsZero() {
+				t.Fatal("overlay state change left the cached health response valid")
+			}
+		})
 	}
 }
 

@@ -83,7 +83,8 @@ type backupManifest struct {
 	CreatedAt        string         `json:"created_at"`
 	CreatedBy        string         `json:"created_by"`
 	AppVersion       string         `json:"app_version"`
-	DatabaseDriver   string         `json:"database_driver,omitempty"`
+	SourceDriver     string         `json:"source_driver,omitempty"`
+	LegacyDriver     string         `json:"database_driver,omitempty"`
 	Contents         []string       `json:"contents"`
 	Encrypted        bool           `json:"encrypted"`
 	EncryptionMethod string         `json:"encryption_method,omitempty"`
@@ -655,7 +656,19 @@ func (s *Service) ReadBackupDatabaseDriver(backupFile, password string) (string,
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return "", fmt.Errorf("reading backup manifest: %w", err)
 	}
-	return manifest.DatabaseDriver, nil
+	if manifest.SourceDriver != "" {
+		return manifest.SourceDriver, nil
+	}
+	contents := make(map[string]struct{}, len(manifest.Contents))
+	for _, item := range manifest.Contents {
+		contents[item] = struct{}{}
+	}
+	if _, hasServer := contents["server.db"]; hasServer {
+		if _, hasUsers := contents["users.db"]; hasUsers {
+			return "sqlite", nil
+		}
+	}
+	return "", nil
 }
 
 func (s *Service) expandIncrementalBackup(incrementalPath string, incrementalArchive []byte, incremental backupManifest, workspace, password string) ([]byte, error) {
@@ -995,7 +1008,7 @@ func (s *Service) writeArchiveWithOptions(srcDir string, output io.Writer, optio
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	sort.Strings(contents)
 	databaseDriver := normalizeBackupDatabaseDriver(s.config.DatabaseDriver)
-	checksum := manifestChecksumWithDatabaseDriver(files, databaseDriver)
+	checksum := manifestChecksum(files)
 	snapshotAt := options.SnapshotAt
 	if snapshotAt.IsZero() {
 		snapshotAt = time.Now().UTC()
@@ -1011,7 +1024,7 @@ func (s *Service) writeArchiveWithOptions(srcDir string, output io.Writer, optio
 	}
 	manifest := backupManifest{
 		Version: "1.0.0", CreatedAt: time.Now().UTC().Format(time.RFC3339), CreatedBy: "casspeed",
-		AppVersion: appVersion, DatabaseDriver: databaseDriver, Contents: contents, Encrypted: !s.config.OptionalEncryption || s.config.EncryptionPassword != "",
+		AppVersion: appVersion, SourceDriver: databaseDriver, Contents: contents, Encrypted: !s.config.OptionalEncryption || s.config.EncryptionPassword != "",
 		Type: backupType, SnapshotAt: now, Files: files, SHA256: checksum,
 		BaseBackup: options.BaseBackup, BaseSHA256: options.BaseSHA256, Deleted: append([]string(nil), options.Deleted...),
 	}
@@ -1035,16 +1048,24 @@ func normalizeBackupDatabaseDriver(driver string) string {
 	return config.NormalizeDatabaseDriver(driver)
 }
 
-func manifestChecksumWithDatabaseDriver(files []manifestFile, databaseDriver string) string {
+func manifestChecksum(files []manifestFile) string {
 	ordered := append([]manifestFile(nil), files...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
 	h := sha256.New()
 	for _, file := range ordered {
 		_, _ = fmt.Fprintf(h, "%s  %s\n", file.SHA256, file.Path)
 	}
-	if databaseDriver != "" {
-		_, _ = fmt.Fprintf(h, "database_driver  %s\n", databaseDriver)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func legacyManifestChecksum(files []manifestFile, databaseDriver string) string {
+	h := sha256.New()
+	ordered := append([]manifestFile(nil), files...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
+	for _, file := range ordered {
+		_, _ = fmt.Fprintf(h, "%s  %s\n", file.SHA256, file.Path)
 	}
+	_, _ = fmt.Fprintf(h, "database_driver  %s\n", databaseDriver)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -1080,10 +1101,18 @@ func verifyManifest(root string) error {
 	if manifest.Encrypted && manifest.EncryptionMethod != "AES-256-GCM" {
 		return errors.New("manifest encryption method is invalid")
 	}
-	if strings.TrimSpace(manifest.DatabaseDriver) != manifest.DatabaseDriver || strings.ToLower(manifest.DatabaseDriver) != manifest.DatabaseDriver {
-		return errors.New("manifest database driver is invalid")
+	if manifest.SourceDriver != "" {
+		switch manifest.SourceDriver {
+		case "sqlite", "postgres", "mysql", "libsql", "mssql":
+		default:
+			return errors.New("manifest source driver is invalid")
+		}
 	}
-	if manifestChecksumWithDatabaseDriver(manifest.Files, manifest.DatabaseDriver) != manifest.SHA256 {
+	checksumMatches := manifestChecksum(manifest.Files) == manifest.SHA256
+	if !checksumMatches && manifest.SourceDriver == "" && manifest.LegacyDriver != "" {
+		checksumMatches = legacyManifestChecksum(manifest.Files, manifest.LegacyDriver) == manifest.SHA256
+	}
+	if !checksumMatches {
 		return errors.New("manifest checksum does not match")
 	}
 	listed := make(map[string]manifestFile, len(manifest.Files))

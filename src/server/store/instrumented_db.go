@@ -272,7 +272,7 @@ func isCriticalPostgresWriteError(err error) bool {
 	if !errors.As(err, &databaseError) {
 		return false
 	}
-	return strings.HasPrefix(databaseError.Code, "XX") || strings.HasPrefix(databaseError.Code, "58")
+	return strings.HasPrefix(databaseError.Code, "08") || strings.HasPrefix(databaseError.Code, "53") || strings.HasPrefix(databaseError.Code, "58") || strings.HasPrefix(databaseError.Code, "XX")
 }
 
 func isWriteQuery(query string) bool {
@@ -298,7 +298,7 @@ func isCriticalSQLiteWriteError(err error) bool {
 
 func isCriticalSQLiteCode(code int) bool {
 	switch code & 0xff {
-	case 10, 11, 26:
+	case 8, 10, 11, 13, 14, 26:
 		return true
 	default:
 		return false

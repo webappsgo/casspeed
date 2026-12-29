@@ -126,6 +126,8 @@ Unshared results require their originating anonymous browser session or owning a
 
 Public information and help pages are served below `/server/`. The browser interface includes account, device, token, security, privacy-rights, test-history, per-machine agent history, and administration pages. Read-only GraphQL is available at `/api/v1/server/graphql`, with a browser explorer at `/server/docs/graphql`. The GraphQL and OpenAPI explorers load their assets from the server, without a third-party asset CDN. MCP clients can connect to `/api/v1/server/mcp` using a scoped bearer token. Optional Tor and I2P services have configuration pages under `/server/{admin_path}/network/`; see the [integration guide](docs/integrations.md).
 
+Administrators can manage backups and restores, compliance breach records, and network health from the browser panel or the versioned administration API. See the [API guide](docs/api.md) for request details.
+
 ### Agent
 
 Install `casspeed-agent` directly on each machine you want to monitor. It runs periodic CasSpeed tests and reports per-machine history to the server using an agent credential created in the signed-in user's Agents page. The agent runs as a system service when configured; it is not installed in the server container. See the [Agent guide](docs/agent.md) for enrollment, configuration, and service commands.

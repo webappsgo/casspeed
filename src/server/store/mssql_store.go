@@ -238,7 +238,7 @@ func isCriticalMSSQLWriteError(err error) bool {
 		return false
 	}
 	switch databaseError.Number {
-	case 823, 824, 825:
+	case 823, 824, 825, 1101, 1105, 9002, 40197, 40501, 40613:
 		return true
 	default:
 		return false

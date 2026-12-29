@@ -47,25 +47,26 @@ func QueryHandler(w http.ResponseWriter, r *http.Request) {
 func (h *queryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost && r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, POST")
-		writeCanonicalError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GraphQL accepts GET and POST")
+		writeCanonicalError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.HTTPErrorMessage(r, http.StatusMethodNotAllowed))
 		return
 	}
 	if h.err != nil || h.schema == nil {
-		writeCanonicalError(w, http.StatusInternalServerError, "SERVER_ERROR", "GraphQL schema is unavailable")
+		writeCanonicalError(w, http.StatusInternalServerError, "SERVER_ERROR", i18n.HTTPErrorMessage(r, http.StatusInternalServerError))
 		return
 	}
 	request, err := readGraphQLRequest(w, r)
 	if err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
-			writeCanonicalError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "GraphQL request is too large")
+			writeCanonicalError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", i18n.HTTPErrorMessage(r, http.StatusRequestEntityTooLarge))
 		} else {
-			writeCanonicalError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid GraphQL request")
+			writeCanonicalError(w, http.StatusBadRequest, "INVALID_REQUEST", i18n.HTTPErrorMessage(r, http.StatusBadRequest))
 		}
 		return
 	}
 	if request.Query == "" && r.Method == http.MethodGet {
-		writeGraphQLResponse(w, map[string]any{"data": map[string]any{}, "extensions": map[string]any{"message": "Send a GraphQL query in the query parameter; mutations are not supported."}})
+		message := docsCatalog(r).T("docs.graphql_standalone.query_required", nil)
+		writeGraphQLResponse(w, map[string]any{"data": map[string]any{}, "extensions": map[string]any{"message": message}})
 		return
 	}
 	ctx := contextWithRequest(r)

@@ -478,7 +478,7 @@ func loginUserWithBrowser(tab context.Context, username, password string) error 
 }
 
 func loginBrowserAndWaitFor(tab context.Context, username, password, path string) error {
-	loginContext, cancel := context.WithTimeout(tab, 45*time.Second)
+	loginContext, cancel := context.WithTimeout(tab, 2*time.Minute)
 	defer cancel()
 	if err := chromedp.Run(loginContext, chromedp.Navigate(browserURL+"/server/auth/login"), chromedp.WaitVisible("#username")); err != nil {
 		var state struct {

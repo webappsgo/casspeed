@@ -25,6 +25,8 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
+	"github.com/casapps/casspeed/src/admin"
+	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
 
@@ -48,7 +50,17 @@ type SecurityKeypairManager struct {
 	identityName       string
 	securityEmail      string
 	store              securityKeypairStore
+	clusterState       store.ClusterStateStore
 	keyserverPublisher func(context.Context, string, []byte) (int, error)
+}
+
+func (m *SecurityKeypairManager) SetClusterStateStore(stateStore store.ClusterStateStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.clusterState = stateStore
+	m.mu.Unlock()
 }
 
 func (m *SecurityKeypairManager) ClearClusterSecrets() {
@@ -195,9 +207,120 @@ func (m *SecurityKeypairManager) Rotate(ctx context.Context, now time.Time) (*st
 	return &metadata, nil
 }
 
+type SecurityKeypairIdentity struct {
+	Name    string
+	Comment string
+	Email   string
+}
+
+type SecurityKeypairIdentityMismatch struct {
+	Expected SecurityKeypairIdentity
+	Found    SecurityKeypairIdentity
+}
+
+func (e *SecurityKeypairIdentityMismatch) Error() string {
+	return "imported security key identity does not match the configured identity"
+}
+
+func (m *SecurityKeypairManager) ImportPrivateKey(ctx context.Context, armoredPrivate []byte, overrideIdentity bool, now time.Time) (*store.SecurityKeypairMetadata, *SecurityKeypairIdentityMismatch, error) {
+	entities, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(armoredPrivate))
+	if err != nil || len(entities) != 1 || entities[0].PrivateKey == nil {
+		return nil, nil, errors.New("invalid armored OpenPGP private key")
+	}
+	entity := entities[0]
+	identity := SecurityKeypairIdentity{}
+	for _, candidate := range entity.Identities {
+		if candidate == nil || candidate.UserId == nil {
+			continue
+		}
+		identity = SecurityKeypairIdentity{Name: candidate.UserId.Name, Comment: candidate.UserId.Comment, Email: candidate.UserId.Email}
+		break
+	}
+	if entity.PrivateKey.Encrypted {
+		return nil, nil, errors.New("encrypted OpenPGP private keys must be decrypted before import")
+	}
+	for _, subkey := range entity.Subkeys {
+		if subkey.PrivateKey != nil && subkey.PrivateKey.Encrypted {
+			return nil, nil, errors.New("encrypted OpenPGP private keys must be decrypted before import")
+		}
+	}
+	expected := SecurityKeypairIdentity{Name: m.identityName, Email: m.securityEmail}
+	var mismatch *SecurityKeypairIdentityMismatch
+	if identity != expected {
+		mismatch = &SecurityKeypairIdentityMismatch{Expected: expected, Found: identity}
+		if !overrideIdentity {
+			return nil, mismatch, nil
+		}
+	}
+	var public bytes.Buffer
+	writer, err := armor.Encode(&public, openpgp.PublicKeyType, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := entity.Serialize(writer); err != nil {
+		_ = writer.Close()
+		return nil, nil, fmt.Errorf("serialize imported public key: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, nil, fmt.Errorf("finish imported public key armor: %w", err)
+	}
+	fingerprint := strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
+	createdAt := entity.PrimaryKey.CreationTime.UTC()
+	if createdAt.IsZero() || createdAt.After(now.UTC()) {
+		createdAt = now.UTC()
+	}
+	metadata := store.SecurityKeypairMetadata{Fingerprint: fingerprint, CreatedAt: createdAt, ExpiresAt: createdAt.Add(securityPGPExpiry), KeyserversPublished: "[]"}
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, err := m.store.GetSecurityKeypairMetadata(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var oldEntity *openpgp.Entity
+	if current != nil && !current.Revoked && current.Fingerprint != fingerprint {
+		oldEntity, err = m.loadEntity()
+		if err != nil {
+			return nil, nil, fmt.Errorf("load existing project key before import: %w", err)
+		}
+		rotatedAt := now.UTC()
+		metadata.LastRotatedAt = &rotatedAt
+	}
+	if err := m.writeStaged(public.Bytes(), armoredPrivate); err != nil {
+		return nil, nil, err
+	}
+	if current != nil && !current.Revoked && current.Fingerprint != fingerprint {
+		newEntity := entity
+		if err := m.store.RotateSecurityKeypair(ctx, metadata, func(ciphertext []byte) ([]byte, error) {
+			plaintext, err := decryptOpenPGP(oldEntity, ciphertext)
+			if err != nil {
+				return nil, err
+			}
+			return encryptOpenPGP(newEntity, plaintext)
+		}); err != nil {
+			m.removeStaged()
+			return nil, nil, fmt.Errorf("re-encrypt reports and commit imported key metadata: %w", err)
+		}
+		if err := m.preserveOldPrivate(); err != nil {
+			return nil, nil, err
+		}
+	} else if err := m.store.SaveSecurityKeypairMetadata(ctx, metadata); err != nil {
+		m.removeStaged()
+		return nil, nil, fmt.Errorf("commit imported key metadata: %w", err)
+	}
+	if err := m.finishStaged(); err != nil {
+		return nil, nil, err
+	}
+	if err := m.resetKeyserverState(ctx, fingerprint); err != nil {
+		return nil, nil, fmt.Errorf("reset keyserver state after importing key: %w", err)
+	}
+	return &metadata, mismatch, nil
+}
+
 func (m *SecurityKeypairManager) generate(now time.Time) (*openpgp.Entity, []byte, []byte, string, error) {
 	config := &packet.Config{Algorithm: packet.PubKeyAlgoEd25519, Curve: packet.Curve25519, DefaultHash: crypto.SHA256, DefaultCipher: packet.CipherAES256, KeyLifetimeSecs: uint32(securityPGPExpiry.Seconds()), Time: func() time.Time { return now.UTC() }}
-	entity, err := openpgp.NewEntity(m.identityName, "Security", m.securityEmail, config)
+	entity, err := openpgp.NewEntity(m.identityName, "", m.securityEmail, config)
 	if err != nil {
 		return nil, nil, nil, "", fmt.Errorf("generate OpenPGP entity: %w", err)
 	}
@@ -610,41 +733,19 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_load_failed")
 			return
 		}
-		requestOrigin, _ := url.Parse(BuildURL(r, "/"))
-		csrfToken := s.adminCSRFToken(sessionID)
-		http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: csrfToken, Path: prefixPagePath(requestPathPrefix(r), "/"), Secure: requestOrigin != nil && requestOrigin.Scheme == "https", SameSite: http.SameSiteStrictMode, HttpOnly: false})
-		language, direction := requestLanguage(r)
-		labels := map[string]string{
-			"loading": serverAuthText(r, "common.loading"), "title": serverAuthText(r, "auth.pages.keypair_title"), "fingerprint": serverAuthText(r, "auth.pages.keypair_fingerprint"),
-			"skip":    serverAuthText(r, "nav.skip_to_content"),
-			"created": serverAuthText(r, "auth.pages.keypair_created"), "expires": serverAuthText(r, "auth.pages.keypair_expires"),
-			"download": serverAuthText(r, "auth.pages.keypair_download"), "rotate": serverAuthText(r, "auth.pages.keypair_rotate"),
-			"delete_prompt": serverAuthText(r, "auth.pages.keypair_delete_prompt"), "delete": serverAuthText(r, "auth.pages.keypair_delete"),
-			"missing": serverAuthText(r, "auth.pages.keypair_missing"), "generate": serverAuthText(r, "auth.pages.keypair_generate"),
-			"republish": serverAuthText(r, "auth.pages.keypair_republish"), "rotate_warning": serverAuthText(r, "auth.pages.keypair_rotate_warning"), "delete_warning": serverAuthText(r, "auth.pages.keypair_delete_warning"), "confirm": serverAuthText(r, "common.confirm"), "cancel": serverAuthText(r, "common.cancel"),
-		}
-		createdDisplay, expiresDisplay := "", ""
-		if metadata != nil {
-			createdDisplay = FormatTime(r, metadata.CreatedAt, language)
-			expiresDisplay = FormatTime(r, metadata.ExpiresAt, language)
-		}
-		var content strings.Builder
-		if err := securityKeypairAdminTemplate.Execute(&content, struct {
-			Metadata            *store.SecurityKeypairMetadata
-			CreatedDisplay     string
-			ExpiresDisplay     string
-			CSRF                string
-			Lang, Dir, BasePath string
-			FormPath            string
-			Labels              map[string]string
-		}{metadata, createdDisplay, expiresDisplay, csrfToken, language, direction, requestPathPrefix(r), prefixPagePath(requestPathPrefix(r), requestRoutePath(r)), labels}); err != nil {
-			serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
-			return
-		}
-		s.renderAdminPage(w, r, labels["title"], serverAuthText(r, "auth.pages.keypair_description"), content.String())
+		s.renderAdminKeypairPage(w, r, sessionID, metadata, nil)
 	case http.MethodPost:
-		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
-		if err := r.ParseForm(); err != nil || !isSameOriginRequest(r) {
+		r.Body = http.MaxBytesReader(w, r.Body, (1<<20)+(32<<10))
+		var parseErr error
+		if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+			parseErr = r.ParseMultipartForm(1 << 20)
+			if r.MultipartForm != nil {
+				defer func() { _ = r.MultipartForm.RemoveAll() }()
+			}
+		} else {
+			parseErr = r.ParseForm()
+		}
+		if parseErr != nil || !isSameOriginRequest(r) {
 			s.logCSRFFailure(r, "origin_mismatch")
 			serverAuthError(w, r, http.StatusForbidden, "auth.pages.security_csrf_failed")
 			return
@@ -665,6 +766,15 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			err = manager.PublishConfiguredKey(r.Context(), time.Now().UTC())
 		case "delete":
 			err = manager.Delete(r.Context(), r.FormValue("confirmation"))
+		case "import":
+			metadata, err = s.importAdminSecurityKey(r, sessionID, adminName, manager)
+			if errors.Is(err, errSecurityKeyIdentityReview) {
+				var mismatch *SecurityKeypairIdentityMismatch
+				if errors.As(err, &mismatch) {
+					s.renderAdminKeypairPage(w, r, sessionID, nil, mismatch)
+					return
+				}
+			}
 		default:
 			err = errors.New("unknown keypair action")
 		}
@@ -675,7 +785,7 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 			serverAuthError(w, r, http.StatusBadRequest, "auth.pages.keypair_action_failed")
 			return
 		}
-		if r.FormValue("action") == "generate" || r.FormValue("action") == "rotate" {
+		if r.FormValue("action") == "generate" || r.FormValue("action") == "rotate" || r.FormValue("action") == "import" {
 			if publishErr := manager.PublishConfiguredKey(r.Context(), time.Now().UTC()); publishErr != nil && s.securityLog != nil {
 				s.securityLog("security.key_publish_failed", map[string]any{"admin": adminName, "action": r.FormValue("action")})
 			}
@@ -695,7 +805,127 @@ func (s *SecurityReportService) AdminKeypairHandler(w http.ResponseWriter, r *ht
 	}
 }
 
-var securityKeypairAdminTemplate = template.Must(template.New("security-keypair-admin").Parse(`<section class="section-card" aria-labelledby="keypair-fingerprint-heading"><h2 id="keypair-fingerprint-heading">{{index .Labels "fingerprint"}}</h2>{{if .Metadata}}<p><code class="long-string">{{.Metadata.Fingerprint}}</code></p><p>{{index .Labels "created"}}: <time datetime="{{.Metadata.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedDisplay}}</time></p><p>{{index .Labels "expires"}}: <time datetime="{{.Metadata.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.ExpiresDisplay}}</time></p><p><a href="{{.BasePath}}/.well-known/pgp-key.asc">{{index .Labels "download"}}</a></p><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm">{{index .Labels "rotate"}}</button><div id="rotate-keypair-confirm" popover aria-labelledby="rotate-keypair-confirm-title"><h3 id="rotate-keypair-confirm-title">{{index .Labels "rotate"}}</h3><p>{{index .Labels "rotate_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit" name="action" value="rotate" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "confirm"}}</button></div></form><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit" name="action" value="republish" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "republish"}}</button></form><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="delete"><label for="keypair-confirmation">{{index .Labels "delete_prompt"}}</label><input class="input" id="keypair-confirmation" name="confirmation" required><button class="btn btn-danger" type="button" popovertarget="delete-keypair-confirm">{{index .Labels "delete"}}</button><div id="delete-keypair-confirm" popover aria-labelledby="delete-keypair-confirm-title"><h3 id="delete-keypair-confirm-title">{{index .Labels "delete"}}</h3><p>{{index .Labels "delete_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "confirm"}}</button></div></form>{{else}}<p>{{index .Labels "missing"}}</p><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="action" value="generate" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "generate"}}</button></form>{{end}}</section>`))
+var errSecurityKeyIdentityReview = errors.New("security key identity review required")
+
+func (s *SecurityReportService) importAdminSecurityKey(r *http.Request, sessionID, adminName string, manager *SecurityKeypairManager) (*store.SecurityKeypairMetadata, error) {
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	overrideIdentity := r.FormValue("override_identity") == "1"
+	logImport := func(outcome string, mismatch *SecurityKeypairIdentityMismatch) {
+		if s.securityLog == nil {
+			return
+		}
+		fields := map[string]any{"admin": adminName, "ip": peerIP(r.RemoteAddr), "reason": reason, "outcome": outcome, "identity_override": overrideIdentity}
+		if mismatch != nil {
+			fields["expected_identity"] = keypairIdentityString(mismatch.Expected)
+			fields["found_identity"] = keypairIdentityString(mismatch.Found)
+		}
+		s.securityLog("security.keypair_import", fields)
+	}
+	if r.FormValue("confirmation") != "IMPORT PGP KEY" || reason == "" || len(reason) > 500 {
+		logImport("rejected_confirmation_or_reason", nil)
+		return nil, errors.New("import confirmation and reason are required")
+	}
+	session, err := s.store.GetAdminSession(r.Context(), sessionID)
+	if err != nil || session == nil {
+		logImport("rejected_authentication", nil)
+		return nil, errors.New("administrator session is unavailable")
+	}
+	accounts, ok := s.store.(interface {
+		GetAdminByID(context.Context, int) (*model.Admin, error)
+	})
+	if !ok {
+		logImport("rejected_authentication", nil)
+		return nil, errors.New("administrator re-authentication is unavailable")
+	}
+	account, err := accounts.GetAdminByID(r.Context(), session.AdminID)
+	if err != nil || account == nil || !admin.VerifyPassword(r.FormValue("current_password"), account.Password) {
+		logImport("rejected_authentication", nil)
+		return nil, errors.New("administrator password verification failed")
+	}
+	file, _, err := r.FormFile("private_key")
+	if err != nil {
+		logImport("rejected_upload", nil)
+		return nil, errors.New("private key file is required")
+	}
+	defer func() { _ = file.Close() }()
+	armoredPrivate, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	if err != nil || len(armoredPrivate) > 1<<20 {
+		logImport("rejected_upload", nil)
+		return nil, errors.New("private key file exceeds the size limit")
+	}
+	metadata, mismatch, err := manager.ImportPrivateKey(r.Context(), armoredPrivate, overrideIdentity, time.Now().UTC())
+	if err != nil {
+		logImport("rejected_key", nil)
+		return nil, err
+	}
+	if mismatch != nil && metadata == nil {
+		logImport("identity_mismatch", mismatch)
+		return nil, errors.Join(errSecurityKeyIdentityReview, mismatch)
+	}
+	logImport("accepted", mismatch)
+	return metadata, nil
+}
+
+func (s *SecurityReportService) renderAdminKeypairPage(w http.ResponseWriter, r *http.Request, sessionID string, metadata *store.SecurityKeypairMetadata, mismatch *SecurityKeypairIdentityMismatch) {
+	requestOrigin, _ := url.Parse(BuildURL(r, "/"))
+	csrfToken := s.adminCSRFToken(sessionID)
+	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: csrfToken, Path: prefixPagePath(requestPathPrefix(r), "/"), Secure: requestOrigin != nil && requestOrigin.Scheme == "https", SameSite: http.SameSiteStrictMode, HttpOnly: false})
+	language, direction := requestLanguage(r)
+	labels := map[string]string{
+		"loading": serverAuthText(r, "common.loading"), "title": serverAuthText(r, "auth.pages.keypair_title"), "fingerprint": serverAuthText(r, "auth.pages.keypair_fingerprint"),
+		"skip": serverAuthText(r, "nav.skip_to_content"), "created": serverAuthText(r, "auth.pages.keypair_created"), "expires": serverAuthText(r, "auth.pages.keypair_expires"),
+		"download": serverAuthText(r, "auth.pages.keypair_download"), "rotate": serverAuthText(r, "auth.pages.keypair_rotate"), "delete_prompt": serverAuthText(r, "auth.pages.keypair_delete_prompt"), "delete": serverAuthText(r, "auth.pages.keypair_delete"),
+		"missing": serverAuthText(r, "auth.pages.keypair_missing"), "generate": serverAuthText(r, "auth.pages.keypair_generate"), "republish": serverAuthText(r, "auth.pages.keypair_republish"),
+		"rotate_warning": serverAuthText(r, "auth.pages.keypair_rotate_warning"), "delete_warning": serverAuthText(r, "auth.pages.keypair_delete_warning"), "confirm": serverAuthText(r, "common.confirm"), "cancel": serverAuthText(r, "common.cancel"),
+		"import": serverAuthText(r, "auth.pages.keypair_import"), "import_phrase": serverAuthText(r, "auth.pages.keypair_import_phrase"), "import_reason": serverAuthText(r, "auth.pages.keypair_import_reason"),
+		"current_password": serverAuthText(r, "auth.pages.keypair_current_password"), "override_identity": serverAuthText(r, "auth.pages.keypair_override_identity"), "identity_mismatch": serverAuthText(r, "auth.pages.keypair_identity_mismatch"),
+		"expected_identity": serverAuthText(r, "auth.pages.keypair_expected_identity"), "found_identity": serverAuthText(r, "auth.pages.keypair_found_identity"),
+	}
+	createdDisplay, expiresDisplay := "", ""
+	if metadata != nil {
+		createdDisplay = FormatTime(r, metadata.CreatedAt, language)
+		expiresDisplay = FormatTime(r, metadata.ExpiresAt, language)
+	}
+	var review *keypairIdentityReview
+	if mismatch != nil {
+		review = &keypairIdentityReview{Expected: keypairIdentityString(mismatch.Expected), Found: keypairIdentityString(mismatch.Found)}
+	}
+	var content strings.Builder
+	if err := securityKeypairAdminTemplate.Execute(&content, keypairAdminPageData{Metadata: metadata, CreatedDisplay: createdDisplay, ExpiresDisplay: expiresDisplay, CSRF: csrfToken, Lang: language, Dir: direction, BasePath: requestPathPrefix(r), FormPath: prefixPagePath(requestPathPrefix(r), requestRoutePath(r)), Labels: labels, ImportReview: review}); err != nil {
+		serverAuthError(w, r, http.StatusInternalServerError, "auth.pages.security_render_failed")
+		return
+	}
+	s.renderAdminPage(w, r, labels["title"], serverAuthText(r, "auth.pages.keypair_description"), content.String())
+}
+
+func keypairIdentityString(identity SecurityKeypairIdentity) string {
+	value := strings.TrimSpace(identity.Name)
+	if strings.TrimSpace(identity.Comment) != "" {
+		value += " (" + strings.TrimSpace(identity.Comment) + ")"
+	}
+	if strings.TrimSpace(identity.Email) != "" {
+		value += " <" + strings.TrimSpace(identity.Email) + ">"
+	}
+	return value
+}
+
+type keypairIdentityReview struct {
+	Expected string
+	Found    string
+}
+
+type keypairAdminPageData struct {
+	Metadata            *store.SecurityKeypairMetadata
+	CreatedDisplay      string
+	ExpiresDisplay      string
+	CSRF                string
+	Lang, Dir, BasePath string
+	FormPath            string
+	Labels              map[string]string
+	ImportReview        *keypairIdentityReview
+}
+
+var securityKeypairAdminTemplate = template.Must(template.New("security-keypair-admin").Parse(`<section class="section-card" aria-labelledby="keypair-fingerprint-heading"><h2 id="keypair-fingerprint-heading">{{index .Labels "fingerprint"}}</h2>{{if .ImportReview}}<div class="notice" role="alert"><p>{{index .Labels "identity_mismatch"}}</p><p>{{index .Labels "expected_identity"}}: <code class="long-string">{{.ImportReview.Expected}}</code></p><p>{{index .Labels "found_identity"}}: <code class="long-string">{{.ImportReview.Found}}</code></p></div>{{end}}{{if .Metadata}}<p><code class="long-string">{{.Metadata.Fingerprint}}</code></p><p>{{index .Labels "created"}}: <time datetime="{{.Metadata.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedDisplay}}</time></p><p>{{index .Labels "expires"}}: <time datetime="{{.Metadata.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.ExpiresDisplay}}</time></p><p><a href="{{.BasePath}}/.well-known/pgp-key.asc">{{index .Labels "download"}}</a></p><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm">{{index .Labels "rotate"}}</button><div id="rotate-keypair-confirm" popover aria-labelledby="rotate-keypair-confirm-title"><h3 id="rotate-keypair-confirm-title">{{index .Labels "rotate"}}</h3><p>{{index .Labels "rotate_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="rotate-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit" name="action" value="rotate" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "confirm"}}</button></div></form><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit" name="action" value="republish" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "republish"}}</button></form><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="delete"><label for="keypair-confirmation">{{index .Labels "delete_prompt"}}</label><input class="input" id="keypair-confirmation" name="confirmation" required><button class="btn btn-danger" type="button" popovertarget="delete-keypair-confirm">{{index .Labels "delete"}}</button><div id="delete-keypair-confirm" popover aria-labelledby="delete-keypair-confirm-title"><h3 id="delete-keypair-confirm-title">{{index .Labels "delete"}}</h3><p>{{index .Labels "delete_warning"}}</p><button class="btn btn-secondary" type="button" popovertarget="delete-keypair-confirm" popovertargetaction="hide">{{index .Labels "cancel"}}</button><button class="btn btn-danger" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "confirm"}}</button></div></form>{{else}}<p>{{index .Labels "missing"}}</p><form class="stack" method="post" action="{{.FormPath}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" name="action" value="generate" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "generate"}}</button></form>{{end}}<form class="stack" method="post" action="{{.FormPath}}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="import"><label for="pgp-private-key">{{index .Labels "import"}}</label><input class="input" id="pgp-private-key" name="private_key" type="file" accept=".asc,application/pgp-keys,text/plain" required><label for="pgp-import-confirmation">{{index .Labels "import_phrase"}}</label><input class="input" id="pgp-import-confirmation" name="confirmation" required><label for="pgp-import-reason">{{index .Labels "import_reason"}}</label><textarea class="input" id="pgp-import-reason" name="reason" maxlength="500" required></textarea><label for="pgp-import-password">{{index .Labels "current_password"}}</label><input class="input" id="pgp-import-password" name="current_password" type="password" autocomplete="current-password" required><label><input type="checkbox" name="override_identity" value="1">{{index .Labels "override_identity"}}</label><button class="btn btn-secondary" type="submit" data-loading-text="{{index $.Labels "loading"}}">{{index .Labels "import"}}</button></form></section>`))
 
 // PGPFingerprint returns the full v4 fingerprint of a valid armored public key.
 func PGPFingerprint(armoredKey []byte) (string, error) {

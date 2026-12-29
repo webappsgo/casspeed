@@ -9,3 +9,7 @@
     --grid-min: var(--container-sm);
   }
 }
+
+@media (display-mode: standalone) {
+  .install-card { display: none; }
+}

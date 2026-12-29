@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/casapps/casspeed/src/metrics"
@@ -19,6 +20,7 @@ import (
 )
 
 var sqliteIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var sqliteJoinPattern = regexp.MustCompile(`(?i)\bJOIN\b`)
 
 type ReadQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -28,34 +30,86 @@ type ReadQuerier interface {
 type sqliteReadQuerier struct {
 	database *instrumentedDB
 	ctx      context.Context
+	queries  *sqliteReadQueryContexts
+}
+
+type sqliteReadQueryContexts struct {
+	mu      sync.Mutex
+	cancels []context.CancelFunc
+}
+
+func (q *sqliteReadQueryContexts) track(cancel context.CancelFunc) {
+	q.mu.Lock()
+	q.cancels = append(q.cancels, cancel)
+	q.mu.Unlock()
+}
+
+func (q *sqliteReadQueryContexts) cancelAll() {
+	q.mu.Lock()
+	cancels := q.cancels
+	q.cancels = nil
+	q.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 func (q sqliteReadQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return q.database.QueryContext(mergeSQLiteReadContext(q.ctx, ctx), query, args...)
+	queryContext, cancel := q.queryContext(ctx, query)
+	q.queries.track(cancel)
+	rows, err := q.database.QueryContext(queryContext, query, args...)
+	if err != nil {
+		cancel()
+	}
+	return rows, err
 }
 
 func (q sqliteReadQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	return q.database.QueryRowContext(mergeSQLiteReadContext(q.ctx, ctx), query, args...)
+	queryContext, cancel := q.queryContext(ctx, query)
+	q.queries.track(cancel)
+	return q.database.QueryRowContext(queryContext, query, args...)
 }
 
-func mergeSQLiteReadContext(deadline, requested context.Context) context.Context {
+func (q sqliteReadQuerier) queryContext(ctx context.Context, query string) (context.Context, context.CancelFunc) {
+	merged, cancelMerged := mergeSQLiteReadContext(q.ctx, ctx)
+	queryContext, cancelQuery := context.WithTimeout(merged, sqliteReadTimeout(query))
+	return queryContext, func() {
+		cancelQuery()
+		cancelMerged()
+	}
+}
+
+func sqliteReadTimeout(query string) time.Duration {
+	query = strings.ToLower(query)
+	switch {
+	case strings.Contains(query, "report"):
+		return 2 * time.Minute
+	case strings.Contains(query, "bulk"), strings.Contains(query, "import"), strings.Contains(query, "integrity_check"):
+		return time.Minute
+	case sqliteJoinPattern.MatchString(query):
+		return 15 * time.Second
+	default:
+		return 5 * time.Second
+	}
+}
+
+func mergeSQLiteReadContext(deadline, requested context.Context) (context.Context, context.CancelFunc) {
 	if requested == nil {
 		requested = context.Background()
 	}
 	until, ok := deadline.Deadline()
 	if !ok {
-		return requested
+		return requested, func() {}
 	}
 	if requestedUntil, hasDeadline := requested.Deadline(); hasDeadline && !requestedUntil.After(until) {
-		return requested
+		return requested, func() {}
 	}
-	merged, cancel := context.WithCancel(requested)
+	merged, cancel := context.WithDeadline(requested, until)
 	stopDeadline := context.AfterFunc(deadline, cancel)
-	context.AfterFunc(requested, func() {
+	return merged, func() {
 		stopDeadline()
 		cancel()
-	})
-	return merged
+	}
 }
 
 type sqliteHandles struct {
@@ -287,9 +341,12 @@ func (db *instrumentedDB) Read(ctx context.Context, fn func(ReadQuerier) error) 
 	if fn == nil {
 		return errors.New("SQLite read callback is required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return fn(sqliteReadQuerier{database: db, ctx: ctx})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	queries := &sqliteReadQueryContexts{}
+	defer queries.cancelAll()
+	return fn(sqliteReadQuerier{database: db, ctx: ctx, queries: queries})
 }
 
 func (db *instrumentedDB) Write(ctx context.Context, fn func(*sql.Tx) error) error {

@@ -256,7 +256,7 @@ func (s *Server) sessionActivityMiddleware(next http.Handler) http.Handler {
 		pendingStepUp := s.userStepUpPending(request)
 		if pendingStepUp && !isUserMFAEnrollmentRoute(request) {
 			if userID, needsStepUp := s.newCountrySensitiveUser(request); needsStepUp && s.requireUserStepUp(w, request, userID) {
-				s.notifyUserSecurityEvent(request.Context(), userID, "Two-factor verification is required before this sensitive action can continue. Review your account security after verification.", "/users/security")
+				s.notifyUserSecurityEvent(request.Context(), userID, "notifications.security_sensitive_action_2fa_required", "/users/security")
 				return
 			}
 			if strings.HasPrefix(request.URL.Path, "/api/") {
@@ -268,7 +268,7 @@ func (s *Server) sessionActivityMiddleware(next http.Handler) http.Handler {
 		}
 		if !pendingStepUp {
 			if userID, needsStepUp := s.newCountrySensitiveUser(request); needsStepUp && s.requireUserStepUp(w, request, userID) {
-				s.notifyUserSecurityEvent(request.Context(), userID, "Two-factor verification is required before this sensitive action can continue. Review your account security after verification.", "/users/security")
+				s.notifyUserSecurityEvent(request.Context(), userID, "notifications.security_sensitive_action_2fa_required", "/users/security")
 				return
 			}
 		}

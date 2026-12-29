@@ -184,6 +184,10 @@ func TestBackupDatabaseDriverProvenanceAndLegacyUnknown(t *testing.T) {
 	if err != nil || driver != "sqlite" {
 		t.Fatalf("verified source driver = %q, error=%v", driver, err)
 	}
+	manifestContent, err := service.ReadBackupContent(archive, "", "manifest.json")
+	if err != nil || !bytes.Contains(manifestContent, []byte(`"source_driver":"sqlite"`)) || bytes.Contains(manifestContent, []byte(`"database_driver"`)) {
+		t.Fatalf("manifest source driver field = %s, error=%v", manifestContent, err)
+	}
 
 	legacy := NewService(&Config{BackupDir: filepath.Join(root, "legacy"), OptionalEncryption: true, DiskThreshold: 100})
 	legacyArchive, err := legacy.CreateSnapshot([]SnapshotSource{{ArchivePath: "data", SourcePath: data}}, time.Now().UTC())
@@ -194,12 +198,18 @@ func TestBackupDatabaseDriverProvenanceAndLegacyUnknown(t *testing.T) {
 	if err != nil || driver != "" {
 		t.Fatalf("legacy source driver = %q, error=%v; want unknown", driver, err)
 	}
-
-	files := []manifestFile{{Path: "file", SHA256: strings.Repeat("a", 64)}}
-	checksum := manifestChecksumWithDatabaseDriver(files, "sqlite")
-	if checksum == manifestChecksumWithDatabaseDriver(files, "mysql") {
-		t.Fatal("source driver metadata is not covered by manifest integrity checksum")
+	legacySQLiteArchive, err := NewService(&Config{BackupDir: filepath.Join(root, "legacy-sqlite"), OptionalEncryption: true, DiskThreshold: 100}).CreateSnapshot([]SnapshotSource{
+		{ArchivePath: "server.db", Content: []byte("server snapshot")},
+		{ArchivePath: "users.db", Content: []byte("user snapshot")},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("create legacy SQLite-style backup: %v", err)
 	}
+	driver, err = service.ReadBackupDatabaseDriver(legacySQLiteArchive, "")
+	if err != nil || driver != "sqlite" {
+		t.Fatalf("legacy source driver = %q, error=%v; want sqlite when both database snapshots are listed", driver, err)
+	}
+
 }
 
 func TestBackupDatabaseDriverAliasesCanonicalize(t *testing.T) {

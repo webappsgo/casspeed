@@ -8,6 +8,38 @@ import (
 	"testing"
 )
 
+func TestRestoreSeedRemoteIdentifiersPreserveOwnerAcrossDialects(t *testing.T) {
+	tests := []struct {
+		name       string
+		driver     string
+		remoteName string
+		quotedName string
+		quotedID   string
+	}{
+		{name: "postgres", driver: "postgres", remoteName: "usr_users", quotedName: `"usr_users"`, quotedID: `"id"`},
+		{name: "mysql", driver: "mysql", remoteName: "usr_users", quotedName: "`usr_users`", quotedID: "`id`"},
+		{name: "mssql", driver: "mssql", remoteName: "usr_users", quotedName: "[dbo].[usr_users]", quotedID: "[id]"},
+		{name: "libsql", driver: "libsql", remoteName: "users", quotedName: `"users"`, quotedID: `"id"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			remoteName := postgresRemoteTableName("users")
+			if test.driver == "libsql" {
+				remoteName = "users"
+			}
+			if remoteName != test.remoteName {
+				t.Fatalf("remote table = %q, want %q", remoteName, test.remoteName)
+			}
+			if got := restoreSeedQuoteTable(test.driver, remoteName); got != test.quotedName {
+				t.Errorf("quoted remote table = %q, want %q", got, test.quotedName)
+			}
+			if got := restoreSeedQuoteColumn(test.driver, "id"); got != test.quotedID {
+				t.Errorf("quoted identity column = %q, want %q", got, test.quotedID)
+			}
+		})
+	}
+}
+
 func TestSeedFromSQLiteSnapshotsImportsSplitFilesIntoEmptyRemote(t *testing.T) {
 	ctx := context.Background()
 	remotePath := filepath.Join(t.TempDir(), "remote.db")

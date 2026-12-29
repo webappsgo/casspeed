@@ -215,10 +215,13 @@ func TestScheduledHealthCheckReportsServerMaintenance(t *testing.T) {
 	if err := server.Store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.runScheduledHealthProbeRefresh(context.Background()); err != nil {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := server.runScheduledHealthCheck(context.Background()); err == nil {
-		t.Fatal("health check accepted a server in maintenance mode")
+	server.startListenerGeneration(listener, nil, server.httpTimeouts())
+	t.Cleanup(func() { _ = server.closeListenerState(context.Background()) })
+	if err := server.runScheduledHealthCheck(context.Background()); err != nil {
+		t.Fatalf("health check rejected maintenance response: %v", err)
 	}
 }

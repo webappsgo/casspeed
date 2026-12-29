@@ -58,13 +58,36 @@ func (m *SecurityKeypairManager) PublishKey(ctx context.Context, hosts []string,
 	if err != nil {
 		return fmt.Errorf("load public key for publishing: %w", err)
 	}
-	if metadata == nil || metadata.Revoked || len(hosts) == 0 {
+	if metadata == nil || metadata.Revoked {
 		return nil
+	}
+	m.mu.Lock()
+	clusterState := m.clusterState
+	m.mu.Unlock()
+	if clusterState != nil {
+		if len(hosts) == 0 {
+			_, _, err := clusterKeyserverState(ctx, clusterState, metadata.Fingerprint)
+			return err
+		}
+		return m.publishClusterKey(ctx, clusterState, metadata, publicKey, hosts, now)
 	}
 	statePath := filepath.Join(m.configDir, "keyservers.state")
 	state, err := readKeyserverState(statePath)
 	if err != nil {
 		return err
+	}
+	if len(state) != 1 || state[metadata.Fingerprint] == nil {
+		normalized := keyserverState{metadata.Fingerprint: make(map[string]keyserverRecord)}
+		if state[metadata.Fingerprint] != nil {
+			normalized[metadata.Fingerprint] = state[metadata.Fingerprint]
+		}
+		state = normalized
+		if err := writeKeyserverState(statePath, state); err != nil {
+			return err
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
 	}
 	if state[metadata.Fingerprint] == nil {
 		state[metadata.Fingerprint] = make(map[string]keyserverRecord)
@@ -122,6 +145,182 @@ func (m *SecurityKeypairManager) PublishKey(ctx context.Context, hosts []string,
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (m *SecurityKeypairManager) publishClusterKey(ctx context.Context, stateStore store.ClusterStateStore, metadata *store.SecurityKeypairMetadata, publicKey []byte, hosts []string, now time.Time) error {
+	var failures []error
+	for _, rawHost := range hosts {
+		host := strings.ToLower(strings.TrimSpace(rawHost))
+		if !keyserverHostPattern.MatchString(host) || strings.Contains(host, "..") {
+			failures = append(failures, fmt.Errorf("invalid keyserver host %q", rawHost))
+			continue
+		}
+		state, raw, err := clusterKeyserverState(ctx, stateStore, metadata.Fingerprint)
+		if err != nil {
+			return err
+		}
+		record := state[metadata.Fingerprint][host]
+		if record.PublishedAt != nil || record.Permanent || record.Attempts >= keyserverMaxAttempts || record.NextAttempt != nil && now.Before(*record.NextAttempt) {
+			continue
+		}
+		record.Attempts++
+		publisher := m.keyserverPublisher
+		if publisher == nil {
+			publisher = publishOpenPGPKey
+		}
+		status, publishErr := publisher(ctx, host, publicKey)
+		if publishErr == nil && status == http.StatusOK {
+			publishedAt := now.UTC()
+			record.PublishedAt = &publishedAt
+			record.NextAttempt = nil
+			record.LastError = ""
+		} else {
+			record.LastError = fmt.Sprintf("keyserver returned HTTP %d", status)
+			if status >= 300 && status < 400 || status >= 200 && status < 300 && status != http.StatusOK || status >= 400 && status < 500 && status != http.StatusTooManyRequests {
+				record.Permanent = true
+				record.NextAttempt = nil
+			} else if record.Attempts < keyserverMaxAttempts {
+				next := now.UTC().Add(keyserverRetryDelay(record.Attempts))
+				record.NextAttempt = &next
+			} else {
+				record.NextAttempt = nil
+			}
+			if publishErr == nil {
+				publishErr = fmt.Errorf("keyserver returned HTTP %d", status)
+			}
+			record.LastError = publishErr.Error()
+			failures = append(failures, fmt.Errorf("publish key to %s: %w", host, publishErr))
+		}
+		if err := compareAndSwapClusterKeyserverRecord(ctx, stateStore, metadata.Fingerprint, host, record, raw); err != nil {
+			return err
+		}
+		latestState, _, err := clusterKeyserverState(ctx, stateStore, metadata.Fingerprint)
+		if err != nil {
+			return err
+		}
+		if err = savePublishedKeyserverMetadata(ctx, m, metadata, latestState[metadata.Fingerprint]); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func clusterKeyserverState(ctx context.Context, stateStore store.ClusterStateStore, fingerprint string) (keyserverState, string, error) {
+	for range 64 {
+		raw, err := stateStore.GetClusterState(ctx, "pgp.keyservers")
+		if err != nil {
+			return nil, "", fmt.Errorf("read cluster keyserver state: %w", err)
+		}
+		state := make(keyserverState)
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &state); err != nil || state == nil {
+				return nil, "", errors.New("cluster keyserver state is invalid")
+			}
+		}
+		if len(state) == 1 && state[fingerprint] != nil {
+			return state, raw, nil
+		}
+		normalized := keyserverState{fingerprint: make(map[string]keyserverRecord)}
+		if state[fingerprint] != nil {
+			normalized[fingerprint] = state[fingerprint]
+		}
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return nil, "", fmt.Errorf("encode cluster keyserver state: %w", err)
+		}
+		updated, err := stateStore.CompareAndSwapClusterState(ctx, "pgp.keyservers", raw, string(encoded), nil)
+		if err != nil {
+			return nil, "", fmt.Errorf("reset cluster keyserver state: %w", err)
+		}
+		if updated {
+			return normalized, string(encoded), nil
+		}
+	}
+	return nil, "", errors.New("cluster keyserver state changed too often")
+}
+
+func compareAndSwapClusterKeyserverRecord(ctx context.Context, stateStore store.ClusterStateStore, fingerprint, host string, record keyserverRecord, expected string) error {
+	for range 64 {
+		state := make(keyserverState)
+		if expected != "" {
+			if err := json.Unmarshal([]byte(expected), &state); err != nil || state == nil {
+				return errors.New("cluster keyserver state is invalid")
+			}
+		}
+		if state[fingerprint] == nil {
+			state = keyserverState{fingerprint: make(map[string]keyserverRecord)}
+		}
+		state[fingerprint][host] = record
+		encoded, err := json.Marshal(state)
+		if err != nil {
+			return fmt.Errorf("encode cluster keyserver state: %w", err)
+		}
+		updated, err := stateStore.CompareAndSwapClusterState(ctx, "pgp.keyservers", expected, string(encoded), nil)
+		if err != nil {
+			return fmt.Errorf("update cluster keyserver state: %w", err)
+		}
+		if updated {
+			return nil
+		}
+		state, expected, err = clusterKeyserverState(ctx, stateStore, fingerprint)
+		if err != nil {
+			return err
+		}
+		if current, ok := state[fingerprint][host]; ok && (current.PublishedAt != nil || current.Permanent) {
+			return nil
+		}
+	}
+	return errors.New("cluster keyserver state changed too often")
+}
+
+func deleteClusterKeyserverState(ctx context.Context, stateStore store.ClusterStateStore) error {
+	deleter, ok := stateStore.(store.ClusterStateDeleter)
+	if !ok {
+		return errors.New("cluster state deletion is unavailable")
+	}
+	for range 64 {
+		current, err := stateStore.GetClusterState(ctx, "pgp.keyservers")
+		if err != nil {
+			return fmt.Errorf("read cluster keyserver state before restore: %w", err)
+		}
+		if current == "" {
+			return nil
+		}
+		deleted, err := deleter.DeleteClusterState(ctx, "pgp.keyservers", current, nil)
+		if err != nil {
+			return fmt.Errorf("delete cluster keyserver state after restore: %w", err)
+		}
+		if deleted {
+			return nil
+		}
+	}
+	return errors.New("cluster keyserver state changed too often during restore")
+}
+
+func (m *SecurityKeypairManager) resetKeyserverState(ctx context.Context, fingerprint string) error {
+	stateStore := m.clusterState
+	state := keyserverState{fingerprint: make(map[string]keyserverRecord)}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("encode empty keyserver state: %w", err)
+	}
+	if stateStore == nil {
+		return writeKeyserverState(filepath.Join(m.configDir, "keyservers.state"), state)
+	}
+	for range 64 {
+		current, err := stateStore.GetClusterState(ctx, "pgp.keyservers")
+		if err != nil {
+			return fmt.Errorf("read cluster keyserver state before import: %w", err)
+		}
+		updated, err := stateStore.CompareAndSwapClusterState(ctx, "pgp.keyservers", current, string(encoded), nil)
+		if err != nil {
+			return fmt.Errorf("reset cluster keyserver state after import: %w", err)
+		}
+		if updated {
+			return nil
+		}
+	}
+	return errors.New("cluster keyserver state changed too often during import")
 }
 
 func keyserverRetryDelay(attempt int) time.Duration {

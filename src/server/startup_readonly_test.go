@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,37 @@ func TestStartupRecoverySignalsOneControlledRestart(t *testing.T) {
 	}
 }
 
+func TestStartupRecoveryRetriesWithBackoffBeforeRestart(t *testing.T) {
+	attempts := 0
+	server := &Server{
+		startupReadOnlyFallback: true,
+		startupRecovery: func(context.Context) error {
+			attempts++
+			if attempts < 3 {
+				return errors.New("database is not ready")
+			}
+			return nil
+		},
+	}
+	if !server.attemptStartupRecovery(context.Background()) {
+		t.Fatal("successful third recovery attempt did not request a restart")
+	}
+	if attempts != 3 {
+		t.Fatalf("database recovery attempts = %d, want 3", attempts)
+	}
+}
+
+func TestDatabaseAnomalyCanExitMaintenanceAfterIntegrityRecovery(t *testing.T) {
+	server := newRouteDriftServer(t)
+	server.observeMaintenance("database_anomaly")
+	if !server.maintenanceDatabaseReady(context.Background()) {
+		t.Fatal("healthy database and integrity checks did not recover maintenance")
+	}
+	if maintenance := server.observeMaintenance(""); maintenance != nil {
+		t.Fatalf("maintenance remained active after database integrity recovered: %#v", maintenance)
+	}
+}
+
 func TestMaintenanceSelfHealingAttemptLimitStopsImmediately(t *testing.T) {
 	server := newMaintenanceRetryTestServer(1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -103,6 +135,35 @@ func TestMaintenanceSelfHealingAttemptLimitStopsImmediately(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("self-healing did not make its first retry")
+}
+
+func TestMaintenanceExhaustionWritesAuditAndMissingContactError(t *testing.T) {
+	logDir := t.TempDir()
+	logger, err := logging.New(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close(context.Background())
+	configuration := config.Default()
+	configuration.Server.Contact.Admin.Email = ""
+	server := &Server{Config: configuration, Logger: logger, maintenanceReason: "database_connection"}
+	server.recordMaintenanceExhausted(4, true)
+	audit, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"server.self_healing_exhausted", "database_connection", "\"attempts\":4"} {
+		if !strings.Contains(string(audit), expected) {
+			t.Errorf("exhaustion audit omitted %q: %s", expected, audit)
+		}
+	}
+	errorLog, err := os.ReadFile(filepath.Join(logDir, "error.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(errorLog), "contact.admin.email is unavailable") {
+		t.Errorf("missing-contact exhaustion was not logged: %s", errorLog)
+	}
 }
 
 func TestMaintenanceEpisodeIsPersistedBeforeEntryIsReported(t *testing.T) {

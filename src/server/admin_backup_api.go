@@ -361,10 +361,22 @@ func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archiv
 			return
 		}
 	}
-	if err := s.restoreBackupAppSecrets(path, archivePassword); err != nil {
+	installedRemoteSecrets, err := s.restoreBackupAppSecrets(path, archivePassword)
+	if err != nil {
 		s.logBackupRestoreFailure("restoring application secrets failed")
 		s.restartAfterBackupRestore()
 		return
+	}
+	var preservedRemotePGP map[string]backupRestoreFile
+	var skippedRemotePGP map[string][]byte
+	keptLiveRemoteSecrets := config.NormalizeDatabaseDriver(s.Config.Server.Database.Driver) != "sqlite" && !installedRemoteSecrets
+	if keptLiveRemoteSecrets {
+		preservedRemotePGP, skippedRemotePGP, err = s.captureRemotePGPRestoreFiles(path, archivePassword)
+		if err != nil {
+			s.logBackupRestoreFailure("staging skipped remote PGP files failed")
+			s.restartAfterBackupRestore()
+			return
+		}
 	}
 	dbDir := s.Config.Runtime.DBDir
 	if dbDir == "" {
@@ -383,6 +395,22 @@ func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archiv
 		s.restartAfterBackupRestore()
 		return
 	}
+	if keptLiveRemoteSecrets {
+		report, err := s.finishRemotePGPRestore(preservedRemotePGP, skippedRemotePGP)
+		if err != nil {
+			s.logBackupRestoreFailure("installing skipped remote PGP files failed")
+			s.restartAfterBackupRestore()
+			return
+		}
+		if err := s.markRestoreRecoveryPending(context.Background()); err != nil {
+			s.logBackupRestoreFailure("marking primary administrator restore verification failed")
+			s.restartAfterBackupRestore()
+			return
+		}
+		s.auditAdminBackupRestoreEvent(backupID, actorID, clientIP, report)
+		s.restartAfterBackupRestore()
+		return
+	}
 	if sourceDatabaseDriver == "sqlite" {
 		if seeder, ok := s.Store.(store.RemoteRestoreSeeder); ok {
 			serverPath := filepath.Join(dbDir, "server.db")
@@ -392,6 +420,19 @@ func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archiv
 				s.restartAfterBackupRestore()
 				return
 			}
+		}
+	}
+	if installedRemoteSecrets {
+		stateStore, ok := s.Store.(store.ClusterStateStore)
+		if !ok {
+			s.logBackupRestoreFailure("resetting cluster keyserver state is unavailable")
+			s.restartAfterBackupRestore()
+			return
+		}
+		if err := deleteClusterKeyserverState(context.Background(), stateStore); err != nil {
+			s.logBackupRestoreFailure("resetting cluster keyserver state failed")
+			s.restartAfterBackupRestore()
+			return
 		}
 	}
 	if encrypted {
@@ -418,29 +459,137 @@ func (s *Server) runAdminBackupRestore(path, backupID, actorID, clientIP, archiv
 	s.restartAfterBackupRestore()
 }
 
-func (s *Server) restoreBackupAppSecrets(path, password string) error {
+type backupRestoreFile struct {
+	data []byte
+	mode os.FileMode
+}
+
+type backupRestoreReport struct {
+	directory string
+	files     []string
+}
+
+func (s *Server) captureRemotePGPRestoreFiles(path, password string) (map[string]backupRestoreFile, map[string][]byte, error) {
+	configDirectory := filepath.Join(filepath.Dir(s.ConfigPath), "security")
+	preserved := make(map[string]backupRestoreFile)
+	for _, name := range []string{"pgp.priv.asc.enc", "pgp.pub.asc", "keyservers.state"} {
+		filePath := filepath.Join(configDirectory, name)
+		info, err := os.Lstat(filePath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, fmt.Errorf("live remote key file %s is not a regular file", name)
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read live remote key file %s: %w", name, err)
+		}
+		preserved[name] = backupRestoreFile{data: data, mode: info.Mode().Perm()}
+	}
+	skipped := make(map[string][]byte)
+	service := s.adminBackupService()
+	for _, name := range []string{"pgp.priv.asc.enc", "pgp.pub.asc"} {
+		content, err := service.ReadBackupContent(path, password, "config/security/"+name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read archived PGP file %s: %w", name, err)
+		}
+		skipped[name] = content
+	}
+	return preserved, skipped, nil
+}
+
+func (s *Server) finishRemotePGPRestore(preserved map[string]backupRestoreFile, skipped map[string][]byte) (backupRestoreReport, error) {
+	configDirectory := filepath.Join(filepath.Dir(s.ConfigPath), "security")
+	if err := os.MkdirAll(configDirectory, 0700); err != nil {
+		return backupRestoreReport{}, fmt.Errorf("create security key directory: %w", err)
+	}
+	for _, name := range []string{"pgp.priv.asc.enc", "pgp.pub.asc", "keyservers.state"} {
+		filePath := filepath.Join(configDirectory, name)
+		if file, ok := preserved[name]; ok {
+			if err := writePrivateFile(filePath, file.data); err != nil {
+				return backupRestoreReport{}, fmt.Errorf("restore live remote key file %s: %w", name, err)
+			}
+			if err := os.Chmod(filePath, file.mode); err != nil {
+				return backupRestoreReport{}, fmt.Errorf("restore live remote key file mode %s: %w", name, err)
+			}
+			continue
+		}
+		if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return backupRestoreReport{}, fmt.Errorf("remove archived PGP file %s: %w", name, err)
+		}
+	}
+	if len(skipped) == 0 {
+		return backupRestoreReport{}, nil
+	}
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	relative := filepath.Join("restore-skipped", stamp)
+	directory := filepath.Join(s.DataDir, relative)
+	if err := os.MkdirAll(filepath.Dir(directory), 0700); err != nil {
+		return backupRestoreReport{}, fmt.Errorf("create skipped PGP parent directory: %w", err)
+	}
+	if err := os.Mkdir(directory, 0700); err != nil {
+		return backupRestoreReport{}, fmt.Errorf("create skipped PGP directory: %w", err)
+	}
+	if err := os.Chmod(directory, 0700); err != nil {
+		return backupRestoreReport{}, fmt.Errorf("secure skipped PGP directory: %w", err)
+	}
+	report := backupRestoreReport{directory: filepath.ToSlash(relative)}
+	for _, name := range []string{"pgp.priv.asc.enc", "pgp.pub.asc"} {
+		data, ok := skipped[name]
+		if !ok {
+			continue
+		}
+		if err := writePrivateFile(filepath.Join(directory, name), data); err != nil {
+			return backupRestoreReport{}, fmt.Errorf("save skipped PGP file %s: %w", name, err)
+		}
+		report.files = append(report.files, "config/security/"+name)
+	}
+	return report, nil
+}
+
+func (s *Server) auditAdminBackupRestoreEvent(id, actorID, clientIP string, report backupRestoreReport) {
+	if s.Logger == nil {
+		return
+	}
+	fields := map[string]interface{}{"source": "api", "actor_id": actorID, "target_type": "backup", "target_id": id, "ip": clientIP}
+	if report.directory != "" {
+		fields["restore_skipped_dir"] = report.directory
+	}
+	if len(report.files) > 0 {
+		fields["skipped_pgp_files"] = report.files
+	}
+	s.Logger.AuditLog("backup.restored", fields)
+}
+
+func (s *Server) restoreBackupAppSecrets(path, password string) (bool, error) {
 	content, err := s.adminBackupService().ReadBackupContent(path, password, "app_secrets.json")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var secrets []store.AppSecret
 	if err := json.Unmarshal(content, &secrets); err != nil {
-		return fmt.Errorf("decode backup application secrets: %w", err)
+		return false, fmt.Errorf("decode backup application secrets: %w", err)
 	}
 	backupStore, ok := s.Store.(interface {
 		RestoreAppSecrets(context.Context, []store.AppSecret, bool) (bool, error)
 	})
 	if !ok {
-		return errors.New("application secret restore is unavailable")
+		return false, errors.New("application secret restore is unavailable")
 	}
 	replace := config.NormalizeDatabaseDriver(s.Config.Server.Database.Driver) == "sqlite"
-	if _, err := backupStore.RestoreAppSecrets(context.Background(), secrets, replace); err != nil {
-		return fmt.Errorf("install backup application secrets: %w", err)
+	installed, err := backupStore.RestoreAppSecrets(context.Background(), secrets, replace)
+	if err != nil {
+		return false, fmt.Errorf("install backup application secrets: %w", err)
 	}
-	return nil
+	shared, ok := s.Store.(store.SharedClusterNodeStore)
+	return installed && !replace && ok && shared.IsSharedClusterStore(), nil
 }
 
 func (s *Server) restartAfterBackupRestore() {

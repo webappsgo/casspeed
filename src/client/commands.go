@@ -1381,7 +1381,7 @@ func invalidTokenResponse(response *http.Response) bool {
 }
 
 func isInvalidTokenCode(code string) bool {
-	return code == "TOKEN_INVALID" || code == "TOKEN_EXPIRED" || code == "TOKEN_REVOKED"
+	return code == "TOKEN_INVALID" || code == "TOKEN_EXPIRED" || code == "TOKEN_REVOKED" || code == "invalid_token"
 }
 
 func appendPlainLines(lines *[]string, prefix string, value any) {
@@ -1482,6 +1482,41 @@ func validCLIToken(token string) bool {
 }
 
 func saveCLITokenIfUnset(path, token string) error {
+	return saveCLIToken(path, token, false)
+}
+
+type cliTokenUnauthorizedError struct{}
+
+func (*cliTokenUnauthorizedError) Error() string {
+	return "server rejected the API token (invalid token)"
+}
+
+func persistCLIFlagToken(path, serverURL, apiVersion, token, existing string, check func(string, string, string) (string, error)) (bool, error) {
+	if !validCLIToken(token) {
+		return false, errors.New("API token does not match the documented token format")
+	}
+	if check == nil {
+		return false, errors.New("token validation is unavailable")
+	}
+	replace := false
+	if validCLIToken(existing) {
+		if _, err := check(serverURL, existing, apiVersion); err == nil {
+			return false, nil
+		} else {
+			var unauthorized *cliTokenUnauthorizedError
+			if !errors.As(err, &unauthorized) {
+				return false, nil
+			}
+			replace = true
+		}
+	}
+	if _, err := check(serverURL, token, apiVersion); err != nil {
+		return false, nil
+	}
+	return true, saveCLIToken(path, token, replace)
+}
+
+func saveCLIToken(path, token string, replaceExisting bool) error {
 	if !validCLIToken(token) {
 		return errors.New("API token does not match the documented token format")
 	}
@@ -1489,7 +1524,7 @@ func saveCLITokenIfUnset(path, token string) error {
 	if err != nil {
 		return err
 	}
-	if validCLIToken(config.Auth.Token) {
+	if validCLIToken(config.Auth.Token) && !replaceExisting {
 		return nil
 	}
 	data := map[string]any{}
@@ -1505,7 +1540,7 @@ func saveCLITokenIfUnset(path, token string) error {
 		auth = map[string]any{}
 		data["auth"] = auth
 	}
-	if current, ok := auth["token"].(string); ok && validCLIToken(current) {
+	if current, ok := auth["token"].(string); ok && validCLIToken(current) && !replaceExisting {
 		return nil
 	}
 	auth["token"] = token
@@ -1754,34 +1789,46 @@ func validateCLIProjectServer(serverURL string) error {
 }
 
 func resolveCLIProjectServer(flagValue string, flagSet bool, environment, domain, configured string, cluster []string, check func(string) error) (string, error) {
+	server, _, err := resolveCLIProjectServerCandidates(flagValue, flagSet, environment, domain, configured, cluster, "", check)
+	return server, err
+}
+
+func resolveCLIProjectServerCandidates(flagValue string, flagSet bool, environment, domain, configured string, cluster []string, officialSite string, check func(string) error) (string, []string, error) {
 	_, expectedName := moduleOrgAndName()
+	var tried []string
 	if flagSet {
+		tried = append(tried, flagValue)
 		if err := check(flagValue); err != nil {
-			return "", fmt.Errorf("--server %q is not a valid %s server: %w", flagValue, expectedName, err)
+			return "", tried, fmt.Errorf("--server %q is not a valid %s server: %w", flagValue, expectedName, err)
 		}
-		return flagValue, nil
+		return flagValue, tried, nil
 	}
 	if environment != "" {
+		tried = append(tried, environment)
 		if err := check(environment); err != nil {
-			return "", fmt.Errorf("CASSPEED_SERVER_PRIMARY %q is not a valid %s server: %w", environment, expectedName, err)
+			return "", tried, fmt.Errorf("CASSPEED_SERVER_PRIMARY %q is not a valid %s server: %w", environment, expectedName, err)
 		}
-		return environment, nil
+		return environment, tried, nil
 	}
 	if domain != "" {
+		tried = append(tried, domain)
 		if err := check(domain); err != nil {
-			return "", fmt.Errorf("DOMAIN %q is not a valid %s server: %w", domain, expectedName, err)
+			return "", tried, fmt.Errorf("DOMAIN %q is not a valid %s server: %w", domain, expectedName, err)
 		}
-		return domain, nil
+		return domain, tried, nil
 	}
-	for _, candidate := range append([]string{configured}, cluster...) {
+	candidates := append([]string{configured}, cluster...)
+	candidates = append(candidates, officialSite)
+	for _, candidate := range candidates {
 		if strings.TrimSpace(candidate) == "" {
 			continue
 		}
+		tried = append(tried, candidate)
 		if err := check(candidate); err == nil {
-			return candidate, nil
+			return candidate, tried, nil
 		}
 	}
-	return "", nil
+	return "", tried, nil
 }
 
 func checkAndUpdateCLI(serverURL, token, action string, originalArgs []string, stdin io.Reader, stdout, stderr io.Writer, configPaths ...string) (int, bool) {

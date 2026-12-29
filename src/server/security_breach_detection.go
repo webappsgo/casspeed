@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/server/model"
 	"github.com/casapps/casspeed/src/server/store"
 )
@@ -230,11 +231,11 @@ func (s *Server) handleLoginBreach(r *http.Request, detection, severity, ip stri
 	s.recordAutomatedDetection(r.Context(), detection, severity, "unauthorized_access", "Automated security detection: "+strings.ReplaceAll(detection, "_", " "), fmt.Sprintf("%d failed login attempts were detected within %s.", count, window), ip, "source_ip:"+ip, action, 0)
 	if s.Config != nil {
 		adminPath := "/server/" + configuredAdminPath(s.Config) + "/security"
-		message := "Automated " + strings.ReplaceAll(detection, "_", " ") + " detection observed repeated failed logins."
+		messageKey := "notifications.security_failed_logins"
 		if action == "Block IP" {
-			message = "Automated brute-force detection blocked a source IP for one hour."
+			messageKey = "notifications.security_brute_force_blocked"
 		}
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "Security event detected", message, adminPath)
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, messageKey), adminPath)
 	}
 }
 
@@ -318,7 +319,7 @@ func (s *Server) observeUserSession(r *http.Request) bool {
 	if notificationStore, ok := s.Store.(store.UserNotificationStore); ok {
 		id := make([]byte, 16)
 		if _, err := rand.Read(id); err == nil {
-			notification := &model.Notification{ID: hex.EncodeToString(id), UserID: session.UserID, Type: "warning", Title: "notifications.login_alert", Message: "A session was ended after an unusual sign-in pattern was detected. Please sign in again and review your account security.", Link: "/users/security", CreatedAt: now}
+			notification := &model.Notification{ID: hex.EncodeToString(id), UserID: session.UserID, Type: "warning", Title: "notifications.login_alert", Message: "notifications.security_session_ended", Link: "/users/security", CreatedAt: now}
 			if err := notificationStore.CreateUserNotification(r.Context(), notification); err == nil {
 				s.publishUserNotification(notification)
 			}
@@ -407,7 +408,7 @@ func (s *Server) requireUserStepUp(w http.ResponseWriter, r *http.Request, userI
 	}
 	s.recordAutomatedDetection(r.Context(), "unusual_access", "medium", "unauthorized_access", "Unusual account access detected", "A sensitive action from a new country requires two-factor verification.", peerIP(r.RemoteAddr), "account:"+hashSecurityIdentifier(userID), "require_2fa", 1)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "Unusual account access detected", "A sensitive action from an unfamiliar country was paused for two-factor verification.", "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_unusual_access_paused"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") || strings.HasPrefix(r.URL.Path, "/api/") {
 		writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized), "code": "MFA_REQUIRED", "partial_token": partial})
@@ -439,7 +440,7 @@ func (s *Server) requireUserMFAEnrollment(w http.ResponseWriter, r *http.Request
 	}
 	s.recordAutomatedDetection(r.Context(), "unusual_access", "medium", "unauthorized_access", "Unusual account access detected", "A sensitive action from a new country requires two-factor enrollment.", peerIP(r.RemoteAddr), "account:"+accountHash, "require_mfa_enrollment", 1)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "Unusual account access detected", "A sensitive action from an unfamiliar country was paused pending two-factor enrollment.", "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_unusual_access_enrollment"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "MFA_ENROLLMENT_REQUIRED", "action": "/users/security/2fa"})
@@ -583,6 +584,18 @@ func (s *Server) recordAutomatedDetection(ctx context.Context, trigger, severity
 	}
 }
 
+func (s *Server) securityBreachAdminText(key string) string {
+	language := "en"
+	if s != nil && s.Config != nil && strings.TrimSpace(s.Config.Server.I18n.DefaultLanguage) != "" {
+		language = s.Config.Server.I18n.DefaultLanguage
+	}
+	catalog, err := i18n.Resolve(language)
+	if err != nil {
+		catalog, _ = i18n.Resolve("en")
+	}
+	return catalog.T(key, nil)
+}
+
 func normalizedBreachTrigger(value string) string {
 	switch value {
 	case "unusual_access_pattern":
@@ -691,7 +704,7 @@ func (s *Server) enterDatabaseAnomaly(signal string) {
 	}
 	s.recordAutomatedDetection(context.Background(), "database_anomaly", "critical", "system_compromise", "Database integrity anomaly detected", "A structured database integrity signal failed and the affected database entered maintenance.", "", "database", "reject_write_and_enter_maintenance", 0)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(context.Background(), "security_alert", "error", "Database integrity anomaly detected", "A structured database integrity signal failed. The affected database is in read-only maintenance mode.", "/server/"+configuredAdminPath(s.Config)+"/maintenance")
+		_ = s.NotifyAdminEvent(context.Background(), "security_alert", "error", s.securityBreachAdminText("notifications.security_database_anomaly_title"), s.securityBreachAdminText("notifications.security_database_anomaly_message"), "/server/"+configuredAdminPath(s.Config)+"/maintenance")
 	}
 }
 
@@ -726,7 +739,7 @@ func (s *Server) recordFileAccessAnomaly(r *http.Request, userID, resourceID str
 	}
 	s.recordAutomatedDetection(r.Context(), "file_access_anomaly", "critical", "data_exposure", "Unrequested export file access blocked", "An export file access did not have an authorized export request and was blocked.", ip, "resource:"+resourceHash, "block_unrequested_file_access", 0)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "error", "Unrequested export file access blocked", "A request attempted to access an export file without an authorized export request. The file was not served.", "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "error", serverAdminText(r, "notifications.security_file_access_anomaly_title"), serverAdminText(r, "notifications.security_file_access_anomaly_message"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
 }
 
@@ -771,7 +784,7 @@ func (s *Server) observeAPITokenSession(r *http.Request, identity apiTokenIdenti
 		if notifications, ok := s.Store.(store.UserNotificationStore); ok {
 			id := make([]byte, 16)
 			if _, err := rand.Read(id); err == nil {
-				notification := &model.Notification{ID: hex.EncodeToString(id), UserID: identity.UserID, Type: "warning", Title: "notifications.login_alert", Message: "An API credential was revoked after an unusual sign-in pattern was detected. Review your account security.", Link: "/users/tokens", CreatedAt: now}
+				notification := &model.Notification{ID: hex.EncodeToString(id), UserID: identity.UserID, Type: "warning", Title: "notifications.login_alert", Message: "notifications.security_api_credential_revoked", Link: "/users/tokens", CreatedAt: now}
 				if notifications.CreateUserNotification(r.Context(), notification) == nil {
 					s.publishUserNotification(notification)
 				}
@@ -818,7 +831,7 @@ func (s *Server) requireAPITokenStepUp(w http.ResponseWriter, r *http.Request, i
 	if !available {
 		_ = s.Store.DeleteAPIToken(r.Context(), identity.TokenID)
 		s.recordUnusualAccessStepUp(r, identity.UserID, "require_mfa_enrollment")
-		s.notifyUserSecurityEvent(r.Context(), identity.UserID, "Enable two-factor authentication and sign in again before performing sensitive actions.", "/users/security/2fa")
+		s.notifyUserSecurityEvent(r.Context(), identity.UserID, "notifications.security_enable_2fa_before_sensitive", "/users/security/2fa")
 		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "MFA_ENROLLMENT_REQUIRED", "action": "/users/security/2fa"})
 		return true
 	}
@@ -830,7 +843,7 @@ func (s *Server) requireAPITokenStepUp(w http.ResponseWriter, r *http.Request, i
 	if totp == nil || !totp.Enabled {
 		_ = s.Store.DeleteAPIToken(r.Context(), identity.TokenID)
 		s.recordUnusualAccessStepUp(r, identity.UserID, "require_mfa_enrollment")
-		s.notifyUserSecurityEvent(r.Context(), identity.UserID, "Enable two-factor authentication and sign in again before performing sensitive actions.", "/users/security/2fa")
+		s.notifyUserSecurityEvent(r.Context(), identity.UserID, "notifications.security_enable_2fa_before_sensitive", "/users/security/2fa")
 		writeUserJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusForbidden), "code": "MFA_ENROLLMENT_REQUIRED", "action": "/users/security/2fa"})
 		return true
 	}
@@ -849,9 +862,9 @@ func (s *Server) requireAPITokenStepUp(w http.ResponseWriter, r *http.Request, i
 	}
 	s.recordAutomatedDetection(r.Context(), "unusual_access", "medium", "unauthorized_access", "Unusual account access detected", "A sensitive API action from a new country requires two-factor verification.", peerIP(r.RemoteAddr), "account:"+accountHash, "require_2fa", 1)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "Unusual account access detected", "A sensitive API action from an unfamiliar country was paused for two-factor verification.", "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_unusual_access_paused"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
-	s.notifyUserSecurityEvent(r.Context(), identity.UserID, "Two-factor verification is required before a sensitive API action can continue. Review your account security.", "/users/security")
+	s.notifyUserSecurityEvent(r.Context(), identity.UserID, "notifications.security_api_2fa_required", "/users/security")
 	writeUserJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnauthorized), "code": "MFA_REQUIRED", "partial_token": partial})
 	return true
 }
@@ -866,7 +879,7 @@ func (s *Server) recordUnusualAccessStepUp(r *http.Request, userID, action strin
 	}
 	s.recordAutomatedDetection(r.Context(), "unusual_access", "medium", "unauthorized_access", "Unusual account access detected", "A sensitive API action from a new country was paused pending two-factor verification.", peerIP(r.RemoteAddr), "account:"+accountHash, action, 1)
 	if s.Config != nil {
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "Unusual account access detected", "A sensitive action from an unfamiliar country was paused pending two-factor verification.", "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_unusual_access_paused"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
 }
 
@@ -987,7 +1000,7 @@ func (s *Server) recordAPIRateAbuse(r *http.Request) string {
 		s.Logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "api_abuse", "source_ip": ip, "target_hash": tokenHash})
 	}
 	s.recordAutomatedDetection(r.Context(), "api_abuse", "medium", "policy_violation", "API abuse detected", "A token exceeded ten times the configured "+class+" request rate and was throttled for 15 minutes.", ip, "token:"+tokenHash, "throttle_token", 0)
-	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "API abuse detected", "A token exceeded ten times the configured request rate and was throttled for 15 minutes.", "/server/"+configuredAdminPath(s.Config)+"/security")
+	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_api_abuse_throttled"), "/server/"+configuredAdminPath(s.Config)+"/security")
 	return tokenHash
 }
 
@@ -1006,7 +1019,7 @@ func (s *Server) recordMassExportBreach(r *http.Request, userID string) {
 		s.Logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "mass_data_export", "source_ip": ip, "target": target})
 	}
 	s.recordAutomatedDetection(r.Context(), "mass_export", "high", "data_exposure", "High data export request volume", "An account exceeded the fixed data export request threshold and further requests were rate limited.", ip, "account:"+target, "rate_limit_export_for_review", 1)
-	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", "High data export request volume", "An account exceeded the fixed data export request threshold. Further export requests are rate limited for review.", "/server/"+configuredAdminPath(s.Config)+"/privacy")
+	_ = s.NotifyAdminEvent(r.Context(), "security_alert", "warning", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, "notifications.security_mass_export_limited"), "/server/"+configuredAdminPath(s.Config)+"/privacy")
 }
 
 func (s *Server) recordPrivilegeEscalation(r *http.Request, identity apiTokenIdentity) {
@@ -1033,11 +1046,11 @@ func (s *Server) recordPrivilegeEscalation(r *http.Request, identity apiTokenIde
 	}
 	s.recordAutomatedDetection(r.Context(), "privilege_escalation", "critical", "system_compromise", "Privilege escalation attempt blocked", "A non-administrator credential attempted an administrator operation.", ip, "credential:"+target, "revoke_token", 0)
 	if s.Config != nil {
-		message := "A non-administrator credential attempted to access an administrator operation."
+		messageKey := "notifications.security_privilege_escalation_attempt"
 		if actionTaken {
-			message += " The credential was revoked."
+			messageKey = "notifications.security_privilege_escalation_revoked"
 		}
-		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "error", "Privilege escalation attempt blocked", message, "/server/"+configuredAdminPath(s.Config)+"/security")
+		_ = s.NotifyAdminEvent(r.Context(), "security_alert", "error", serverAdminText(r, "notifications.admin_event_security_alert"), serverAdminText(r, messageKey), "/server/"+configuredAdminPath(s.Config)+"/security")
 	}
 }
 

@@ -48,6 +48,15 @@ var adminBlockedIPAllowlistTemplate = template.Must(template.New("admin-blocked-
 
 var maintenanceDiagnosticsContent = template.Must(template.New("maintenance-diagnostics-content").Parse(`<section class="section-card stack" aria-labelledby="maintenance-state"><h2 id="maintenance-state">{{.StatusLabel}}</h2><dl class="info-list"><dt class="info-label">{{.ReasonLabel}}</dt><dd class="info-value">{{.Reason}}</dd><dt class="info-label">{{.MessageLabel}}</dt><dd class="info-value">{{.Message}}</dd><dt class="info-label">{{.SinceLabel}}</dt><dd class="info-value">{{.Since}}</dd><dt class="info-label">{{.RecoveryLabel}}</dt><dd class="info-value">{{.Recovery}}</dd></dl></section><section class="section-card stack" aria-labelledby="maintenance-guidance"><h2 id="maintenance-guidance">{{.GuidanceTitle}}</h2><p>{{.Guidance}}</p><p>{{.CLI}}</p></section>`))
 
+var sessionlessMaintenanceShell = template.Must(template.New("sessionless-maintenance-shell").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}}</title><link rel="stylesheet" href="{{.BasePath}}/static/css/admin.css"></head><body><a class="skip-link" href="#main-content">Skip to main content</a><div class="admin-layout"><header class="admin-topbar"><a class="admin-topbar__breadcrumb" href="{{.BrandPath}}">{{.Brand}}</a><span class="admin-footer-status status-error">{{.MaintenanceLabel}}</span></header><div class="admin-main"><main id="main-content" class="site-main"><div class="container container-md"><header class="page-header"><h1 class="admin-page-title page-title">{{.Title}}</h1></header>{{.Content}}{{if .MissingContact}}<p class="alert alert-warning" role="status">{{.MissingContact}}</p>{{end}}</div></main><footer class="admin-footer"><div class="admin-footer-content"><span>{{.MaintenanceLabel}}</span></div></footer></div></div></body></html>`))
+
+type maintenanceAccessContextKey struct{}
+
+func isSessionlessMaintenanceRequest(r *http.Request) bool {
+	value, _ := r.Context().Value(maintenanceAccessContextKey{}).(bool)
+	return value
+}
+
 var adminNetworkPageLabelKeys = []string{"active_blocks", "block_list", "block_history", "no_history", "released_at", "expired", "ip_cidr", "type", "temporary", "extended", "permanent", "reason", "blocked_at", "expires_at", "actions", "never", "unblock", "no_blocks", "add_block", "expiry_minutes", "offense_count", "related_events", "no_related_events", "export_csv", "unblock_selected", "select", "select_block", "extend_minutes", "extend", "make_permanent", "time_remaining", "access_rules", "allowlist_description", "authentication_required", "current_entries", "allowlist_entries", "description_label", "added_by", "remove", "no_allowlist", "add_entry", "check_ip", "ip_address", "check", "locked_accounts", "locked_rows", "account_type", "username", "lock_type", "locked_until", "unlock", "no_locked_accounts", "firewall_status", "ip_blocking_enabled", "ip_blocking_disabled", "blocklists_enabled", "blocklists_disabled", "network_access", "blocked_ips", "allowlist", "blocklists", "maintenance_status", "maintenance_read_only", "fix_guidance", "maintenance_guidance", "check_storage", "check_permissions", "check_logs", "cli_recovery", "saved", "invalid", "error", "allowlisted", "not_allowlisted", "maintenance_healthy"}
 
 func (s *Server) renderAdminNetworkSecurityPage(w http.ResponseWriter, r *http.Request, titleKey, descriptionKey string, data adminNetworkSecurityPageData, page *template.Template) {
@@ -407,6 +416,41 @@ func (s *Server) handleAdminMaintenancePage(w http.ResponseWriter, r *http.Reque
 			"Guidance":      catalog.T("admin.network_security.maintenance_guidance", nil),
 			"CLI":           catalog.T("admin.network_security.cli_recovery", nil),
 		})
+		if isSessionlessMaintenanceRequest(r) {
+			brand := "CasSpeed"
+			if s.Config != nil && strings.TrimSpace(s.Config.Server.Branding.Title) != "" {
+				brand = s.Config.Server.Branding.Title
+			}
+			brandPath := prefixPagePath(requestPathPrefix(r), "/server/")
+			basePath := strings.TrimSuffix(requestPathPrefix(r), "/")
+			theme := "dark"
+			if s.Config != nil && (s.Config.Web.UI.Theme == "light" || s.Config.Web.UI.Theme == "auto" || s.Config.Web.UI.Theme == "dark") {
+				theme = s.Config.Web.UI.Theme
+			}
+			if cookie, err := r.Cookie("theme"); err == nil && (cookie.Value == "light" || cookie.Value == "auto" || cookie.Value == "dark") {
+				theme = cookie.Value
+			}
+			missingContact := ""
+			if s.Config == nil || strings.TrimSpace(s.Config.Server.Contact.Admin.Email) == "" {
+				missingContact = "Administrator contact email is unavailable; recovery notifications cannot be sent."
+			}
+			values := map[string]any{
+				"Lang": catalog.Meta.Language, "Dir": catalog.Meta.Direction, "Theme": theme,
+				"Title":    catalog.T("admin.network_security.maintenance_title", nil),
+				"BasePath": basePath, "BrandPath": brandPath, "Brand": brand,
+				"MaintenanceLabel": "Maintenance", "Content": template.HTML(content),
+				"MissingContact": missingContact,
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			s.setMaintenanceHeaders(w, health.Maintenance)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if err := sessionlessMaintenanceShell.Execute(w, values); err != nil && s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("render sessionless maintenance page: %v", err)
+			}
+			return
+		}
 		s.AdminHandler.RenderContentPage(w, r, catalog.T("admin.network_security.maintenance_title", nil), catalog.T("admin.network_security.maintenance_description", nil), content)
 		return
 	}

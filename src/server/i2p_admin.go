@@ -68,7 +68,7 @@ func (s *Server) handleI2PAdminPage(w http.ResponseWriter, r *http.Request) {
 		adminPath = "administration"
 	}
 	pagePath := prefixPagePath(requestPathPrefix(r), "/server/"+adminPath+"/network/i2p")
-	loading := html.EscapeString(overlayAdminText(r, "common.loading", nil))
+	loading := html.EscapeString(serverAuthText(r, "common.loading"))
 	var content strings.Builder
 	content.WriteString(`<section class="section-card" aria-labelledby="i2p-runtime-title"><h2 id="i2p-runtime-title">` + overlayAdminText(r, "common.runtime_status", nil) + `</h2><dl class="health-details">`)
 	content.WriteString("<dt>" + overlayAdminText(r, "common.activation", nil) + "</dt><dd>")

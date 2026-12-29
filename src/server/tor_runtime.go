@@ -23,14 +23,21 @@ import (
 
 type torCircuitContextKey struct{}
 
+func (s *Server) setTorState(state tor.State) {
+	s.overlayMu.Lock()
+	s.torState = state
+	s.overlayMu.Unlock()
+	s.invalidateHealthSnapshot()
+}
+
 func (s *Server) startTorManager(configDir, dataDir, logDir string, configured config.TorConfig) error {
 	runtimeConfig := s.torRuntimeConfig(configDir, dataDir, logDir, configured)
 	manager := tor.NewManager(context.Background(), runtimeConfig, func(state tor.State) {
-		s.overlayMu.Lock()
-		s.torState = state
+		s.setTorState(state)
+		s.overlayMu.RLock()
 		startBackend := state.Running && s.torHTTP == nil
 		manager := s.torManager
-		s.overlayMu.Unlock()
+		s.overlayMu.RUnlock()
 		if startBackend && manager != nil {
 			listener := manager.Listener()
 			if listener != nil {

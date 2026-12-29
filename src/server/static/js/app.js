@@ -2007,3 +2007,28 @@ document.addEventListener("submit", (event) => {
     }));
   });
 })();
+
+(function installHelpPageAction() {
+  'use strict';
+  var button = document.querySelector('[data-install-action]');
+  if (!button) return;
+
+  var installPrompt = null;
+  window.addEventListener('beforeinstallprompt', function (event) {
+    event.preventDefault();
+    installPrompt = event;
+    button.hidden = false;
+  });
+
+  button.addEventListener('click', function () {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    installPrompt = null;
+    button.hidden = true;
+  });
+
+  window.addEventListener('appinstalled', function () {
+    installPrompt = null;
+    button.hidden = true;
+  });
+})();

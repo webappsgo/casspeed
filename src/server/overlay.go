@@ -64,13 +64,18 @@ func (s *Server) serveI2PBackend(listener net.Listener) error {
 	return nil
 }
 
+func (s *Server) setI2PState(state i2p.State) {
+	s.overlayMu.Lock()
+	s.i2pState = state
+	s.overlayMu.Unlock()
+	s.invalidateHealthSnapshot()
+}
+
 func (s *Server) startI2PManager(configDir, dataDir, logDir string, configured config.I2PConfig) error {
 	managerConfig := s.i2pRuntimeConfig(configDir, dataDir, logDir, configured)
 	managerConfig.BackendReady = s.serveI2PBackend
 	managerConfig.OnState = func(state i2p.State) {
-		s.overlayMu.Lock()
-		s.i2pState = state
-		s.overlayMu.Unlock()
+		s.setI2PState(state)
 	}
 	manager := i2p.NewManager(context.Background(), managerConfig)
 	s.overlayMu.Lock()

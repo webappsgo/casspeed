@@ -221,6 +221,15 @@ func TestRequiredFilesystemWriteProbeCleansItsProbeFiles(t *testing.T) {
 			t.Errorf("filesystem probe left entries in %s: %#v", filepath.Base(directory), entries)
 		}
 	}
+	missingLogDir := filepath.Join(root, "missing", "logs")
+	s.LogDir = missingLogDir
+	if err := s.checkRequiredFilesystemWrites(); err != nil {
+		t.Fatalf("required missing directory was not recreated: %v", err)
+	}
+	entries, err := os.ReadDir(missingLogDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("filesystem probe left temporary entries after recreating a directory: entries=%v err=%v", entries, err)
+	}
 	blocked := filepath.Join(root, "not-a-directory")
 	if err := os.WriteFile(blocked, []byte("file"), 0600); err != nil {
 		t.Fatal(err)
@@ -228,6 +237,27 @@ func TestRequiredFilesystemWriteProbeCleansItsProbeFiles(t *testing.T) {
 	s.LogDir = blocked
 	if err := s.checkRequiredFilesystemWrites(); err == nil {
 		t.Fatal("filesystem probe accepted an unusable required path")
+	}
+}
+
+func TestMaintenanceCleanupFailureDoesNotStartCooldown(t *testing.T) {
+	root := t.TempDir()
+	blocked := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(blocked, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Runtime.CacheDir = blocked
+	server := &Server{Config: cfg}
+	now := time.Now().UTC()
+	if err := server.runMaintenanceCleanup(now); err == nil {
+		t.Fatal("cleanup unexpectedly accepted a cache path that is a file")
+	}
+	server.maintenanceMu.Lock()
+	cooldownStarted := !server.maintenanceCleanupAt.IsZero()
+	server.maintenanceMu.Unlock()
+	if cooldownStarted {
+		t.Fatal("failed cleanup prevented remediation on the next maintenance attempt")
 	}
 }
 

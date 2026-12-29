@@ -107,6 +107,105 @@ func TestResolveCLIProjectServerChecksPriorityAndClusterFallback(t *testing.T) {
 	}
 }
 
+func TestResolveCLIProjectServerCandidatesUsesOfficialSiteLast(t *testing.T) {
+	var checked []string
+	server, tried, err := resolveCLIProjectServerCandidates("", false, "", "", "configured", []string{"peer"}, "official", func(candidate string) error {
+		checked = append(checked, candidate)
+		if candidate != "official" {
+			return errors.New("unavailable")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"configured", "peer", "official"}
+	if server != "official" || strings.Join(checked, ",") != strings.Join(want, ",") || strings.Join(tried, ",") != strings.Join(want, ",") {
+		t.Fatalf("resolution = %q; checked=%v tried=%v, want %v", server, checked, tried, want)
+	}
+}
+
+func TestPersistCLIFlagTokenRequiresAcceptedCheckAndReplacesOnlyRejectedToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("auth:\n  token: usr_"+strings.Repeat("a", 32)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := securePrivatePath(path, false); err != nil {
+		t.Fatal(err)
+	}
+	oldToken := "usr_" + strings.Repeat("a", 32)
+	newToken := "usr_" + strings.Repeat("b", 32)
+	check := func(_ string, token, _ string) (string, error) {
+		if token == oldToken {
+			return "", &cliTokenUnauthorizedError{}
+		}
+		return "operator", nil
+	}
+	persisted, err := persistCLIFlagToken(path, "https://speed.example", "v1", newToken, oldToken, check)
+	if err != nil || !persisted {
+		t.Fatalf("accepted replacement = %t, %v", persisted, err)
+	}
+	config, err := loadCLIConfig(path)
+	if err != nil || config.Auth.Token != newToken {
+		t.Fatalf("replacement config token = %q, %v", config.Auth.Token, err)
+	}
+}
+
+func TestPersistCLIFlagTokenDoesNotReplaceAcceptedOrIndeterminateCredentials(t *testing.T) {
+	oldToken := "usr_" + strings.Repeat("a", 32)
+	newToken := "usr_" + strings.Repeat("b", 32)
+	for _, test := range []struct {
+		name      string
+		oldErr    error
+		newErr    error
+		wantSaved bool
+		wantToken string
+	}{
+		{name: "old token accepted", wantToken: oldToken},
+		{name: "old check indeterminate", oldErr: errors.New("timeout"), wantToken: oldToken},
+		{name: "new check rejected", oldErr: &cliTokenUnauthorizedError{}, newErr: &cliTokenUnauthorizedError{}, wantToken: oldToken},
+		{name: "new check indeterminate", oldErr: &cliTokenUnauthorizedError{}, newErr: errors.New("timeout"), wantToken: oldToken},
+		{name: "no existing token accepted", oldErr: errors.New("unused"), wantSaved: true, wantToken: newToken},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cli.yml")
+			if test.name != "no existing token accepted" {
+				if err := os.WriteFile(path, []byte("auth:\n  token: "+oldToken+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := securePrivatePath(path, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(_ string, token, _ string) (string, error) {
+				if token == oldToken {
+					if test.oldErr != nil {
+						return "", test.oldErr
+					}
+					return "user", nil
+				}
+				if test.newErr != nil {
+					return "", test.newErr
+				}
+				return "user", nil
+			}
+			persisted, err := persistCLIFlagToken(path, "https://speed.example", "v1", newToken, func() string {
+				if test.name == "no existing token accepted" {
+					return ""
+				}
+				return oldToken
+			}(), check)
+			if err != nil || persisted != test.wantSaved {
+				t.Fatalf("persisted=%t error=%v, want persisted=%t", persisted, err, test.wantSaved)
+			}
+			config, err := loadCLIConfig(path)
+			if err != nil || config.Auth.Token != test.wantToken {
+				t.Fatalf("config token=%q error=%v, want %q", config.Auth.Token, err, test.wantToken)
+			}
+		})
+	}
+}
+
 func TestCLIDomainServerURLUsesDocumentedPortBehavior(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -356,6 +455,19 @@ func TestWriteResponseJSONRemainsUnstyled(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "\x1b") || strings.Contains(stdout.String(), "✅") || !strings.Contains(stdout.String(), `"ok":true`) {
 		t.Fatalf("JSON response was styled or changed: %q", stdout.String())
+	}
+}
+
+func TestInvalidTokenCodeRecognizesBearerUnauthorized(t *testing.T) {
+	for _, code := range []string{"TOKEN_INVALID", "TOKEN_EXPIRED", "TOKEN_REVOKED", "invalid_token"} {
+		if !isInvalidTokenCode(code) {
+			t.Errorf("isInvalidTokenCode(%q) = false", code)
+		}
+	}
+	for _, code := range []string{"", "UNAUTHORIZED", "INSUFFICIENT_SCOPE"} {
+		if isInvalidTokenCode(code) {
+			t.Errorf("isInvalidTokenCode(%q) = true", code)
+		}
 	}
 }
 

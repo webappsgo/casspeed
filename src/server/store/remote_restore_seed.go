@@ -492,27 +492,31 @@ func copyRestoreSeedTable(ctx context.Context, tx *instrumentedTx, source restor
 		return fmt.Errorf("open SQLite restore table %s: %w", source.name, err)
 	}
 	defer func() { _ = database.Close() }()
-	columns := strings.Join(source.columns, ",")
+	driver := restoreSeedDriver(dialect)
+	columns := make([]string, len(source.columns))
+	for i, column := range source.columns {
+		columns[i] = restoreSeedQuoteColumn(driver, column)
+	}
+	columnList := strings.Join(columns, ",")
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(source.columns)), ",")
-	rows, err := database.QueryContext(ctx, `SELECT `+columns+` FROM "`+source.name+`"`)
+	rows, err := database.QueryContext(ctx, `SELECT `+strings.Join(source.columns, ",")+` FROM "`+source.name+`"`)
 	if err != nil {
 		return fmt.Errorf("read SQLite restore table %s: %w", source.name, err)
 	}
 	defer func() { _ = rows.Close() }()
-	insert := `INSERT INTO ` + source.name + ` (` + columns + `) VALUES (` + placeholders + `)`
-	driver := restoreSeedDriver(dialect)
 	table := postgresRemoteTableName(source.name)
 	if driver == "libsql" {
 		table = source.name
 	}
+	insert := `INSERT INTO ` + restoreSeedQuoteTable(driver, table) + ` (` + columnList + `) VALUES (` + placeholders + `)`
 	identityInsert := driver == "mssql" && strings.Contains(strings.ToUpper(source.createSQL), "AUTOINCREMENT")
 	if identityInsert {
-		if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+table+` ON`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT `+restoreSeedQuoteTable(driver, table)+` ON`); err != nil {
 			return fmt.Errorf("enable identity import for %s: %w", source.name, err)
 		}
 		defer func() {
 			if identityInsert {
-				_, _ = tx.ExecContext(context.Background(), `SET IDENTITY_INSERT dbo.`+table+` OFF`)
+				_, _ = tx.ExecContext(context.Background(), `SET IDENTITY_INSERT `+restoreSeedQuoteTable(driver, table)+` OFF`)
 			}
 		}()
 	}
@@ -533,12 +537,26 @@ func copyRestoreSeedTable(ctx context.Context, tx *instrumentedTx, source restor
 		return fmt.Errorf("read SQLite restore table %s: %w", source.name, err)
 	}
 	if identityInsert {
-		if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+table+` OFF`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT `+restoreSeedQuoteTable(driver, table)+` OFF`); err != nil {
 			return fmt.Errorf("disable identity import for %s: %w", source.name, err)
 		}
 		identityInsert = false
 	}
 	return nil
+}
+
+func restoreSeedQuoteColumn(driver, column string) string {
+	if !restoreSeedIdentifier.MatchString(column) {
+		return ""
+	}
+	switch driver {
+	case "mysql":
+		return "`" + column + "`"
+	case "mssql":
+		return "[" + column + "]"
+	default:
+		return `"` + column + `"`
+	}
 }
 
 func advanceRestoreSeedSequences(ctx context.Context, tx *instrumentedTx, sources []restoreSeedSource) error {
@@ -556,10 +574,10 @@ func advanceRestoreSeedSequences(ctx context.Context, tx *instrumentedTx, source
 		if !hasID {
 			continue
 		}
-		remoteName := postgresRemoteTableName(source.name)
 		var sequence any
-		query := `SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id),1), MAX(id) IS NOT NULL) FROM ` + source.name
-		if err := tx.QueryRowContext(ctx, query, remoteName).Scan(&sequence); err != nil {
+		remoteTable := postgresRemoteTableName(source.name)
+		query := `SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id),1), MAX(id) IS NOT NULL) FROM ` + restoreSeedQuoteTable("postgres", remoteTable)
+		if err := tx.QueryRowContext(ctx, query, remoteTable).Scan(&sequence); err != nil {
 			return fmt.Errorf("advance restored sequence for %s: %w", source.name, err)
 		}
 	}

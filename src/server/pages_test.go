@@ -830,6 +830,30 @@ func TestPrivacyPageUsesLocalizedTitleInSharedShell(t *testing.T) {
 	}
 }
 
+func TestTermsPageRendersCompleteLocalizedDefaultAndExpandsAppName(t *testing.T) {
+	s := minimalServer()
+	s.Config.Server.Branding.Title = "Example Speed"
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/terms?lang=en", nil)
+	response := httptest.NewRecorder()
+	s.languageMiddleware(http.HandlerFunc(s.handlePublicPage)).ServeHTTP(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("terms page response status = %d", response.Code)
+	}
+	for _, expected := range []string{
+		"Acceptance", "Acceptable use", "Liability", "Changes", "Governing law",
+		"Account terms", "Content", "Termination", "By using Example Speed, you agree",
+		"/server/security/policy",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("terms page is missing %q", expected)
+		}
+	}
+	if strings.Contains(body, "{app_name}") {
+		t.Fatal("terms page exposed the app-name placeholder")
+	}
+}
+
 func TestAboutPageIncludesConfiguredIdentityVersionFeaturesLinksAndAttribution(t *testing.T) {
 	s := minimalServer()
 	s.Config.Server.Branding.Title = "Example Speed"
@@ -1050,7 +1074,7 @@ func TestPreferencesPageUsesSharedShellAndSingleEditableForm(t *testing.T) {
 	if !strings.Contains(body, `class="hub-link" href="/server/preferences/sync"`) || !strings.Contains(body, `class="hub-desc">Move your display preferences to another device.`) {
 		t.Fatal("preferences registry card is missing its translated title or description")
 	}
-	if !strings.Contains(body, `method="post" action="/server/preferences"`) || !strings.Contains(body, `class="section-card" aria-labelledby="appearance"`) {
+	if !strings.Contains(body, `method="post" action="/server/preferences"`) || !strings.Contains(body, `id="appearance" class="section-card" aria-labelledby="appearance-heading"`) {
 		t.Fatal("preferences form or labelled card is missing")
 	}
 	if strings.Contains(body, `name="code"`) || strings.Contains(body, `>Import<`) {

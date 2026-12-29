@@ -5177,8 +5177,7 @@ func (s *SQLiteStore) DeleteExpiredSessions(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) DeleteUserSessions(ctx context.Context, userID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
-	return err
+	return deleteSQLiteRowsInBatches(ctx, s.db, "sessions", `user_id = ?`, userID)
 }
 
 func (s *SQLiteStore) RevokeAllUserSessions(ctx context.Context, userID string) (int64, error) {
@@ -5455,14 +5454,13 @@ func (s *SQLiteStore) RevokeUserSession(ctx context.Context, userID, sessionHash
 }
 
 func (s *SQLiteStore) DeleteUserSAMLSession(ctx context.Context, provider, nameID, sessionIndex string) error {
-	query := `DELETE FROM sessions WHERE saml_provider=? AND saml_name_id=?`
+	predicate := `saml_provider=? AND saml_name_id=?`
 	args := []any{provider, nameID}
 	if sessionIndex != "" {
-		query += ` AND saml_session_index=?`
+		predicate += ` AND saml_session_index=?`
 		args = append(args, sessionIndex)
 	}
-	_, err := s.db.ExecContext(ctx, query, args...)
-	return err
+	return deleteSQLiteRowsInBatches(ctx, s.db, "sessions", predicate, args...)
 }
 
 // Admin methods
@@ -5798,26 +5796,13 @@ func (s *SQLiteStore) GetOrCreateAppSecret(ctx context.Context, name string) ([]
 		}
 		return secret, nil
 	}
-	var encoded string
-	err := s.ReadServer(ctx, func(reader ReadQuerier) error {
-		err := reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded)
-		if err == sql.ErrNoRows {
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	if encoded != "" {
-		return decode(encoded)
-	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
 	generated := base64.StdEncoding.EncodeToString(secret)
-	err = s.WriteServer(ctx, func(tx sqlTransaction) error {
+	var encoded string
+	err := s.WriteServer(ctx, func(tx sqlTransaction) error {
 		err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&encoded)
 		if err == nil {
 			return nil
@@ -6413,27 +6398,24 @@ func (s *SQLiteStore) RotateAdminSession(ctx context.Context, oldID string, sess
 }
 
 func (s *SQLiteStore) DeleteAdminSAMLSession(ctx context.Context, provider, nameID, sessionIndex string) error {
-	query := `DELETE FROM admin_sessions WHERE saml_provider=? AND saml_name_id=?`
+	predicate := `saml_provider=? AND saml_name_id=?`
 	args := []any{provider, nameID}
 	if sessionIndex != "" {
-		query += ` AND saml_session_index=?`
+		predicate += ` AND saml_session_index=?`
 		args = append(args, sessionIndex)
 	}
-	_, err := s.server().ExecContext(ctx, query, args...)
-	return err
+	return deleteSQLiteRowsInBatches(ctx, s.server(), "admin_sessions", predicate, args...)
 }
 
 func (s *SQLiteStore) DeleteAdminSessionsByAdminID(ctx context.Context, adminID int) error {
-	_, err := s.server().ExecContext(ctx, `DELETE FROM admin_sessions WHERE admin_id = ?`, adminID)
-	return err
+	return deleteSQLiteRowsInBatches(ctx, s.server(), "admin_sessions", `admin_id = ?`, adminID)
 }
 
 func (s *SQLiteStore) DeleteAdminSessionsByAuthMethod(ctx context.Context, authMethod string) error {
 	if authMethod != "password" && authMethod != "server_token" {
 		return fmt.Errorf("unsupported administrator session authentication method")
 	}
-	_, err := s.server().ExecContext(ctx, `DELETE FROM admin_sessions WHERE auth_method = ?`, authMethod)
-	return err
+	return deleteSQLiteRowsInBatches(ctx, s.server(), "admin_sessions", `auth_method = ?`, authMethod)
 }
 
 func (s *SQLiteStore) DeleteExpiredAdminSessions(ctx context.Context) error {

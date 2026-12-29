@@ -204,29 +204,62 @@ func (a *AdminHandler) SetupRecoveryHandler(w http.ResponseWriter, r *http.Reque
 func (a *AdminHandler) renderCredentialsRecoveryForm(w http.ResponseWriter, r *http.Request, token, errorMsg string) {
 	csrf := SetupCSRFToken(token)
 	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: csrf, Path: a.adminRootPath() + "/setup", MaxAge: 600, HttpOnly: false, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Credentials recovery - casspeed</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/admin.css"></head><body class="setup-page"><main class="container container-sm setup-card"><section class="section-card"><h1>Recover primary administrator credentials</h1>{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="setup_token" value="{{.Token}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="password">New password</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" required><label for="confirm-password">Confirm password</label><input class="input" id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" required><button class="btn btn-primary" type="submit">Save new password</button></form></section></main></body></html>`
+	catalog, language := adminLocale(r)
+	page := `<!doctype html>
+<html lang="{{.Lang}}" dir="{{.Direction}}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} - casspeed</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/admin.css"></head>
+<body class="setup-page"><main class="container container-sm setup-card"><section class="section-card"><h1>{{.Heading}}</h1>{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}<form class="stack" method="post" action="{{.Action}}"><input type="hidden" name="setup_token" value="{{.Token}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="password">{{.NewPassword}}</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" required><label for="confirm-password">{{.ConfirmPassword}}</label><input class="input" id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" required><button class="btn btn-primary" type="submit" data-loading-text="{{.Loading}}">{{.SavePassword}}</button></form></section></main></body></html>`
 	t, err := template.New("credentials-recovery").Parse(page)
 	if err != nil {
-		http.Error(w, "recovery page unavailable", http.StatusInternalServerError)
+		http.Error(w, adminText(r, "setup.error.template"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_ = t.Execute(w, map[string]string{"Action": a.adminRootPath() + "/setup/recovery", "Token": token, "CSRF": csrf, "Error": errorMsg})
+	_ = t.Execute(w, map[string]string{
+		"Action":          a.adminRootPath() + "/setup/recovery",
+		"Token":           token,
+		"CSRF":            csrf,
+		"Error":           errorMsg,
+		"Lang":            language,
+		"Direction":       catalog.Meta.Direction,
+		"Title":           catalog.T("admin.legacy.setup.credentials_recovery.title", nil),
+		"Heading":         catalog.T("admin.legacy.setup.credentials_recovery.heading", nil),
+		"NewPassword":     catalog.T("admin.legacy.setup.credentials_recovery.new_password", nil),
+		"ConfirmPassword": catalog.T("admin.legacy.setup.credentials_recovery.confirm_password", nil),
+		"SavePassword":    catalog.T("admin.legacy.setup.credentials_recovery.save_password", nil),
+		"Loading":         catalog.T("common.loading", nil),
+	})
 }
 
 func (a *AdminHandler) renderCredentialsRecoveryComplete(w http.ResponseWriter, r *http.Request, token string) {
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Recovery complete - casspeed</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/admin.css"></head><body class="setup-page"><main class="container container-sm setup-card"><section class="section-card"><h1>Recovery complete</h1><p>Save this new profile API token now. It is shown once.</p><label for="profile-token">Profile API token</label><textarea class="input" id="profile-token" readonly>{{.Token}}</textarea><div><button class="btn btn-secondary" type="button" data-copy="profile-token" data-copy-success="Copied" data-copy-failure="Select and copy the token manually">Copy token</button><p aria-live="polite"></p></div><p><a class="btn btn-primary" href="/server/auth/login">Continue to sign in</a></p></section></main><script src="/static/js/app.js" defer></script></body></html>`
+	catalog, language := adminLocale(r)
+	page := `<!doctype html>
+<html lang="{{.Lang}}" dir="{{.Direction}}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} - casspeed</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/admin.css"></head>
+<body class="setup-page"><main class="container container-sm setup-card"><section class="section-card"><h1>{{.Heading}}</h1><p>{{.Lead}}</p><label for="profile-token">{{.ProfileTokenLabel}}</label><textarea class="input" id="profile-token" readonly>{{.Token}}</textarea><div><button class="btn btn-secondary" type="button" data-copy="profile-token" data-copy-success="{{.CopySuccess}}" data-copy-failure="{{.CopyFailure}}">{{.CopyToken}}</button><p aria-live="polite"></p></div><p><a class="btn btn-primary" href="/server/auth/login">{{.Continue}}</a></p></section></main><script src="/static/js/app.js" defer></script></body></html>`
 	t, err := template.New("credentials-recovery-complete").Parse(page)
 	if err != nil {
-		http.Error(w, "recovery page unavailable", http.StatusInternalServerError)
+		http.Error(w, adminText(r, "setup.error.template"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_ = t.Execute(w, map[string]string{"Token": token})
+	_ = t.Execute(w, map[string]string{
+		"Token":             token,
+		"Lang":              language,
+		"Direction":         catalog.Meta.Direction,
+		"Title":             catalog.T("admin.legacy.setup.credentials_recovery.complete_title", nil),
+		"Heading":           catalog.T("admin.legacy.setup.credentials_recovery.complete_title", nil),
+		"Lead":              catalog.T("admin.legacy.setup.credentials_recovery.save_token_once", nil),
+		"ProfileTokenLabel": catalog.T("admin.legacy.setup.credentials_recovery.profile_token", nil),
+		"CopyToken":         catalog.T("admin.legacy.setup.credentials_recovery.copy_token", nil),
+		"CopySuccess":       catalog.T("admin.legacy.setup.credentials_recovery.copy_success", nil),
+		"CopyFailure":       catalog.T("admin.legacy.setup.credentials_recovery.copy_failure", nil),
+		"Continue":          catalog.T("admin.legacy.setup.credentials_recovery.continue", nil),
+	})
 }
 
 func (a *AdminHandler) setupWizardData(r *http.Request, token string, step int, extra map[string]interface{}) map[string]interface{} {

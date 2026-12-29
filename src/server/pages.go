@@ -1768,6 +1768,31 @@ func (s *Server) handlePublicPage(w http.ResponseWriter, r *http.Request) {
 		writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
 		return
 	}
+	if name == "help/mcp" {
+		sectionIDs := []string{"overview", "endpoint", "authentication", "connect", "tools", "limits", "troubleshooting", "project"}
+		catalog := i18n.RequestCatalog(r)
+		for index := range sections {
+			if index < len(sectionIDs) {
+				sections[index].ID = sectionIDs[index]
+			}
+			if index == 1 {
+				copyMarkup := executeTemplate(mcpEndpointCopyTemplate, map[string]string{
+					"ID": "mcp-endpoint-copy", "URL": absoluteRequestURL(r, "/api/v1/server/mcp"),
+					"Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil),
+				})
+				sections[index].Content = template.HTML(string(sections[index].Content) + copyMarkup)
+			}
+		}
+	}
+	if name == "help" {
+		language, _ := requestLanguage(r)
+		catalog, err := i18n.Resolve(language)
+		if err != nil {
+			writeLocalizedPageHTTPError(w, r, http.StatusInternalServerError)
+			return
+		}
+		sections = s.helpPageSections(r, catalog)
+	}
 	if name == "about" {
 		language, _ := requestLanguage(r)
 		catalog, err := i18n.Resolve(language)
@@ -1894,7 +1919,7 @@ func (s *Server) preparePageChrome(w http.ResponseWriter, r *http.Request, data 
 		"unavailable_heading": catalog.T("offline.unavailable_heading", nil),
 		"unavailable_message": catalog.T("offline.unavailable_message", nil), "reload": catalog.T("offline.reload", nil),
 		"update_available": catalog.T("offline.update_available", nil), "update_now": catalog.T("offline.update_now", nil),
-		"later": catalog.T("offline.later", nil), "install": catalog.T("offline.install", nil),
+		"later": catalog.T("offline.later", nil),
 	})
 	data.OfflineStrings = template.JS(offlineStrings)
 	data.OfflineStringsData = string(offlineStrings)
@@ -2704,9 +2729,11 @@ func renderMarkdown(source string) (string, error) {
 }
 
 type renderedPageSection struct {
-	ID      string
-	Title   string
-	Content template.HTML
+	ID        string
+	HeadingID string
+	Class     string
+	Title     string
+	Content   template.HTML
 }
 
 type publicPageTemplateData struct {
@@ -2870,6 +2897,72 @@ func pageSectionID(title string) string {
 	}
 	return markdownHeadingID(title)
 }
+
+func (s *Server) helpPageSections(r *http.Request, catalog *i18n.Catalog) []renderedPageSection {
+	t := func(key string) string { return catalog.T("help_page."+key, nil) }
+	sections := []renderedPageSection{
+		{ID: "getting-started", Title: t("getting_started"), Content: template.HTML(executeTemplate(helpTextTemplate, map[string]any{
+			"Paragraphs": []string{t("getting_started_body"), t("getting_started_privacy")},
+		}))},
+		{ID: "features", Title: t("features"), Content: template.HTML(executeTemplate(helpListTemplate, []string{
+			t("feature_speed_test"), t("feature_results"), t("feature_accounts"), t("feature_agents"), t("feature_api"),
+		}))},
+	}
+	installSteps := []string{t("install_chrome"), t("install_ios"), t("install_safari_macos"), t("install_firefox_android"), t("install_firefox_desktop")}
+	sections = append(sections, renderedPageSection{ID: "install", HeadingID: "install-heading", Class: "install-card", Title: t("install_title"), Content: template.HTML(executeTemplate(helpInstallTemplate, map[string]any{
+		"Why":        []string{t("install_why_window"), t("install_why_icon"), t("install_why_offline"), t("install_no_permissions")},
+		"StepsTitle": t("install_steps_title"), "Steps": installSteps, "Install": t("install_action"),
+	}))})
+	sections = append(sections,
+		renderedPageSection{ID: "api-documentation", Title: t("api_documentation"), Content: template.HTML(executeTemplate(helpAPITemplate, map[string]string{
+			"Intro": t("api_intro"), "SwaggerURL": BuildURL(r, "/server/docs/swagger"), "Swagger": catalog.T("page_titles.swagger", nil),
+			"GraphQLURL": BuildURL(r, "/server/docs/graphql"), "GraphQL": catalog.T("page_titles.graphql", nil),
+		}))},
+		renderedPageSection{ID: "faq", Title: t("faq"), Content: template.HTML(executeTemplate(helpFAQTemplate, []helpQuestion{
+			{Question: t("faq_account_question"), Answer: t("faq_account_answer")},
+			{Question: t("faq_private_question"), Answer: t("faq_private_answer")},
+			{Question: t("faq_external_question"), Answer: t("faq_external_answer")},
+		}))},
+		renderedPageSection{ID: "troubleshooting", Title: t("troubleshooting"), Content: template.HTML(executeTemplate(helpFAQTemplate, []helpQuestion{
+			{Question: t("trouble_slow_question"), Answer: t("trouble_slow_answer")},
+			{Question: t("trouble_limit_question"), Answer: t("trouble_limit_answer")},
+		}))},
+	)
+	tor := s.torHealth()
+	if tor.Enabled && tor.Running && tor.Hostname != "" {
+		sections = append(sections, renderedPageSection{ID: "tor-access", Title: t("tor_access"), Content: template.HTML(executeTemplate(helpOverlayTemplate, map[string]any{
+			"Intro": t("tor_intro"), "AddressLabel": t("tor_address"), "Address": tor.Hostname,
+			"ID": "help-tor-address", "HowTitle": t("how_to_connect"), "Steps": []string{t("tor_step_browser"), t("tor_step_wait"), t("tor_step_open")},
+			"Download": t("tor_download"), "URL": "https://www.torproject.org/download/", "Network": "Tor Browser",
+			"Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil),
+		}))})
+	}
+	i2p := s.i2PHealth()
+	i2pAddress := s.exposedI2PAddress()
+	if i2p.Enabled && i2p.Running && i2pAddress != "" {
+		sections = append(sections, renderedPageSection{ID: "i2p-access", Title: t("i2p_access"), Content: template.HTML(executeTemplate(helpOverlayTemplate, map[string]any{
+			"Intro": t("i2p_intro"), "AddressLabel": t("i2p_address"), "Address": i2pAddress,
+			"ID": "help-i2p-address", "HowTitle": t("how_to_connect"), "Steps": []string{t("i2p_step_install"), t("i2p_step_proxy"), t("i2p_step_open")},
+			"Download": t("i2p_download"), "URL": "https://geti2p.net/en/download", "Network": "I2P",
+			"Copy": catalog.T("common.copy", nil), "Copied": catalog.T("common.copied", nil), "Failed": catalog.T("common.copy_failed", nil),
+		}))})
+	}
+	return sections
+}
+
+var helpTextTemplate = template.Must(template.New("help-text").Parse(`{{range .Paragraphs}}<p>{{.}}</p>{{end}}`))
+var helpListTemplate = template.Must(template.New("help-list").Parse(`<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>`))
+var helpInstallTemplate = template.Must(template.New("help-install").Parse(`<ul>{{range .Why}}<li>{{.}}</li>{{end}}</ul><h3>{{.StepsTitle}}</h3><ul class="install-steps">{{range .Steps}}<li>{{.}}</li>{{end}}</ul><button type="button" class="btn btn-primary" data-install-action hidden>{{.Install}}</button>`))
+var helpAPITemplate = template.Must(template.New("help-api").Parse(`<p>{{.Intro}}</p><ul><li><a href="{{.SwaggerURL}}">{{.Swagger}}</a></li><li><a href="{{.GraphQLURL}}">{{.GraphQL}}</a></li></ul>`))
+
+type helpQuestion struct {
+	Question string
+	Answer   string
+}
+
+var helpFAQTemplate = template.Must(template.New("help-faq").Parse(`{{range .}}<h3>{{.Question}}</h3><p>{{.Answer}}</p>{{end}}`))
+var helpOverlayTemplate = template.Must(template.New("help-overlay").Parse(`<p>{{.Intro}}</p><h3>{{.AddressLabel}}</h3><div class="code-block"><code class="copy-value long-string" id="{{.ID}}">{{.Address}}</code><button type="button" class="copy-btn" data-copy="{{.ID}}" data-copy-success="{{.Copied}}" data-copy-failure="{{.Failed}}">{{.Copy}}</button><span aria-live="polite"></span></div><h3>{{.HowTitle}}</h3><p>{{.Download}} <a href="{{.URL}}" target="_blank" rel="noopener">{{.Network}}</a>.</p><ol>{{range .Steps}}<li>{{.}}</li>{{end}}</ol>`))
+var mcpEndpointCopyTemplate = template.Must(template.New("mcp-endpoint-copy").Parse(`<div class="code-block"><code class="copy-value long-string" id="{{.ID}}">{{.URL}}</code><button class="copy-btn" type="button" data-copy="{{.ID}}" data-copy-success="{{.Copied}}" data-copy-failure="{{.Failed}}">{{.Copy}}</button><span aria-live="polite"></span></div>`))
 
 func markdownHeadingID(title string) string {
 	var id strings.Builder
@@ -3135,8 +3228,13 @@ func (s *Server) publicPageContent(r *http.Request, name, content string) string
 		return strings.ReplaceAll(content, "{retention}", fmt.Sprintf("for %d days", s.Config.Test.ResultsRetention))
 	case "terms":
 		if configured := strings.TrimSpace(s.Config.Server.Branding.Content.Terms); configured != "" {
-			return configured
+			content = configured
 		}
+		appName := strings.TrimSpace(s.Config.Server.Branding.Title)
+		if appName == "" {
+			appName = "CasSpeed"
+		}
+		return strings.ReplaceAll(content, "{app_name}", appName)
 	case "help":
 		if configured := strings.TrimSpace(s.Config.Server.Pages.Help.Content); configured != "" {
 			return content + "\n\n" + configured

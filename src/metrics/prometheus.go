@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/expfmt"
 )
@@ -343,7 +344,7 @@ func PrometheusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := ExportPrometheus()
 		if err != nil {
-			writePrometheusError(w)
+			writePrometheusError(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", string(expfmt.NewFormat(expfmt.TypeTextPlain)))
@@ -351,7 +352,7 @@ func PrometheusHandler() http.Handler {
 	})
 }
 
-func writePrometheusError(w http.ResponseWriter) {
+func writePrometheusError(w http.ResponseWriter, r *http.Request) {
 	slog.Error("Prometheus metrics collection failed")
-	http.Error(w, "metrics collection failed", http.StatusInternalServerError)
+	http.Error(w, i18n.HTTPErrorMessage(r, http.StatusInternalServerError), http.StatusInternalServerError)
 }

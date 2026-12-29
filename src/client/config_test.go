@@ -126,6 +126,28 @@ func TestSaveServerPrimaryReplacesExistingConfigFile(t *testing.T) {
 	}
 }
 
+func TestSaveServerPrimaryReplacesConfiguredURLRejectedByDiscovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://old.example\nauth:\n  token: usr_saved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := securePrivatePath(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveServerPrimaryIfInvalid(path, "https://new.example", func(candidate string) bool {
+		return candidate == "https://new.example"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := loadCLIConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Server.Primary != "https://new.example" || config.Auth.Token != "usr_saved" {
+		t.Fatalf("saved config = %#v", config)
+	}
+}
+
 func TestCLIConfigPathResolvesNamedProfile(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)

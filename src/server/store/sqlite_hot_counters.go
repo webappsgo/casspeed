@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -66,26 +67,29 @@ func (s *SQLiteStore) FlushHotCounters(ctx context.Context) error {
 	for id, usedAt := range sessions {
 		addBatch(s.server()).sessions[id] = usedAt
 	}
+	var flushErrors []error
 	for _, current := range batches {
 		if err := flushHotCounterBatch(ctx, current.database, current.usages, current.sessions); err != nil {
-			return err
+			flushErrors = append(flushErrors, err)
+			continue
 		}
-	}
-	s.hotTokenUseMu.Lock()
-	for key, usage := range pending {
-		if current, exists := s.hotTokenUses[key]; exists && current.usedAt.Equal(usage.usedAt) {
-			delete(s.hotTokenUses, key)
+		s.hotTokenUseMu.Lock()
+		for _, usage := range current.usages {
+			key := usage.ownerType + ":" + usage.column + ":" + usage.value
+			if queued, exists := s.hotTokenUses[key]; exists && queued.usedAt.Equal(usage.usedAt) {
+				delete(s.hotTokenUses, key)
+			}
 		}
-	}
-	s.hotTokenUseMu.Unlock()
-	s.hotSessionUseMu.Lock()
-	for id, usedAt := range sessions {
-		if current, exists := s.hotSessionUses[id]; exists && current.Equal(usedAt) {
-			delete(s.hotSessionUses, id)
+		s.hotTokenUseMu.Unlock()
+		s.hotSessionUseMu.Lock()
+		for id, usedAt := range current.sessions {
+			if queued, exists := s.hotSessionUses[id]; exists && queued.Equal(usedAt) {
+				delete(s.hotSessionUses, id)
+			}
 		}
+		s.hotSessionUseMu.Unlock()
 	}
-	s.hotSessionUseMu.Unlock()
-	return nil
+	return errors.Join(flushErrors...)
 }
 
 type hotCounterExecer interface {
@@ -116,7 +120,12 @@ func flushHotCounterBatch(ctx context.Context, database *instrumentedDB, usages 
 		return nil
 	}
 	if database.dialect == nil {
-		return sqliteWrite(ctx, database.DB, func(tx *sql.Tx) error { return write(ctx, tx) })
+		err := sqliteWrite(ctx, database.DB, func(tx *sql.Tx) error { return write(ctx, tx) })
+		if err != nil {
+			database.reportCriticalWriteFailure(err)
+			return fmt.Errorf("flush SQLite hot counters: %w", err)
+		}
+		return nil
 	}
 	transactionContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -126,7 +135,10 @@ func flushHotCounterBatch(ctx context.Context, database *instrumentedDB, usages 
 	}
 	if err := write(transactionContext, tx); err != nil {
 		_ = tx.Rollback()
-		return err
+		return fmt.Errorf("flush database hot counters: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit database hot counters: %w", err)
+	}
+	return nil
 }

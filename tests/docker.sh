@@ -427,7 +427,7 @@ if [ -x /app/casspeed-cli ]; then
   fi
   if /app/casspeed-cli --server http://127.0.0.1:64580 --token adm_00000000000000000000000000000000 history >"$TEST_ROOT/cli-bad-token.out" 2>"$TEST_ROOT/cli-bad-token.err"; then
     __fail "CLI rejects invalid token"
-  elif grep -Eqi -- 'unauthorized|forbidden|invalid|authentication' "$TEST_ROOT/cli-bad-token.err" "$TEST_ROOT/cli-bad-token.out"; then
+  elif grep -Eqi -- 'unauthorized|forbidden|invalid|rejected|authentication' "$TEST_ROOT/cli-bad-token.err" "$TEST_ROOT/cli-bad-token.out"; then
     echo "PASS: CLI invalid-token failure"
   else
     __fail "CLI invalid-token error message"

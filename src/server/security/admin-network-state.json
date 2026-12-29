@@ -3329,6 +3329,84 @@
       "blocked_at": "2026-12-28T07:45:35.239176359Z",
       "expires_at": "2026-12-28T11:45:35.239176359Z",
       "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T04:17:26.04546875Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.44",
+      "type": "temporary",
+      "reason": "Automated brute-force detection",
+      "blocked_at": "2026-12-29T04:22:28.835357262Z",
+      "expires_at": "2026-12-29T05:22:28Z",
+      "offense_count": 10,
+      "auto_blocked": false,
+      "blocked_by": "operator",
+      "released_at": "2026-12-29T04:43:31.965585116Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T04:23:50.239832047Z",
+      "expires_at": "2026-12-29T08:23:50.239832047Z",
+      "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T04:43:31.965585116Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T04:51:03.276569326Z",
+      "expires_at": "2026-12-29T08:51:03.276569326Z",
+      "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T05:02:47.511430906Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T05:08:57.129999346Z",
+      "expires_at": "2026-12-29T09:08:57.129999346Z",
+      "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T05:58:43.555694463Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T06:12:42.560106893Z",
+      "expires_at": "2026-12-29T10:12:42.560106893Z",
+      "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T06:32:32.719615447Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T06:45:32.480416911Z",
+      "expires_at": "2026-12-29T10:45:32.480416911Z",
+      "offense_count": 2,
+      "auto_blocked": true,
+      "released_at": "2026-12-29T12:22:34.068499347Z",
+      "unblocked_by": "system"
+    },
+    {
+      "ip": "192.0.2.1",
+      "type": "extended",
+      "reason": "speed test interval exceeded",
+      "blocked_at": "2026-12-29T12:30:42.715789267Z",
+      "expires_at": "2026-12-29T16:30:42.715789267Z",
+      "offense_count": 2,
       "auto_blocked": true
     }
   ]

@@ -72,7 +72,15 @@ func (s *Server) runMaintenanceCleanup(now time.Time) error {
 	if freed > 0 && s.Logger != nil && s.Logger.Server != nil {
 		s.Logger.Server.Printf("Maintenance disk cleanup freed %d bytes", freed)
 	}
-	return errors.Join(failures...)
+	cleanupErr := errors.Join(failures...)
+	if cleanupErr != nil {
+		s.maintenanceMu.Lock()
+		if s.maintenanceCleanupAt.Equal(now) {
+			s.maintenanceCleanupAt = time.Time{}
+		}
+		s.maintenanceMu.Unlock()
+	}
+	return cleanupErr
 }
 
 func removeExpiredRotatedLogs(directory string, cutoff time.Time) (int64, error) {
@@ -227,14 +235,23 @@ func (s *Server) checkRequiredFilesystemWrites() error {
 		directories = append(directories, s.LogDir)
 	}
 	for _, directory := range directories {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			return fmt.Errorf("required filesystem directory is unavailable: %w", err)
+		}
+		info, err := os.Lstat(directory)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("required filesystem path is not a directory: %s", filepath.Base(directory))
+		}
 		file, err := os.CreateTemp(directory, ".casspeed-health-write-*")
 		if err != nil {
 			return fmt.Errorf("required filesystem write check failed in %s: %w", filepath.Base(directory), err)
 		}
 		name := file.Name()
+		_, writeErr := file.Write([]byte("ok"))
+		syncErr := file.Sync()
 		closeErr := file.Close()
 		removeErr := os.Remove(name)
-		if err := errors.Join(closeErr, removeErr); err != nil {
+		if err := errors.Join(writeErr, syncErr, closeErr, removeErr); err != nil {
 			return fmt.Errorf("required filesystem cleanup check failed in %s: %w", filepath.Base(directory), err)
 		}
 	}

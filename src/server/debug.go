@@ -65,7 +65,7 @@ func (s *Server) handleDebugCmdline(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleDebugVars returns runtime variables without the process argument list.
-func (s *Server) handleDebugVars(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 	variables := make(map[string]json.RawMessage)
 	expvar.Do(func(value expvar.KeyValue) {
 		if value.Key == "cmdline" {
@@ -75,7 +75,7 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, _ *http.Request) {
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(variables); err != nil {
-		http.Error(w, "unable to encode runtime variables", http.StatusInternalServerError)
+		respondError(w, r, http.StatusInternalServerError)
 	}
 }
 

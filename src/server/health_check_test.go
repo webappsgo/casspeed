@@ -268,13 +268,16 @@ func TestMaintenancePageIsReadOnlyWhenSessionStoreIsUnavailable(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/server/administration/maintenance", nil)
 	request.RemoteAddr = "127.0.0.1:12345"
 	server.Router.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "database_connection") {
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "database_connection") {
 		t.Fatalf("maintenance page response = %d: %s", response.Code, response.Body.String())
 	}
-	for _, element := range []string{`class="admin-topbar"`, `id="navigation"`, `class="admin-footer"`, `href="#main-content"`, `href="#navigation"`} {
+	for _, element := range []string{`class="admin-topbar"`, `class="admin-footer"`, `href="#main-content"`} {
 		if !strings.Contains(response.Body.String(), element) {
 			t.Errorf("maintenance page is missing admin chrome element %q", element)
 		}
+	}
+	if strings.Contains(response.Body.String(), `<nav`) || strings.Contains(response.Body.String(), `href="#navigation"`) || strings.Count(response.Body.String(), `class="skip-link"`) != 1 {
+		t.Error("sessionless maintenance page exposed navigation or more than its main-content skip link")
 	}
 	for _, forbidden := range []string{"server.token", "encryption_key", "audit.log", server.ConfigPath, server.DataDir} {
 		if strings.Contains(response.Body.String(), forbidden) {
@@ -347,13 +350,16 @@ func TestDatabaseStartupFailureServesMaintenanceHealthAndGuidance(t *testing.T) 
 	}
 	pageResponse := httptest.NewRecorder()
 	server.Router.ServeHTTP(pageResponse, httptest.NewRequest(http.MethodGet, "/server/administration/maintenance", nil))
-	if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), "database_connection") {
+	if pageResponse.Code != http.StatusServiceUnavailable || !strings.Contains(pageResponse.Body.String(), "database_connection") {
 		t.Fatalf("startup maintenance page response = %d: %s", pageResponse.Code, pageResponse.Body.String())
 	}
-	for _, element := range []string{`class="admin-topbar"`, `id="navigation"`, `class="admin-footer"`} {
+	for _, element := range []string{`class="admin-topbar"`, `class="admin-footer"`, `href="#main-content"`} {
 		if !strings.Contains(pageResponse.Body.String(), element) {
 			t.Errorf("startup maintenance page is missing admin chrome element %q", element)
 		}
+	}
+	if strings.Contains(pageResponse.Body.String(), `<nav`) || strings.Count(pageResponse.Body.String(), `class="skip-link"`) != 1 {
+		t.Error("startup sessionless maintenance page exposed navigation or more than its main-content skip link")
 	}
 	for _, test := range []struct {
 		method string

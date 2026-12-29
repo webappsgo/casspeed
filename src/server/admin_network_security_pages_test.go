@@ -57,6 +57,7 @@ func TestAdminNetworkSecurityPagesRender(t *testing.T) {
 
 func TestMaintenanceDiagnosticsUsesAdminShellWithoutDatabaseSession(t *testing.T) {
 	server := newRouteDriftServer(t)
+	server.Config.Server.Contact.Admin.Email = ""
 	server.healthSnapshot = healthResponse{
 		Status: "maintenance",
 		Maintenance: &healthMaintenance{
@@ -78,30 +79,34 @@ func TestMaintenanceDiagnosticsUsesAdminShellWithoutDatabaseSession(t *testing.T
 	response := httptest.NewRecorder()
 	server.maintenancePageAccess(server.handleAdminMaintenancePage).ServeHTTP(response, request)
 	body := response.Body.String()
-	if response.Code != http.StatusOK {
+	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unauthenticated maintenance diagnostics returned %d: %s", response.Code, body)
 	}
 	for _, expected := range []string{
 		`class="admin-topbar"`,
-		`<nav id="navigation"`,
 		`<main id="main-content" class="site-main`,
 		`class="admin-footer`,
 		`<h1 class="admin-page-title page-title">`,
 		`The database is unavailable.`,
 		`database_connection`,
+		`Administrator contact email is unavailable; recovery notifications cannot be sent.`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("maintenance diagnostics omitted admin shell or status content %q", expected)
 		}
 	}
-	if strings.Count(body, `<h1 `) != 1 || strings.Count(body, `class="skip-link"`) != 2 {
+	if strings.Count(body, `<h1 `) != 1 || strings.Count(body, `class="skip-link"`) != 1 {
 		t.Errorf("maintenance page heading or skip-link count is invalid: h1=%d skip-links=%d", strings.Count(body, `<h1 `), strings.Count(body, `class="skip-link"`))
 	}
 	mainSkip := strings.Index(body, `href="#main-content"`)
-	navigationSkip := strings.Index(body, `href="#navigation"`)
 	header := strings.Index(body, `class="admin-topbar"`)
-	if mainSkip < 0 || navigationSkip <= mainSkip || header <= navigationSkip {
-		t.Error("maintenance page does not place both skip links before admin chrome")
+	if mainSkip < 0 || header <= mainSkip {
+		t.Error("maintenance page does not place its skip link before the admin chrome")
+	}
+	for _, forbidden := range []string{`<nav`, `<form`, `csrf_token`, `admin-notification-link`, `admin-menu`, `admin-logout`, `session-expired-dialog`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("sessionless maintenance shell exposed %q", forbidden)
+		}
 	}
 	document, err := html.Parse(strings.NewReader(body))
 	if err != nil {

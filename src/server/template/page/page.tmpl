@@ -6,7 +6,7 @@
         <h1 class="page-title">{{.Title}}</h1><p class="page-lead">{{.Lead}}</p>
       </header>
       {{if .FormAction}}<form class="stack" method="post" action="{{.FormAction}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
-      {{range .Sections}}<section class="section-card" aria-labelledby="{{.ID}}"><h2 class="section-card-heading" id="{{.ID}}">{{.Title}}</h2><div class="page-content">{{.Content}}</div></section>{{end}}
+      {{range .Sections}}<section id="{{.ID}}" class="section-card{{if .Class}} {{.Class}}{{end}}" aria-labelledby="{{if .HeadingID}}{{.HeadingID}}{{else}}{{.ID}}-heading{{end}}"><h2 class="section-card-heading" id="{{if .HeadingID}}{{.HeadingID}}{{else}}{{.ID}}-heading{{end}}">{{.Title}}</h2><div class="page-content">{{.Content}}</div></section>{{end}}
       {{if .FormActions}}{{.FormActions}}{{end}}{{if .FormAction}}</form>{{end}}{{.Bottom}}
     </div>
   {{end}}

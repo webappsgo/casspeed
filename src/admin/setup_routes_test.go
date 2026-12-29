@@ -109,6 +109,44 @@ func TestCredentialsRecoveryFormUsesCSRFAndShowsReplacementTokenOnce(t *testing.
 	}
 }
 
+func TestCredentialsRecoveryPagesUseRequestLanguage(t *testing.T) {
+	handler := NewHandler(nil)
+	request := httptest.NewRequest(http.MethodGet, "/server/administration/setup/recovery?lang=es", nil)
+	form := httptest.NewRecorder()
+	handler.renderCredentialsRecoveryForm(form, request, "setup-token", "")
+	for _, expected := range []string{
+		`<html lang="es" dir="ltr">`,
+		"Recuperación de credenciales",
+		"Recuperar las credenciales del administrador principal",
+		"Contraseña nueva",
+		"Confirmar contraseña",
+		"Guardar contraseña nueva",
+		`data-loading-text="`,
+	} {
+		if !strings.Contains(form.Body.String(), expected) {
+			t.Errorf("recovery form did not render localized text %q", expected)
+		}
+	}
+
+	complete := httptest.NewRecorder()
+	handler.renderCredentialsRecoveryComplete(complete, request, "adm_once-only-token")
+	for _, expected := range []string{
+		`<html lang="es" dir="ltr">`,
+		"Recuperación completada",
+		"Guarde ahora este nuevo token de API del perfil. Solo se muestra una vez.",
+		"Token de API del perfil",
+		"Copiar token",
+		`data-copy-success="Copiado"`,
+		"Seleccione y copie el token manualmente",
+		"Continuar para iniciar sesión",
+		"adm_once-only-token",
+	} {
+		if !strings.Contains(complete.Body.String(), expected) {
+			t.Errorf("recovery completion did not render localized text %q", expected)
+		}
+	}
+}
+
 func TestSetupWizardUsesSharedStylesAndExternalEnhancement(t *testing.T) {
 	SetSetupComplete(false)
 	t.Cleanup(func() { SetSetupComplete(false) })

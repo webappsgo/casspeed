@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,6 +141,55 @@ func TestDebugProcessArgumentsAreNotExposed(t *testing.T) {
 	}
 	if strings.Contains(varsResponse.Body.String(), "debug-credential-marker") || strings.Contains(varsResponse.Body.String(), `"cmdline"`) {
 		t.Fatalf("debug vars exposed process arguments: %s", varsResponse.Body.String())
+	}
+}
+
+type failFirstWriteResponseWriter struct {
+	header    http.Header
+	status    int
+	body      strings.Builder
+	failFirst bool
+}
+
+func (w *failFirstWriteResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failFirstWriteResponseWriter) WriteHeader(status int) {
+	w.status = status
+}
+
+func (w *failFirstWriteResponseWriter) Write(body []byte) (int, error) {
+	if w.failFirst {
+		w.failFirst = false
+		return 0, errors.New("response write failed")
+	}
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(body)
+}
+
+func TestDebugVarsWriteFailureUsesRequestLanguage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/debug/vars?lang=es", nil)
+	request = request.WithContext(contextWithLanguage(request, "es"))
+	response := &failFirstWriteResponseWriter{failFirst: true}
+	minimalServer().handleDebugVars(response, request)
+
+	catalog, err := i18n.Resolve("es")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := catalog.T("errors.http_500_message", nil)
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(response.body.String()), &payload); err != nil {
+		t.Fatalf("debug vars write failure response is not JSON: %s", response.body.String())
+	}
+	if response.status != http.StatusInternalServerError || payload["error"] != want {
+		t.Fatalf("debug vars write failure = status %d, error %q; want localized %q", response.status, payload["error"], want)
 	}
 }
 

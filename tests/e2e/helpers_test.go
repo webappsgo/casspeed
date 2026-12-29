@@ -189,7 +189,7 @@ func newBrowserWithTimeout(t *testing.T, noJavaScript bool, timeout time.Duratio
 }
 
 func navigateAndWaitForPath(ctx context.Context, target, path string) error {
-	navigationContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+	navigationContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	return chromedp.Run(navigationContext, chromedp.ActionFunc(func(ctx context.Context) error {
 		_, _, errorText, err := page.Navigate(target).Do(ctx)

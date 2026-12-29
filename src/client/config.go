@@ -561,11 +561,18 @@ func loadCLIConfig(path string) (cliConfig, error) {
 }
 
 func saveServerPrimary(path, primary string) error {
+	return saveServerPrimaryIfInvalid(path, primary, validServerURL)
+}
+
+func saveServerPrimaryIfInvalid(path, primary string, validate func(string) bool) error {
 	current, err := loadCLIConfig(path)
 	if err != nil {
 		return err
 	}
-	if validServerURL(current.Server.Primary) {
+	if validate == nil {
+		validate = validServerURL
+	}
+	if validate(current.Server.Primary) {
 		return nil
 	}
 	data := map[string]any{}

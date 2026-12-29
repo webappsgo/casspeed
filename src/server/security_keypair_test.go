@@ -70,6 +70,87 @@ func TestSecurityKeypairEncryptDecryptAndRotateReports(t *testing.T) {
 	}
 }
 
+func TestSecurityKeypairImportValidatesIdentityAndReencryptsReports(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	configDir := t.TempDir()
+	manager, err := NewSecurityKeypairManager(configDir, bytes.Repeat([]byte{0x31}, 32), "Project Security", "security@example.test", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	oldMetadata, err := manager.Generate(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext := []byte("report encrypted before key import")
+	ciphertext, err := manager.Encrypt(plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateSecurityReport(ctx, store.SecurityReportRecord{TrackingID: "sec_import", Severity: "high", Component: "API", Status: "received", BodyEnc: ciphertext, BodyAlg: "pgp", ContactEnc: []byte{1}, TokenHash: "test", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	otherStore, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDir := t.TempDir()
+	other, err := NewSecurityKeypairManager(otherDir, bytes.Repeat([]byte{0x32}, 32), "Project Security", "security@example.test", otherStore)
+	if err != nil {
+		_ = otherStore.Close()
+		t.Fatal(err)
+	}
+	if _, err := other.Generate(ctx, now); err != nil {
+		_ = otherStore.Close()
+		t.Fatal(err)
+	}
+	encryptedPrivate, err := os.ReadFile(filepath.Join(otherDir, "security", "pgp.priv.asc.enc"))
+	if err != nil {
+		_ = otherStore.Close()
+		t.Fatal(err)
+	}
+	importedPrivate, err := other.decryptPrivate(encryptedPrivate)
+	_ = otherStore.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongStore, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wrongStore.Close() })
+	wrongIdentity, err := NewSecurityKeypairManager(t.TempDir(), bytes.Repeat([]byte{0x33}, 32), "Other Project Security", "security@example.test", wrongStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, mismatch, err := wrongIdentity.ImportPrivateKey(ctx, importedPrivate, false, now.Add(time.Hour)); err != nil || mismatch == nil || mismatch.Expected.Name != "Other Project Security" {
+		t.Fatalf("mismatched identity import = %#v, %v", mismatch, err)
+	}
+	if imported, mismatch, err := wrongIdentity.ImportPrivateKey(ctx, importedPrivate, true, now.Add(time.Hour)); err != nil || mismatch == nil || imported == nil {
+		t.Fatalf("identity override import = %#v, %v, %v", imported, mismatch, err)
+	}
+	rotated, mismatch, err := manager.ImportPrivateKey(ctx, importedPrivate, false, now.Add(time.Hour))
+	if err != nil || mismatch != nil {
+		t.Fatalf("import private key = %#v, %v, %v", rotated, mismatch, err)
+	}
+	if rotated.Fingerprint == oldMetadata.Fingerprint {
+		t.Fatal("import retained the previous fingerprint")
+	}
+	report, err := db.GetSecurityReport(ctx, "sec_import")
+	if err != nil || report == nil {
+		t.Fatalf("load imported-key report: %#v, %v", report, err)
+	}
+	decrypted, err := manager.Decrypt(report.BodyEnc)
+	if err != nil || !bytes.Equal(decrypted, plaintext) {
+		t.Fatalf("decrypt report after import %q: %v", decrypted, err)
+	}
+}
+
 func TestSecurityKeypairFormsHaveExplicitActions(t *testing.T) {
 	labels := map[string]string{
 		"fingerprint": "Fingerprint", "missing": "No key", "generate": "Generate",

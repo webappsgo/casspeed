@@ -40,7 +40,7 @@ type deadlineProbeTx struct{}
 func (deadlineProbeTx) Commit() error   { return nil }
 func (deadlineProbeTx) Rollback() error { return nil }
 
-func TestWriteStoreExecWithTimeoutBoundsStatementContext(t *testing.T) {
+func TestWriteStoreTransactionWithTimeoutBoundsStatementContext(t *testing.T) {
 	deadline := make(chan time.Time, 1)
 	database := sql.OpenDB(deadlineProbeConnector{driver: deadlineProbeDriver{deadline: deadline}})
 	t.Cleanup(func() { _ = database.Close() })
@@ -48,8 +48,12 @@ func TestWriteStoreExecWithTimeoutBoundsStatementContext(t *testing.T) {
 
 	started := time.Now()
 	const timeout = 2 * time.Second
-	if _, err := writeStoreExecWithTimeout(context.Background(), storeDB, timeout, "UPDATE probe SET value = 1"); err != nil {
-		t.Fatalf("writeStoreExecWithTimeout() error = %v", err)
+	err := writeStoreTransactionWithTimeout(context.Background(), storeDB, timeout, func(tx sqlTransaction) error {
+		_, err := tx.ExecContext(context.Background(), "UPDATE probe SET value = 1")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("writeStoreTransactionWithTimeout() error = %v", err)
 	}
 	statementDeadline := <-deadline
 	if remaining := time.Until(statementDeadline); remaining <= 0 || remaining > timeout+100*time.Millisecond || statementDeadline.After(started.Add(timeout+100*time.Millisecond)) {

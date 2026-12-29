@@ -389,12 +389,17 @@ func TestPrometheusAdministrativeMetricsAndHandler(t *testing.T) {
 
 func TestPrometheusErrorResponseDoesNotExposeCollectionDetails(t *testing.T) {
 	response := httptest.NewRecorder()
-	writePrometheusError(response)
+	request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	request.Header.Set("Accept-Language", "fr")
+	writePrometheusError(response, request)
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("Prometheus error status = %d, want %d", response.Code, http.StatusInternalServerError)
 	}
-	if !strings.Contains(response.Body.String(), "metrics collection failed") {
-		t.Fatalf("Prometheus error response = %q, want a generic collection failure", response.Body.String())
+	if !strings.Contains(response.Body.String(), "La page n’a pas pu être affichée. Réessayez plus tard.") {
+		t.Fatalf("Prometheus error response = %q, want a translated generic collection failure", response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "metrics collection failed") {
+		t.Fatalf("Prometheus error response exposed an internal collection detail: %q", response.Body.String())
 	}
 }
 

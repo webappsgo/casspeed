@@ -3179,9 +3179,6 @@ func (s *Server) cachedHealthResponse() healthResponse {
 func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	s.maintenanceMu.Lock()
 	defer s.maintenanceMu.Unlock()
-	if reason != "database_anomaly" && s.maintenanceReason == "database_anomaly" && !s.maintenanceSince.IsZero() {
-		return &healthMaintenance{Reason: s.maintenanceReason, Message: "Database integrity check failed", Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: healthSelfHealingStatus{Enabled: false, Exhausted: true}}
-	}
 	if reason == "" {
 		if !s.maintenanceSince.IsZero() {
 			if s.maintenanceEpisodeID == "" {
@@ -3309,8 +3306,11 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 		status.NextAttempt = &next
 	}
 	message := "Required filesystem access failed"
-	if s.maintenanceReason == "database_connection" {
+	switch s.maintenanceReason {
+	case "database_connection":
 		message = "Database connection failed"
+	case "database_anomaly":
+		message = "Database integrity check failed"
 	}
 	return &healthMaintenance{Reason: s.maintenanceReason, Message: message, Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: status}
 }
@@ -3469,10 +3469,10 @@ func (s *Server) maintenancePageAccess(next http.HandlerFunc) http.HandlerFunc {
 		databaseAvailable := ok && checker.Ping(checkCtx) == nil
 		cancel()
 		if !databaseAvailable {
-			next.ServeHTTP(w, r)
+			request := r.WithContext(context.WithValue(r.Context(), maintenanceAccessContextKey{}, true))
+			next.ServeHTTP(w, request)
 			return
 		}
-		s.observeMaintenance("")
 		s.AdminHandler.RequireAuth(next).ServeHTTP(w, r)
 	}
 }
@@ -3523,7 +3523,7 @@ func (s *Server) startMaintenanceMonitor(parent context.Context) {
 					s.maintenanceLastTry = time.Now().UTC()
 					s.maintenanceNextTry = s.maintenanceLastTry.Add(s.maintenanceRetryInterval())
 					s.maintenanceMu.Unlock()
-					checkCtx, checkCancel := context.WithTimeout(ctx, 2*time.Second)
+					checkCtx, checkCancel := context.WithTimeout(ctx, 10*time.Second)
 					ready := false
 					if s.attemptStartupRecovery(checkCtx) {
 						checkCancel()
@@ -3533,7 +3533,7 @@ func (s *Server) startMaintenanceMonitor(parent context.Context) {
 						checkCancel()
 						s.finishMaintenanceAttempt()
 						continue
-					} else if databaseReady(checkCtx, s.Store) {
+					} else if s.maintenanceDatabaseReady(checkCtx) {
 						usage, diskErr := diskUsagePercent(s.DataDir)
 						filesystemErr := s.checkRequiredFilesystemWrites()
 						if diskErr == nil && usage >= s.Config.Server.Maintenance.Cleanup.DiskThreshold || filesystemErr != nil {
@@ -3556,6 +3556,56 @@ func (s *Server) startMaintenanceMonitor(parent context.Context) {
 			}
 		}()
 	})
+}
+
+func retryMaintenanceOperation(ctx context.Context, attempt func(context.Context) error) error {
+	if attempt == nil {
+		return errors.New("maintenance recovery operation is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	for index := 0; index < 3; index++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lastErr = attempt(ctx)
+		if lastErr == nil {
+			return nil
+		}
+		if index == 2 {
+			break
+		}
+		timer := time.NewTimer(time.Duration(index+1) * 100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return lastErr
+}
+
+func (s *Server) maintenanceDatabaseReady(ctx context.Context) bool {
+	err := retryMaintenanceOperation(ctx, func(checkCtx context.Context) error {
+		if !databaseReady(checkCtx, s.Store) {
+			return errors.New("database readiness probe failed")
+		}
+		s.maintenanceMu.Lock()
+		anomaly := s.maintenanceReason == "database_anomaly"
+		s.maintenanceMu.Unlock()
+		if anomaly {
+			checker, ok := s.Store.(store.DatabaseIntegrityChecker)
+			if !ok {
+				return errors.New("database integrity checker is unavailable")
+			}
+			return checker.CheckDatabaseIntegrity(checkCtx)
+		}
+		return nil
+	})
+	return err == nil
 }
 
 func (s *Server) finishMaintenanceAttempt() {
@@ -3582,7 +3632,7 @@ func (s *Server) attemptStartupRecovery(ctx context.Context) bool {
 	if s == nil || !s.startupReadOnlyFallback || s.startupRecovery == nil || s.updateRestart.Load() {
 		return false
 	}
-	if err := s.startupRecovery(ctx); err != nil {
+	if err := retryMaintenanceOperation(ctx, s.startupRecovery); err != nil {
 		if s.Logger != nil && s.Logger.Error != nil {
 			s.Logger.Error.Printf("database recovery check failed; cached read-only service remains active")
 		}
@@ -3595,7 +3645,9 @@ func (s *Server) restartAfterStartupRecovery() {
 	_, retryable, err := restartRecoveredServer(s)
 	if err != nil && retryable {
 		s.updateRestart.Store(false)
-		log.Printf("database recovered but normal server restart could not be launched")
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("database recovered but normal server restart could not be launched; recovery will retry")
+		}
 		return
 	}
 	if err != nil {
@@ -3608,13 +3660,29 @@ func (s *Server) recordMaintenanceExhausted(attempts int, notify bool) {
 	s.maintenanceMu.Lock()
 	reason := s.maintenanceReason
 	s.maintenanceMu.Unlock()
-	if s.Logger != nil && s.Logger.Audit != nil {
-		s.Logger.AuditLog("server.self_healing_exhausted", map[string]interface{}{"reason": reason, "attempts": attempts})
+	if s.Logger == nil || s.Logger.Audit == nil {
+		if s.Logger != nil && s.Logger.Error != nil {
+			s.Logger.Error.Printf("self-healing exhaustion audit is unavailable for %s after %d attempts", reason, attempts)
+		}
+	} else if err := s.Logger.AuditLogError("server.self_healing_exhausted", map[string]interface{}{"reason": reason, "attempts": attempts}); err != nil && s.Logger.Error != nil {
+		s.Logger.Error.Printf("self-healing exhaustion audit failed for %s after %d attempts: %v", reason, attempts, err)
 	}
 	if s.Logger != nil && s.Logger.Error != nil {
 		s.Logger.Error.Printf("self-healing exhausted for %s after %d attempts; operator action is required", reason, attempts)
 	}
-	if notify && s.EmailService != nil {
+	if notify {
+		if s.Config == nil || strings.TrimSpace(s.Config.Server.Contact.Admin.Email) == "" {
+			if s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("self-healing exhausted for %s; contact.admin.email is unavailable, so no operator email was sent", reason)
+			}
+			return
+		}
+		if s.EmailService == nil || !s.EmailService.Available() {
+			if s.Logger != nil && s.Logger.Error != nil {
+				s.Logger.Error.Printf("self-healing exhausted for %s; SMTP is unavailable, so no operator email was sent", reason)
+			}
+			return
+		}
 		s.notifyMaintenance("Server recovery requires operator action", "Infrastructure health could not be restored. Restart the service after resolving the cause.")
 	}
 }

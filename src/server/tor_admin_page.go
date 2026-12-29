@@ -81,7 +81,7 @@ func (s *Server) handleTorAdminPage(w http.ResponseWriter, r *http.Request) {
 	if vanityStatus.Prefix != "" {
 		content.WriteString(` — ` + t("prefix") + ` <code>` + html.EscapeString(vanityStatus.Prefix) + `</code>, ` + strconv.FormatUint(vanityStatus.Attempts, 10) + ` ` + t("attempts") + `, ` + strconv.FormatUint(vanityStatus.Rate, 10) + ` ` + t("attempts_per_second"))
 	}
-	loading := html.EscapeString(overlayAdminText(r, "common.loading", nil))
+	loading := html.EscapeString(serverAuthText(r, "common.loading"))
 	content.WriteString(`</p><form class="stack" method="post" action="/server/` + html.EscapeString(adminPath) + `/network/tor/vanity"><input type="hidden" name="csrf_token" value="` + html.EscapeString(csrf) + `"><label>` + t("prefix") + ` <input class="input" name="prefix" minlength="1" maxlength="6" pattern="[a-z2-7]+" required></label><label>` + t("workers") + ` <input class="input" type="number" name="workers" min="1" value="` + strconv.Itoa(tor.DefaultVanityWorkers()) + `"></label><button class="btn" type="submit" name="action" value="start" data-loading-text="` + loading + `">` + t("start_search") + `</button> <button class="btn" type="submit" name="action" value="cancel" data-loading-text="` + loading + `">` + t("cancel_search") + `</button></form>`)
 	for _, address := range vanityStatus.Candidates {
 		popoverID := "apply-vanity-" + address

@@ -67,6 +67,17 @@ func TestRunInlineSetupWizardChecksAndPersistsSelectedServer(t *testing.T) {
 	}
 }
 
+func TestClientHelpShowsCompiledOfficialSiteAsServerDefault(t *testing.T) {
+	previous := OfficialSite
+	OfficialSite = "https://speed.example"
+	t.Cleanup(func() { OfficialSite = previous })
+	var output bytes.Buffer
+	writeClientUsage(&output, "casspeed-cli")
+	if !strings.Contains(output.String(), "(default: https://speed.example)") {
+		t.Fatalf("help omitted compiled server default: %q", output.String())
+	}
+}
+
 func TestRunInlineSetupWizardDoesNotPersistWhenDeclined(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cli.yml")
 	result, err := runInlineSetupWizard(

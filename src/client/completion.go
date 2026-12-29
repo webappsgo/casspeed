@@ -87,10 +87,14 @@ func writeClientUsage(stdout io.Writer, binaryName string) {
 			name = option.short + ", " + name
 		}
 		value := option.usage
+		description := option.description
+		if option.name == "--server" && strings.TrimSpace(OfficialSite) != "" {
+			description += " (default: " + strings.TrimSpace(OfficialSite) + ")"
+		}
 		if option.takesValue && value == "" {
 			value = " VALUE"
 		}
-		fmt.Fprintf(stdout, "  %-24s %s\n", name+value, option.description)
+		fmt.Fprintf(stdout, "  %-24s %s\n", name+value, description)
 	}
 	fmt.Fprintln(stdout)
 }
@@ -210,7 +214,7 @@ func clientCompletionCandidates(words []string) []string {
 			candidates = append(candidates, clientAdminConfigKeys...)
 		}
 	case command == "api" && commandArgs == 0:
-	candidates = append(candidates, "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+		candidates = append(candidates, "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 	case command == "":
 		candidates = clientRootCandidates(used)
 	default:

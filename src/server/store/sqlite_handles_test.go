@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -28,6 +29,42 @@ func TestSQLiteHandlesUseWALAndReadOnlyReader(t *testing.T) {
 	}
 	if _, err := handles.read.Exec(`INSERT INTO handle_probe(id) VALUES(1)`); err == nil {
 		t.Fatal("query-only reader accepted a write")
+	}
+}
+
+func TestSQLiteReadQueryTimeoutClasses(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		query string
+		want  time.Duration
+	}{
+		{name: "simple select", query: `SELECT id FROM users WHERE id=?`, want: 5 * time.Second},
+		{name: "join select", query: `SELECT u.id FROM users u JOIN tokens t ON t.owner_id=u.id`, want: 15 * time.Second},
+		{name: "bulk operation", query: `SELECT id FROM bulk_import_rows`, want: time.Minute},
+		{name: "report aggregation", query: `SELECT COUNT(*) FROM security_reports`, want: 2 * time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sqliteReadTimeout(test.query); got != test.want {
+				t.Fatalf("query timeout = %s, want %s", got, test.want)
+			}
+		})
+	}
+	querier := sqliteReadQuerier{ctx: context.Background()}
+	for _, test := range []struct {
+		query string
+		want  time.Duration
+	}{
+		{query: `SELECT id FROM users`, want: 5 * time.Second},
+		{query: `SELECT u.id FROM users u JOIN tokens t ON t.owner_id=u.id`, want: 15 * time.Second},
+		{query: `SELECT id FROM bulk_import_rows`, want: time.Minute},
+		{query: `SELECT COUNT(*) FROM security_reports`, want: 2 * time.Minute},
+	} {
+		ctx, cancel := querier.queryContext(context.Background(), test.query)
+		deadline, ok := ctx.Deadline()
+		cancel()
+		if !ok || time.Until(deadline) > test.want || time.Until(deadline) < test.want-100*time.Millisecond {
+			t.Fatalf("query %q deadline = %s, want approximately %s", test.query, deadline, test.want)
+		}
 	}
 }
 
@@ -110,6 +147,51 @@ func TestSQLiteCleanupDeletesInBoundedBatches(t *testing.T) {
 	}
 }
 
+func TestSQLiteSessionCleanupUsesBoundedBatches(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	user := &model.User{Username: "session-cleanup-user", Email: "session-cleanup@example.test", PasswordHash: "hash"}
+	if err := store.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteUser(ctx, func(tx sqlTransaction) error {
+		for id := 1; id <= 501; id++ {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,user_id,data,expires_at) VALUES(?,?,?,?)`, fmt.Sprintf("session-%d", id), user.ID, "{}", time.Now().UTC().Add(time.Hour)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteServer(ctx, func(tx sqlTransaction) error {
+		for id := 1; id <= 501; id++ {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(id,admin_id,auth_method,must_change_password,ip_address,source,expires_at) VALUES(?,1,'password',0,'127.0.0.1','local',?)`, fmt.Sprintf("admin-session-%d", id), time.Now().UTC().Add(time.Hour).Unix()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteUserSessions(ctx, model.UserIDString(user.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteAdminSessionsByAdminID(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, database := range []*instrumentedDB{store.db, store.server()} {
+		var remaining int
+		table := "sessions"
+		if database == store.server() {
+			table = "admin_sessions"
+		}
+		if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("remaining %s rows = %d, error = %v", table, remaining, err)
+		}
+	}
+}
+
 func TestTokenLastUsedIsQueuedAndFlushedOncePerMinute(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -143,6 +225,56 @@ func TestTokenLastUsedIsQueuedAndFlushedOncePerMinute(t *testing.T) {
 	store.hotTokenUseMu.Unlock()
 	if pending != 0 {
 		t.Fatalf("recent token use queued a redundant write: %d pending writes", pending)
+	}
+}
+
+func TestSQLiteHotCounterFlushKeepsDatabaseBatchesIndependent(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	user := &model.User{Username: "hot-failure-user", Email: "hot-failure@example.test", PasswordHash: "hash"}
+	if err := store.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	rawToken := "usr_0123456789abcdefghijklmnopqrstuv"
+	token := &model.APIToken{ID: "hot-failure-token", UserID: model.UserIDString(user.ID), Name: "test", Token: tokenHash(rawToken), TokenPrefix: rawToken[:8], TokenLast4: rawToken[len(rawToken)-4:], Scope: "global"}
+	if err := store.CreateAPIToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAdminSession(ctx, &model.AdminSession{ID: "hot-failure-session", AdminID: 1, ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.server().ExecContext(ctx, `UPDATE admin_sessions SET last_active=0 WHERE id=?`, "hot-failure-session"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER reject_hot_token_update BEFORE UPDATE OF last_used_at ON tokens BEGIN SELECT RAISE(ABORT,'test token flush failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	store.queueTokenLastUsed("user", "id", token.ID, nil)
+	if err := store.UpdateAdminSessionActivity(ctx, "hot-failure-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FlushHotCounters(ctx); err == nil {
+		t.Fatal("flush succeeded despite the user database failure")
+	}
+	var lastActive int64
+	if err := store.server().QueryRowContext(ctx, `SELECT last_active FROM admin_sessions WHERE id=?`, "hot-failure-session").Scan(&lastActive); err != nil || lastActive == 0 {
+		t.Fatalf("server database batch was blocked: last_active=%d error=%v", lastActive, err)
+	}
+	store.hotTokenUseMu.Lock()
+	_, tokenStillQueued := store.hotTokenUses["user:id:"+token.ID]
+	store.hotTokenUseMu.Unlock()
+	if !tokenStillQueued {
+		t.Fatal("failed user database batch was removed from the hot-counter queue")
+	}
+	store.hotSessionUseMu.Lock()
+	_, sessionStillQueued := store.hotSessionUses["hot-failure-session"]
+	store.hotSessionUseMu.Unlock()
+	if sessionStillQueued {
+		t.Fatal("successful server database batch remained in the hot-counter queue")
 	}
 }
 

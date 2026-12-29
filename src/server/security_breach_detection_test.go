@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/common/i18n"
 	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/logging"
 	"github.com/casapps/casspeed/src/server/model"
@@ -34,6 +35,48 @@ func TestFailedLoginDetectionWindowsAndUniqueAccounts(t *testing.T) {
 	events = appendRecentLoginFailure(events, failedLoginEvent{at: now.Add(11 * time.Minute), accountID: "account-two"}, credentialStuffWindow)
 	if got := countLoginEvents(events, credentialStuffWindow, now.Add(11*time.Minute)); got != 1 {
 		t.Fatalf("stale failed logins retained after window: %d", got)
+	}
+}
+
+func TestSecurityBreachNotificationMessagesHaveTranslations(t *testing.T) {
+	keys := []string{
+		"notifications.security_failed_logins",
+		"notifications.security_brute_force_blocked",
+		"notifications.security_unusual_access_paused",
+		"notifications.security_unusual_access_enrollment",
+		"notifications.security_database_anomaly_title",
+		"notifications.security_database_anomaly_message",
+		"notifications.security_file_access_anomaly_title",
+		"notifications.security_file_access_anomaly_message",
+		"notifications.security_session_ended",
+		"notifications.security_api_credential_revoked",
+		"notifications.security_enable_2fa_before_sensitive",
+		"notifications.security_api_2fa_required",
+		"notifications.security_sensitive_action_2fa_required",
+		"notifications.security_api_abuse_throttled",
+		"notifications.security_mass_export_limited",
+		"notifications.security_privilege_escalation_attempt",
+		"notifications.security_privilege_escalation_revoked",
+	}
+	languages := []string{"en", "es", "fr", "de", "it", "ar"}
+	english, err := i18n.Resolve("en")
+	if err != nil {
+		t.Fatalf("load English locale: %v", err)
+	}
+	for _, language := range languages {
+		catalog, err := i18n.Resolve(language)
+		if err != nil {
+			t.Fatalf("load %s locale: %v", language, err)
+		}
+		for _, key := range keys {
+			translated := catalog.T(key, nil)
+			if translated == key || translated == "" {
+				t.Errorf("%s locale has no translation for %s", language, key)
+			}
+			if language != "en" && translated == english.T(key, nil) {
+				t.Errorf("%s locale fell back to English for %s", language, key)
+			}
+		}
 	}
 }
 
@@ -123,6 +166,106 @@ func TestBruteForceAndCredentialStuffingThresholdsStayFixed(t *testing.T) {
 	}
 	if credentialStuffCount != 50 || credentialStuffWindow != 10*time.Minute {
 		t.Fatalf("credential-stuffing threshold/window = %d/%s", credentialStuffCount, credentialStuffWindow)
+	}
+}
+
+func TestLoginDetectionsApplyActionsAndPersistBreachRecords(t *testing.T) {
+	newServer := func(t *testing.T) *Server {
+		t.Helper()
+		database, err := store.NewSQLiteStore(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = database.Close() })
+		server := &Server{
+			Config: config.Default(), Store: database,
+			ConfigPath: filepath.Join(t.TempDir(), "server.yml"),
+			DataDir: filepath.Join(t.TempDir(), "data"),
+		}
+		server.setEncryptionKeys([]byte("0123456789abcdef0123456789abcdef"), nil, time.Time{})
+		return server
+	}
+	newRequest := func() *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
+		request.RemoteAddr = "192.0.2.44:54321"
+		return request
+	}
+	assertBreach := func(t *testing.T, server *Server, trigger string) {
+		t.Helper()
+		data, err := server.loadAdminBreaches()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, breach := range data.Breaches {
+			if breach.DetectionMethod == "automated" && breach.Status == "detected" && len(breach.Timeline) > 0 && breach.Timeline[0].Details == "trigger="+trigger {
+				return
+			}
+		}
+		t.Fatalf("no detected automated breach record for %s", trigger)
+	}
+
+	bruteForceServer := newServer(t)
+	for range bruteForceThreshold {
+		bruteForceServer.recordFailedLogin(newRequest(), "same-account")
+	}
+	blocks, err := bruteForceServer.loadAdminNetworkSecurityState()
+	if err != nil || len(blocks.Blocks) != 1 || blocks.Blocks[0].IP != "192.0.2.44" {
+		t.Fatalf("brute-force IP block state = %#v, %v", blocks.Blocks, err)
+	}
+	assertBreach(t, bruteForceServer, "brute_force")
+
+	credentialStuffingServer := newServer(t)
+	for index := range credentialStuffCount {
+		credentialStuffingServer.recordFailedLogin(newRequest(), fmt.Sprintf("account-%d", index))
+	}
+	if retry := credentialStuffingServer.loginThreatThrottleRetry("192.0.2.44", time.Now().UTC()); retry < 1 || retry > int(time.Hour.Seconds()) {
+		t.Fatalf("credential-stuffing IP throttle = %d seconds, want 1..3600", retry)
+	}
+	assertBreach(t, credentialStuffingServer, "credential_stuffing")
+}
+
+func TestUserSessionAnomalyInvalidatesSessionAndNotifiesAccount(t *testing.T) {
+	database, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	user := &model.User{Username: "session-anomaly", Email: "session-anomaly@example.test", PasswordHash: "test-hash", Approved: true, EmailVerified: true}
+	if err := database.CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "session-anomaly-session"
+	if err := database.CreateSession(t.Context(), &model.Session{ID: sessionID, UserID: model.UserIDString(user.ID), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{Config: config.Default(), Store: database, ConfigPath: filepath.Join(t.TempDir(), "server.yml")}
+	server.setEncryptionKeys([]byte("0123456789abcdef0123456789abcdef"), nil, time.Time{})
+	key := hashSecurityIdentifier(sessionID)
+	server.securityBreaches.sessions = map[string]sessionSecurityObservation{
+		key: {ip: "192.0.2.10", seenAt: time.Now().UTC()},
+	}
+	request := httptest.NewRequest(http.MethodGet, "/users/settings", nil)
+	request.RemoteAddr = "192.0.2.11:54321"
+	request.AddCookie(&http.Cookie{Name: "user_session", Value: sessionID})
+	if !server.observeUserSession(request) {
+		t.Fatal("session location change was not detected")
+	}
+	if stored, err := database.GetSession(t.Context(), sessionID); err != nil || stored != nil {
+		t.Fatalf("anomalous session lookup = %#v, %v; want deleted session", stored, err)
+	}
+	notifications, err := database.GetUserNotifications(t.Context(), model.UserIDString(user.ID), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notifications) != 1 || notifications[0].Message != "notifications.security_session_ended" {
+		t.Fatalf("session anomaly notifications = %#v", notifications)
+	}
+	data, err := server.loadAdminBreaches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Breaches) != 1 || data.Breaches[0].DetectionMethod != "automated" || data.Breaches[0].Status != "detected" || data.Breaches[0].Timeline[0].Details != "trigger=session_anomaly" {
+		t.Fatalf("session anomaly breach record = %#v", data.Breaches)
 	}
 }
 

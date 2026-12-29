@@ -86,12 +86,12 @@ func TestCriticalSQLiteWriteFailureClassification(t *testing.T) {
 }
 
 func TestSQLiteCriticalCodeClassification(t *testing.T) {
-	for _, code := range []int{10, 11, 26, 10 | (2 << 8), 11 | (1 << 8), 26 | (1 << 8)} {
+	for _, code := range []int{8, 10, 11, 13, 14, 26, 10 | (2 << 8), 11 | (1 << 8), 13 | (1 << 8), 26 | (1 << 8)} {
 		if !isCriticalSQLiteCode(code) {
 			t.Errorf("SQLite result code %d was not classified as critical", code)
 		}
 	}
-	for _, code := range []int{1, 5, 8, 19, 5 | (1 << 8)} {
+	for _, code := range []int{1, 5, 19, 5 | (1 << 8)} {
 		if isCriticalSQLiteCode(code) {
 			t.Errorf("SQLite result code %d was classified as critical", code)
 		}
@@ -99,12 +99,12 @@ func TestSQLiteCriticalCodeClassification(t *testing.T) {
 }
 
 func TestPostgresCriticalSQLStateClassification(t *testing.T) {
-	for _, code := range []string{"XX000", "XX001", "58000", "58P01"} {
+	for _, code := range []string{"08006", "53100", "XX000", "XX001", "58000", "58P01"} {
 		if !isCriticalPostgresWriteError(&pgconn.PgError{Code: code}) {
 			t.Errorf("PostgreSQL SQLSTATE %s was not classified as critical", code)
 		}
 	}
-	for _, code := range []string{"23505", "40001", "08006"} {
+	for _, code := range []string{"23505", "40001"} {
 		if isCriticalPostgresWriteError(&pgconn.PgError{Code: code}) {
 			t.Errorf("PostgreSQL SQLSTATE %s was classified as critical", code)
 		}
@@ -158,5 +158,30 @@ func TestInstrumentedSQLiteDoesNotParseErrorMessages(t *testing.T) {
 	}
 	if reported != nil {
 		t.Fatalf("message-only write error triggered critical failure callback: %v", reported)
+	}
+}
+
+func TestSQLiteReadOnlyWriteFailureTriggersMaintenanceObserver(t *testing.T) {
+	database, err := NewSQLiteStore(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	serverDatabase := database.server()
+	serverDatabase.DB.SetMaxOpenConns(1)
+	if _, err := serverDatabase.ExecContext(context.Background(), `PRAGMA query_only=ON`); err != nil {
+		t.Fatal(err)
+	}
+	var reported error
+	database.SetWriteFailureHandler(func(err error) { reported = err })
+	err = writeStoreTransaction(context.Background(), serverDatabase, func(tx sqlTransaction) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO maintenance_probe(id,nonce) VALUES(1,'rejected')`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("read-only SQLite write unexpectedly succeeded")
+	}
+	if reported == nil {
+		t.Fatalf("critical SQLite write failure did not reach the maintenance observer: %v", err)
 	}
 }

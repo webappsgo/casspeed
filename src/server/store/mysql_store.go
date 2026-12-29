@@ -308,7 +308,7 @@ func isCriticalMySQLWriteError(err error) bool {
 		return false
 	}
 	switch mysqlError.Number {
-	case 1030, 1194, 1195:
+	case 1004, 1005, 1021, 1030, 1194, 1195, 2002, 2003, 2006, 2013:
 		return true
 	default:
 		return false

@@ -2,15 +2,21 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/casapps/casspeed/src/config"
 	"github.com/casapps/casspeed/src/scheduler"
 	"github.com/casapps/casspeed/src/securitydata"
 	"github.com/casapps/casspeed/src/server/store"
@@ -35,6 +41,25 @@ var scheduledUpdateStartedElevated = serviceManager.StartedElevated
 
 var notifyScheduledUpdateAvailable = func(s *Server, ctx context.Context, message, link string) error {
 	return s.NotifyAdminEvent(ctx, "update_available", "info", "Update available", message, link)
+}
+
+type schedulerOperationalState struct {
+	mu                  sync.Mutex
+	databaseFailures    int
+	databaseFirstFailed time.Time
+	databaseNotifiedAt  time.Time
+	diskNotifiedAt      map[string]time.Time
+	diskActive          map[string]bool
+}
+
+var schedulerOperationalStates sync.Map
+
+func operationalStateFor(s *Server) *schedulerOperationalState {
+	state, _ := schedulerOperationalStates.LoadOrStore(s, &schedulerOperationalState{
+		diskNotifiedAt: make(map[string]time.Time),
+		diskActive:     make(map[string]bool),
+	})
+	return state.(*schedulerOperationalState)
 }
 
 func (s *Server) initializeScheduler(timezone string) error {
@@ -103,7 +128,7 @@ func (s *Server) initializeScheduler(timezone string) error {
 		return fmt.Errorf("recovering cookie signing-key rotation audit: %w", err)
 	}
 	instance.SetRunObserver(func(record scheduler.RunRecord) {
-		if record.Status != "failed" || record.TaskID == "webhook_delivery_worker" {
+		if record.Status != "failed" || record.TaskID == "webhook_delivery_worker" || record.TaskID == "database_check" {
 			return
 		}
 		adminURL := "/server/" + configuredAdminPath(s.Config) + "/scheduler/" + record.TaskID
@@ -119,6 +144,8 @@ func (s *Server) initializeScheduler(timezone string) error {
 		s.configuredSchedulerTask("learned_origins_cleanup", "Expire trusted-proxy learned origins", "0 3 * * *", s.cleanupLearnedOrigins),
 		s.configuredSchedulerTask("privacy_request_cleanup", "Expire privacy exports and request history", "45 3 * * *", s.cleanupUserPrivacyRequests),
 		s.configuredSchedulerTask("public_ip_refresh", "Refresh interface addresses used in public URLs", "@every 12h", s.refreshPublicIPTask),
+		s.configuredSchedulerTask("database_check", "Probe database read and write availability", "@every 1m", s.runScheduledDatabaseCheck),
+		s.configuredSchedulerTask("disk_check", "Check application volume capacity", "@every 5m", s.runScheduledDiskCheck),
 		s.configuredSchedulerTask("log_rotation", "Rotate and discard expired log files", "0 0 * * *", s.rotateLogs),
 		s.configuredSchedulerTask("ip_block_cleanup", "Expire network IP blocks", "@every 1m", s.cleanupExpiredIPBlocks),
 		s.configuredSchedulerTask("security_cleanup", "Security report and key cleanup", "30 3 * * *", s.cleanupSecurityData),
@@ -500,9 +527,66 @@ func (s *Server) runScheduledHealthCheck(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	health := s.cachedHealthResponse()
-	if health.Status != "healthy" {
-		return fmt.Errorf("server health is %s", health.Status)
+	s.listenerMu.Lock()
+	state := s.listenerState
+	s.listenerMu.Unlock()
+	if state == nil {
+		return errors.New("server listener is unavailable")
+	}
+	state.mu.RLock()
+	active := state.active
+	state.mu.RUnlock()
+	if active == nil || len(active.listeners) == 0 {
+		return errors.New("server listener is unavailable")
+	}
+	listener := active.listeners[0]
+	useTLS := false
+	for i, server := range active.servers {
+		if server.TLSConfig != nil {
+			listener = active.listeners[i]
+			useTLS = true
+			break
+		}
+	}
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return fmt.Errorf("resolve bound health listener: %w", err)
+	}
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		if ip != nil && ip.To4() == nil {
+			host = "::1"
+		} else {
+			host = "127.0.0.1"
+		}
+	} else if ip.To4() != nil {
+		host = "127.0.0.1"
+	} else {
+		host = "::1"
+	}
+	scheme := "http"
+	transport := &http.Transport{Proxy: nil}
+	if useTLS {
+		scheme = "https"
+		// The local listener's certificate is not part of this health check.
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	defer transport.CloseIdleConnections()
+	version := "v1"
+	if s.Config != nil && s.Config.Server.APIVersion != "" {
+		version = s.Config.Server.APIVersion
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+net.JoinHostPort(host, port)+"/api/"+version+"/server/healthz", nil)
+	if err != nil {
+		return fmt.Errorf("create self-health request: %w", err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("self-health request failed: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusServiceUnavailable {
+		return fmt.Errorf("self-health request returned HTTP %d", response.StatusCode)
 	}
 	return nil
 }
@@ -513,6 +597,157 @@ func (s *Server) runScheduledHealthProbeRefresh(ctx context.Context) error {
 	}
 	s.refreshHealthSnapshot()
 	return nil
+}
+
+func (s *Server) runScheduledDatabaseCheck(ctx context.Context) error {
+	if s.Store == nil {
+		return errors.New("database store is unavailable")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	databaseOK := databaseReady(probeCtx, s.Store)
+	cancel()
+	state := operationalStateFor(s)
+	now := time.Now().UTC()
+	state.mu.Lock()
+	if databaseOK {
+		recovered := state.databaseFailures > 0
+		state.databaseFailures = 0
+		state.databaseFirstFailed = time.Time{}
+		state.databaseNotifiedAt = time.Time{}
+		state.mu.Unlock()
+		if recovered && s.Logger != nil && s.Logger.Server != nil {
+			s.Logger.Server.Printf("INFO: Database connection recovered")
+		}
+		return nil
+	}
+	if state.databaseFailures == 0 {
+		state.databaseFirstFailed = now
+	}
+	state.databaseFailures++
+	failures := state.databaseFailures
+	firstFailed := state.databaseFirstFailed
+	lastNotified := state.databaseNotifiedAt
+	state.mu.Unlock()
+
+	remote := s.Config != nil && s.Config.Server.Database.Driver != "" && config.NormalizeDatabaseDriver(s.Config.Server.Database.Driver) != "sqlite"
+	if !remote && failures < 3 {
+		return errors.New("database connectivity probe failed")
+	}
+	if !lastNotified.IsZero() && now.Sub(lastNotified) < 24*time.Hour {
+		return errors.New("database connectivity probe failed")
+	}
+	message := fmt.Sprintf("Database connectivity probe failed. The failure began at %s.", firstFailed.Format(time.RFC3339))
+	if err := s.NotifyAdminEvent(ctx, "database_error", "error", "Database connection problem", message, "/server/"+configuredAdminPath(s.Config)+"/database"); err != nil {
+		return fmt.Errorf("notify administrators about database connectivity failure: %w", err)
+	}
+	if s.Logger != nil && s.Logger.Server != nil {
+		s.Logger.Server.Printf("ERROR: database connectivity probe failed since %s", firstFailed.Format(time.RFC3339))
+	}
+	state.mu.Lock()
+	state.databaseNotifiedAt = now
+	state.mu.Unlock()
+	return errors.New("database connectivity probe failed")
+}
+
+func (s *Server) runScheduledDiskCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	backupDirectory := s.adminBackupDirectory()
+	paths := []string{s.DataDir, s.LogDir, backupDirectory}
+	seen := make(map[string]struct{}, len(paths))
+	state := operationalStateFor(s)
+	threshold := 85
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			if path == backupDirectory {
+				if s.Logger != nil && s.Logger.Server != nil {
+					s.Logger.Server.Printf("WARN: configured backup directory is unavailable during disk check")
+				}
+				continue
+			}
+			return fmt.Errorf("create application directory for disk check: %w", err)
+		}
+		volume, err := diskVolumeKey(path)
+		if err != nil {
+			return fmt.Errorf("identify filesystem for disk check: %w", err)
+		}
+		if _, exists := seen[volume]; exists {
+			continue
+		}
+		seen[volume] = struct{}{}
+		used, err := diskUsagePercent(path)
+		if err != nil {
+			return fmt.Errorf("measure disk usage for %s: %w", path, err)
+		}
+		free, err := diskFreeBytes(path)
+		if err != nil {
+			return fmt.Errorf("measure free disk space for %s: %w", path, err)
+		}
+		state.mu.Lock()
+		wasActive := state.diskActive[volume]
+		if used <= threshold-5 {
+			if wasActive && s.Logger != nil && s.Logger.Server != nil {
+				s.Logger.Server.Printf("INFO: Disk space recovered on %s", path)
+			}
+			delete(state.diskActive, volume)
+			delete(state.diskNotifiedAt, volume)
+			state.mu.Unlock()
+			continue
+		}
+		if used < threshold {
+			state.mu.Unlock()
+			continue
+		}
+		state.diskActive[volume] = true
+		lastNotified := state.diskNotifiedAt[volume]
+		state.mu.Unlock()
+		if s.Config != nil && !s.Config.Server.Notifications.SecurityAlerts {
+			continue
+		}
+		if !lastNotified.IsZero() && time.Since(lastNotified) < 24*time.Hour {
+			continue
+		}
+		if s.Logger != nil && s.Logger.Server != nil {
+			s.Logger.Server.Printf("WARN: disk_low path=%q used_percent=%d free_bytes=%d threshold_percent=%d", path, used, free, threshold)
+		}
+		message := fmt.Sprintf("Disk usage for %s is %d%%; %d bytes remain (threshold %d%%).", path, used, free, threshold)
+		if err := s.NotifyAdminEvent(ctx, "disk_low", "warning", "Disk space low", message, "/server/"+configuredAdminPath(s.Config)+"/logs"); err != nil {
+			return fmt.Errorf("notify administrators about low disk space: %w", err)
+		}
+		state.mu.Lock()
+		state.diskNotifiedAt[volume] = time.Now().UTC()
+		state.mu.Unlock()
+	}
+	return nil
+}
+
+func diskVolumeKey(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	system := reflect.ValueOf(info.Sys())
+	if system.Kind() == reflect.Pointer {
+		system = system.Elem()
+	}
+	if system.IsValid() && system.Kind() == reflect.Struct {
+		device := system.FieldByName("Dev")
+		if device.IsValid() {
+			return fmt.Sprintf("device:%v", device.Interface()), nil
+		}
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if volume := filepath.VolumeName(absolute); volume != "" {
+		return strings.ToLower(volume), nil
+	}
+	return filepath.Clean(absolute), nil
 }
 
 func (s *Server) runScheduledTorHealthCheck(ctx context.Context) error {
@@ -669,7 +904,7 @@ func (s *Server) shouldRunClusterWideSchedulerTask(ctx context.Context) (bool, s
 
 func schedulerTaskType(id string) string {
 	switch id {
-	case "backup_daily", "backup_hourly", "session_cleanup", "public_ip_refresh", "token_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_secret_sync", "cluster_prune", "cluster_update_rollout":
+	case "backup_daily", "backup_hourly", "session_cleanup", "public_ip_refresh", "token_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "cluster_heartbeat", "cluster_secret_sync", "cluster_update_rollout", "geoip_update", "blocklist_update", "cve_update", "database_check", "disk_check":
 		return "local"
 	default:
 		return "global"
@@ -678,7 +913,7 @@ func schedulerTaskType(id string) string {
 
 func schedulerTaskCanDisable(id string) bool {
 	switch id {
-	case "geoip_update", "blocklist_update", "cve_update", "update_check", "public_ip_refresh", "backup_daily", "backup_hourly":
+	case "geoip_update", "blocklist_update", "cve_update", "update_check", "public_ip_refresh", "disk_check", "backup_daily", "backup_hourly":
 		return true
 	default:
 		return false

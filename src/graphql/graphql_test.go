@@ -103,6 +103,39 @@ func TestQueryHandlerGet(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerLocalizesRequestErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   string
+	}{
+		{name: "method", method: http.MethodPut, path: "/graphql/query", want: "Cette méthode de requête n’est pas autorisée."},
+		{name: "invalid request", method: http.MethodPost, path: "/graphql/query", body: "{", want: "Vérifiez les informations envoyées et réessayez."},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			request.Header.Set("Accept-Language", "fr")
+			response := httptest.NewRecorder()
+			NewQueryHandler(Dependencies{}).ServeHTTP(response, request)
+			if !strings.Contains(response.Body.String(), test.want) {
+				t.Fatalf("GraphQL error response = %q, want localized message %q", response.Body.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestQueryHandlerLocalizesMissingQueryMessage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/graphql/query?lang=fr", nil)
+	response := httptest.NewRecorder()
+	NewQueryHandler(Dependencies{}).ServeHTTP(response, request)
+	if !strings.Contains(response.Body.String(), "Envoyez une requête GraphQL en lecture seule dans le paramètre de requête.") {
+		t.Fatalf("missing-query response = %q, want localized guidance", response.Body.String())
+	}
+}
+
 func TestQueryHandlerRejectsMutation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/graphql/query", strings.NewReader(`{"query":"mutation { startSpeedTest { id } }"}`))
 	rr := httptest.NewRecorder()
@@ -165,7 +198,7 @@ func TestQueryHandlerRejectsMalformedRequestsAndUnsupportedMethods(t *testing.T)
 	}
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/graphql", nil))
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "mutations are not supported") {
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "Send a read-only GraphQL query") {
 		t.Fatalf("empty GET response = %d %s", recorder.Code, recorder.Body.String())
 	}
 }

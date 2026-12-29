@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/netip"
 	"os"
@@ -140,6 +141,90 @@ func TestPublishKeyPersistsBackoffAndPublishedState(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("already-published key was submitted again %d times", calls-2)
 	}
+}
+
+func TestClusterKeyserverStateUsesSharedCASAndResetsForNewFingerprint(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	configDir := t.TempDir()
+	manager, err := NewSecurityKeypairManager(configDir, bytes.Repeat([]byte{5}, 32), "Project", "security@example.test", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterState := &keyserverStateStub{}
+	manager.SetClusterStateStore(clusterState)
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	metadata, err := manager.Generate(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	manager.keyserverPublisher = func(context.Context, string, []byte) (int, error) {
+		calls++
+		return http.StatusOK, nil
+	}
+	if err := manager.PublishKey(ctx, []string{"first.example", "second.example"}, now); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(configDir, "security", "keyservers.state")
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("cluster node created keyserver state file: %v", err)
+	}
+	raw := clusterState.value
+	state := keyserverState{}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		t.Fatalf("decode shared keyserver state: %v", err)
+	}
+	if len(state) != 1 || state[metadata.Fingerprint]["first.example"].PublishedAt == nil || state[metadata.Fingerprint]["second.example"].PublishedAt == nil {
+		t.Fatalf("shared keyserver state = %#v", state)
+	}
+	if _, err := manager.Rotate(ctx, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.PublishKey(ctx, []string{"first.example"}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	raw = clusterState.value
+	state = keyserverState{}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		t.Fatalf("decode rotated shared keyserver state: %v", err)
+	}
+	rotated, err := manager.Metadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state) != 1 || state[rotated.Fingerprint]["first.example"].PublishedAt == nil || calls != 3 {
+		t.Fatalf("rotated shared state = %#v; calls = %d", state, calls)
+	}
+}
+
+type keyserverStateStub struct {
+	value string
+}
+
+func (s *keyserverStateStub) GetClusterState(context.Context, string) (string, error) {
+	return s.value, nil
+}
+
+func (s *keyserverStateStub) SetClusterState(_ context.Context, _, value string, _ *string) error {
+	s.value = value
+	return nil
+}
+
+func (s *keyserverStateStub) CompareAndSwapClusterState(_ context.Context, _, expected, value string, _ *string) (bool, error) {
+	if s.value != expected {
+		return false, nil
+	}
+	s.value = value
+	return true, nil
+}
+
+func (*keyserverStateStub) EnsureClusterID(context.Context) (string, error) {
+	return "cluster-test", nil
 }
 
 func TestPublishKeyMakesClientErrorsPermanent(t *testing.T) {

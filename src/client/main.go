@@ -25,9 +25,10 @@ import (
 )
 
 var (
-	Version   = "dev"
-	CommitID  = "unknown"
-	BuildDate = "unknown"
+	Version      = "dev"
+	CommitID     = "unknown"
+	BuildDate    = "unknown"
+	OfficialSite = ""
 )
 
 func main() {
@@ -208,7 +209,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", domainErr)
 		return 2
 	}
-	*serverURL, err = resolveCLIProjectServer(*serverURL, serverFlagSet, os.Getenv("CASSPEED_SERVER_PRIMARY"), domainURL, config.Server.Primary, config.Server.Cluster, validateCLIProjectServer)
+	var serverCandidatesTried []string
+	*serverURL, serverCandidatesTried, err = resolveCLIProjectServerCandidates(*serverURL, serverFlagSet, os.Getenv("CASSPEED_SERVER_PRIMARY"), domainURL, config.Server.Primary, config.Server.Cluster, OfficialSite, validateCLIProjectServer)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 2
@@ -257,11 +259,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *serverURL == "" {
+		if len(serverCandidatesTried) > 0 && !(term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))) {
+			_, _ = fmt.Fprintf(stderr, "error: no valid server URL; tried %s\n", strings.Join(serverCandidatesTried, ", "))
+			return 2
+		}
 		_, _ = fmt.Fprintf(stderr, "error: server URL is required; use --server URL, CASSPEED_SERVER_PRIMARY, or server.primary in %s\n", configPath)
 		return 2
 	}
 	if serverFlagSet {
-		if err := saveServerPrimary(configPath, *serverURL); err != nil {
+		if err := saveServerPrimaryIfInvalid(configPath, *serverURL, func(candidate string) bool {
+			return validateCLIProjectServer(candidate) == nil
+		}); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: save server URL: %v\n", err)
 			return 74
 		}
@@ -287,9 +295,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 78
 	}
 	if tokenFlagSet {
-		persisted := !validCLIToken(config.Auth.Token)
-		if err := saveCLITokenIfUnset(configPath, *token); err != nil {
-			_, _ = fmt.Fprintf(stderr, "error: save API token: %v\n", err)
+		persisted, persistErr := persistCLIFlagToken(configPath, *serverURL, apiVersion, *token, config.Auth.Token, validateCLIWizardToken)
+		if persistErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: save API token: %v\n", persistErr)
 			return 74
 		}
 		if persisted {
@@ -474,7 +482,7 @@ func validateCLIWizardToken(serverURL, token, apiVersion string) (string, error)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusUnauthorized {
-		return "", errors.New("server rejected the API token (invalid token)")
+		return "", &cliTokenUnauthorizedError{}
 	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("token check returned unexpected status %s", response.Status)

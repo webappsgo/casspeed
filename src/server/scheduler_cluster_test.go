@@ -13,12 +13,12 @@ func TestSchedulerBuiltinTaskTypesMatchClusterScope(t *testing.T) {
 	for taskID, want := range map[string]string{
 		"ssl_renewal":                "global",
 		"cookie_key_rotation":        "global",
-		"geoip_update":               "global",
-		"blocklist_update":           "global",
+		"geoip_update":               "local",
+		"blocklist_update":           "local",
 		"ip_block_cleanup":           "global",
 		"privacy_request_worker":     "global",
 		"privacy_request_cleanup":    "global",
-		"cve_update":                 "global",
+		"cve_update":                 "local",
 		"update_check":               "global",
 		"security_cleanup":           "global",
 		"keyserver_retry":            "global",
@@ -35,8 +35,10 @@ func TestSchedulerBuiltinTaskTypesMatchClusterScope(t *testing.T) {
 		"healthcheck_self":           "local",
 		"health_probe":               "local",
 		"cluster_heartbeat":          "local",
-		"cluster_prune":              "local",
+		"cluster_prune":              "global",
 		"cluster_update_rollout":     "local",
+		"database_check":             "local",
+		"disk_check":                 "local",
 		"tor_health":                 "local",
 		"i2p_health":                 "local",
 	} {
@@ -54,7 +56,7 @@ func TestSchedulerRegistersEveryAlwaysOnBuiltinTaskWithHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Scheduler.Stop)
-	want := strings.Fields(`ssl_renewal cookie_key_rotation geoip_update blocklist_update security_cleanup keyserver_retry cve_update update_check session_cleanup privacy_request_worker privacy_request_cleanup public_ip_refresh ip_block_cleanup token_cleanup log_rotation backup_daily backup_hourly healthcheck_self health_probe`)
+	want := strings.Fields(`ssl_renewal cookie_key_rotation geoip_update blocklist_update security_cleanup keyserver_retry cve_update update_check session_cleanup privacy_request_worker privacy_request_cleanup public_ip_refresh database_check disk_check ip_block_cleanup token_cleanup log_rotation backup_daily backup_hourly healthcheck_self health_probe`)
 	for _, id := range want {
 		task, err := server.Scheduler.GetTask(id)
 		if err != nil {
@@ -70,7 +72,8 @@ func TestSchedulerRegistersEveryAlwaysOnBuiltinTaskWithHandler(t *testing.T) {
 		"cookie_key_rotation": "20 3 * * *",
 		"security_cleanup": "30 3 * * *", "keyserver_retry": "@every 15m", "cve_update": "0 5 * * *",
 		"update_check": "0 6 * * *", "session_cleanup": "*/15 * * * *", "privacy_request_worker": "*/1 * * * *",
-		"privacy_request_cleanup": "45 3 * * *", "public_ip_refresh": "@every 12h", "ip_block_cleanup": "@every 1m",
+		"privacy_request_cleanup": "45 3 * * *", "public_ip_refresh": "@every 12h", "database_check": "@every 1m",
+		"disk_check": "@every 5m", "ip_block_cleanup": "@every 1m",
 		"token_cleanup": "*/15 * * * *", "log_rotation": "0 0 * * *", "backup_daily": "0 2 * * *",
 		"backup_hourly": "@hourly", "healthcheck_self": "@every 5m", "health_probe": "@every 30s",
 		"breach_notification_worker": "*/1 * * * *", "webhook_delivery_worker": "*/1 * * * *",
@@ -142,10 +145,12 @@ func TestClusterUpdateRolloutTaskRegistersAndRunsOnlyInSharedMode(t *testing.T) 
 			t.Fatalf("shared-cluster task %q is not executable: task=%#v err=%v", id, task, err)
 		}
 		wantSchedule := "@every 30s"
+		wantType := "local"
 		if id == "cluster_prune" {
 			wantSchedule = "@every 1m"
+			wantType = "global"
 		}
-		if task.Schedule != wantSchedule || task.TaskType != "local" || !task.Enabled {
+		if task.Schedule != wantSchedule || task.TaskType != wantType || !task.Enabled {
 			t.Errorf("shared-cluster task %q has schedule/type/enabled = %q/%q/%t", id, task.Schedule, task.TaskType, task.Enabled)
 		}
 	}

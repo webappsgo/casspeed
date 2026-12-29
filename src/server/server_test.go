@@ -651,11 +651,55 @@ func TestMCPHelpDocumentsLiveToolsAndProjectRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(content, "http://example.com/api/v1/server/mcp") || !strings.Contains(content, "MCP-Protocol-Version") || !strings.Contains(content, "startSpeedTest") {
-		t.Fatalf("MCP help omitted live endpoint, protocol, or tools: %s", content)
+	if !strings.Contains(content, "http://example.com/api/v1/server/mcp") || !strings.Contains(content, "MCP-Protocol-Version") || !strings.Contains(content, "startSpeedTest") || !strings.Contains(content, "`404`") {
+		t.Fatalf("MCP help omitted live endpoint, protocol, tools, or 404 troubleshooting: %s", content)
 	}
 	if !strings.Contains(project, "explicit share link") || !strings.Contains(project, "remain private") || len(tools) == 0 {
 		t.Fatalf("MCP project help or tools are incomplete: project=%q tools=%#v", project, tools)
+	}
+}
+
+func TestMCPHelpUsesConfiguredProjectSectionAsReplacement(t *testing.T) {
+	server := minimalServer()
+	server.Config.Server.Pages.Help.MCP = "Use `startSpeedTest` to measure this server."
+	content, project, _, err := server.mcpHelp(httptest.NewRequest(http.MethodGet, "/server/help/mcp", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project != server.Config.Server.Pages.Help.MCP || !strings.Contains(content, project) || strings.Contains(project, "explicit share link") {
+		t.Fatalf("configured MCP project section was not used as a replacement: project=%q", project)
+	}
+}
+
+func TestHelpPageRendersRequiredCardsAndNoJavaScriptInstallInstructions(t *testing.T) {
+	server := minimalServer()
+	request := httptest.NewRequest(http.MethodGet, "http://casspeed.test/server/help", nil)
+	response := httptest.NewRecorder()
+	server.languageMiddleware(http.HandlerFunc(server.handlePublicPage)).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("help page response status = %d", response.Code)
+	}
+	body := response.Body.String()
+	for _, expected := range []string{
+		`id="getting-started"`, `id="features"`, `id="install"`, `class="section-card install-card"`,
+		`data-install-action hidden`, `id="api-documentation"`, `id="faq"`, `id="troubleshooting"`,
+		"Chrome or Edge", "Safari on iOS", "Safari on macOS", "Firefox on Android", "Firefox on desktop",
+		`href="/server/help/mcp"`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("help page is missing %q", expected)
+		}
+	}
+	previous := -1
+	for _, id := range []string{"getting-started", "features", "install", "api-documentation", "faq", "troubleshooting"} {
+		current := strings.Index(body, `id="`+id+`"`)
+		if current <= previous {
+			t.Fatalf("help section %q is missing or out of order", id)
+		}
+		previous = current
+	}
+	if strings.Contains(body, `id="tor-access"`) || strings.Contains(body, `id="i2p-access"`) {
+		t.Fatal("help page exposed an overlay address without an exposed running service")
 	}
 }
 

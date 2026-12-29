@@ -155,6 +155,9 @@ func TestOverlayAdminCardsHaveAccessibleHeadings(t *testing.T) {
 					t.Errorf("page is missing accessible section heading %q", label)
 				}
 			}
+			if strings.Contains(response.Body.String(), `data-loading-text="overlay_admin.`) || !strings.Contains(response.Body.String(), `data-loading-text="Loading…"`) {
+				t.Error("page submit controls are missing a translated loading label")
+			}
 		})
 	}
 }

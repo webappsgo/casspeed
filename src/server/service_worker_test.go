@@ -345,7 +345,14 @@ func TestServiceWorkerRegistrationChecksForFreshBuilds(t *testing.T) {
 			t.Errorf("service worker registration does not implement %q", required)
 		}
 	}
-	if strings.Contains(source, "beforeinstallprompt") {
-		t.Error("site must leave install prompting to the browser")
+	for _, required := range []string{
+		"window.addEventListener('beforeinstallprompt'",
+		"installPrompt.prompt()",
+		"window.addEventListener('appinstalled'",
+		"button.hidden = false",
+	} {
+		if !strings.Contains(source, required) {
+			t.Errorf("help-page install action does not implement %q", required)
+		}
 	}
 }
