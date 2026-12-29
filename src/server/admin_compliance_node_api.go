@@ -912,6 +912,13 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 		if input.Status != nil {
 			breach.Status, action = *input.Status, *input.Status
 			details = "status=" + previousStatus + "->" + *input.Status
+			now := time.Now().UTC()
+			if *input.Status == "contained" && breach.ContainedAt == nil {
+				breach.ContainedAt = &now
+			}
+			if *input.Status == "resolved" && breach.ResolvedAt == nil {
+				breach.ResolvedAt = &now
+			}
 		}
 		if input.Containment != nil {
 			breach.Containment = strings.TrimSpace(*input.Containment)

@@ -362,7 +362,7 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 	}
 	stored, err := s.loadAdminBreaches()
 	apiBreachRecord := findAdminBreach(stored.Breaches, apiBreachResponse.Breach.ID)
-	if err != nil || apiBreachRecord == nil || apiBreachRecord.Status != "contained" || len(apiBreachRecord.Timeline) != 2 || apiBreachRecord.Timeline[1].Details != "status=detected->contained" {
+	if err != nil || apiBreachRecord == nil || apiBreachRecord.Status != "contained" || apiBreachRecord.ContainedAt == nil || len(apiBreachRecord.Timeline) != 2 || apiBreachRecord.Timeline[1].Details != "status=detected->contained" {
 		t.Fatalf("stored compliance breach = %#v, err=%v", apiBreachRecord, err)
 	}
 	resolved := call(s.handleAdminComplianceAPI, http.MethodPost, base+"/compliance/breaches/"+apiBreachResponse.Breach.ID+"/resolve", `{"root_cause":"credential reuse","remediation":"credentials rotated"}`, apiBreachResponse.Breach.ID)
@@ -372,6 +372,25 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 	lockedNotes := call(s.handleAdminComplianceAPI, http.MethodPatch, base+"/compliance/breaches/"+apiBreachResponse.Breach.ID, `{"root_cause":"late edit"}`, apiBreachResponse.Breach.ID)
 	if lockedNotes.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("resolved breach note update status = %d, want 422", lockedNotes.Code)
+	}
+	patchResolve := call(s.handleAdminComplianceAPI, http.MethodPost, base+"/compliance/breaches", `{"occurred_at":"2026-12-01T12:00:00Z","discovered_at":"2026-12-01T12:30:00Z","severity":"high","type":"data exposure","summary":"Second breach","description":"Investigation started","detection_method":"manual","affected_data":["email"],"affected_count":1}`, "")
+	if patchResolve.Code != http.StatusCreated {
+		t.Fatalf("create breach for direct patch resolution status = %d, body=%s", patchResolve.Code, patchResolve.Body)
+	}
+	var patchResolveResponse struct {
+		Breach adminBreach `json:"breach"`
+	}
+	if err := json.Unmarshal(patchResolve.Body.Bytes(), &patchResolveResponse); err != nil {
+		t.Fatalf("decode direct patch resolution breach: %v", err)
+	}
+	patchedResolved := call(s.handleAdminComplianceAPI, http.MethodPatch, base+"/compliance/breaches/"+patchResolveResponse.Breach.ID, `{"status":"resolved"}`, patchResolveResponse.Breach.ID)
+	if patchedResolved.Code != http.StatusOK || !strings.Contains(patchedResolved.Body.String(), `"status":"resolved"`) || !strings.Contains(patchedResolved.Body.String(), `"resolved_at":"`) {
+		t.Fatalf("direct patch resolution status = %d, body=%s", patchedResolved.Code, patchedResolved.Body)
+	}
+	persistedResolvedData, err := s.loadAdminBreaches()
+	persistedResolved := findAdminBreach(persistedResolvedData.Breaches, patchResolveResponse.Breach.ID)
+	if err != nil || persistedResolved == nil || persistedResolved.ResolvedAt == nil {
+		t.Fatalf("resolved timestamp was not persisted: breach=%#v err=%v", persistedResolved, err)
 	}
 	if got := call(s.handleAdminComplianceAPI, http.MethodGet, base+"/compliance/audit", "", ""); got.Code != http.StatusOK {
 		t.Fatalf("audit status = %d", got.Code)
