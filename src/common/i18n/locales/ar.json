@@ -1466,6 +1466,7 @@
             "discovered_at": "وقت الاكتشاف",
             "affected_count": "العدد التقديري للمستخدمين المتأثرين",
             "containment": "ملاحظات الاحتواء",
+            "root_cause": "السبب الجذري",
             "notification_status": "حالة الإشعار",
             "queued": "في قائمة الانتظار",
             "sent": "تم الإرسال",

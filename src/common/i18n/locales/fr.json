@@ -1430,6 +1430,7 @@
             "discovered_at": "Date de découverte",
             "affected_count": "Nombre estimé d’utilisateurs concernés",
             "containment": "Notes de confinement",
+            "root_cause": "Cause première",
             "notification_status": "État des notifications",
             "queued": "En attente",
             "sent": "Envoyé",

@@ -1430,6 +1430,7 @@
             "discovered_at": "Fecha de detección",
             "affected_count": "Usuarios afectados estimados",
             "containment": "Notas de contención",
+            "root_cause": "Causa raíz",
             "notification_status": "Estado de notificación",
             "queued": "En cola",
             "sent": "Enviado",

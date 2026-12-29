@@ -1430,6 +1430,7 @@
             "discovered_at": "Entdeckt am",
             "affected_count": "Geschätzte betroffene Benutzer",
             "containment": "Eindämmungsnotizen",
+            "root_cause": "Ursache",
             "notification_status": "Benachrichtigungsstatus",
             "queued": "Ausstehend",
             "sent": "Gesendet",

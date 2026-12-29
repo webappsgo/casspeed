@@ -143,7 +143,7 @@ The authentication, profile, device, token, and remaining server-administration 
 | `/server/{admin_path}/compliance/breaches` | GET | List active breaches and breach history; render the authority-report selector |
 | `/server/{admin_path}/compliance/breaches` | POST | Report a breach from the form (`severity`, `type`, `summary`, `description`, `affected_data`, `detection_method`, `occurred_at`, `discovered_at`; optional `affected_count`, `containment`); posts to the matching API create route |
 | `/server/{admin_path}/compliance/breaches/{breach_id}` | GET | Show aggregate affected counts, category names, notification counts and timeline; render lifecycle/note and action forms |
-| `/server/{admin_path}/compliance/breaches/{breach_id}` | POST | Update `status` and `containment` from the detail form; paired API `PATCH /api/v1/server/{admin_path}/compliance/breaches/{breach_id}` |
+| `/server/{admin_path}/compliance/breaches/{breach_id}` | POST | Update `status`, `containment`, `root_cause`, and `remediation` from the detail form; paired API `PATCH /api/v1/server/{admin_path}/compliance/breaches/{breach_id}` |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | GET | Show the selected breach detail and investigation actions |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | POST | Start investigation from the detail action form; paired API `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate` |
 | `/server/{admin_path}/compliance/breaches/{breach_id}/contain` | POST | Mark a breach contained from the detail action form; paired API `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/contain` |

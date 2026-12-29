@@ -1430,6 +1430,7 @@
             "discovered_at": "Discovered at",
             "affected_count": "Estimated affected users",
             "containment": "Containment notes",
+            "root_cause": "Root cause",
             "notification_status": "Notification status",
             "queued": "Queued",
             "sent": "Sent",

@@ -673,7 +673,7 @@ func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request)
 	}
 	occurredAt, occurredOK := parseComplianceUTC(input.OccurredAt)
 	discoveredAt, discoveredOK := parseComplianceUTC(input.DiscoveredAt)
-	if !occurredOK || !discoveredOK || discoveredAt.Before(occurredAt) || !validBreachInput(input.Severity, input.Type, input.Summary, input.Description, input.DetectionMethod, input.AffectedData, input.AffectedCount) || len(input.Containment) > 4096 {
+	if !occurredOK || !discoveredOK || discoveredAt.Before(occurredAt) || !validBreachInput(input.Severity, input.Type, input.Summary, input.Description, input.DetectionMethod, input.AffectedData, input.AffectedCount) || utf8.RuneCountInString(input.Containment) > 4000 {
 		writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 		return
 	}
@@ -700,7 +700,7 @@ func (s *Server) handleAdminBreachCreate(w http.ResponseWriter, r *http.Request)
 			enabledStandards = append(enabledStandards, standard.ID)
 		}
 	}
-	breach := adminBreach{ID: "br_" + hex.EncodeToString(random[:]), Status: "detected", Severity: severity, Type: strings.TrimSpace(input.Type), Summary: strings.TrimSpace(input.Summary), Description: strings.TrimSpace(input.Description), OccurredAt: occurredAt, DiscoveredAt: discoveredAt, DetectedAt: discoveredAt, DetectedBy: actor, DetectionMethod: method, AffectedData: normalizedUnique(input.AffectedData), AffectedUsers: input.AffectedCount, Containment: strings.TrimSpace(input.Containment), Remediation: strings.TrimSpace(input.Containment), Timeline: []adminBreachEvent{{At: now, Actor: actor, Action: "detected", SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())}}, Compliance: enabledStandards, NotifyDeadline: deadline}
+	breach := adminBreach{ID: "br_" + hex.EncodeToString(random[:]), Status: "detected", Severity: severity, Type: strings.TrimSpace(input.Type), Summary: strings.TrimSpace(input.Summary), Description: strings.TrimSpace(input.Description), OccurredAt: occurredAt, DiscoveredAt: discoveredAt, DetectedAt: discoveredAt, DetectedBy: actor, DetectionMethod: method, AffectedData: normalizedUnique(input.AffectedData), AffectedUsers: input.AffectedCount, Containment: strings.TrimSpace(input.Containment), Timeline: []adminBreachEvent{{At: now, Actor: actor, Action: "detected", SourceIP: complianceSourceIP(r.RemoteAddr), UserAgent: complianceSafeUserAgent(r.UserAgent())}}, Compliance: enabledStandards, NotifyDeadline: deadline}
 	breach.PendingAuditEvents = []adminBreachAuditEvent{{Event: "compliance.breach.created", Data: map[string]interface{}{"breach_id": breach.ID, "actor_id": actor, "source": "api", "ip": r.RemoteAddr}}}
 	data.Breaches = append(data.Breaches, breach)
 	breach = data.Breaches[len(data.Breaches)-1]
@@ -885,25 +885,42 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 	switch {
 	case path == strings.TrimSuffix(configuredAdminAPIPath(s.Config), "/")+"/compliance/breaches/"+id:
 		var input struct {
-			Status      string `json:"status"`
-			Containment string `json:"containment"`
+			Status      *string `json:"status"`
+			Containment *string `json:"containment"`
+			RootCause   *string `json:"root_cause"`
+			Remediation *string `json:"remediation"`
 		}
 		if decodeComplianceJSON(w, r, &input) != nil {
 			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
 			return
 		}
-		if input.Status != "" && !allowedBreachTransition(breach.Status, input.Status) {
+		if input.Status != nil && *input.Status != breach.Status && !allowedBreachTransition(breach.Status, *input.Status) {
 			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "INVALID_TRANSITION", "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
 			return
 		}
-		previousStatus := breach.Status
-		if input.Status != "" {
-			breach.Status, action = input.Status, input.Status
-			details = "status=" + previousStatus + "->" + input.Status
+		for _, note := range []*string{input.Containment, input.RootCause, input.Remediation} {
+			if note != nil && utf8.RuneCountInString(*note) > 4000 {
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+				return
+			}
 		}
-		if strings.TrimSpace(input.Containment) != "" {
-			breach.Containment = strings.TrimSpace(input.Containment)
-			breach.Remediation = breach.Containment
+		if breach.Status == "resolved" && (input.Containment != nil || input.RootCause != nil || input.Remediation != nil) {
+			writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+			return
+		}
+		previousStatus := breach.Status
+		if input.Status != nil {
+			breach.Status, action = *input.Status, *input.Status
+			details = "status=" + previousStatus + "->" + *input.Status
+		}
+		if input.Containment != nil {
+			breach.Containment = strings.TrimSpace(*input.Containment)
+		}
+		if input.RootCause != nil {
+			breach.RootCause = strings.TrimSpace(*input.RootCause)
+		}
+		if input.Remediation != nil {
+			breach.Remediation = strings.TrimSpace(*input.Remediation)
 		}
 	case strings.HasSuffix(path, "/investigate"):
 		if !allowedBreachTransition(breach.Status, "investigating") {
@@ -919,12 +936,32 @@ func (s *Server) adminBreachMutate(w http.ResponseWriter, r *http.Request, id st
 		now := time.Now().UTC()
 		breach.ContainedAt, breach.Status, action = &now, "contained", "contained"
 	case strings.HasSuffix(path, "/resolve"):
+		var input struct {
+			RootCause   *string `json:"root_cause"`
+			Remediation *string `json:"remediation"`
+		}
+		if decodeComplianceJSON(w, r, &input) != nil {
+			writeUserJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusBadRequest)})
+			return
+		}
+		for _, note := range []*string{input.RootCause, input.Remediation} {
+			if note != nil && utf8.RuneCountInString(*note) > 4000 {
+				writeUserJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusUnprocessableEntity)})
+				return
+			}
+		}
 		if !allowedBreachTransition(breach.Status, "resolved") {
 			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})
 			return
 		}
 		now := time.Now().UTC()
 		breach.ResolvedAt, breach.Status, action = &now, "resolved", "resolved"
+		if input.RootCause != nil {
+			breach.RootCause = strings.TrimSpace(*input.RootCause)
+		}
+		if input.Remediation != nil {
+			breach.Remediation = strings.TrimSpace(*input.Remediation)
+		}
 	case strings.HasSuffix(path, "/notify"):
 		if !allowedBreachTransition(breach.Status, "notifying") {
 			writeUserJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": localizedHTTPMessage(r, http.StatusConflict)})

@@ -248,6 +248,23 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 	if len(createResponse.Breach.Timeline) == 0 || createResponse.Breach.Timeline[0].Actor != "42" {
 		t.Fatalf("created breach timeline actor = %#v", createResponse.Breach.Timeline)
 	}
+	if createResponse.Breach.Remediation != "" {
+		t.Fatalf("creation copied containment into remediation: %#v", createResponse.Breach)
+	}
+	updateBody := `{"status":"detected","containment":"contained safely","root_cause":"weak credential","remediation":"rotated credentials"}`
+	updated := call(s.handleAdminBreachesAPI, http.MethodPatch, breachBase+"/"+breachID, updateBody, breachID)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"root_cause":"weak credential"`) || !strings.Contains(updated.Body.String(), `"remediation":"rotated credentials"`) {
+		t.Fatalf("update breach notes status = %d, body=%s", updated.Code, updated.Body)
+	}
+	storedNotes, err := s.loadAdminBreaches()
+	if err != nil || len(storedNotes.Breaches) != 1 || storedNotes.Breaches[0].Containment != "contained safely" || storedNotes.Breaches[0].RootCause != "weak credential" || storedNotes.Breaches[0].Remediation != "rotated credentials" {
+		t.Fatalf("stored breach notes = %#v, err=%v", storedNotes.Breaches, err)
+	}
+	tooLong := strings.Repeat("界", 4001)
+	invalidNotes := call(s.handleAdminBreachesAPI, http.MethodPatch, breachBase+"/"+breachID, `{"root_cause":"`+tooLong+`"}`, breachID)
+	if invalidNotes.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("overlong breach note status = %d, want 422", invalidNotes.Code)
+	}
 	if got := call(s.handleAdminBreachesAPI, http.MethodGet, breachBase+"/"+breachID, "", breachID); got.Code != http.StatusOK {
 		t.Fatalf("read status = %d, body=%s", got.Code, got.Body)
 	}
@@ -347,6 +364,14 @@ func TestAdminBreachAPICompleteLocalLifecycle(t *testing.T) {
 	apiBreachRecord := findAdminBreach(stored.Breaches, apiBreachResponse.Breach.ID)
 	if err != nil || apiBreachRecord == nil || apiBreachRecord.Status != "contained" || len(apiBreachRecord.Timeline) != 2 || apiBreachRecord.Timeline[1].Details != "status=detected->contained" {
 		t.Fatalf("stored compliance breach = %#v, err=%v", apiBreachRecord, err)
+	}
+	resolved := call(s.handleAdminComplianceAPI, http.MethodPost, base+"/compliance/breaches/"+apiBreachResponse.Breach.ID+"/resolve", `{"root_cause":"credential reuse","remediation":"credentials rotated"}`, apiBreachResponse.Breach.ID)
+	if resolved.Code != http.StatusOK || !strings.Contains(resolved.Body.String(), `"root_cause":"credential reuse"`) || !strings.Contains(resolved.Body.String(), `"remediation":"credentials rotated"`) {
+		t.Fatalf("resolve with breach notes status = %d, body=%s", resolved.Code, resolved.Body)
+	}
+	lockedNotes := call(s.handleAdminComplianceAPI, http.MethodPatch, base+"/compliance/breaches/"+apiBreachResponse.Breach.ID, `{"root_cause":"late edit"}`, apiBreachResponse.Breach.ID)
+	if lockedNotes.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("resolved breach note update status = %d, want 422", lockedNotes.Code)
 	}
 	if got := call(s.handleAdminComplianceAPI, http.MethodGet, base+"/compliance/audit", "", ""); got.Code != http.StatusOK {
 		t.Fatalf("audit status = %d", got.Code)

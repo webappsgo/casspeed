@@ -1439,6 +1439,7 @@
             "discovered_at": "Data di rilevamento",
             "affected_count": "Utenti interessati stimati",
             "containment": "Note di contenimento",
+            "root_cause": "Causa principale",
             "notification_status": "Stato delle notifiche",
             "queued": "In coda",
             "sent": "Inviato",

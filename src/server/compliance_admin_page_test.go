@@ -58,13 +58,13 @@ func TestComplianceAdminTemplateRendersAccessibleNoJavaScriptControls(t *testing
 
 func TestComplianceBreachesTemplateRendersProtectedPrivacySafeForms(t *testing.T) {
 	labels := make(map[string]string)
-	for _, key := range []string{"active_breaches", "breach_history", "affected_count", "no_breaches", "report_new_breach", "severity", "type", "summary", "description", "affected_data", "detection_method", "occurred_at", "discovered_at", "containment", "report_breach", "status", "save", "notification_status", "queued", "sent", "failed", "timeline", "investigate", "contain", "notify", "resolve", "severity_high", "severity_critical", "severity_medium", "severity_low", "type_unauthorized_access", "type_data_exposure", "type_system_compromise", "type_policy_violation", "type_other", "detection_automated", "detection_manual", "detection_external", "status_detected", "status_investigating", "status_contained", "status_notifying", "status_remediated", "status_resolved", "loading"} {
+	for _, key := range []string{"active_breaches", "breach_history", "affected_count", "no_breaches", "report_new_breach", "severity", "type", "summary", "description", "affected_data", "detection_method", "occurred_at", "discovered_at", "containment", "root_cause", "remediation", "report_breach", "status", "save", "notification_status", "queued", "sent", "failed", "timeline", "investigate", "contain", "notify", "resolve", "severity_high", "severity_critical", "severity_medium", "severity_low", "type_unauthorized_access", "type_data_exposure", "type_system_compromise", "type_policy_violation", "type_other", "detection_automated", "detection_manual", "detection_external", "status_detected", "status_investigating", "status_contained", "status_notifying", "status_remediated", "status_resolved", "loading"} {
 		labels[key] = key
 	}
 	data := complianceBreachesTemplateData{
 		Base: "/server/administration/compliance/breaches", CSRF: "csrf-token", Labels: labels,
 		Breaches:   []adminBreach{{ID: "br_example", Status: "detected", Severity: "high", Summary: "Credential exposure", AffectedUsers: 5}},
-		Breach:     &adminBreach{ID: "br_example", Status: "detected", Severity: "high", Summary: "Credential exposure", Description: "Internal details", AffectedUsers: 5, AffectedData: []string{"credentials"}, Timeline: []adminBreachEvent{{Action: "detected", At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}},
+		Breach:     &adminBreach{ID: "br_example", Status: "detected", Severity: "high", Summary: "Credential exposure", Description: "Internal details", AffectedUsers: 5, AffectedData: []string{"credentials"}, RootCause: "credential reuse", Remediation: "reset credentials", Timeline: []adminBreachEvent{{Action: "detected", At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}},
 		Categories: []string{"credentials"},
 		Statuses:   []string{"detected", "investigating", "contained", "notifying", "remediated", "resolved"},
 		Actions:    []string{"investigate", "contain", "notify", "resolve"},
@@ -78,6 +78,7 @@ func TestComplianceBreachesTemplateRendersProtectedPrivacySafeForms(t *testing.T
 		`action="/server/administration/compliance/breaches"`,
 		`action="/server/administration/compliance/breaches/br_example/investigate"`,
 		`name="csrf_token"`, `name="occurred_at"`, `name="discovered_at"`,
+		`name="root_cause" maxlength="4000">credential reuse</textarea>`, `name="remediation" maxlength="4000">reset credentials</textarea>`,
 		`name="affected_count"`, `notification_status`, `severity_high`, `status_detected`, `type_unauthorized_access`,
 	} {
 		if !strings.Contains(content, expected) {
@@ -86,6 +87,14 @@ func TestComplianceBreachesTemplateRendersProtectedPrivacySafeForms(t *testing.T
 	}
 	if strings.Contains(content, "user@example.com") || strings.Contains(content, "affected_user_id") {
 		t.Fatal("breach page exposed an affected user's identity")
+	}
+	data.Breach.Status = "resolved"
+	rendered.Reset()
+	if err := complianceBreachesTemplate.Execute(&rendered, data); err != nil {
+		t.Fatalf("render resolved breach page: %v", err)
+	}
+	if strings.Contains(rendered.String(), `name="root_cause"`) || strings.Contains(rendered.String(), `name="remediation"`) || !strings.Contains(rendered.String(), "credential reuse") || !strings.Contains(rendered.String(), "reset credentials") {
+		t.Fatal("resolved breach page did not show locked notes without editable fields")
 	}
 }
 
