@@ -4899,12 +4899,27 @@ func (s *SQLiteStore) ListAPITokens(ctx context.Context) ([]*model.APIToken, err
 }
 
 func (s *SQLiteStore) RotateOwnedAPIToken(ctx context.Context, ownerType, ownerID, id, hash, prefix, last4 string, expiresAt *time.Time, rotatedAt time.Time) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE tokens SET token_hash=?, token_prefix=?, token_last4=?, expires_at=COALESCE(?, expires_at), created_at=?, last_used_at=NULL WHERE id=? AND owner_type=? AND owner_id=?`, hash, prefix, last4, nullableTimePointer(expiresAt), rotatedAt.UTC(), id, ownerType, ownerID)
-	if err != nil {
-		return false, err
+	if ownerType == "" || id == "" || ownerID == "" && ownerType != "admin" {
+		return false, errors.New("API token rotation owner is incomplete")
 	}
-	count, err := result.RowsAffected()
-	return count > 0, err
+	rotated := false
+	err := s.WriteUser(ctx, func(tx sqlTransaction) error {
+		rotated = false
+		query := `UPDATE tokens SET token_hash=?, token_prefix=?, token_last4=?, expires_at=COALESCE(?, expires_at), created_at=?, last_used_at=NULL WHERE id=? AND owner_type=?`
+		args := []any{hash, prefix, last4, nullableTimePointer(expiresAt), rotatedAt.UTC(), id, ownerType}
+		if ownerID != "" {
+			query += ` AND owner_id=?`
+			args = append(args, ownerID)
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		rotated = count > 0
+		return err
+	})
+	return rotated, err
 }
 
 func (s *SQLiteStore) DeleteOwnedAPIToken(ctx context.Context, ownerType, ownerID, id string) (bool, error) {
@@ -5778,15 +5793,7 @@ func (s *SQLiteStore) ListAdminAPITokens(ctx context.Context) ([]*model.APIToken
 }
 
 func (s *SQLiteStore) RotateAdminAPIToken(ctx context.Context, id, tokenHash, prefix, last4 string, rotatedAt time.Time) (bool, error) {
-	var ownerID string
-	err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM tokens WHERE id=? AND owner_type='admin'`, id).Scan(&ownerID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return s.RotateOwnedAPIToken(ctx, "admin", ownerID, id, tokenHash, prefix, last4, nil, rotatedAt)
+	return s.RotateOwnedAPIToken(ctx, "admin", "", id, tokenHash, prefix, last4, nil, rotatedAt)
 }
 
 func (s *SQLiteStore) GetAdminAPITokenByToken(ctx context.Context, rawToken string) (*model.APIToken, *model.Admin, error) {
