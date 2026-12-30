@@ -2,7 +2,9 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -59,6 +61,7 @@ func TestRemoteDatabaseStartupFromEmptyAndPreviousRelease(t *testing.T) {
 					}
 				})
 				assertRemoteStartupSchema(t, fixture, store, true)
+				assertRemoteAppSecretTimestamps(t, fixture, store)
 			})
 		})
 	}
@@ -284,8 +287,92 @@ func seedPreviousAdminSessions(t *testing.T, fixture remoteStartupFixture, datab
 		_ = database.Close()
 		t.Fatalf("insert previous-release %s admin session: %v", fixture.name, err)
 	}
+	for _, statement := range legacyRemoteAppSecretTimestampStatements(fixture.name) {
+		if _, err := database.DB.Exec(statement); err != nil {
+			_ = database.Close()
+			t.Fatalf("seed previous-release %s app secret timestamp schema: %v", fixture.name, err)
+		}
+	}
 	if err := database.Close(); err != nil {
 		t.Fatalf("close previous-release %s schema connection: %v", fixture.name, err)
+	}
+}
+
+func legacyRemoteAppSecretTimestampStatements(driver string) []string {
+	switch driver {
+	case "postgres":
+		return []string{
+			`CREATE TABLE app_secrets(name TEXT PRIMARY KEY,value TEXT NOT NULL,version BIGINT NOT NULL DEFAULT 1,updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+			`CREATE TABLE app_secret_revocations(name TEXT NOT NULL,version BIGINT NOT NULL,node_id TEXT NOT NULL,revoked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(name,version,node_id))`,
+			`INSERT INTO app_secrets(name,value,version,updated_at) VALUES('legacy-secret','preserved',1,'2040-01-01T00:00:00.123456Z')`,
+			`INSERT INTO app_secret_revocations(name,version,node_id,revoked_at) VALUES('legacy-secret',1,'legacy-node','2040-01-01T00:00:00.123456Z')`,
+		}
+	case "mysql":
+		return []string{
+			`CREATE TABLE app_secrets(name VARCHAR(191) PRIMARY KEY,value LONGTEXT NOT NULL,version BIGINT NOT NULL DEFAULT 1,updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6))`,
+			`CREATE TABLE app_secret_revocations(name VARCHAR(191) NOT NULL,version BIGINT NOT NULL,node_id VARCHAR(191) NOT NULL,revoked_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),PRIMARY KEY(name,version,node_id))`,
+			`INSERT INTO app_secrets(name,value,version,updated_at) VALUES('legacy-secret','preserved',1,'2040-01-01 00:00:00.123456')`,
+			`INSERT INTO app_secret_revocations(name,version,node_id,revoked_at) VALUES('legacy-secret',1,'legacy-node','2040-01-01 00:00:00.123456')`,
+		}
+	case "mssql":
+		return []string{
+			`CREATE TABLE dbo.app_secrets(name NVARCHAR(191) PRIMARY KEY,value NVARCHAR(MAX) NOT NULL,version BIGINT NOT NULL DEFAULT 1,updated_at DATETIME2(6) NOT NULL DEFAULT SYSUTCDATETIME())`,
+			`CREATE TABLE dbo.app_secret_revocations(name NVARCHAR(191) NOT NULL,version BIGINT NOT NULL,node_id NVARCHAR(191) NOT NULL,revoked_at DATETIME2(6) NOT NULL DEFAULT SYSUTCDATETIME(),PRIMARY KEY(name,version,node_id))`,
+			`INSERT INTO dbo.app_secrets(name,value,version,updated_at) VALUES('legacy-secret','preserved',1,'2040-01-01T00:00:00.123456')`,
+			`INSERT INTO dbo.app_secret_revocations(name,version,node_id,revoked_at) VALUES('legacy-secret',1,'legacy-node','2040-01-01T00:00:00.123456')`,
+		}
+	default:
+		return nil
+	}
+}
+
+func assertRemoteAppSecretTimestamps(t *testing.T, fixture remoteStartupFixture, database *SQLiteStore) {
+	t.Helper()
+	for _, entry := range []struct{ table, column string }{{"app_secrets", "updated_at"}, {"app_secret_revocations", "revoked_at"}} {
+		var dataType string
+		var defaultValue sql.NullString
+		switch fixture.name {
+		case "postgres":
+			if err := database.db.QueryRow(`SELECT data_type,column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? AND column_name=?`, "srv_"+entry.table, entry.column).Scan(&dataType, &defaultValue); err != nil {
+				t.Fatalf("inspect PostgreSQL %s.%s: %v", entry.table, entry.column, err)
+			}
+			if dataType != "text" {
+				t.Errorf("PostgreSQL %s.%s type = %q, want text", entry.table, entry.column, dataType)
+			}
+		case "mysql":
+			if err := database.db.QueryRow(`SELECT data_type,column_default FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?`, "srv_"+entry.table, entry.column).Scan(&dataType, &defaultValue); err != nil {
+				t.Fatalf("inspect MySQL %s.%s: %v", entry.table, entry.column, err)
+			}
+			if dataType != "longtext" {
+				t.Errorf("MySQL %s.%s type = %q, want longtext", entry.table, entry.column, dataType)
+			}
+		case "mssql":
+			var maxLength int
+			if err := database.db.QueryRow(`SELECT types.name,columns.max_length,defaults.definition FROM sys.columns columns JOIN sys.types types ON columns.user_type_id=types.user_type_id LEFT JOIN sys.default_constraints defaults ON columns.default_object_id=defaults.object_id WHERE columns.object_id=OBJECT_ID(?) AND columns.name=?`, "dbo.srv_"+entry.table, entry.column).Scan(&dataType, &maxLength, &defaultValue); err != nil {
+				t.Fatalf("inspect SQL Server %s.%s: %v", entry.table, entry.column, err)
+			}
+			if dataType != "nvarchar" || maxLength != -1 {
+				t.Errorf("SQL Server %s.%s type = %s/%d, want nvarchar(max)", entry.table, entry.column, dataType, maxLength)
+			}
+		}
+		if defaultValue.Valid {
+			t.Errorf("%s %s.%s retains default %q", fixture.name, entry.table, entry.column, defaultValue.String)
+		}
+		var stored string
+		query := fmt.Sprintf(`SELECT %s FROM %s WHERE name=?`, entry.column, "srv_"+entry.table)
+		if fixture.name == "mssql" {
+			query = fmt.Sprintf(`SELECT %s FROM dbo.%s WHERE name=?`, entry.column, "srv_"+entry.table)
+		}
+		if err := database.db.QueryRow(query, "legacy-secret").Scan(&stored); err != nil {
+			t.Fatalf("read converted %s %s.%s: %v", fixture.name, entry.table, entry.column, err)
+		}
+		want := "2040-01-01T00:00:00.123456Z"
+		if fixture.name == "mssql" {
+			want = "2040-01-01T00:00:00.1234560Z"
+		}
+		if stored != want {
+			t.Errorf("converted %s %s.%s = %q, want UTC RFC3339 text", fixture.name, entry.table, entry.column, stored)
+		}
 	}
 }
 

@@ -234,6 +234,9 @@ func (s *SQLiteStore) migratePostgres(schema string) error {
 	if err := migratePostgresAdditiveColumns(tx); err != nil {
 		return err
 	}
+	if err := migratePostgresAppSecretTimestamps(context.Background(), tx); err != nil {
+		return err
+	}
 	for _, role := range builtInUserRoles {
 		permissions, err := marshalRolePermissions(role.Permissions)
 		if err != nil {

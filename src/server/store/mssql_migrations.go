@@ -55,6 +55,9 @@ func (s *SQLiteStore) migrateMSSQL(schema string) error {
 			return err
 		}
 	}
+	if err := migrateMSSQLAppSecretTimestamps(context.Background(), s.db); err != nil {
+		return err
+	}
 	for _, role := range builtInUserRoles {
 		permissions, err := marshalRolePermissions(role.Permissions)
 		if err != nil {
