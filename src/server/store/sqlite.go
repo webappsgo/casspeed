@@ -5588,6 +5588,10 @@ func (s *SQLiteStore) DeleteUserSAMLSession(ctx context.Context, provider, nameI
 
 // Admin methods
 func (s *SQLiteStore) GetAdminByUsername(ctx context.Context, username string) (*model.Admin, error) {
+	return s.getAdmin(ctx, `username = ? COLLATE NOCASE`, username)
+}
+
+func (s *SQLiteStore) getAdmin(ctx context.Context, predicate string, args ...any) (*model.Admin, error) {
 	admin := &model.Admin{}
 	var createdAt, updatedAt int64
 	var email, notificationEmail, apiTokenHash, externalID, samlNameID, samlSessionIndex, groups sql.NullString
@@ -5596,9 +5600,9 @@ func (s *SQLiteStore) GetAdminByUsername(ctx context.Context, username string) (
 
 	var emailVerified, notificationEmailVerified int
 	query := `SELECT id, username, password, password_changed_at, must_change_password, email, email_verified, notification_email, notification_email_verified, role, enabled, created_at, updated_at, last_login, failed_attempts, locked_until, api_token_hash, source, external_id, saml_name_id, saml_session_index, groups, last_sync
-	          FROM admins WHERE username = ? COLLATE NOCASE`
+	          FROM admins WHERE ` + predicate
 
-	err := s.db.QueryRowContext(ctx, query, username).Scan(
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(
 		&admin.ID, &admin.Username, &admin.Password, &passwordChangedAt, &admin.MustChangePassword, &email, &emailVerified, &notificationEmail, &notificationEmailVerified, &admin.Role, &enabled,
 		&createdAt, &updatedAt, &lastLogin, &admin.FailedAttempts, &lockedUntil, &apiTokenHash, &admin.Source, &externalID, &samlNameID, &samlSessionIndex, &groups, &lastSync,
 	)
@@ -5655,30 +5659,14 @@ func (s *SQLiteStore) GetAdminByUsername(ctx context.Context, username string) (
 }
 
 func (s *SQLiteStore) GetAdminByID(ctx context.Context, adminID int) (*model.Admin, error) {
-	var username string
-	err := s.db.QueryRowContext(ctx, `SELECT username FROM admins WHERE id=?`, adminID).Scan(&username)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.GetAdminByUsername(ctx, username)
+	return s.getAdmin(ctx, `id = ?`, adminID)
 }
 
 func (s *SQLiteStore) GetAdminByExternalIdentity(ctx context.Context, source, externalID string) (*model.Admin, error) {
 	if source == "" || source == "local" || externalID == "" {
 		return nil, nil
 	}
-	var username string
-	err := s.db.QueryRowContext(ctx, `SELECT username FROM admins WHERE source = ? AND external_id = ?`, source, externalID).Scan(&username)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.GetAdminByUsername(ctx, username)
+	return s.getAdmin(ctx, `source = ? AND external_id = ?`, source, externalID)
 }
 
 func (s *SQLiteStore) UpdateAdminExternalSync(ctx context.Context, adminID int, groups []string, lastSync time.Time) error {
@@ -5737,15 +5725,7 @@ func (s *SQLiteStore) SAMLIdentityAccounts(ctx context.Context, source, nameID, 
 }
 
 func (s *SQLiteStore) GetAdminByEmail(ctx context.Context, email string) (*model.Admin, error) {
-	var username string
-	err := s.db.QueryRowContext(ctx, `SELECT username FROM admins WHERE email = ? COLLATE NOCASE LIMIT 1`, email).Scan(&username)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.GetAdminByUsername(ctx, username)
+	return s.getAdmin(ctx, `email = ? COLLATE NOCASE`, email)
 }
 
 // GetAdminByAPITokenHash finds an enabled admin with the supplied one-way token hash.
