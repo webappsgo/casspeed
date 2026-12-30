@@ -48,7 +48,11 @@ var adminBlockedIPAllowlistTemplate = template.Must(template.New("admin-blocked-
 
 var maintenanceDiagnosticsContent = template.Must(template.New("maintenance-diagnostics-content").Parse(`<section class="section-card stack" aria-labelledby="maintenance-state"><h2 id="maintenance-state">{{.StatusLabel}}</h2><dl class="info-list"><dt class="info-label">{{.ReasonLabel}}</dt><dd class="info-value">{{.Reason}}</dd><dt class="info-label">{{.MessageLabel}}</dt><dd class="info-value">{{.Message}}</dd><dt class="info-label">{{.SinceLabel}}</dt><dd class="info-value">{{.Since}}</dd><dt class="info-label">{{.RecoveryLabel}}</dt><dd class="info-value">{{.Recovery}}</dd></dl></section><section class="section-card stack" aria-labelledby="maintenance-guidance"><h2 id="maintenance-guidance">{{.GuidanceTitle}}</h2><p>{{.Guidance}}</p><p>{{.CLI}}</p></section>`))
 
-var sessionlessMaintenanceShell = template.Must(template.New("sessionless-maintenance-shell").Parse(`<!doctype html><html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{.Title}}</title><link rel="stylesheet" href="{{.BasePath}}/static/css/admin.css"></head><body><a class="skip-link" href="#main-content">Skip to main content</a><div class="admin-layout"><header class="admin-topbar"><a class="admin-topbar__breadcrumb" href="{{.BrandPath}}">{{.Brand}}</a><span class="admin-footer-status status-error">{{.MaintenanceLabel}}</span></header><div class="admin-main"><main id="main-content" class="site-main"><div class="container container-md"><header class="page-header"><h1 class="admin-page-title page-title">{{.Title}}</h1></header>{{.Content}}{{if .MissingContact}}<p class="alert alert-warning" role="status">{{.MissingContact}}</p>{{end}}</div></main><footer class="admin-footer"><div class="admin-footer-content"><span>{{.MaintenanceLabel}}</span></div></footer></div></div></body></html>`))
+var sessionlessMaintenanceShell = template.Must(template.New("sessionless-maintenance-shell").ParseFS(
+	templateFS,
+	"template/layout/admin.tmpl",
+	"template/partial/admin/header.tmpl",
+))
 
 type maintenanceAccessContextKey struct{}
 
@@ -446,7 +450,7 @@ func (s *Server) handleAdminMaintenancePage(w http.ResponseWriter, r *http.Reque
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			s.setMaintenanceHeaders(w, health.Maintenance)
 			w.WriteHeader(http.StatusServiceUnavailable)
-			if err := sessionlessMaintenanceShell.Execute(w, values); err != nil && s.Logger != nil && s.Logger.Error != nil {
+			if err := sessionlessMaintenanceShell.ExecuteTemplate(w, "maintenance-shell", values); err != nil && s.Logger != nil && s.Logger.Error != nil {
 				s.Logger.Error.Printf("render sessionless maintenance page: %v", err)
 			}
 			return

@@ -1,3 +1,9 @@
+{{define "admin/maintenance-header"}}
+  <header class="admin-topbar">
+    <a class="admin-topbar__breadcrumb" href="{{.BrandPath}}">{{.Brand}}</a>
+    <span class="admin-footer-status status-error">{{.MaintenanceLabel}}</span>
+  </header>
+{{end}}
 {{define "admin/header"}}
   <header class="admin-topbar">
     <div class="admin-topbar__breadcrumb">

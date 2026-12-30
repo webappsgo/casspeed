@@ -6,11 +6,16 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -18,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,6 +53,261 @@ func TestAnnouncementsPageFitsNarrowViewport(t *testing.T) {
 		t.Fatalf("open announcements page at narrow viewport: %v", err)
 	}
 	checkPageConformance(t, tab)
+}
+
+func TestSessionlessMaintenanceDashboardConformance(t *testing.T) {
+	artifactDir := os.Getenv("CASSPEED_E2E_ARTIFACT_DIR")
+	if artifactDir == "" {
+		t.Fatal("E2E artifact directory is not configured")
+	}
+	runDir, err := os.MkdirTemp(filepath.Dir(artifactDir), "maintenance-conformance-")
+	if err != nil {
+		t.Fatalf("create isolated maintenance server directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("preserving isolated maintenance server directory for diagnosis: %s", runDir)
+			return
+		}
+		if err := os.RemoveAll(runDir); err != nil {
+			t.Errorf("remove isolated maintenance server directory: %v", err)
+		}
+	})
+	serviceAccount, err := user.Lookup("casspeed")
+	if err != nil {
+		t.Fatalf("look up the server service account: %v", err)
+	}
+	serviceUID, err := strconv.Atoi(serviceAccount.Uid)
+	if err != nil {
+		t.Fatalf("parse server service account UID %q: %v", serviceAccount.Uid, err)
+	}
+	serviceGID, err := strconv.Atoi(serviceAccount.Gid)
+	if err != nil {
+		t.Fatalf("parse server service account GID %q: %v", serviceAccount.Gid, err)
+	}
+	if err := os.Chown(runDir, serviceUID, serviceGID); err != nil {
+		t.Fatalf("assign isolated maintenance server directory to service account: %v", err)
+	}
+	for _, directory := range []string{"config", "data", "cache", "log", "backup"} {
+		path := filepath.Join(runDir, directory)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatalf("create maintenance server %s directory: %v", directory, err)
+		}
+		if err := os.Chown(path, serviceUID, serviceGID); err != nil {
+			t.Fatalf("assign maintenance server %s directory to service account: %v", directory, err)
+		}
+	}
+	databaseDirectory := filepath.Join(runDir, "data", "db")
+	if err := os.MkdirAll(databaseDirectory, 0700); err != nil {
+		t.Fatalf("create isolated maintenance database directory: %v", err)
+	}
+	if err := os.Chown(databaseDirectory, serviceUID, serviceGID); err != nil {
+		t.Fatalf("assign isolated maintenance database directory to service account: %v", err)
+	}
+	usersDatabase := filepath.Join(databaseDirectory, "users.db")
+	if err := os.WriteFile(usersDatabase, []byte("corrupted isolated SQLite users database"), 0600); err != nil {
+		t.Fatalf("seed isolated startup database failure: %v", err)
+	}
+	if err := os.Chown(usersDatabase, serviceUID, serviceGID); err != nil {
+		t.Fatalf("assign isolated startup database to service account: %v", err)
+	}
+	configPath := filepath.Join(runDir, "config", "server.yml")
+	config := []byte("lang: en\nserver:\n  mode: production\n  database:\n    driver: file\n  contact:\n    admin:\n      email: ' '\n")
+	if err := os.WriteFile(configPath, config, 0600); err != nil {
+		t.Fatalf("write isolated maintenance server config: %v", err)
+	}
+	if err := os.Chown(configPath, serviceUID, serviceGID); err != nil {
+		t.Fatalf("assign isolated maintenance server config to service account: %v", err)
+	}
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("reserve maintenance server port: %v", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatalf("release maintenance server port: %v", err)
+	}
+	logFile, err := os.OpenFile(filepath.Join(runDir, "server.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatalf("open isolated maintenance server log: %v", err)
+	}
+	serverContext, stopServer := context.WithCancel(context.Background())
+	t.Cleanup(stopServer)
+	binary := filepath.Join(filepath.Dir(artifactDir), "bin", "casspeed")
+	command := exec.CommandContext(serverContext, binary,
+		"--config", filepath.Join(runDir, "config"),
+		"--data", filepath.Join(runDir, "data"),
+		"--cache", filepath.Join(runDir, "cache"),
+		"--log", filepath.Join(runDir, "log"),
+		"--backup", filepath.Join(runDir, "backup"),
+		"--pid", filepath.Join(runDir, "casspeed.pid"),
+		"--address", "0.0.0.0", "--port", strconv.Itoa(port),
+	)
+	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(serviceUID), Gid: uint32(serviceGID)}}
+	command.Stdout = logFile
+	command.Stderr = logFile
+	if err := command.Start(); err != nil {
+		_ = logFile.Close()
+		t.Fatalf("start isolated maintenance server: %v", err)
+	}
+	t.Cleanup(func() {
+		stopServer()
+		_ = command.Wait()
+		_ = logFile.Close()
+	})
+	parsedBrowserURL, err := url.Parse(browserURL)
+	if err != nil || parsedBrowserURL.Hostname() == "" {
+		t.Fatalf("parse E2E browser URL %q: %v", browserURL, err)
+	}
+	serverBaseURL := "http://" + net.JoinHostPort(parsedBrowserURL.Hostname(), strconv.Itoa(port))
+	healthURL := serverBaseURL + "/server/healthz"
+	maintenanceURL := serverBaseURL + "/server/administration/maintenance"
+	client := &http.Client{Timeout: 2 * time.Second}
+	readHealth := func() (int, string, string, error) {
+		request, requestErr := http.NewRequest(http.MethodGet, healthURL, nil)
+		if requestErr == nil {
+			request.Header.Set("Accept", "application/json")
+		}
+		if requestErr != nil {
+			return 0, "", "", requestErr
+		}
+		response, requestErr := client.Do(request)
+		if requestErr != nil {
+			return 0, "", "", requestErr
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(response.Body)
+		if readErr != nil {
+			return response.StatusCode, "", "", readErr
+		}
+		var health struct {
+			Status      string `json:"status"`
+			Maintenance *struct {
+				Reason string `json:"reason"`
+			} `json:"maintenance"`
+		}
+		if err := json.Unmarshal(body, &health); err != nil {
+			return response.StatusCode, "", "", err
+		}
+		reason := ""
+		if health.Maintenance != nil {
+			reason = health.Maintenance.Reason
+		}
+		return response.StatusCode, health.Status, reason, nil
+	}
+	readServerLog := func() string {
+		serverLog, logErr := os.ReadFile(filepath.Join(runDir, "server.log"))
+		if logErr != nil {
+			return fmt.Sprintf("could not read server.log: %v", logErr)
+		}
+		return strings.TrimSpace(string(serverLog))
+	}
+	maintenanceDeadline := time.Now().Add(45 * time.Second)
+	maintenanceActive := false
+	var lastHealth string
+	for time.Now().Before(maintenanceDeadline) {
+		statusCode, status, reason, healthErr := readHealth()
+		lastHealth = fmt.Sprintf("HTTP %d, status=%q, reason=%q, error=%v", statusCode, status, reason, healthErr)
+		if healthErr == nil && statusCode == http.StatusServiceUnavailable && status == "maintenance" && reason == "database_connection" {
+			maintenanceActive = true
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if !maintenanceActive {
+		t.Fatalf("isolated server did not enter database maintenance after startup database failure: %s\nserver.log:\n%s", lastHealth, readServerLog())
+	}
+	response, err := client.Get(maintenanceURL)
+	if err != nil {
+		t.Fatalf("request isolated sessionless maintenance dashboard: %v\nserver.log:\n%s", err, readServerLog())
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatalf("read isolated maintenance response: %v", readErr)
+	}
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Cache-Control") != "no-store" || !strings.Contains(response.Header.Get("X-Robots-Tag"), "noindex") {
+		t.Fatalf("sessionless maintenance response status=%d headers=%v", response.StatusCode, response.Header)
+	}
+	if !strings.Contains(string(body), "database_connection") || !strings.Contains(string(body), "Administrator contact email is unavailable; recovery notifications cannot be sent.") {
+		t.Fatalf("sessionless maintenance response omitted safe diagnostics or missing-contact notice: %s", body)
+	}
+	for _, forbidden := range []string{runDir, "secrets.yml", "server.database.driver"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Errorf("sessionless maintenance response exposed forbidden configuration detail %q", forbidden)
+		}
+	}
+
+	tab, issues := newBrowserWithTimeout(t, false, 2*time.Minute)
+	for _, theme := range []string{"dark", "light"} {
+		t.Run(theme, func(t *testing.T) {
+			if err := chromedp.Run(tab,
+				emulation.SetDeviceMetricsOverride(320, 640, 1, false),
+				emulation.SetScriptExecutionDisabled(true),
+				chromedp.ActionFunc(func(ctx context.Context) error {
+					return network.SetCookie("theme", theme).WithURL(maintenanceURL).Do(ctx)
+				}),
+				chromedp.Navigate(maintenanceURL),
+				chromedp.WaitReady("body"),
+			); err != nil {
+				t.Fatalf("open sessionless maintenance dashboard without JavaScript: %v", err)
+			}
+			var state struct {
+				Theme          string `json:"theme"`
+				H1Count        int    `json:"h1_count"`
+				H1Class        bool   `json:"h1_class"`
+				SkipLinks      int    `json:"skip_links"`
+				SkipTarget     string `json:"skip_target"`
+				TopbarLinks    int    `json:"topbar_links"`
+				BadgeCount     int    `json:"badge_count"`
+				MainCount      int    `json:"main_count"`
+				FooterCount    int    `json:"footer_count"`
+				Navigation     int    `json:"navigation"`
+				Forms          int    `json:"forms"`
+				Scripts        int    `json:"scripts"`
+				InlineStyles   int    `json:"inline_styles"`
+				InlineHandlers int    `json:"inline_handlers"`
+				Overflow       bool   `json:"overflow"`
+				BodyText       string `json:"body_text"`
+			}
+			if err := chromedp.Run(tab, chromedp.Evaluate(`(() => ({
+				theme: document.documentElement.className,
+				h1_count: document.querySelectorAll('h1').length,
+				h1_class: document.querySelector('h1')?.classList.contains('page-title') || false,
+				skip_links: document.querySelectorAll('a.skip-link').length,
+				skip_target: document.querySelector('a.skip-link')?.getAttribute('href') || '',
+				topbar_links: document.querySelectorAll('.admin-topbar a').length,
+				badge_count: document.querySelectorAll('.admin-topbar .admin-footer-status').length,
+				main_count: document.querySelectorAll('main#main-content.site-main').length,
+				footer_count: document.querySelectorAll('footer.admin-footer').length,
+				navigation: document.querySelectorAll('nav').length,
+				forms: document.querySelectorAll('form, input, button').length,
+				scripts: document.querySelectorAll('script').length,
+				inline_styles: document.querySelectorAll('[style]').length,
+				inline_handlers: Array.from(document.querySelectorAll('*')).flatMap(element => Array.from(element.attributes)).filter(attribute => /^on/i.test(attribute.name)).length,
+				overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				body_text: document.body.innerText
+			}))()`, &state)); err != nil {
+				t.Fatalf("inspect maintenance dashboard structure: %v", err)
+			}
+			if state.Theme != "theme-"+theme || state.H1Count != 1 || !state.H1Class || state.SkipLinks != 1 || state.SkipTarget != "#main-content" || state.TopbarLinks != 1 || state.BadgeCount != 1 || state.MainCount != 1 || state.FooterCount != 1 || state.Navigation != 0 || state.Forms != 0 || state.Scripts != 0 || state.InlineStyles != 0 || state.InlineHandlers != 0 || state.Overflow {
+				t.Errorf("maintenance shell does not meet browser conformance: %#v", state)
+			}
+			for _, expected := range []string{"Maintenance", "database_connection", "Database connection failed", "Since", "Recovery", "Recovery guidance", "--maintenance", "Administrator contact email is unavailable; recovery notifications cannot be sent."} {
+				if !strings.Contains(state.BodyText, expected) {
+					t.Errorf("maintenance dashboard is missing %q", expected)
+				}
+			}
+			for _, forbidden := range []string{runDir, "secrets.yml", "server.database.driver", "csrf_token", "Sign out", "Notifications"} {
+				if strings.Contains(state.BodyText, forbidden) {
+					t.Errorf("maintenance dashboard exposed forbidden content %q", forbidden)
+				}
+			}
+		})
+	}
+	if browserIssues := issues.snapshot(); len(browserIssues) != 0 {
+		t.Errorf("maintenance dashboard emitted browser issues: %s", strings.Join(browserIssues, "; "))
+	}
 }
 
 func TestAdminSettingsSavedToastIsOneShot(t *testing.T) {
