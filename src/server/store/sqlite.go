@@ -4908,33 +4908,46 @@ func (s *SQLiteStore) RotateOwnedAPIToken(ctx context.Context, ownerType, ownerI
 }
 
 func (s *SQLiteStore) DeleteOwnedAPIToken(ctx context.Context, ownerType, ownerID, id string) (bool, error) {
-	scope, err := s.apiTokenScopeForRevocation(ctx, id, ownerType, ownerID)
-	if err != nil {
-		return false, err
-	}
-	result, err := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE id=? AND owner_type=? AND owner_id=?`, id, ownerType, ownerID)
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil || count == 0 || scope != "agent" {
-		return count > 0, err
+	deleted, scope, err := deleteAPITokenInWrite(ctx, s.db, id, ownerType, ownerID)
+	if err != nil || !deleted || scope != "agent" {
+		return deleted, err
 	}
 	return true, s.markManagedAgentOffline(ctx, id)
 }
 
-func (s *SQLiteStore) apiTokenScopeForRevocation(ctx context.Context, id, ownerType, ownerID string) (string, error) {
+func deleteAPITokenInWrite(ctx context.Context, database *instrumentedDB, id, ownerType, ownerID string) (bool, string, error) {
 	var scope string
-	var err error
-	if ownerID == "" {
-		err = s.db.QueryRowContext(ctx, `SELECT scope FROM tokens WHERE id=? AND owner_type=?`, id, ownerType).Scan(&scope)
-	} else {
-		err = s.db.QueryRowContext(ctx, `SELECT scope FROM tokens WHERE id=? AND owner_type=? AND owner_id=?`, id, ownerType, ownerID).Scan(&scope)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return scope, err
+	deleted := false
+	err := writeStoreTransaction(ctx, database, func(tx sqlTransaction) error {
+		var query string
+		var args []any
+		if ownerID == "" {
+			query = `SELECT scope FROM tokens WHERE id=? AND owner_type=?`
+			args = []any{id, ownerType}
+		} else {
+			query = `SELECT scope FROM tokens WHERE id=? AND owner_type=? AND owner_id=?`
+			args = []any{id, ownerType, ownerID}
+		}
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&scope); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		deleteQuery := `DELETE FROM tokens WHERE id=? AND owner_type=?`
+		deleteArgs := []any{id, ownerType}
+		if ownerID != "" {
+			deleteQuery += ` AND owner_id=?`
+			deleteArgs = append(deleteArgs, ownerID)
+		}
+		result, err := tx.ExecContext(ctx, deleteQuery, deleteArgs...)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		deleted = count > 0
+		return err
+	})
+	return deleted, scope, err
 }
 
 func (s *SQLiteStore) AdoptAdminProfileToken(ctx context.Context, adminID, tokenID, tokenHash string, now time.Time) (bool, error) {
@@ -4988,14 +5001,11 @@ func (s *SQLiteStore) UpdateAPIToken(ctx context.Context, token *model.APIToken)
 }
 
 func (s *SQLiteStore) DeleteAPIToken(ctx context.Context, id string) error {
-	scope, err := s.apiTokenScopeForRevocation(ctx, id, "user", "")
+	deleted, scope, err := deleteAPITokenInWrite(ctx, s.db, id, "user", "")
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE id=? AND owner_type='user'`, id); err != nil {
-		return err
-	}
-	if scope == "agent" {
+	if deleted && scope == "agent" {
 		return s.markManagedAgentOffline(ctx, id)
 	}
 	return nil
@@ -5823,14 +5833,11 @@ func (s *SQLiteStore) GetAdminAPITokenByToken(ctx context.Context, rawToken stri
 }
 
 func (s *SQLiteStore) DeleteAdminAPIToken(ctx context.Context, id string) error {
-	scope, err := s.apiTokenScopeForRevocation(ctx, id, "admin", "")
+	deleted, scope, err := deleteAPITokenInWrite(ctx, s.db, id, "admin", "")
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE id=? AND owner_type='admin'`, id); err != nil {
-		return err
-	}
-	if scope == "agent" {
+	if deleted && scope == "agent" {
 		return s.markManagedAgentOffline(ctx, id)
 	}
 	return nil
