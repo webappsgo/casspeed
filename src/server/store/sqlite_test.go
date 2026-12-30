@@ -450,9 +450,17 @@ func TestAdminInviteHistoryAndRevocationAreOwnerScoped(t *testing.T) {
 			t.Fatalf("create invite for owner %d: %v", ownerID, err)
 		}
 	}
+	expiredHash := tokenHash("expired-owner-30")
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO invites(kind,code_hash,role,max_uses,use_count,status,expires_at,created_by,created_at) VALUES('server_admin',?,'admin',1,0,'active',?,30,?)`, expiredHash, now.Add(-time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatalf("insert expired invite before listing: %v", err)
+	}
 	owned, err := st.ListAdminInvites(ctx, 10, now)
 	if err != nil || len(owned) != 1 || owned[0].CreatedBy != 10 || owned[0].Status != "active" {
 		t.Fatalf("owner's invite history = %#v, err=%v", owned, err)
+	}
+	var expiredStatus string
+	if err := st.db.QueryRowContext(ctx, `SELECT status FROM invites WHERE code_hash=?`, expiredHash).Scan(&expiredStatus); err != nil || expiredStatus != "expired" {
+		t.Fatalf("invite expired while listing = %q, %v", expiredStatus, err)
 	}
 	if changed, err := st.RevokeAdminInvite(ctx, 20, owned[0].ID, now); err != nil || changed {
 		t.Fatalf("other owner revoked invite: changed=%t err=%v", changed, err)

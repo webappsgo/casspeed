@@ -6034,28 +6034,30 @@ func (s *SQLiteStore) CreateAdmin(ctx context.Context, admin *model.Admin) error
 }
 
 func (s *SQLiteStore) UpdateAdminProfile(ctx context.Context, admin *model.Admin) error {
-	var duplicate int
-	if admin.Email != "" {
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM admins WHERE email=? COLLATE NOCASE AND id<>? LIMIT 1`, admin.Email, admin.ID).Scan(&duplicate)
-		if err != nil && err != sql.ErrNoRows {
+	return s.WriteUser(ctx, func(tx sqlTransaction) error {
+		if admin.Email != "" {
+			var duplicate int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM admins WHERE email=? COLLATE NOCASE AND id<>? LIMIT 1`, admin.Email, admin.ID).Scan(&duplicate)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				return fmt.Errorf("administrator account email is already in use")
+			}
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE admins SET username=?, email=?, email_verified=?, notification_email=?, notification_email_verified=?, updated_at=strftime('%s','now') WHERE id=?`, admin.Username, admin.Email, admin.EmailVerified, nullableUserString(admin.NotificationEmail), admin.NotificationEmailVerified, admin.ID)
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			return fmt.Errorf("administrator account email is already in use")
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
 		}
-	}
-	result, err := s.db.ExecContext(ctx, `UPDATE admins SET username=?, email=?, email_verified=?, notification_email=?, notification_email_verified=?, updated_at=strftime('%s','now') WHERE id=?`, admin.Username, admin.Email, admin.EmailVerified, nullableUserString(admin.NotificationEmail), admin.NotificationEmailVerified, admin.ID)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
+		if count != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
 }
 
 func insertDefaultAdminToken(ctx context.Context, exec userExecer, adminID int64, hash, prefix, last4 string) error {
@@ -6091,34 +6093,37 @@ func (s *SQLiteStore) ListAdminInvites(ctx context.Context, ownerID int64, now t
 	if ownerID < 0 {
 		return nil, fmt.Errorf("invalid administrator invite owner")
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE invites SET status='expired' WHERE kind='server_admin' AND status='active' AND expires_at<=?`, now.UTC().Unix()); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,kind,max_uses,use_count,status,revoked_at,expires_at,created_by,created_at FROM invites WHERE kind='server_admin' AND created_by=? ORDER BY created_at DESC,id DESC`, ownerID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := rows.Close(); err == nil {
-			err = closeErr
+	err = s.WriteUser(ctx, func(tx sqlTransaction) error {
+		invites = make([]*model.AdminInvite, 0)
+		if _, err := tx.ExecContext(ctx, `UPDATE invites SET status='expired' WHERE kind='server_admin' AND status='active' AND expires_at<=?`, now.UTC().Unix()); err != nil {
+			return err
 		}
-	}()
-	invites = make([]*model.AdminInvite, 0)
-	for rows.Next() {
-		invite := &model.AdminInvite{}
-		var revoked sql.NullInt64
-		var expires, created int64
-		if err := rows.Scan(&invite.ID, &invite.Kind, &invite.MaxUses, &invite.UseCount, &invite.Status, &revoked, &expires, &invite.CreatedBy, &created); err != nil {
-			return nil, err
+		rows, err := tx.QueryContext(ctx, `SELECT id,kind,max_uses,use_count,status,revoked_at,expires_at,created_by,created_at FROM invites WHERE kind='server_admin' AND created_by=? ORDER BY created_at DESC,id DESC`, ownerID)
+		if err != nil {
+			return err
 		}
-		if revoked.Valid {
-			revokedAt := time.Unix(revoked.Int64, 0).UTC()
-			invite.RevokedAt = &revokedAt
+		for rows.Next() {
+			invite := &model.AdminInvite{}
+			var revoked sql.NullInt64
+			var expires, created int64
+			if err := rows.Scan(&invite.ID, &invite.Kind, &invite.MaxUses, &invite.UseCount, &invite.Status, &revoked, &expires, &invite.CreatedBy, &created); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if revoked.Valid {
+				revokedAt := time.Unix(revoked.Int64, 0).UTC()
+				invite.RevokedAt = &revokedAt
+			}
+			invite.ExpiresAt, invite.CreatedAt = time.Unix(expires, 0).UTC(), time.Unix(created, 0).UTC()
+			invites = append(invites, invite)
 		}
-		invite.ExpiresAt, invite.CreatedAt = time.Unix(expires, 0).UTC(), time.Unix(created, 0).UTC()
-		invites = append(invites, invite)
-	}
-	return invites, rows.Err()
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		return rows.Close()
+	})
+	return invites, err
 }
 
 func (s *SQLiteStore) RevokeAdminInvite(ctx context.Context, ownerID, inviteID int64, now time.Time) (bool, error) {
