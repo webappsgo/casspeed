@@ -5810,24 +5810,36 @@ func (s *SQLiteStore) RotateAdminAPIToken(ctx context.Context, id, tokenHash, pr
 }
 
 func (s *SQLiteStore) GetAdminAPITokenByToken(ctx context.Context, rawToken string) (*model.APIToken, *model.Admin, error) {
-	token, err := scanOwnedAPIToken(s.db.QueryRowContext(ctx, `SELECT `+ownedAPITokenColumns+` FROM tokens WHERE token_hash=? AND owner_type='admin'`, tokenHash(rawToken)))
-	if err != nil || token == nil {
-		return token, nil, err
-	}
-	var lastUsed *time.Time
-	if !token.LastUsed.IsZero() {
-		lastUsed = &token.LastUsed
-	}
-	token.LastUsed = s.queueTokenLastUsed("admin", "id", token.ID, lastUsed)
+	token := &model.APIToken{}
 	account := &model.Admin{}
+	var expiresAt, lastUsed sql.NullTime
+	var agentID sql.NullString
 	var enabled int
-	err = s.db.QueryRowContext(ctx, `SELECT id, username, role, enabled FROM admins WHERE id=?`, token.OwnerID).Scan(&account.ID, &account.Username, &account.Role, &enabled)
+	err := s.db.QueryRowContext(ctx, `SELECT t.id,t.owner_type,t.owner_id,t.name,t.token_hash,t.token_prefix,t.token_last4,t.scope,t.agent_id,t.expires_at,t.last_used_at,t.created_at,a.id,a.username,a.role,a.enabled FROM tokens t JOIN admins a ON a.id=t.owner_id WHERE t.token_hash=? AND t.owner_type='admin'`, tokenHash(rawToken)).Scan(
+		&token.ID, &token.OwnerType, &token.OwnerID, &token.Name, &token.Token, &token.TokenPrefix, &token.TokenLast4, &token.Scope, &agentID, &expiresAt, &lastUsed, &token.CreatedAt,
+		&account.ID, &account.Username, &account.Role, &enabled,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
+	token.UserID = token.OwnerID
+	token.AgentID = agentID.String
+	if expiresAt.Valid {
+		expires := expiresAt.Time.UTC()
+		token.ExpiresAt = &expires
+	}
+	if lastUsed.Valid {
+		token.LastUsed = lastUsed.Time.UTC()
+	}
+	token.CreatedAt = token.CreatedAt.UTC()
+	var lastUsedAt *time.Time
+	if !token.LastUsed.IsZero() {
+		lastUsedAt = &token.LastUsed
+	}
+	token.LastUsed = s.queueTokenLastUsed("admin", "id", token.ID, lastUsedAt)
 	account.Enabled = enabled == 1
 	return token, account, nil
 }
