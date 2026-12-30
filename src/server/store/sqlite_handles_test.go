@@ -1,16 +1,20 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/casapps/casspeed/src/metrics"
 	"github.com/casapps/casspeed/src/server/model"
 )
 
@@ -68,6 +72,44 @@ func TestSQLiteReadQueryTimeoutClasses(t *testing.T) {
 	}
 }
 
+func TestSQLiteWriteWaitObservability(t *testing.T) {
+	before, err := metrics.ExportPrometheus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(body string) int {
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(line, "casspeed_db_write_wait_seconds_count ") {
+				value, _ := strconv.Atoi(strings.TrimPrefix(line, "casspeed_db_write_wait_seconds_count "))
+				return value
+			}
+		}
+		return 0
+	}
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	recordSQLiteWriteWait(time.Second, "test.caller")
+	if logs.Len() != 0 {
+		t.Fatalf("write wait at threshold logged unexpectedly: %s", logs.String())
+	}
+
+	recordSQLiteWriteWait(1200*time.Millisecond, "test.caller")
+	if log := logs.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "msg=db.busy") || !strings.Contains(log, "wait_ms=1200") || !strings.Contains(log, "caller=test.caller") {
+		t.Fatalf("write wait warning missing required fields: %s", log)
+	}
+
+	body, err := metrics.ExportPrometheus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := count(body), count(before)+1; got != want {
+		t.Fatalf("write wait was not exported as a metric: %s", body)
+	}
+}
+
 func TestSQLiteWriteRetriesBusyCallback(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -88,6 +130,70 @@ func TestSQLiteWriteRetriesBusyCallback(t *testing.T) {
 	})
 	if err != nil || calls != 2 {
 		t.Fatalf("write retry calls = %d, error = %v", calls, err)
+	}
+}
+
+func TestSQLiteWriteCallbackFailureLeavesWriterUsable(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE callback_failure_probe(id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+
+	wantErr := errors.New("callback failed")
+	if err := sqliteWrite(context.Background(), db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO callback_failure_probe(id) VALUES(1)`); err != nil {
+			return err
+		}
+		return wantErr
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("failed callback error = %v, want %v", err, wantErr)
+	}
+	if err := sqliteWrite(context.Background(), db, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO callback_failure_probe(id) VALUES(2)`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after callback failure: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM callback_failure_probe`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("callback rollback left %d rows, error = %v", count, err)
+	}
+}
+
+func TestSQLiteWriteCommitFailureLeavesWriterUsable(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, query := range []string{
+		`PRAGMA foreign_keys = ON`,
+		`CREATE TABLE commit_failure_parent(id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE commit_failure_child(parent_id INTEGER REFERENCES commit_failure_parent(id) DEFERRABLE INITIALLY DEFERRED)`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err = sqliteWrite(context.Background(), db, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO commit_failure_child(parent_id) VALUES(7)`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("commit with a deferred foreign key violation succeeded")
+	}
+	if err := sqliteWrite(context.Background(), db, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO commit_failure_parent(id) VALUES(7)`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after commit failure: %v", err)
 	}
 }
 

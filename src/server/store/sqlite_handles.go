@@ -362,16 +362,35 @@ func (db *instrumentedDB) Write(ctx context.Context, fn func(*sql.Tx) error) err
 
 func sqliteWriteOnce(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) (time.Duration, error) {
 	started := time.Now()
-	tx, err := db.BeginTx(ctx, nil)
+	connection, err := db.Conn(ctx)
+	if err != nil {
+		return time.Since(started), err
+	}
+	defer func() { _ = connection.Close() }()
+	tx, err := connection.BeginTx(ctx, nil)
 	if err != nil {
 		return time.Since(started), err
 	}
 	waited := time.Since(started)
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			return waited, errors.Join(err, fmt.Errorf("roll back failed SQLite write: %w", rollbackErr), rollbackSQLiteConnection(ctx, connection))
+		}
 		return waited, err
 	}
-	return waited, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return waited, errors.Join(err, rollbackSQLiteConnection(ctx, connection))
+	}
+	return waited, nil
+}
+
+func rollbackSQLiteConnection(ctx context.Context, connection *sql.Conn) error {
+	rollbackContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if _, err := connection.ExecContext(rollbackContext, `ROLLBACK`); err != nil {
+		return fmt.Errorf("recover SQLite connection after failed transaction: %w", err)
+	}
+	return nil
 }
 
 func isSQLiteBusy(err error) bool {
