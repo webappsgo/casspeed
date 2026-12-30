@@ -44,7 +44,7 @@ func TestSQLiteReadQueryTimeoutClasses(t *testing.T) {
 		{name: "report aggregation", query: `SELECT COUNT(*) FROM security_reports`, want: 2 * time.Minute},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := sqliteReadTimeout(test.query); got != test.want {
+			if got := databaseReadTimeout(test.query); got != test.want {
 				t.Fatalf("query timeout = %s, want %s", got, test.want)
 			}
 		})

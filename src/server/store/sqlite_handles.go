@@ -72,14 +72,14 @@ func (q sqliteReadQuerier) QueryRowContext(ctx context.Context, query string, ar
 
 func (q sqliteReadQuerier) queryContext(ctx context.Context, query string) (context.Context, context.CancelFunc) {
 	merged, cancelMerged := mergeSQLiteReadContext(q.ctx, ctx)
-	queryContext, cancelQuery := context.WithTimeout(merged, sqliteReadTimeout(query))
+	queryContext, cancelQuery := context.WithTimeout(merged, databaseReadTimeout(query))
 	return queryContext, func() {
 		cancelQuery()
 		cancelMerged()
 	}
 }
 
-func sqliteReadTimeout(query string) time.Duration {
+func databaseReadTimeout(query string) time.Duration {
 	query = strings.ToLower(query)
 	switch {
 	case strings.Contains(query, "report"):

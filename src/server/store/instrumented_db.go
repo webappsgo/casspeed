@@ -114,10 +114,17 @@ func (tx *instrumentedTx) QueryContext(ctx context.Context, query string, args .
 	if err != nil {
 		return nil, err
 	}
+	queryContext, cancel := databaseReadContext(ctx, query)
+	if !isWriteQuery(query) {
+		context.AfterFunc(queryContext, cancel)
+	}
 	if isWriteQuery(query) {
 		tx.wrote.Store(true)
 	}
-	rows, err := tx.Tx.QueryContext(ctx, query, args...)
+	rows, err := tx.Tx.QueryContext(queryContext, query, args...)
+	if err != nil {
+		cancel()
+	}
 	recordDatabaseCall(query, started, err)
 	tx.database.reportWriteFailure(query, err)
 	return rows, err
@@ -133,10 +140,14 @@ func (tx *instrumentedTx) QueryRowContext(ctx context.Context, query string, arg
 	if err != nil {
 		return tx.Tx.QueryRowContext(ctx, `SELECT missing_sql_dialect_translation`)
 	}
+	queryContext, cancel := databaseReadContext(ctx, query)
+	if !isWriteQuery(query) {
+		context.AfterFunc(queryContext, cancel)
+	}
 	if isWriteQuery(query) {
 		tx.wrote.Store(true)
 	}
-	row := tx.Tx.QueryRowContext(ctx, query, args...)
+	row := tx.Tx.QueryRowContext(queryContext, query, args...)
 	recordDatabaseCall(query, started, row.Err())
 	tx.database.reportWriteFailure(query, row.Err())
 	return row
@@ -311,11 +322,18 @@ func (db *instrumentedDB) QueryContext(ctx context.Context, query string, args .
 	if err != nil {
 		return nil, err
 	}
+	queryContext, cancel := databaseReadContext(ctx, query)
+	if !isWriteQuery(query) {
+		context.AfterFunc(queryContext, cancel)
+	}
 	reader := db.DB
 	if db.readDB != nil {
 		reader = db.readDB
 	}
-	rows, err := reader.QueryContext(ctx, query, args...)
+	rows, err := reader.QueryContext(queryContext, query, args...)
+	if err != nil {
+		cancel()
+	}
 	recordDatabaseCall(query, started, err)
 	return rows, err
 }
@@ -330,13 +348,28 @@ func (db *instrumentedDB) QueryRowContext(ctx context.Context, query string, arg
 	if err != nil {
 		return db.DB.QueryRowContext(ctx, `SELECT $1 WHERE FALSE`, err.Error())
 	}
+	queryContext, cancel := databaseReadContext(ctx, query)
+	if !isWriteQuery(query) {
+		context.AfterFunc(queryContext, cancel)
+	}
 	reader := db.DB
 	if db.readDB != nil {
 		reader = db.readDB
 	}
-	row := reader.QueryRowContext(ctx, query, args...)
+	row := reader.QueryRowContext(queryContext, query, args...)
 	recordDatabaseCall(query, started, row.Err())
 	return row
+}
+
+func databaseReadContext(ctx context.Context, query string) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if isWriteQuery(query) {
+		return ctx, func() {}
+	}
+	queryContext, cancel := context.WithTimeout(ctx, databaseReadTimeout(query))
+	return queryContext, cancel
 }
 
 func (db *instrumentedDB) QueryRow(query string, args ...any) *sql.Row {
