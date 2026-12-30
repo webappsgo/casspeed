@@ -44,16 +44,39 @@ func scanOIDCSessionIDs(rows *sql.Rows) ([]string, error) {
 }
 
 func (s *SQLiteStore) DeleteOIDCBackchannelSessions(ctx context.Context, userIDs, adminIDs []string) error {
-	deleteIDs := func(db *instrumentedDB, table string, ids []string) error {
-		for _, id := range ids {
-			if _, err := db.ExecContext(ctx, "DELETE FROM "+table+" WHERE id = ?", id); err != nil {
-				return err
+	type deletionBatch struct {
+		table string
+		ids   []string
+	}
+	deleteBatches := func(write func(context.Context, func(sqlTransaction) error) error, batches ...deletionBatch) error {
+		allEmpty := true
+		for _, batch := range batches {
+			if len(batch.ids) > 0 {
+				allEmpty = false
+				break
 			}
 		}
-		return nil
+		if allEmpty {
+			return nil
+		}
+		return write(ctx, func(tx sqlTransaction) error {
+			for _, batch := range batches {
+				for _, id := range batch.ids {
+					if _, err := tx.ExecContext(ctx, "DELETE FROM "+batch.table+" WHERE id = ?", id); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
 	}
-	if err := deleteIDs(s.db, "sessions", userIDs); err != nil {
+	userBatch := deletionBatch{table: "sessions", ids: userIDs}
+	adminBatch := deletionBatch{table: "admin_sessions", ids: adminIDs}
+	if s.server() == s.db {
+		return deleteBatches(s.WriteUser, userBatch, adminBatch)
+	}
+	if err := deleteBatches(s.WriteUser, userBatch); err != nil {
 		return err
 	}
-	return deleteIDs(s.server(), "admin_sessions", adminIDs)
+	return deleteBatches(s.WriteServer, adminBatch)
 }
