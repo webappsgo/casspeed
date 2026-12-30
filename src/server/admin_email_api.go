@@ -110,13 +110,15 @@ We apologize for any concern or inconvenience. We remain committed to protecting
 --
 {app_name}
 {app_url}`},
-	"breach_admin_alert":    {"[{severity}] Security Breach Detected - {app_name}", "A security incident was detected at {timestamp}. Details: {details}. Action required: {action}."},
-	"maintenance_recovered": {"Maintenance Recovered - {app_name}", "The service recovered from maintenance mode.\n\nRecovery time: {timestamp}\nStatus: {details}."},
-	"test":                  {"Test Email - {app_name}", "This is a test email from {app_name}, sent at {timestamp} to {recipient_email}."},
+	"breach_admin_alert":     {"[{severity}] Security Breach Detected - {app_name}", "A security incident was detected at {timestamp}. Details: {details}. Action required: {action}."},
+	"maintenance_entered":    {"Maintenance Started - {app_name}", "The server entered maintenance mode for reason {reason} at {since}. The health endpoint carries recovery guidance."},
+	"self_healing_exhausted": {"Operator Action Needed - {app_name}", "Self-healing for reason {reason} reached {attempts} failed attempts since {since}. Recovery needs an operator restart after resolving the cause."},
+	"maintenance_recovered":  {"Maintenance Recovered - {app_name}", "The service recovered from maintenance mode.\n\nRecovery cause: {cause}\nRecovery time: {recovered_at}\nStatus: {status}."},
+	"test":                   {"Test Email - {app_name}", "This is a test email from {app_name}, sent at {timestamp} to {recipient_email}."},
 }
 
 func init() {
-	for _, name := range []string{"welcome", "password_reset", "password_reset_admin", "email_verify", "login_alert", "security_alert", "mfa_reminder", "2fa_enabled", "2fa_disabled", "recovery_key_used", "recovery_keys_low", "password_changed", "token_regenerated", "breach_notification", "maintenance_recovered"} {
+	for _, name := range []string{"welcome", "password_reset", "password_reset_admin", "email_verify", "login_alert", "security_alert", "mfa_reminder", "2fa_enabled", "2fa_disabled", "recovery_key_used", "recovery_keys_low", "password_changed", "token_regenerated", "breach_notification"} {
 		value := defaultAdminEmailTemplates[name]
 		if name != "breach_notification" {
 			value.Body += "\n\nRecipient: {recipient_email}"
@@ -135,7 +137,8 @@ var allowedEmailVariables = map[string]bool{
 	"contact_phone": true, "dpo_contact": true, "regulatory_notice": true, "notification_deadline": true,
 	"setup_link": true, "filename": true, "size": true, "error": true, "domain": true,
 	"days": true, "task_name": true, "path": true, "used_percent": true, "free_space": true,
-	"version": true, "mode": true, "uptime": true, "reason": true, "new_version": true,
+	"version": true, "mode": true, "uptime": true, "reason": true, "since": true,
+	"attempts": true, "cause": true, "recovered_at": true, "status": true, "new_version": true,
 	"remaining_keys":  true,
 	"current_version": true, "previous_version": true, "channel": true, "severity": true,
 }
@@ -574,7 +577,8 @@ func (s *Server) emailSampleData(recipient string) map[string]string {
 	if recipient == "" {
 		recipient = "user@example.com"
 	}
-	return map[string]string{"app_name": brand, "app_url": appURL, "admin_url": appURL + "/server/administration", "fqdn": fqdn, "recipient_email": recipient, "recipient_username": "sampleuser", "timestamp": s.formatEmailTime(context.Background(), "", 0, time.Now()), "year": strconv.Itoa(time.Now().Year()), "admin_email": serverConfig.Admin.Email, "reset_link": appURL + "/server/auth/password/reset/sample123", "verify_link": appURL + "/server/auth/verify/sample123", "expires": "24 hours", "ip": "192.168.1.100", "location": "Sample location", "device": "Sample device", "setup_link": appURL + "/users/security/2fa", "details": "Sample details", "action": "Review your account", "filename": "backup.db", "size": "1 MiB", "error": "Sample error", "domain": fqdn, "days": "7", "task_name": "sample_task", "path": "/", "used_percent": "90", "free_space": "1 GiB", "version": "1.0.0", "mode": "production", "uptime": "1 hour", "reason": "administrative action", "new_version": "1.0.1", "current_version": "1.0.0", "previous_version": "1.0.0", "channel": "stable", "severity": "high", "breach_id": "br_sample", "breach_date": s.formatEmailTime(context.Background(), "", 0, time.Now()), "breach_type": "data exposure", "affected_data": "email, profile", "breach_summary": "Sample security incident", "recommended_actions": "Review your account and change your password if needed.", "contact_email": serverConfig.Contact.Security.Email, "contact_phone": "", "dpo_contact": serverConfig.Contact.DPO.Email, "regulatory_notice": "", "notification_deadline": "within the applicable notification deadline"}
+	now := s.formatEmailTime(context.Background(), "", 0, time.Now())
+	return map[string]string{"app_name": brand, "app_url": appURL, "admin_url": appURL + "/server/administration", "fqdn": fqdn, "recipient_email": recipient, "recipient_username": "sampleuser", "timestamp": now, "year": strconv.Itoa(time.Now().Year()), "admin_email": serverConfig.Admin.Email, "reset_link": appURL + "/server/auth/password/reset/sample123", "verify_link": appURL + "/server/auth/verify/sample123", "expires": "24 hours", "ip": "192.168.1.100", "location": "Sample location", "device": "Sample device", "setup_link": appURL + "/users/security/2fa", "details": "Sample details", "action": "Review your account", "filename": "backup.db", "size": "1 MiB", "error": "Sample error", "domain": fqdn, "days": "7", "task_name": "sample_task", "path": "/", "used_percent": "90", "free_space": "1 GiB", "version": "1.0.0", "mode": "production", "uptime": "1 hour", "reason": "database_connection", "since": now, "attempts": "3", "cause": "self_healing", "recovered_at": now, "status": "healthy", "new_version": "1.0.1", "current_version": "1.0.0", "previous_version": "1.0.0", "channel": "stable", "severity": "high", "breach_id": "br_sample", "breach_date": now, "breach_type": "data exposure", "affected_data": "email, profile", "breach_summary": "Sample security incident", "recommended_actions": "Review your account and change your password if needed.", "contact_email": serverConfig.Contact.Security.Email, "contact_phone": "", "dpo_contact": serverConfig.Contact.DPO.Email, "regulatory_notice": "", "notification_deadline": "within the applicable notification deadline"}
 }
 
 func renderAdminEmailText(text string, values map[string]string) string {

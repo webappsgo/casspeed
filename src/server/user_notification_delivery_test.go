@@ -122,16 +122,35 @@ func TestLoginNotificationEmailDataUsesResolvedAddressAndSanitizedDevice(t *test
 	}
 }
 
-func TestMaintenanceRecoveryEmailTemplateIncludesRecoveryTimeAndStatus(t *testing.T) {
-	templateValue, ok := defaultAdminEmailTemplates["maintenance_recovered"]
-	if !ok {
-		t.Fatal("maintenance recovery template is missing")
+func TestMaintenanceEmailTemplatesIncludeRequiredEventData(t *testing.T) {
+	cases := []struct {
+		name   string
+		values map[string]string
+		want   []string
+	}{
+		{"maintenance_entered", map[string]string{"app_name": "CasSpeed", "reason": "database_connection", "since": "2026-11-30T12:00:00Z"}, []string{"database_connection", "2026-11-30T12:00:00Z", "health endpoint"}},
+		{"self_healing_exhausted", map[string]string{"app_name": "CasSpeed", "reason": "database_connection", "attempts": "4", "since": "2026-11-30T12:00:00Z"}, []string{"database_connection", "4", "2026-11-30T12:00:00Z", "operator restart"}},
+		{"maintenance_recovered", map[string]string{"app_name": "CasSpeed", "cause": "self_healing", "recovered_at": "2026-11-30T12:02:00Z", "status": "healthy"}, []string{"self_healing", "2026-11-30T12:02:00Z", "healthy"}},
 	}
-	values := map[string]string{"app_name": "CasSpeed", "timestamp": "2026-11-30T12:00:00Z", "details": "healthy after 30s"}
-	subject := renderAdminEmailText(templateValue.Subject, values)
-	body := renderAdminEmailText(templateValue.Body, values)
-	if !strings.Contains(subject, "CasSpeed") || !strings.Contains(body, values["timestamp"]) || !strings.Contains(body, values["details"]) {
-		t.Fatalf("maintenance recovery email lacks required fields: subject=%q body=%q", subject, body)
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			templateValue, ok := defaultAdminEmailTemplates[test.name]
+			if !ok {
+				t.Fatal("maintenance email template is missing")
+			}
+			if err := validateAdminEmailTemplate(test.name, templateValue); err != nil {
+				t.Fatalf("embedded template is invalid: %v", err)
+			}
+			body := renderAdminEmailText(templateValue.Body, test.values)
+			for _, expected := range test.want {
+				if !strings.Contains(body, expected) {
+					t.Errorf("rendered body %q does not include %q", body, expected)
+				}
+			}
+			if strings.Contains(body, "{") {
+				t.Errorf("rendered body has unresolved template variables: %q", body)
+			}
+		})
 	}
 }
 

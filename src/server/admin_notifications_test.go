@@ -39,10 +39,10 @@ func newAdminNotificationAPITestServer(t *testing.T) (*Server, int) {
 	return s, account.ID
 }
 
-func TestMaintenanceNotificationsUseConfiguredAdministratorPipeline(t *testing.T) {
+func TestMaintenanceNotificationsDoNotUseAdministratorNotificationPipeline(t *testing.T) {
 	server, adminID := newAdminNotificationAPITestServer(t)
-	server.Config.Server.Notifications.SecurityAlerts = true
-	server.notifyMaintenance("Database connection problem", "The database connection failed.")
+	server.DataDir = t.TempDir()
+	server.observeMaintenance("database_connection")
 
 	notifications, ok := server.Store.(store.AdminNotificationStore)
 	if !ok {
@@ -52,8 +52,8 @@ func TestMaintenanceNotificationsUseConfiguredAdministratorPipeline(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Title != "Database connection problem" {
-		t.Fatalf("maintenance notifications = %#v, want one configured database alert", items)
+	if len(items) != 0 {
+		t.Fatalf("maintenance events created administrator notifications: %#v", items)
 	}
 }
 

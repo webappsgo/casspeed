@@ -556,7 +556,7 @@ func New(cfg *config.Config, appMode *mode.State, configDir string, dataDir stri
 			logger.AuditLog("security.anomaly_detected", map[string]any{"anomaly_type": "database_schema_integrity", "score": 100, "signal": "post_migration_schema_check_failed"})
 			logger.AuditLog("security.breach_auto_action", map[string]any{"action": "reject_write_and_enter_maintenance", "reason": "database_anomaly"})
 			logger.AuditLog("security.threat_blocked", map[string]any{"threat_type": "database_anomaly", "target": "active_database"})
-			fallback.notifyMaintenance("Database integrity anomaly detected", "A required database table or column is missing. The application is serving in read-only maintenance mode.")
+			fallback.observeMaintenance("database_anomaly")
 		}
 		return fallback, nil
 	}
@@ -3226,7 +3226,13 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 				}
 				s.maintenanceEpisodePhase = phase
 				if notify {
-					s.notifyMaintenanceRecovery(duration)
+					status := "healthy"
+					s.cacheHealthMu.Lock()
+					if s.cacheHealthStatus == "degraded" {
+						status = "degraded"
+					}
+					s.cacheHealthMu.Unlock()
+					s.notifyMaintenanceRecovery(cause, status, time.Now().UTC())
 				}
 			}
 			if err := removeMaintenanceEpisode(s.DataDir); err != nil {
@@ -3292,7 +3298,10 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 			}
 		}
 		if durable && s.Config.Server.Maintenance.Notify.OnEnter {
-			s.notifyMaintenance("Server entered maintenance mode", "The server detected a critical infrastructure failure ("+reason+") and entered read-only maintenance mode.")
+			s.notifyMaintenanceTemplate("maintenance_entered", map[string]string{
+				"reason": reason,
+				"since":  s.formatEmailTime(context.Background(), "", 0, s.maintenanceSince),
+			})
 		}
 		s.maintenanceEntryRecorded = true
 	}
@@ -3315,29 +3324,7 @@ func (s *Server) observeMaintenance(reason string) *healthMaintenance {
 	return &healthMaintenance{Reason: s.maintenanceReason, Message: message, Since: s.maintenanceSince.UTC().Truncate(time.Second).Format(time.RFC3339), SelfHealing: status}
 }
 
-func (s *Server) notifyMaintenance(subject, body string) {
-	if s.Config == nil {
-		return
-	}
-	event := "disk_low"
-	if strings.Contains(strings.ToLower(body), "database") {
-		event = "database_error"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.NotifyAdminEvent(ctx, event, "warning", subject, body, ""); err == nil {
-		return
-	}
-	if s.EmailService == nil || !s.EmailService.Available() {
-		return
-	}
-	to := strings.TrimSpace(s.Config.Server.Contact.Admin.Email)
-	if to != "" {
-		_ = s.EmailService.SendMessage(to, "", subject, body)
-	}
-}
-
-func (s *Server) notifyMaintenanceRecovery(duration string) {
+func (s *Server) notifyMaintenanceTemplate(name string, eventValues map[string]string) {
 	if s.EmailService == nil || !s.EmailService.Available() || s.Config == nil {
 		return
 	}
@@ -3345,21 +3332,30 @@ func (s *Server) notifyMaintenanceRecovery(duration string) {
 	if recipient == "" {
 		return
 	}
-	templateValue, err := s.loadAdminEmailTemplate("maintenance_recovered")
+	templateValue, err := s.loadAdminEmailTemplate(name)
 	if err != nil {
 		if s.Logger != nil && s.Logger.Error != nil {
-			s.Logger.Error.Printf("maintenance recovery email template unavailable: %v", err)
+			s.Logger.Error.Printf("%s email template unavailable: %v", name, err)
 		}
 		return
 	}
 	values := s.emailSampleData(recipient)
-	values["timestamp"] = s.formatEmailTime(context.Background(), "", 0, time.Now())
-	values["details"] = "healthy after " + duration
+	for key, value := range eventValues {
+		values[key] = value
+	}
 	subject := renderAdminEmailText(templateValue.Subject, values)
 	body := renderAdminEmailText(templateValue.Body, values)
 	if err := s.EmailService.SendMessage(recipient, "", subject, body); err != nil && s.Logger != nil && s.Logger.Error != nil {
-		s.Logger.Error.Printf("maintenance recovery email delivery failed: %v", err)
+		s.Logger.Error.Printf("%s email delivery failed: %v", name, err)
 	}
+}
+
+func (s *Server) notifyMaintenanceRecovery(cause, status string, recoveredAt time.Time) {
+	s.notifyMaintenanceTemplate("maintenance_recovered", map[string]string{
+		"cause":        cause,
+		"recovered_at": s.formatEmailTime(context.Background(), "", 0, recoveredAt),
+		"status":       status,
+	})
 }
 
 func (s *Server) maintenanceRetryInterval() time.Duration {
@@ -3659,6 +3655,7 @@ func (s *Server) restartAfterStartupRecovery() {
 func (s *Server) recordMaintenanceExhausted(attempts int, notify bool) {
 	s.maintenanceMu.Lock()
 	reason := s.maintenanceReason
+	since := s.maintenanceSince
 	s.maintenanceMu.Unlock()
 	if s.Logger == nil || s.Logger.Audit == nil {
 		if s.Logger != nil && s.Logger.Error != nil {
@@ -3683,7 +3680,11 @@ func (s *Server) recordMaintenanceExhausted(attempts int, notify bool) {
 			}
 			return
 		}
-		s.notifyMaintenance("Server recovery requires operator action", "Infrastructure health could not be restored. Restart the service after resolving the cause.")
+		s.notifyMaintenanceTemplate("self_healing_exhausted", map[string]string{
+			"reason":   reason,
+			"attempts": strconv.Itoa(attempts),
+			"since":    s.formatEmailTime(context.Background(), "", 0, since),
+		})
 	}
 }
 
