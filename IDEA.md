@@ -142,6 +142,7 @@ The authentication, profile, device, token, and remaining server-administration 
 | `/server/contact` | POST | Submit or confirm a public contact report; uses Post/Redirect/Get |
 | `/server/{admin_path}/backup` | GET | List server backups and show backup status and retention settings |
 | `/server/{admin_path}/backup` | POST | Start the selected administrative backup action |
+| `/server/{admin_path}/logs` | GET | View and filter server logs; refresh manually to load newer entries |
 | `/server/{admin_path}/compliance/breaches` | GET | List active breaches and breach history; render the authority-report selector |
 | `/server/{admin_path}/compliance/breaches` | POST | Report a breach from the form (`severity`, `type`, `summary`, `description`, `affected_data`, `detection_method`, `occurred_at`, `discovered_at`; optional `affected_count`, `containment`); posts to the matching API create route |
 | `/server/{admin_path}/compliance/breaches/{breach_id}` | GET | Show aggregate affected counts, category names, notification counts and timeline; render lifecycle/note and action forms |

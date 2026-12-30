@@ -807,15 +807,6 @@ func (s *Server) handleAdminLogsPage(w http.ResponseWriter, r *http.Request) {
 		lines, _ = readAdminLogPageLines(filepath.Join(s.LogDir, adminLogFiles[name]), 100)
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	autoRefresh := strings.HasSuffix(requestRoutePath(r), "/logs") && r.URL.Query().Get("refresh") == "30"
-	refreshQuery := url.Values{"type": []string{name}}
-	if query != "" {
-		refreshQuery.Set("q", query)
-	}
-	refreshQuery.Set("refresh", "30")
-	refreshOnURL := prefixPagePath(requestPathPrefix(r), requestRoutePath(r)) + "?" + refreshQuery.Encode()
-	refreshQuery.Del("refresh")
-	refreshOffURL := prefixPagePath(requestPathPrefix(r), requestRoutePath(r)) + "?" + refreshQuery.Encode()
 	if query != "" {
 		filtered := lines[:0]
 		for _, line := range lines {
@@ -829,7 +820,7 @@ func (s *Server) handleAdminLogsPage(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(clearPath, "/logs") {
 		clearPath += "/" + url.PathEscape(name) + "/clear"
 	}
-	pageData := map[string]any{"Loading": catalog.T("common.loading", nil), "CSRF": csrf, "Type": name, "Action": prefixPagePath(requestPathPrefix(r), requestRoutePath(r)), "ClearPath": clearPath, "Types": []string{"access", "error", "audit", "security", "debug", "server"}, "Logs": lines, "Query": query, "AutoRefresh": autoRefresh, "RefreshOnURL": refreshOnURL, "RefreshOffURL": refreshOffURL, "Error": pageError, "SampleLine": sampleLine, "Cleared": r.URL.Query().Get("cleared") == "1", "Title": catalog.T("admin.legacy.recent_logs", nil), "NoLogs": catalog.T("admin.legacy.no_logs", nil), "Search": catalog.T("admin.legacy.logs_search", nil), "Filter": catalog.T("admin.legacy.logs_filter", nil), "LogType": catalog.T("admin.legacy.logs_type", nil), "Clear": catalog.T("admin.legacy.logs_clear", nil), "ClearPrompt": catalog.T("admin.legacy.logs_clear_prompt", nil), "Download": catalog.T("admin.legacy.logs_download", nil), "AuditNotice": catalog.T("admin.legacy.logs_audit_notice", nil), "ClearedMessage": catalog.T("admin.legacy.logs_cleared", nil), "Entries": catalog.T("admin.legacy.logs", nil)}
+	pageData := map[string]any{"Loading": catalog.T("common.loading", nil), "CSRF": csrf, "Type": name, "Action": prefixPagePath(requestPathPrefix(r), requestRoutePath(r)), "ClearPath": clearPath, "Types": []string{"access", "error", "audit", "security", "debug", "server"}, "Logs": lines, "Query": query, "Error": pageError, "SampleLine": sampleLine, "Cleared": r.URL.Query().Get("cleared") == "1", "Title": catalog.T("admin.legacy.recent_logs", nil), "NoLogs": catalog.T("admin.legacy.no_logs", nil), "Search": catalog.T("admin.legacy.logs_search", nil), "Filter": catalog.T("admin.legacy.logs_filter", nil), "LogType": catalog.T("admin.legacy.logs_type", nil), "Clear": catalog.T("admin.legacy.logs_clear", nil), "ClearPrompt": catalog.T("admin.legacy.logs_clear_prompt", nil), "Download": catalog.T("admin.legacy.logs_download", nil), "AuditNotice": catalog.T("admin.legacy.logs_audit_notice", nil), "ClearedMessage": catalog.T("admin.legacy.logs_cleared", nil), "Entries": catalog.T("admin.legacy.logs", nil)}
 	content := executeTemplate(adminLogsPageTemplate, pageData)
 	if content == "" {
 		s.renderPrivatePageError(w, r, http.StatusInternalServerError)
@@ -843,15 +834,7 @@ func (s *Server) handleAdminLogsPage(w http.ResponseWriter, r *http.Request) {
 		content = `<pre role="status">` + template.HTMLEscapeString(sampleLine) + `</pre>` + content
 	}
 	content = forms + content
-	if strings.HasSuffix(r.URL.Path, "/logs") || strings.HasSuffix(r.URL.Path, "/logs/") {
-		refreshURL, refreshLabel := refreshOnURL, "Auto-refresh: ON"
-		if autoRefresh {
-			refreshURL, refreshLabel = refreshOffURL, "Auto-refresh: OFF"
-		}
-		refreshLink := `<p><a href="` + template.HTMLEscapeString(refreshURL) + `">` + refreshLabel + `</a></p>`
-		content = refreshLink + content
-	}
-	s.AdminHandler.RenderContentPageWithMetaRefresh(w, r, pageData["Title"].(string), "", content, autoRefresh)
+	s.AdminHandler.RenderContentPage(w, r, pageData["Title"].(string), "", content)
 }
 
 func readAdminLogPageLines(path string, limit int) ([]string, error) {

@@ -1812,12 +1812,28 @@ func TestGetAdminByEmail(t *testing.T) {
 	}
 }
 
-func TestGetAdminByUsername_NullColumnsBug(t *testing.T) {
-	// BUG: GetAdminByUsername scans nullable INTEGER columns (last_login,
-	// locked_until) into bare int64 values rather than sql.NullInt64.
-	// When those columns are NULL (freshly created admin), the scan fails.
-	// This test documents the bug: CreateAdmin succeeds but GetAdminByUsername
-	// returns an error for the same admin when nullable fields are NULL.
+func TestGetPrimaryAdminReturnsCompleteEnabledPrimary(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	primary := &model.Admin{Username: "primary-admin", Email: "primary@example.test", Password: "hashed", Role: "primary", Enabled: true}
+	if err := st.CreateAdmin(ctx, primary); err != nil {
+		t.Fatal(err)
+	}
+	disabled := &model.Admin{Username: "disabled-primary", Password: "hashed", Role: "primary", Enabled: false}
+	if err := st.CreateAdmin(ctx, disabled); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.GetPrimaryAdmin(ctx)
+	if err != nil || got == nil {
+		t.Fatalf("GetPrimaryAdmin = %#v, %v", got, err)
+	}
+	if got.ID != primary.ID || got.Username != primary.Username || got.Email != primary.Email || !got.Enabled {
+		t.Fatalf("GetPrimaryAdmin returned incomplete or ineligible account: %#v", got)
+	}
+}
+
+func TestGetAdminByUsernameHandlesNullColumns(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 
@@ -1831,11 +1847,9 @@ func TestGetAdminByUsername_NullColumnsBug(t *testing.T) {
 		t.Fatalf("CreateAdmin: %v", err)
 	}
 
-	_, err := st.GetAdminByUsername(ctx, "bugadmin")
-	// Expected: this currently returns a scan error due to the NULL handling bug.
-	if err == nil {
-		// Bug is fixed — that's great; just verify we get a valid admin.
-		t.Log("GetAdminByUsername NULL scan bug appears to be fixed")
+	got, err := st.GetAdminByUsername(ctx, "bugadmin")
+	if err != nil || got == nil || got.ID != admin.ID || got.Username != admin.Username {
+		t.Fatalf("GetAdminByUsername = %#v, %v", got, err)
 	}
 }
 

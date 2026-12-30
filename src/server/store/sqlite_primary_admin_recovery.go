@@ -11,15 +11,7 @@ import (
 
 // GetPrimaryAdmin returns the active primary administrator, if one exists.
 func (s *SQLiteStore) GetPrimaryAdmin(ctx context.Context) (*model.Admin, error) {
-	var id int
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM admins WHERE role='primary' AND enabled=1 ORDER BY id LIMIT 1`).Scan(&id)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.GetAdminByID(ctx, id)
+	return s.getAdmin(ctx, `role='primary' AND enabled=1 ORDER BY id LIMIT 1`)
 }
 
 // RecoverPrimaryAdminCredentials updates the password and profile token atomically.

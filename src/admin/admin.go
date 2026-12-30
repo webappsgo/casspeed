@@ -1093,15 +1093,6 @@ func (h *Handler) RenderContentPage(w http.ResponseWriter, r *http.Request, titl
 	h.renderAdminPageTemplate(w, r, "", title, description, content, nil)
 }
 
-func (h *Handler) RenderContentPageWithMetaRefresh(w http.ResponseWriter, r *http.Request, title, description, content string, enabled bool) {
-	content = strings.ReplaceAll(strings.ReplaceAll(content, "</h1>", "</h2>"), "<h1", "<h2")
-	metaRefresh := template.HTML("")
-	if enabled {
-		metaRefresh = template.HTML(`<meta http-equiv="refresh" content="30">`)
-	}
-	h.renderAdminPageTemplate(w, r, "", title, description, content, map[string]any{"MetaRefresh": metaRefresh})
-}
-
 func (h *Handler) renderAdminPageTemplate(w http.ResponseWriter, r *http.Request, page, title, description, content string, pageData any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -1199,7 +1190,6 @@ func (h *Handler) renderAdminPageTemplate(w http.ResponseWriter, r *http.Request
 		"Labels": labels, "Version": version, "HealthStatus": status,
 		"SkipMain": catalog.T("admin.legacy.skip_content", nil), "SkipNavigation": catalog.T("admin.legacy.skip_navigation", nil),
 		"NoIndex": true, "NoJS": false, "SEO": map[string]any{"NoIndex": true, "MetaTags": map[string]string{}, "OpenGraph": map[string]any{"Enabled": false}, "Twitter": map[string]any{"Enabled": false}},
-		"MetaRefresh":    template.HTML(""),
 		"SEODescription": description, "SEOTitle": title, "SEOKeywords": "", "CanonicalURL": "",
 		"PageAssets":     template.HTML(`<link rel="stylesheet" href="` + template.HTMLEscapeString(basePath) + `/static/css/admin.css">`),
 		"Loading":        catalog.T("common.loading", nil),
